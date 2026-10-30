@@ -194,8 +194,14 @@ pub enum MoreRow {
 #[derive(Debug, Clone, PartialEq)]
 enum More {
     Available(String),
+    /// The last part added nothing new. A person may still ask, but reaching the end of the list
+    /// does not, or a cursor that keeps answering with rows already shown would fetch on its own.
+    Stalled(String),
     Loading(String),
-    Failed { cursor: String, message: String },
+    Failed {
+        cursor: String,
+        message: String,
+    },
 }
 
 /// The shell's navigation, and the catalog pages it has loaded.
@@ -366,13 +372,7 @@ impl Browser {
         }
         match result {
             Ok(page) => {
-                self.set_cursor(&key, page.next_cursor.clone());
-                let next = PageView::from_wire(&page);
-                if let Some(LoadState::Loaded(loaded)) = self.pages.get_mut(&key) {
-                    loaded.tracks.extend(next.tracks);
-                    loaded.shelves.extend(next.shelves);
-                    loaded.truncated |= next.truncated;
-                }
+                self.append_part(&key, cursor, &page);
             }
             Err(message) => {
                 self.more.insert(
@@ -430,7 +430,9 @@ impl Browser {
             return None;
         }
         let cursor = match self.more.get(key)? {
-            More::Available(cursor) | More::Failed { cursor, .. } => cursor.clone(),
+            More::Available(cursor) | More::Stalled(cursor) | More::Failed { cursor, .. } => {
+                cursor.clone()
+            }
             More::Loading(_) => return None,
         };
         self.more.insert(key.clone(), More::Loading(cursor.clone()));
@@ -439,6 +441,16 @@ impl Browser {
             ..Default::default()
         };
         Some((cursor, payload))
+    }
+
+    /// The continuation to follow because the list reached its end, which nobody asked for in so
+    /// many words. A failure or a part that added nothing waits for the row's button instead, so
+    /// the list moving under the pointer cannot start a run of requests.
+    pub fn begin_more_at_end(&mut self, key: &CatalogKey) -> Option<(String, RequestPayload)> {
+        if !matches!(self.more.get(key), Some(More::Available(_))) {
+            return None;
+        }
+        self.begin_more(key)
     }
 
     /// Appends the next part of `key` to what is already loaded. An answer for a cursor the page is
@@ -464,13 +476,7 @@ impl Browser {
                     );
                     return;
                 };
-                self.set_cursor(&key, page.next_cursor.clone());
-                let next = PageView::from_wire(&page);
-                if let Some(LoadState::Loaded(loaded)) = self.pages.get_mut(&key) {
-                    loaded.tracks.extend(next.tracks);
-                    loaded.shelves.extend(next.shelves);
-                    loaded.truncated |= next.truncated;
-                }
+                self.append_part(&key, cursor, &page);
             }
             Err(error) => {
                 let (code, message) = error.describe();
@@ -486,6 +492,28 @@ impl Browser {
                         },
                     );
                 }
+            }
+        }
+    }
+
+    /// Folds a continuation into the page, and works out what may follow it. A cursor that returns
+    /// itself without adding anything has nowhere left to go, so the page ends there.
+    fn append_part(&mut self, key: &CatalogKey, requested: &str, page: &CatalogPage) {
+        let next = PageView::from_wire(page);
+        let mut grew = false;
+        if let Some(LoadState::Loaded(loaded)) = self.pages.get_mut(key) {
+            let merged = loaded.appending(&next);
+            grew = merged != *loaded;
+            *loaded = merged;
+        }
+        let cursor = page
+            .next_cursor
+            .as_deref()
+            .filter(|next| grew || *next != requested);
+        self.set_cursor(key, cursor.map(str::to_owned));
+        if !grew {
+            if let Some(More::Available(cursor)) = self.more.remove(key) {
+                self.more.insert(key.clone(), More::Stalled(cursor));
             }
         }
     }
@@ -511,7 +539,7 @@ impl Browser {
             .and_then(|key| self.more.get(key));
         rows.extend(more.map(|more| {
             PageRow::More(match more {
-                More::Available(_) => MoreRow::Available,
+                More::Available(_) | More::Stalled(_) => MoreRow::Available,
                 More::Loading(_) => MoreRow::Loading,
                 More::Failed { message, .. } => MoreRow::Failed(message.clone()),
             })
@@ -1131,6 +1159,158 @@ mod tests {
                 .iter()
                 .any(|row| matches!(row, PageRow::More(_))),
             "an empty next part is the end of the feed, not an error"
+        );
+    }
+
+    fn search_part(ids: &[&str], title: &str, cursor: Option<&str>) -> CatalogPage {
+        CatalogPage {
+            id: "search".into(),
+            title: "Search".into(),
+            shelves: vec![CatalogShelf {
+                id: "songs".into(),
+                title: title.into(),
+                items: ids
+                    .iter()
+                    .map(|id| item(CatalogItemKind::Song, id, Some(id)))
+                    .collect(),
+                layout: Default::default(),
+            }],
+            next_cursor: cursor.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    fn songs_search(first: CatalogPage) -> (Browser, CatalogKey) {
+        let mut browser = Browser::new();
+        browser.navigate(Route::Search);
+        browser.submit_search("query");
+        browser.select_filter(SearchFilter::Songs);
+        let key = browser.current_key().unwrap();
+        browser.begin(&key, false);
+        browser.finish(key.clone(), answer(first));
+        (browser, key)
+    }
+
+    fn shelf_track_ids(browser: &Browser) -> Vec<Vec<String>> {
+        rows(browser)
+            .iter()
+            .filter_map(|row| match row {
+                PageRow::TrackShelf(tracks) => {
+                    Some(tracks.iter().map(|track| track.id.clone()).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_search_continuation_extends_its_shelf_without_a_second_heading() {
+        let (mut browser, key) = songs_search(search_part(&["a", "b"], "Songs", Some("page-2")));
+        let (cursor, _) = browser.begin_more(&key).unwrap();
+        browser.finish_more(
+            key,
+            &cursor,
+            answer(search_part(&["b", "c"], "Songs", Some("page-3"))),
+        );
+
+        let rows = rows(&browser);
+        let headings = rows
+            .iter()
+            .filter(|row| matches!(row, PageRow::ShelfTitle(_)))
+            .count();
+        assert_eq!(headings, 1);
+        assert_eq!(shelf_track_ids(&browser), vec![vec!["a", "b", "c"]]);
+        assert_eq!(rows.last(), Some(&PageRow::More(MoreRow::Available)));
+    }
+
+    #[test]
+    fn an_account_continuation_extends_its_shelf_the_same_way() {
+        let mut browser = Browser::new();
+        let key = browser.current_key().unwrap();
+        assert!(browser.begin_personal(&key, false));
+        browser.finish_personal(
+            key.clone(),
+            Ok(search_part(&["a"], "Songs", Some("page-2"))),
+        );
+        let (cursor, _) = browser.begin_more(&key).unwrap();
+        browser.finish_more_personal(key, &cursor, Ok(search_part(&["a", "b"], "Songs", None)));
+        assert_eq!(shelf_track_ids(&browser), vec![vec!["a", "b"]]);
+    }
+
+    #[test]
+    fn a_shelf_reusing_an_id_under_another_title_keeps_its_own_heading() {
+        let (mut browser, key) = songs_search(search_part(&["a"], "Songs", Some("page-2")));
+        let (cursor, _) = browser.begin_more(&key).unwrap();
+        browser.finish_more(key, &cursor, answer(search_part(&["b"], "Videos", None)));
+        let rows = rows(&browser);
+        assert!(rows.contains(&PageRow::ShelfTitle("Songs".into())));
+        assert!(rows.contains(&PageRow::ShelfTitle("Videos".into())));
+    }
+
+    #[test]
+    fn a_part_that_adds_nothing_waits_for_a_person_before_fetching_again() {
+        let (mut browser, key) = songs_search(search_part(&["a"], "Songs", Some("page-2")));
+        let (cursor, _) = browser
+            .begin_more_at_end(&key)
+            .expect("a page that can grow");
+        browser.finish_more(
+            key.clone(),
+            &cursor,
+            answer(search_part(&["a"], "Songs", Some("page-3"))),
+        );
+
+        assert!(
+            browser.begin_more_at_end(&key).is_none(),
+            "reaching the end again must not fetch"
+        );
+        assert_eq!(
+            rows(&browser).last(),
+            Some(&PageRow::More(MoreRow::Available)),
+            "the button is still there"
+        );
+        let (cursor, _) = browser.begin_more(&key).expect("a person can still ask");
+        assert_eq!(cursor, "page-3");
+        browser.finish_more(
+            key.clone(),
+            &cursor,
+            answer(search_part(&["b"], "Songs", Some("page-4"))),
+        );
+        assert!(
+            browser.begin_more_at_end(&key).is_some(),
+            "growing again rearms the end of the list"
+        );
+    }
+
+    #[test]
+    fn a_cursor_that_returns_itself_with_nothing_new_ends_the_page() {
+        let (mut browser, key) = songs_search(search_part(&["a"], "Songs", Some("page-2")));
+        let (cursor, _) = browser.begin_more(&key).unwrap();
+        browser.finish_more(
+            key,
+            &cursor,
+            answer(search_part(&["a"], "Songs", Some("page-2"))),
+        );
+        assert!(!rows(&browser)
+            .iter()
+            .any(|row| matches!(row, PageRow::More(_))));
+    }
+
+    #[test]
+    fn reaching_the_end_does_not_retry_a_failure() {
+        let (mut browser, key) = loaded_with_cursor("page-2");
+        let (cursor, _) = browser.begin_more_at_end(&key).unwrap();
+        browser.finish_more(
+            key.clone(),
+            &cursor,
+            Err(TransportError::Remote {
+                code: "catalogUnavailable".into(),
+                message: "timed out upstream".into(),
+            }),
+        );
+        assert!(browser.begin_more_at_end(&key).is_none());
+        assert!(
+            browser.begin_more(&key).is_some(),
+            "the button still retries"
         );
     }
 

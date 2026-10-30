@@ -4,6 +4,8 @@
 //! have widgets, so a 500-track album costs what a dozen rows cost, and a row's widgets are built
 //! when it is bound rather than kept for every row of every page.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use goosic_shell_support::catalog::{Card, CardAction, Track};
@@ -31,6 +33,11 @@ pub struct Actions {
     pub import_legacy: Box<dyn Fn()>,
     /// Fetches the next part of a page that continues.
     pub load_more: Box<dyn Fn()>,
+    /// The same, asked by the list reaching its end rather than by a person.
+    pub load_more_at_end: Box<dyn Fn()>,
+    /// How far each carousel is scrolled, by its first item, because its row is rebuilt whenever
+    /// it is bound. A search list that grows would otherwise jump back to its start.
+    pub carousel_offsets: Rc<RefCell<HashMap<String, f64>>>,
     pub play_download: Box<dyn Fn(DownloadedTrack)>,
     pub refresh_downloads: Box<dyn Fn()>,
     pub import_downloads: Box<dyn Fn()>,
@@ -91,7 +98,7 @@ pub fn page_list(actions: Rc<Actions>) -> (gtk::ScrolledWindow, gio::ListStore) 
     // enough never to scroll still has its Load more row.
     scroller.connect_edge_reached(move |_, edge| {
         if edge == gtk::PositionType::Bottom {
-            (at_end.load_more)();
+            (at_end.load_more_at_end)();
         }
     });
     (scroller, store)
@@ -721,12 +728,46 @@ fn track_shelf(tracks: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::ScrolledWind
         }
         columns.append(&track_column);
     }
-    gtk::ScrolledWindow::builder()
+    let first = tracks.first().map(|track| track.id.as_str());
+    carousel(&columns, first, actions)
+}
+
+/// A strip that scrolls sideways and comes back where it was left.
+fn carousel(
+    child: &gtk::Box,
+    first_item: Option<&str>,
+    actions: &Rc<Actions>,
+) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .child(&columns)
-        .build()
+        .child(child)
+        .build();
+    let Some(key) = first_item.map(str::to_owned) else {
+        return scroller;
+    };
+    let offsets = actions.carousel_offsets.clone();
+    let saved = offsets.borrow().get(&key).copied();
+    let pending = Rc::new(Cell::new(saved));
+    let adjustment = scroller.hadjustment();
+    // The strip has no width to scroll until it is allocated, so the offset waits for one.
+    {
+        let pending = pending.clone();
+        adjustment.connect_changed(move |adjustment| {
+            if adjustment.upper() > adjustment.page_size() {
+                if let Some(offset) = pending.take() {
+                    adjustment.set_value(offset);
+                }
+            }
+        });
+    }
+    adjustment.connect_value_changed(move |adjustment| {
+        if pending.get().is_none() {
+            offsets.borrow_mut().insert(key.clone(), adjustment.value());
+        }
+    });
+    scroller
 }
 
 fn download_row(track: &DownloadedTrack, actions: &Rc<Actions>) -> gtk::Box {
@@ -771,12 +812,8 @@ fn card_strip(cards: &[Card], actions: &Rc<Actions>) -> gtk::ScrolledWindow {
     for card in cards {
         strip.append(&card_widget(card, actions));
     }
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .child(&strip)
-        .build()
+    let first = cards.first().map(|card| card.id.as_str());
+    carousel(&strip, first, actions)
 }
 
 fn card_widget(card: &Card, actions: &Rc<Actions>) -> gtk::Button {

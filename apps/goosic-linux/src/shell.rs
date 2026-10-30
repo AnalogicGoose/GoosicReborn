@@ -148,6 +148,8 @@ impl Shell {
                 set_artwork_background: Box::new(forward(weak, Shell::set_artwork_background)),
                 import_legacy: Box::new(forward_unit(weak, Shell::import_legacy_preferences)),
                 load_more: Box::new(forward_unit(weak, Shell::load_more)),
+                load_more_at_end: Box::new(forward_unit(weak, Shell::load_more_at_end)),
+                carousel_offsets: Rc::default(),
                 play_download: Box::new(forward(weak, Shell::play_download)),
                 refresh_downloads: Box::new(forward_unit(weak, Shell::load_downloads)),
                 import_downloads: Box::new(forward_unit(weak, Shell::import_downloads)),
@@ -713,10 +715,22 @@ impl Shell {
 
     /// Fetches the next part of the page on screen, if it continues and is not fetching it already.
     fn load_more(self: &Rc<Self>) {
+        self.follow_more(Browser::begin_more);
+    }
+
+    /// The same, because the list reached its end rather than because a person asked.
+    fn load_more_at_end(self: &Rc<Self>) {
+        self.follow_more(Browser::begin_more_at_end);
+    }
+
+    fn follow_more(
+        self: &Rc<Self>,
+        begin: fn(&mut Browser, &CatalogKey) -> Option<(String, RequestPayload)>,
+    ) {
         let Some(key) = self.browser.borrow().current_key() else {
             return;
         };
-        let request = self.browser.borrow_mut().begin_more(&key);
+        let request = begin(&mut self.browser.borrow_mut(), &key);
         let Some((cursor, payload)) = request else {
             return;
         };

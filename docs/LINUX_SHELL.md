@@ -16,6 +16,13 @@ follows its own station's cursor instead of seeding a new station from its last 
 after the last unchanged one are replaced when a page grows, so appending never moves what is on
 screen.
 
+The Songs and Videos search tabs continue too, and their next rows come back as the shelf already
+shown, so they extend that shelf through `PageView::appending` rather than drawing a second heading
+under it; a carousel remembers how far it was scrolled, because extending one rebuilds its row.
+Reaching the bottom only follows a cursor that is plainly worth following. A part that added nothing
+new, or a failure, leaves the Load more or Try again button for a person to press, since otherwise
+the list settling at its end could set off request after request with nothing to show for them.
+
 That playback has been heard rather than only compiled: a scratch harness asked the shell to play a
 real track the way a Play button does, the advertisement in front of it was reported and not
 skipped, validated samples from the page moved the bar through the song, and PipeWire showed the
