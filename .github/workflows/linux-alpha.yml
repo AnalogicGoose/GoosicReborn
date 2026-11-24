@@ -1,0 +1,90 @@
+name: Linux Alpha
+
+on:
+    push:
+        tags: ['v*-linux-alpha.*']
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Existing Linux alpha tag to package
+                required: true
+                type: string
+
+permissions:
+    contents: write
+
+concurrency:
+    group: linux-alpha-${{ inputs.tag || github.ref_name }}
+
+jobs:
+    flatpak:
+        name: Goosic (Linux, x86_64 Flatpak)
+        runs-on: ubuntu-latest
+        env:
+            RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+            APP_ID: io.github.analogicgoose.Goosic
+            FLATHUB_REPO: https://dl.flathub.org/repo/flathub.flatpakrepo
+        steps:
+            - name: Validate the Linux alpha tag
+              run: |
+                  if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-linux-alpha\.[0-9]+$ ]]; then
+                      echo "::error::Expected a tag of the form v<x.y.z>-linux-alpha.N"
+                      exit 1
+                  fi
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+                  persist-credentials: false
+            - name: Install Flatpak builder and GNOME SDK
+              run: |
+                  if [ ! -f "apps/goosic-linux/packaging/flatpak/$APP_ID.yml" ]; then
+                      echo "::error::The tagged source is missing the Goosic Flatpak manifest"
+                      exit 1
+                  fi
+                  sudo apt-get update
+                  sudo apt-get install -y flatpak flatpak-builder
+                  # Ubuntu's AppArmor restriction blocks bubblewrap on hosted runners.
+                  if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+                      sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+                  fi
+                  flatpak remote-add --user --if-not-exists flathub "$FLATHUB_REPO"
+                  flatpak install --user --noninteractive --arch=x86_64 flathub \
+                      org.gnome.Platform//50 org.gnome.Sdk//50 \
+                      org.freedesktop.Sdk.Extension.rust-stable//25.08
+            - name: Build, test and export the Flatpak
+              id: bundle
+              working-directory: ${{ runner.temp }}
+              run: |
+                  manifest="$GITHUB_WORKSPACE/apps/goosic-linux/packaging/flatpak/$APP_ID.yml"
+                  # The manifest runs its offline tests before the builder exports the app.
+                  flatpak-builder --user --arch=x86_64 --force-clean --repo=repo build-dir "$manifest"
+
+                  mkdir -p "$GITHUB_WORKSPACE/dist"
+                  bundle="Goosic-${RELEASE_TAG#v}-linux-x86_64.flatpak"
+                  flatpak build-bundle --arch=x86_64 --runtime-repo="$FLATHUB_REPO" \
+                      repo "$GITHUB_WORKSPACE/dist/$bundle" "$APP_ID"
+                  cd "$GITHUB_WORKSPACE/dist"
+                  sha256sum "$bundle" > SHA256SUMS-linux.txt
+                  echo "filename=$bundle" >> "$GITHUB_OUTPUT"
+            - name: Check the pre-release is still a draft
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+                      --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == false) | .id")
+                  if [ -n "$published" ]; then
+                      echo "::error::The Linux alpha release is already published"
+                      exit 1
+                  fi
+            - name: Upload to the Linux alpha draft
+              uses: softprops/action-gh-release@v2
+              with:
+                  draft: true
+                  prerelease: true
+                  make_latest: 'false'
+                  name: Goosic ${{ env.RELEASE_TAG }}
+                  tag_name: ${{ env.RELEASE_TAG }}
+                  fail_on_unmatched_files: true
+                  files: |
+                      dist/${{ steps.bundle.outputs.filename }}
+                      dist/SHA256SUMS-linux.txt

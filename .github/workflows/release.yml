@@ -9,7 +9,7 @@ name: Release
 on:
     push:
         branches: [main]
-        tags: ['v*', '!v*-macos-*']
+        tags: ['v*', '!v*-macos-*', '!v*-linux-*']
     workflow_dispatch:
         inputs:
             tag:

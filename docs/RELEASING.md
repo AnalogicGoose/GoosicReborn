@@ -238,6 +238,14 @@ the update. Sign the final ZIP using Sparkle's Keychain-backed `sign_update`, ve
 the bundled public key, and update `updates/macos-alpha.xml` on development only after the
 release assets are public. Never put a private signing key in source, output or the protocol.
 
+Push a `v<x.y.z>-linux-alpha.N` tag from the source snapshot containing both the Linux
+Flatpak manifest and the Linux alpha workflow. Tags containing `-linux-` are excluded from the
+combined release workflow. The Linux alpha workflow builds the x86_64 Flatpak, runs the
+manifest's offline tests, and attaches the bundle and `SHA256SUMS-linux.txt` to a draft
+pre-release. Rerun the tag-triggered build from Actions if it fails. Once the workflow
+is on the default branch, you can also dispatch it with an existing Linux alpha tag.
+Inspect the draft before publishing it and leave the stable release marked as latest.
+
 A release website should list one entry per base product version and offer macOS and Windows
 choices inside it. Preserve each platform's original tag, channel, notes and download URL;
 grouping a macOS alpha with a Windows stable release must not describe both as stable or claim
