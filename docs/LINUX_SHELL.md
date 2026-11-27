@@ -787,6 +787,21 @@ process, or a player page whose load fails, mutes the view, forgets the load and
 once under the same lease, and a second loss for the same track stops and says so. Whether that
 recovers this particular crash still needs the crash to reproduce.
 
+A web process can also stop answering without crashing. On 27 November a listener picked another
+song while one was playing, and the web process locked: its main thread, the media source's
+`appsrc` thread and the audio queue's streaming thread all sat waiting on each other, the classic
+deadlock of a GStreamer pipeline torn down mid-stream. Nothing crashed, so nothing was reported;
+every later load queued behind it and no song would play. Two things now cover it. Before loading
+the next song over a live page, the host pauses that page's media through the same bounded pause a
+release uses, so the old pipeline stops before its document is torn down; in two mid-song switches
+on the same session afterwards, the next page was ready in about a second. And every load has a
+watchdog: a page that has not finished loading 20 seconds after it was asked for counts as hung,
+the renderer is reported lost as for a crash, its web process is ended, and the shell's single
+reload starts the song in a new process. A web process frozen on purpose with `SIGSTOP` was
+replaced that way and the next song played. Reports from the page a load replaced, which arrive
+after almost every track change, are still refused but now go to the log rather than the status
+line.
+
 Songs can stop partway through. On 24 November 2026, in Fedora 45 under WSL with WebKitGTK 2.54 and
 libsoup 3.8.1, guest playback intermittently froze 20 to 60 seconds in. Decoding the page's own
 stream showed why: YouTube's stream carries a protection status, and when it turned to the one

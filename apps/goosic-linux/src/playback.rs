@@ -68,6 +68,9 @@ pub enum RendererLoss {
     /// The player page itself failed to load, as it does when the network process dies under it
     /// (`WebLoaderStrategy::internallyFailedLoadTimerFired`).
     LoadFailed,
+    /// The web process stopped answering: a page load never finished. The shell ends the process
+    /// and a new one starts on the reload.
+    Hung,
 }
 
 /// What the shell does about a lost renderer.
@@ -838,6 +841,13 @@ mod tests {
             player.renderer_lost(RendererLoss::Crashed),
             Recovery::Reload
         );
+        player.current = Some(track("d"));
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Hung),
+            Recovery::Reload,
+            "a hung page is reloaded like a crashed one"
+        );
+        assert_eq!(player.renderer_lost(RendererLoss::Hung), Recovery::GiveUp);
         player.begin_transition(PlaybackTransition::Releasing);
         player.current = Some(track("c"));
         assert_eq!(

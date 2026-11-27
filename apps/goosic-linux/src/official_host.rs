@@ -35,6 +35,11 @@ const SCRIPT_WORLD: &str = "goosic";
 /// Rust's lease forever; forgetting the load's identity still stops its late reports.
 const QUIESCE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long a player page may take to finish loading before its web process counts as hung.
+/// YouTube Music's page finishes in a second or two; this leaves room for a slow network while
+/// still never leaving a listener in front of a player that will not answer.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Installed in the page world before YouTube Music starts. Its media elements can default to
 /// full volume or be reset by the page; correcting a later bridge report is already too late to
 /// prevent a loud burst. The setter and play guards cap output synchronously, while the observer
@@ -243,7 +248,10 @@ struct Expectation {
 
 enum Verdict {
     Accepted,
-    Rejected(String),
+    Rejected {
+        reason: String,
+        superseded: bool,
+    },
     MovedOn(String),
     SwappedEarly {
         requested: String,
@@ -268,6 +276,12 @@ pub struct OfficialHost {
     desired_muted: Cell<bool>,
     volume_guard_sequence: Cell<u64>,
     warned_volume_guard: Cell<bool>,
+    /// Counts loads, so a watchdog or a delayed start can tell whether its load is still current.
+    load_serial: Cell<u64>,
+    /// The load whose page last finished loading.
+    finished_serial: Cell<u64>,
+    /// A player page with media is loaded, so the next load has something to pause first.
+    document_live: Cell<bool>,
     handlers: Handlers,
 }
 
@@ -301,6 +315,9 @@ impl OfficialHost {
             desired_muted: Cell::new(false),
             volume_guard_sequence: Cell::new(0),
             warned_volume_guard: Cell::new(false),
+            load_serial: Cell::new(0),
+            finished_serial: Cell::new(0),
+            document_live: Cell::new(false),
             handlers,
         });
         host.rebuild_renderer();
@@ -346,6 +363,7 @@ impl OfficialHost {
     fn rebuild_renderer(self: &Rc<Self>) {
         // The old document is going away, so nothing it might still say is worth accepting.
         self.invalidate_expectations();
+        self.document_live.set(false);
         let old = self.view.borrow_mut().take();
         if let Some(old) = old {
             old.stop_loading();
@@ -384,6 +402,8 @@ impl OfficialHost {
             if host.expected.borrow().is_none() {
                 return;
             }
+            host.finished_serial.set(host.load_serial.get());
+            host.document_live.set(true);
             host.status("Official host is ready; waiting for a validated player event.");
             host.sync_volume_guard();
             host.probe_page();
@@ -439,7 +459,7 @@ impl OfficialHost {
     /// `officialWebView` lease. The page starts playing as soon as it can, so there is no way to
     /// call this without one.
     pub fn load(
-        &self,
+        self: &Rc<Self>,
         video_id: &str,
         grant: OfficialGrant,
         volume: f64,
@@ -513,11 +533,57 @@ impl OfficialHost {
             }
         }
         // The id was validated above, so it cannot change the shape of the URL.
-        view.load_uri(&format!(
-            "https://{}/watch?v={video_id}",
-            bridge::ALLOWED_HOST
-        ));
+        let uri = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
+        let serial = self.load_serial.get().wrapping_add(1);
+        self.load_serial.set(serial);
+        let weak = Rc::downgrade(self);
+        let start = move || {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            // A newer load replaced this one while the old page was pausing.
+            if host.load_serial.get() != serial {
+                return;
+            }
+            view.load_uri(&uri);
+            host.watch_load(serial);
+        };
+        // Leaving a page whose media is playing tears its GStreamer pipeline down mid-stream, and
+        // WebKitGTK's media source pipeline can deadlock there: the main thread waits for the
+        // streaming thread, which waits for the main thread. The web process then answers
+        // nothing again and every later load queues behind it. Pausing first lets the pipeline
+        // stop cleanly; the pause is bounded, so a page that will not answer cannot hold the load.
+        if self.document_live.replace(false) {
+            self.quiesce(start);
+        } else {
+            start();
+        }
         self.status(&format!("Official host loading {video_id}…"));
+    }
+
+    /// Ends the web process of a load whose page never finished. The shell is told the renderer
+    /// was lost, as for a crash, and reloads the track once in a new process.
+    fn watch_load(self: &Rc<Self>, serial: u64) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(LOAD_TIMEOUT, move || {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            if host.load_serial.get() != serial || host.finished_serial.get() == serial {
+                return;
+            }
+            let view = host.view.borrow().clone();
+            if let Some(view) = view {
+                host.lose_renderer(
+                    &view,
+                    RendererLoss::Hung,
+                    "the player page never finished loading",
+                );
+                // Reported as ended by request, which the termination handler ignores: the loss
+                // was already reported above.
+                view.terminate_web_process();
+            }
+        });
     }
 
     /// Starts the loaded page's media. Like `load` it needs a grant, and the grant must be for the
@@ -681,6 +747,9 @@ impl OfficialHost {
     /// released, so a late report from the old document cannot be forwarded.
     pub fn invalidate_expectations(&self) {
         *self.expected.borrow_mut() = None;
+        // A start waiting on the old page's pause, or a load watchdog, belongs to the load being
+        // forgotten; moving the serial on makes both stand down.
+        self.load_serial.set(self.load_serial.get().wrapping_add(1));
         self.last_sequence.set(0);
         self.advertisement.set(false);
         self.heard_requested.set(false);
@@ -701,6 +770,7 @@ impl OfficialHost {
     }
 
     fn blank(&self) {
+        self.document_live.set(false);
         let view = self.view.borrow().clone();
         if let Some(view) = view {
             view.stop_loading();
@@ -794,6 +864,8 @@ impl OfficialHost {
             let token = expected.as_ref().map(|e| e.token.as_str());
             let generation = expected.as_ref().map(|e| e.generation);
             let video = expected.as_ref().map(|e| e.video_id.as_str());
+            // A report from the page a newer load replaced arrives after almost every track change.
+            let superseded = Some(event.token.as_str()) != token;
             let stray = event.version == bridge::EVENT_VERSION
                 && Some(event.token.as_str()) == token
                 && Some(event.generation) == generation
@@ -830,7 +902,7 @@ impl OfficialHost {
                     video,
                     self.last_sequence.get(),
                 ) {
-                    Some(reason) => Verdict::Rejected(reason),
+                    Some(reason) => Verdict::Rejected { reason, superseded },
                     None => Verdict::Accepted,
                 }
             }
@@ -850,7 +922,13 @@ impl OfficialHost {
             } => {
                 self.resolve_early_switch(requested, actual, token, 0);
             }
-            Verdict::Rejected(reason) => {
+            // Late reports from a replaced page are the normal tail of a track change; they are
+            // refused all the same, and logged rather than shown to the listener.
+            Verdict::Rejected {
+                reason,
+                superseded: true,
+            } => eprintln!("goosic: refused an official-player report: {reason}"),
+            Verdict::Rejected { reason, .. } => {
                 self.status(&format!("Rejected an official-player report: {reason}."))
             }
             Verdict::Accepted => {
@@ -941,6 +1019,7 @@ impl OfficialHost {
         }
         view.set_is_muted(true);
         self.invalidate_expectations();
+        self.document_live.set(false);
         eprintln!("goosic: the official renderer was lost ({loss:?}): {detail}");
         (self.handlers.on_renderer_lost)(loss);
     }
