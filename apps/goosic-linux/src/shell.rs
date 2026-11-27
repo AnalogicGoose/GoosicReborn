@@ -1048,8 +1048,9 @@ impl Shell {
     }
 
     pub(super) fn open_mini_player(self: &Rc<Self>) {
-        self.refresh_player();
+        // Shown first, so the refresh below counts it as visible and fills it in.
         self.mini_player.present();
+        self.refresh_player();
     }
 
     /// Opens a native file picker (XDG FileChooser portal in Flatpak) to load session-only
@@ -2915,8 +2916,12 @@ impl Shell {
             .as_ref()
             .and_then(|payload| payload.state.clone());
         if let Some(state) = state {
-            self.player.borrow_mut().apply_lease(state);
-            self.refresh_player();
+            // Every sample's acknowledgement carries the lease again; only a different one has
+            // anything new to show.
+            let changed = self.player.borrow_mut().apply_lease(state);
+            if changed {
+                self.refresh_player();
+            }
         }
     }
 
@@ -3613,8 +3618,14 @@ impl Shell {
             if cancel_end_timer {
                 self.sleep_end_track.borrow_mut().take();
             }
-            self.full_player.update(&player, loaded);
-            self.mini_player.update(&player, loaded);
+            // The full player and the Mini Player catch up when they open; updating them while
+            // nobody can see them cost a full pass over their widgets on every playback sample.
+            if self.full_open.get() {
+                self.full_player.update(&player, loaded);
+            }
+            if self.mini_player.window.is_visible() {
+                self.mini_player.update(&player, loaded);
+            }
             self.sync_appearance();
             self.backdrop.update(
                 player.current.as_ref().and_then(|t| t.thumbnail.as_deref()),

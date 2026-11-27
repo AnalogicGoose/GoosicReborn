@@ -17,7 +17,7 @@ use crate::artwork::ArtworkCache;
 use crate::field::ArtworkField;
 use crate::glass::{GlassGroup, GlassKind};
 use crate::playback::Player;
-use crate::player_bar::BarActions;
+use crate::player_bar::{set_icon, set_text, BarActions};
 
 const SEEK_SETTLE: Duration = Duration::from_millis(200);
 const BASE_COVER: i32 = 168;
@@ -369,15 +369,20 @@ impl MiniPlayer {
     pub fn update(&self, player: &Player, loaded: bool) {
         self.updating.set(true);
         let track = player.current.as_ref();
-        self.stack
-            .set_visible_child_name(if track.is_some() { "playing" } else { "empty" });
+        let page = if track.is_some() { "playing" } else { "empty" };
+        if self.stack.visible_child_name().as_deref() != Some(page) {
+            self.stack.set_visible_child_name(page);
+        }
 
-        self.title.set_label(if player.advertisement {
-            "Advertisement"
-        } else {
-            track.map_or("Nothing playing", |t| t.title.as_str())
-        });
-        self.subtitle.set_label(&now_playing_subtitle(track));
+        set_text(
+            &self.title,
+            if player.advertisement {
+                "Advertisement"
+            } else {
+                track.map_or("Nothing playing", |t| t.title.as_str())
+            },
+        );
+        set_text(&self.subtitle, &now_playing_subtitle(track));
         self.like_button.set_sensitive(track.is_some());
 
         let idle = player.transition() == PlaybackTransition::Idle;
@@ -405,12 +410,15 @@ impl MiniPlayer {
             let adj = self.position.adjustment();
             adj.set_upper(total);
             adj.set_value(shown);
-            self.elapsed.set_label(&time_text(shown));
-            self.remaining.set_label(&if player.duration > 0.0 {
-                format!("-{}", time_text((player.duration - shown).max(0.0)))
-            } else {
-                "--:--".to_owned()
-            });
+            set_text(&self.elapsed, &time_text(shown));
+            set_text(
+                &self.remaining,
+                &if player.duration > 0.0 {
+                    format!("-{}", time_text((player.duration - shown).max(0.0)))
+                } else {
+                    "--:--".to_owned()
+                },
+            );
         }
 
         let pos = if player.muted {
@@ -420,12 +428,14 @@ impl MiniPlayer {
         };
         self.volume.set_value(pos);
         self.volume.set_sensitive(!player.advertisement);
-        self.mute
-            .set_icon_name(if player.muted || player.volume <= 0.001 {
+        set_icon(
+            &self.mute,
+            if player.muted || player.volume <= 0.001 {
                 "audio-volume-muted-symbolic"
             } else {
                 "audio-volume-high-symbolic"
-            });
+            },
+        );
         self.mute.set_sensitive(!player.advertisement);
 
         let remote = track.and_then(|t| t.thumbnail.as_deref());

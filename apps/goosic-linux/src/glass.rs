@@ -413,7 +413,14 @@ impl GlassGroup {
         });
     }
 
+    /// Redraws every frame's blurred underlay, for when what lies behind the glass changed. Without
+    /// live blur a frame draws only its own tint, so there is nothing behind it to catch up with
+    /// and this does nothing: forcing a redraw of every glass surface on each playback refresh was
+    /// most of the software renderer's work.
     pub fn invalidate(&self) {
+        if !blur_enabled() {
+            return;
+        }
         self.frames.borrow_mut().retain(|weak| {
             if let Some(frame) = weak.upgrade() {
                 if frame.is_visible() && frame.is_mapped() {

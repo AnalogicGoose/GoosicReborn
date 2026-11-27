@@ -347,7 +347,9 @@ impl Player {
 
     /// Records the lease the service reported. A new owner, generation or account means nothing the
     /// renderer confirmed before still applies, and Rust has started counting samples from zero.
-    pub fn apply_lease(&mut self, lease: PlaybackState) {
+    /// Returns whether the lease is a different one; a sample's acknowledgement repeats the same
+    /// lease, and there is then nothing new to show.
+    pub fn apply_lease(&mut self, lease: PlaybackState) -> bool {
         let changed = lease.owner != self.lease.owner
             || lease.generation != self.lease.generation
             || lease.account_id != self.lease.account_id;
@@ -359,6 +361,7 @@ impl Player {
             self.confirmed = false;
         }
         self.lease = lease;
+        changed
     }
 
     /// Called when a new page starts loading under the lease already held.
@@ -676,9 +679,12 @@ mod tests {
     #[test]
     fn a_new_generation_clears_confirmation_but_an_acknowledgement_does_not() {
         let mut player = Player::new();
-        player.apply_lease(lease(Owner::OfficialWebView, 1));
+        assert!(player.apply_lease(lease(Owner::OfficialWebView, 1)));
         player.confirmed = true;
-        player.apply_lease(lease(Owner::OfficialWebView, 1));
+        assert!(
+            !player.apply_lease(lease(Owner::OfficialWebView, 1)),
+            "an acknowledgement is not a new lease"
+        );
         assert!(
             player.confirmed,
             "a sample acknowledgement repeats the lease"

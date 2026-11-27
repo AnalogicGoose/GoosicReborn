@@ -195,6 +195,23 @@ reported underflows. When the window is realised the shell reads which renderer 
 left out and the cover behind the full player and Mini Player holds still, which took the idle
 window from about 120% of a core to nothing in a Fedora WSL session. A GPU renderer keeps all three.
 
+Playback itself still cost the CPU renderer about 40 ms a frame, and a probe in that session showed
+why: the shell's own update work was a few milliseconds every five seconds, and nearly all of the
+rest was GTK repainting what the updates had needlessly invalidated. Every playback refresh forced
+a redraw of every glass surface, though without live blur nothing behind the glass can have
+changed; re-set the same icons, which GTK 4 clears and re-measures even when the icon does not
+change; refreshed the full player and the Mini Player while neither was open; and ran twice per
+sample, once for the report and once for the service's acknowledgement, which repeats the lease
+unchanged. Glass invalidation is now a no-op without live blur, icons, tooltips and labels are
+written only when they differ, the hidden presentations catch up when they open, and an unchanged
+lease no longer refreshes. On the same song, a frame went from about 40 ms to under 4 ms, the main
+thread from about 89% to about 49%, and the shell from about 150% to about 80% of a core. What
+remains is the hidden official page itself: its own animations make WebKit hand GTK some 40 frames
+a second, each tiny but each waking the window. Asking WebKit to draw on the CPU with
+`WEBKIT_SKIA_ENABLE_CPU_RENDERING` instead of through software GL made it worse, about 4.9 s of
+painting in every five, so it is not used; hiding the page would stop the frames but changes how
+YouTube treats a page nobody can see, which needs its own care.
+
 GTK 4's CSS has no `backdrop-filter`, so a translucent fill over the page can only tint it, never
 blur it. `glass.rs` gets the frosted look the other way round: a glass container snapshots the
 sibling content behind its own bounds into GSK's render graph, clips it to its rounded shape, blurs
