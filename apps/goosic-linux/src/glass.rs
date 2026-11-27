@@ -17,6 +17,29 @@ use gtk::{gdk, glib, graphene, gsk};
 thread_local! {
     /// Prevents recursive glass snapshots if an underlay ever references a widget containing glass.
     static IN_GLASS_SNAPSHOT: Cell<bool> = const { Cell::new(false) };
+    /// Whether live blur is affordable: false once the window turns out to be drawn by GTK's
+    /// software renderer.
+    static BLUR: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether GTK draws on the GPU with the renderer it picked for a window. Frosted glass renders the
+/// page behind every glass surface again and blurs it, so one frame draws the page several times.
+/// A GPU absorbs that; GTK's Cairo renderer does it on the main thread, which made the window lag
+/// and starved the audio of the official player until it underflowed. Without a GPU, the glass is
+/// drawn as solid neutral tints in the same palette instead, and the backdrops hold still.
+pub fn renderer_blurs(renderer_type: &str) -> bool {
+    renderer_type != "GskCairoRenderer"
+}
+
+/// Records whether live blur is affordable; see [`renderer_blurs`].
+pub fn set_blur_enabled(enabled: bool) {
+    BLUR.with(|blur| blur.set(enabled));
+}
+
+/// Whether glass, the artwork backdrop and the swaying cover behind the full player and Mini
+/// Player may use live blur and motion.
+pub fn blur_enabled() -> bool {
+    BLUR.with(Cell::get)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,7 +245,7 @@ mod imp {
                     };
                     snapshot.append_color(&base, &bounds);
 
-                    let should_blur = IN_GLASS_SNAPSHOT.with(|busy| !busy.get());
+                    let should_blur = blur_enabled() && IN_GLASS_SNAPSHOT.with(|busy| !busy.get());
                     if should_blur {
                         if let Some(underlay) = self.underlay.upgrade() {
                             if let Some(underlay_parent) = underlay.parent() {
@@ -401,5 +424,22 @@ impl GlassGroup {
                 false
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_software_renderer_gives_up_live_blur() {
+        assert!(!renderer_blurs("GskCairoRenderer"));
+        for gpu in ["GskGLRenderer", "GskNglRenderer", "GskVulkanRenderer"] {
+            assert!(renderer_blurs(gpu), "{gpu}");
+        }
+        set_blur_enabled(false);
+        assert!(!blur_enabled());
+        set_blur_enabled(true);
+        assert!(blur_enabled());
     }
 }

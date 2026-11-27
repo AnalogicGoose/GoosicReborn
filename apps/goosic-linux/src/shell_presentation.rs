@@ -8,6 +8,19 @@ type ShellMethod = fn(&Rc<Shell>);
 impl Shell {
     pub(super) fn wire_layout(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        self.window.connect_realize(|window| {
+            let renderer = window
+                .renderer()
+                .map(|renderer| renderer.type_().name().to_owned())
+                .unwrap_or_default();
+            let blur = crate::glass::renderer_blurs(&renderer);
+            crate::glass::set_blur_enabled(blur);
+            if !blur {
+                eprintln!(
+                    "goosic: {renderer} draws on the CPU; glass is solid and the backdrop still"
+                );
+            }
+        });
         self.window.connect_realize(move |window| {
             if let Some(surface) = window.surface() {
                 let weak = weak.clone();

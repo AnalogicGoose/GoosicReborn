@@ -186,6 +186,15 @@ and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Frosted glass and the artwork backdrop
 
+Live blur needs a GPU. Each glass surface draws the page behind it again before blurring it, so
+one frame draws the page several times, and the artwork backdrop blurs a cover larger than the
+window. On GTK's Cairo renderer, which a machine without working GL falls back to, that ran on the
+main thread at well over one core and starved the official player's audio until PulseAudio
+reported underflows. When the window is realised the shell reads which renderer GTK picked; under
+`GskCairoRenderer` the glass is drawn as solid neutral tints in the same palette, the backdrop is
+left out and the cover behind the full player and Mini Player holds still, which took the idle
+window from about 120% of a core to nothing in a Fedora WSL session. A GPU renderer keeps all three.
+
 GTK 4's CSS has no `backdrop-filter`, so a translucent fill over the page can only tint it, never
 blur it. `glass.rs` gets the frosted look the other way round: a glass container snapshots the
 sibling content behind its own bounds into GSK's render graph, clips it to its rounded shape, blurs

@@ -31,6 +31,11 @@ mod imp {
             let obj = self.obj();
             let width = f64::from(obj.width());
             let height = f64::from(obj.height());
+            // Without a GPU the blurred cover is the most expensive thing in the window; the page
+            // keeps its neutral colour instead.
+            if !crate::glass::blur_enabled() {
+                return;
+            }
             let image = self.image.borrow();
             let Some(image) = image.as_ref() else { return };
             if width <= 0.0 || height <= 0.0 {
