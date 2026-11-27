@@ -25,6 +25,7 @@ use uuid::Uuid;
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, UserContentInjectedFrames, UserScript, UserScriptInjectionTime};
 
+use crate::playback::{OfficialGrant, RendererLoss};
 use crate::web_profile;
 
 /// The bridge's script world. The page cannot reach anything registered in it.
@@ -152,6 +153,61 @@ const VOLUME_GUARD_SCRIPT: &str = r#"function(initialToken, initialVolume, initi
   scan();
 }"#;
 
+/// One script a load installs: what runs, in which world, and whether it runs before the page's
+/// own scripts. Kept apart from WebKit so the order and placement the volume guard depends on can
+/// be tested without a display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadScript {
+    pub source: String,
+    /// `None` is the page's own world; anything else is an isolated world the page cannot reach.
+    pub world: Option<&'static str>,
+    /// Whether it runs at document start, before any of the page's scripts.
+    pub at_start: bool,
+}
+
+/// The scripts a load installs, in the order they are added.
+///
+/// The media-session and volume guards run in the page's own world at document start: an isolated
+/// world has its own wrappers of the page's objects, so a guard there would leave the page's media
+/// untouched, and a guard that arrives after the page has started its media is already too late to
+/// stop a burst. The observer runs in the bridge's world, where the page cannot see its handler.
+pub fn load_scripts(
+    token: &str,
+    generation: u64,
+    video_id: &str,
+    volume: f64,
+    muted: bool,
+) -> Vec<LoadScript> {
+    let volume = clamp_volume(volume).unwrap_or(1.0);
+    vec![
+        LoadScript {
+            source: bridge::MEDIA_SESSION_GUARD_SCRIPT.to_owned(),
+            world: None,
+            at_start: true,
+        },
+        LoadScript {
+            source: format!(
+                "({VOLUME_GUARD_SCRIPT})({}, {volume:.3}, {muted});",
+                bridge::js_string_literal(token),
+            ),
+            world: None,
+            at_start: true,
+        },
+        LoadScript {
+            source: bridge::observer_script(token, generation, video_id),
+            world: Some(SCRIPT_WORLD),
+            at_start: false,
+        },
+    ]
+}
+
+/// Whether the page's answer to a volume-guard update lets the view be heard. Only a guard that
+/// confirmed it caps volume synchronously does; a fallback, a refusal, an error or silence keeps
+/// the whole view muted, because a capped report after the fact cannot take back a loud burst.
+pub fn guard_unmutes(result: &Result<Option<String>, String>) -> bool {
+    matches!(result, Ok(Some(json)) if json == "\"guarded\"")
+}
+
 /// Owned description of an early video switch reported by the official page before playback started.
 pub struct PageSwapReport {
     pub requested_video_id: String,
@@ -172,6 +228,9 @@ pub struct Handlers {
     pub on_page_swapped: Box<dyn Fn(PageSwapReport)>,
     /// What the loaded page contains, for when playback does not start and the page is the reason.
     pub on_diagnostics: Box<dyn Fn(String)>,
+    /// The renderer crashed, or the player page failed to load under a load Goosic made. The load's
+    /// identity is already forgotten and the view muted when this is called.
+    pub on_renderer_lost: Box<dyn Fn(RendererLoss)>,
 }
 
 /// The identity of the current load, which every report must match.
@@ -330,6 +389,36 @@ impl OfficialHost {
             host.probe_page();
         });
 
+        let weak = Rc::downgrade(self);
+        view.connect_web_process_terminated(move |view, reason| {
+            let loss = match reason {
+                // Goosic ends a process only by rebuilding the renderer, which already forgot the
+                // load, so nothing anyone was waiting for is lost.
+                webkit6::WebProcessTerminationReason::TerminatedByApi => return,
+                webkit6::WebProcessTerminationReason::ExceededMemoryLimit => {
+                    RendererLoss::OutOfMemory
+                }
+                _ => RendererLoss::Crashed,
+            };
+            if let Some(host) = weak.upgrade() {
+                host.lose_renderer(view, loss, &format!("{reason:?}"));
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        view.connect_load_failed(move |view, _, uri, error| {
+            // A load Goosic replaced, or one the navigation guard stopped, is not a failure.
+            let replaced = error.matches(webkit6::NetworkError::Cancelled)
+                || error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange);
+            if replaced || !uri.contains("/watch") {
+                return false;
+            }
+            if let Some(host) = weak.upgrade() {
+                host.lose_renderer(view, RendererLoss::LoadFailed, error.message());
+            }
+            false
+        });
+
         if let Some(content) = view.user_content_manager() {
             if content.register_script_message_handler(bridge::HANDLER_NAME, Some(SCRIPT_WORLD)) {
                 let weak = Rc::downgrade(self);
@@ -345,9 +434,19 @@ impl OfficialHost {
         }
     }
 
-    /// Loads the official page for `video_id`. Only call this while Rust holds the lease for
-    /// `generation`: the page starts playing as soon as it can.
-    pub fn load(&self, video_id: &str, generation: u64, volume: f64, muted: bool, adoptions: u32) {
+    /// Loads the official page for `video_id` under `grant`, which only
+    /// [`crate::playback::Player::official_grant`] can make and only while Rust holds the
+    /// `officialWebView` lease. The page starts playing as soon as it can, so there is no way to
+    /// call this without one.
+    pub fn load(
+        &self,
+        video_id: &str,
+        grant: OfficialGrant,
+        volume: f64,
+        muted: bool,
+        adoptions: u32,
+    ) {
+        let generation = grant.generation();
         let view = self.view.borrow().clone();
         let Some(view) = view else {
             self.status("Official host is not attached to the window.");
@@ -381,36 +480,37 @@ impl OfficialHost {
         let allow = format!("https://{}/*", bridge::ALLOWED_HOST);
         if let Some(content) = view.user_content_manager() {
             content.remove_all_scripts();
-            // The media-session guard has to run in the page's own world: an isolated world has its
-            // own wrappers of the page's objects, and a guard there would leave the page's session
-            // untouched.
-            content.add_script(&UserScript::new(
-                bridge::MEDIA_SESSION_GUARD_SCRIPT,
-                UserContentInjectedFrames::TopFrame,
-                UserScriptInjectionTime::Start,
-                &[allow.as_str()],
-                &[],
-            ));
-            content.add_script(&UserScript::new(
-                &format!(
-                    "({VOLUME_GUARD_SCRIPT})({}, {:.3}, {});",
-                    bridge::js_string_literal(&token),
-                    self.desired_volume.get(),
-                    self.desired_muted.get()
-                ),
-                UserContentInjectedFrames::TopFrame,
-                UserScriptInjectionTime::Start,
-                &[allow.as_str()],
-                &[],
-            ));
-            content.add_script(&UserScript::for_world(
-                &bridge::observer_script(&token, generation, video_id),
-                UserContentInjectedFrames::TopFrame,
-                UserScriptInjectionTime::End,
-                SCRIPT_WORLD,
-                &[allow.as_str()],
-                &[],
-            ));
+            for script in load_scripts(
+                &token,
+                generation,
+                video_id,
+                self.desired_volume.get(),
+                self.desired_muted.get(),
+            ) {
+                let time = if script.at_start {
+                    UserScriptInjectionTime::Start
+                } else {
+                    UserScriptInjectionTime::End
+                };
+                let script = match script.world {
+                    None => UserScript::new(
+                        &script.source,
+                        UserContentInjectedFrames::TopFrame,
+                        time,
+                        &[allow.as_str()],
+                        &[],
+                    ),
+                    Some(world) => UserScript::for_world(
+                        &script.source,
+                        UserContentInjectedFrames::TopFrame,
+                        time,
+                        world,
+                        &[allow.as_str()],
+                        &[],
+                    ),
+                };
+                content.add_script(&script);
+            }
         }
         // The id was validated above, so it cannot change the shape of the URL.
         view.load_uri(&format!(
@@ -420,7 +520,18 @@ impl OfficialHost {
         self.status(&format!("Official host loading {video_id}…"));
     }
 
-    pub fn play(self: &Rc<Self>) {
+    /// Starts the loaded page's media. Like `load` it needs a grant, and the grant must be for the
+    /// generation the page was loaded under: a play for an older lease is refused, not sent.
+    pub fn play(self: &Rc<Self>, grant: OfficialGrant) {
+        let loaded = self
+            .expected
+            .borrow()
+            .as_ref()
+            .map(|expected| expected.generation);
+        if !admits(loaded, &grant) {
+            self.status("The official player was not loaded under the current lease.");
+            return;
+        }
         self.run_on_media("media => { media.play(); return 'play-requested'; }");
     }
 
@@ -533,10 +644,7 @@ impl OfficialHost {
                 return;
             }
             let view = host.view.borrow().clone();
-            if result
-                .as_ref()
-                .is_ok_and(|json| json.as_deref() == Some("\"guarded\""))
-            {
+            if guard_unmutes(&result) {
                 if let Some(view) = view {
                     view.set_is_muted(false);
                 }
@@ -825,6 +933,18 @@ impl OfficialHost {
         });
     }
 
+    /// Silences the view and forgets the load, then tells the shell. Acts only while a load is
+    /// expected: once it is forgotten, a second signal for the same failure finds nothing to lose.
+    fn lose_renderer(&self, view: &webkit6::WebView, loss: RendererLoss, detail: &str) {
+        if self.expected.borrow().is_none() {
+            return;
+        }
+        view.set_is_muted(true);
+        self.invalidate_expectations();
+        eprintln!("goosic: the official renderer was lost ({loss:?}): {detail}");
+        (self.handlers.on_renderer_lost)(loss);
+    }
+
     fn status(&self, message: &str) {
         (self.handlers.on_status)(message.to_owned());
     }
@@ -853,6 +973,12 @@ fn build_view(profile: Uuid) -> webkit6::WebView {
 /// The host must match exactly. The Swift shell compared a string prefix, which also admits
 /// `music.youtube.com.evil.example`; a parsed host cannot be fooled that way. `about:blank` is
 /// where a fresh view starts and carries no origin to be redirected to.
+/// Whether a command carrying `grant` may reach the page loaded under `loaded`. Nothing loaded, or
+/// a page loaded under another generation, admits nothing.
+pub fn admits(loaded: Option<u64>, grant: &OfficialGrant) -> bool {
+    loaded == Some(grant.generation())
+}
+
 pub(crate) fn is_official_page(uri: &str) -> bool {
     uri == "about:blank"
         || url::Url::parse(uri).is_ok_and(|url| {
@@ -867,6 +993,114 @@ pub(crate) fn is_official_page(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playback::Player;
+    use goosic_protocol::{Owner, PlaybackState};
+
+    fn leased(generation: u64) -> Player {
+        let mut player = Player::new();
+        player.apply_lease(PlaybackState {
+            account_id: None,
+            owner: Owner::OfficialWebView,
+            generation,
+            sample_sequence: 0,
+        });
+        player
+    }
+
+    #[test]
+    fn the_volume_guard_runs_in_the_page_world_before_the_page_and_before_the_observer() {
+        let scripts = load_scripts("tok", 9, "dQw4w9WgXcQ", 0.25, false);
+        assert_eq!(scripts.len(), 3);
+        let guard = scripts
+            .iter()
+            .position(|script| script.source.contains("__goosicVolumeGuard"))
+            .expect("a load installs the volume guard");
+        let observer = scripts
+            .iter()
+            .position(|script| script.world == Some(SCRIPT_WORLD))
+            .expect("a load installs the observer");
+        assert!(guard < observer);
+        assert_eq!(
+            scripts[guard].world, None,
+            "an isolated world cannot guard the page's media"
+        );
+        assert!(
+            scripts[guard].at_start,
+            "a guard after the page starts is too late"
+        );
+        assert!(scripts[0].at_start && scripts[0].world.is_none());
+        assert!(scripts[guard].source.ends_with("(\"tok\", 0.250, false);"));
+    }
+
+    #[test]
+    fn the_guard_starts_from_a_sane_volume_and_cannot_be_broken_out_of() {
+        let loud = load_scripts("tok", 1, "dQw4w9WgXcQ", f64::NAN, true);
+        assert!(loud[1].source.ends_with("(\"tok\", 1.000, true);"));
+        let capped = load_scripts("tok", 1, "dQw4w9WgXcQ", 7.0, false);
+        assert!(
+            capped[1].source.ends_with("(\"tok\", 1.000, false);"),
+            "{}",
+            capped[1].source
+        );
+        let hostile = load_scripts("\"); alert(1); (\"", 1, "dQw4w9WgXcQ", 0.5, false);
+        assert!(hostile[1]
+            .source
+            .contains(r#"("\"); alert(1); (\"", 0.500"#));
+    }
+
+    #[test]
+    fn the_guard_caps_every_path_a_page_can_raise_volume_by() {
+        // Setting volume is clamped to the chosen level, never passed through.
+        assert!(VOLUME_GUARD_SCRIPT
+            .contains("volume.descriptor.set.call(this, Math.min(value, chosenVolume))"));
+        // Muting cannot be undone by the page while the listener has muted.
+        assert!(
+            VOLUME_GUARD_SCRIPT.contains("muted.descriptor.set.call(this, chosenMuted || value)")
+        );
+        // Play applies the cap before the original play runs.
+        let play = VOLUME_GUARD_SCRIPT
+            .find("const guardedPlay")
+            .expect("play is guarded");
+        let body = &VOLUME_GUARD_SCRIPT[play..];
+        assert!(body.find("apply(this)").unwrap() < body.find("originalPlay.apply").unwrap());
+        // New elements and the page's own volume changes are caught.
+        assert!(VOLUME_GUARD_SCRIPT.contains("new MutationObserver(scan)"));
+        assert!(VOLUME_GUARD_SCRIPT.contains("addEventListener('volumechange'"));
+        // Only all three interceptors together count as synchronous.
+        assert!(VOLUME_GUARD_SCRIPT
+            .contains("synchronous: volumeIntercepted && muteIntercepted && playIntercepted"));
+        // The page cannot replace the guard it is checked through.
+        assert!(VOLUME_GUARD_SCRIPT.contains("configurable: false, writable: false"));
+    }
+
+    #[test]
+    fn only_a_synchronous_guard_lets_the_view_be_heard() {
+        assert!(guard_unmutes(&Ok(Some("\"guarded\"".into()))));
+        for kept_muted in [
+            Ok(Some("\"fallback\"".into())),
+            Ok(Some("\"invalid\"".into())),
+            Ok(Some("guarded".into())),
+            Ok(None),
+            Err("web process gone".into()),
+        ] {
+            assert!(!guard_unmutes(&kept_muted), "{kept_muted:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_reaches_only_the_page_loaded_under_its_generation() {
+        let grant = leased(3).official_grant().unwrap();
+        assert!(admits(Some(3), &grant));
+        assert!(!admits(None, &grant), "nothing is loaded");
+        assert!(
+            !admits(Some(2), &grant),
+            "the page belongs to an older lease"
+        );
+        assert!(
+            !admits(Some(4), &grant),
+            "a grant cannot run ahead of the page either"
+        );
+    }
 
     #[test]
     fn only_the_official_host_itself_is_a_player_page() {

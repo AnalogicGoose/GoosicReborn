@@ -404,6 +404,13 @@ that it isn't available to play, and skipped, and a pause the listener pressed d
 kept. The macOS and Windows shells hold the same cases. A refused song is then left out of new
 queues and radio for the rest of the session, by the shared queue engine every shell uses.
 
+The shell cannot start the official player on its own say-so. The official host's `load` and `play`
+take an `OfficialGrant` by value, which only `Player::official_grant` makes, and only while Rust
+reports the `officialWebView` lease under that generation with no release in flight; a play for a
+page loaded under an older lease is refused, and so is the start watch's one nudge to a page that
+loaded and stayed paused. `tests/lease_gate.rs` drives the real service through claim, release,
+reclaim and refused claims, and shows a grant exists exactly when the service says it should.
+
 A requested song that the page loads and never starts is watched with `playback::start_watch`, the
 deadline macOS and Windows keep: the page is asked once to play, and a song still silent after
 twenty seconds is skipped the same way as a refusal, with a note that it didn't start. Until the
@@ -446,6 +453,9 @@ does not without an extension, so the icon is a convenience and never the only w
 registers whenever a watcher appears, not once at startup, so a panel that starts after Goosic still
 shows it. Inside a Flatpak the shell asks the Background portal to run without a window, and GNOME
 lists it under Background Apps with a way to close it; a native process needs no such permission.
+The portal's answer is read rather than assumed. If the desktop refuses, closing a playing window
+minimises it instead of hiding it, and the notice says why, because a hidden window the desktop may
+end at any moment would cut the music off with nothing on screen to bring it back.
 On every desktop, launching the application again presents the existing window.
 
 The first time the window closes, a notification says the application is still running and how to
@@ -746,6 +756,10 @@ recorded a `SIGSEGV` from `WebKitNetworkProcess` in that Flatpak's control group
 GNOME 50 runtime matched Flathub's current revision when checked. The available log does not show
 whether this crash interrupted playback or caused the volume reset, so the WebKit failure needs its
 own reproduction and diagnosis.
+The shell no longer leaves the bar on a song that is not playing when it happens: a crashed web
+process, or a player page whose load fails, mutes the view, forgets the load and reloads the track
+once under the same lease, and a second loss for the same track stops and says so. Whether that
+recovers this particular crash still needs the crash to reproduce.
 
 Songs can stop partway through. On 24 November 2026, in Fedora 45 under WSL with WebKitGTK 2.54 and
 libsoup 3.8.1, guest playback intermittently froze 20 to 60 seconds in. Decoding the page's own
