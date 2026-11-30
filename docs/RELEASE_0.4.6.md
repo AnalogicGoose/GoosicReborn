@@ -22,7 +22,7 @@ Updates. The x64 installer and portable ZIP are also available below. Extract th
 before launching. The installer is unsigned. If SmartScreen intervenes, choose More info, then
 Run anyway.
 
-The universal macOS alpha ZIP supports Apple silicon and Intel Macs. Move Goosic to
+The universal macOS ZIP supports Apple silicon and Intel Macs. Move Goosic to
 Applications. The app is signed ad hoc. If macOS refuses the first launch, use System Settings
 → Privacy & Security → Open Anyway.
 
