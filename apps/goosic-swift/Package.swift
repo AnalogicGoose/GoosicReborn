@@ -1,6 +1,12 @@
 // swift-tools-version: 6.0
 
+import Foundation
 import PackageDescription
+
+/// AppKit chooses its design from the SDK stamped into the binary. The Makefile supplies the
+/// SDK actually used on macOS, while the deployment target stays at macOS 14.
+let macOSSDK = ProcessInfo.processInfo.environment["GOOSIC_MACOS_SDK"]
+    .flatMap { $0.isEmpty ? nil : $0 } ?? "26.0"
 
 let package = Package(
     name: "goosic-swift",
@@ -29,6 +35,13 @@ let package = Package(
             resources: [
                 .copy("Resources/PersonalCatalog.js"),
                 .copy("Resources/AppIcons"),
+            ],
+            linkerSettings: [
+                .unsafeFlags(
+                    ["-Xlinker", "-platform_version", "-Xlinker", "macos",
+                     "-Xlinker", "14.0", "-Xlinker", macOSSDK],
+                    .when(platforms: [.macOS])
+                ),
             ]
         ),
         // WebKitGTK's GTK 4 binding. Only Linux depends on it; macOS keeps using WebKit.framework.

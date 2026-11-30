@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Goosic</title>
+        <item>
+            <title>0.2.3</title>
+            <pubDate>Fri, 25 Sep 2026 17:07:14 -0400</pubDate>
+            <sparkle:version>20301</sparkle:version>
+            <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.2.3-macos-alpha.1/Goosic-0.2.3-macos-alpha-arm64.zip" length="20729256" type="application/octet-stream" sparkle:edSignature="u6K9H4nTP9R6/LJtNLOAsj8K4tA6FMXCbEXjb+mRbsLgK+DrBFVxFUS5K42s1ZKbcwsQowKMheZSOEUk1ee5AA=="/>
+        </item>
+    </channel>
+</rss>
