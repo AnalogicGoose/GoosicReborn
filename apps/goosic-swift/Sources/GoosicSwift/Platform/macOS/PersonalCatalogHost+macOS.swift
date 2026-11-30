@@ -11,10 +11,8 @@ import WebKit
 /// can await the same-origin fetch; the session cookie it hashes for authorization is read
 /// from the document and never leaves it.
 ///
-/// One page serves every request for an account. Loading YouTube Music's application takes
-/// tens of seconds in an off-screen view, so it is loaded once when the account is bound and
-/// kept; each read is then a single fetch from that page. Requests made before the page is
-/// ready wait for it rather than starting a page of their own.
+/// One page serves requests for the active account. It is warmed at sign-in, then discarded
+/// after an idle spell so WebKit can release its content process. A later read reloads it.
 @MainActor
 final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     private struct Request {
@@ -36,6 +34,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     /// How long a request may wait, page load included, before it fails instead of leaving a
     /// screen on "Loading…".
     private static let requestTimeout: TimeInterval = 45
+    private static let idleCloseDelay: Duration = .seconds(90)
 
     private var profileIdentifier: UUID?
     private var webView: WKWebView?
@@ -46,6 +45,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     private var coalescing: [String: [(Result<PersonalMutationResult, Error>) -> Void]] = [:]
     /// Callers holding for the page rather than for a read of their own.
     private var pageWaiters: [(Result<WKWebView, Error>) -> Void] = []
+    private var idleCloseTask: Task<Void, Never>?
 
     /// Diagnostics go to stderr, never to the protocol: browse ids, origins, byte counts. See
     /// `Diagnostics` for why a URL never appears whole.
@@ -95,6 +95,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
             shape: shape, radio: radio, submittedAt: Date(), completion: completion
         )
         note("request", ["browse": browseID, "continuation": "\(continuation != nil)", "pageReady": "\(pageReady)"])
+        cancelIdleClose()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.requestTimeout))
             guard let self else { return }
@@ -108,6 +109,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
             } else if let stale = self.running.removeValue(forKey: request.id) {
                 self.note("timeout", ["browse": stale.browseID, "phase": "running"])
                 stale.completion(.failure(PersonalCatalogError.timedOut))
+                self.scheduleIdleClose()
             }
         }
         if pageReady, let webView {
@@ -151,6 +153,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
             return
         }
         coalescing[key] = [completion]
+        cancelIdleClose()
 
         let submitted = Date()
         note("mutation", ["operation": mutation.operation])
@@ -206,6 +209,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     private func finishMutation(_ key: String, _ result: Result<PersonalMutationResult, Error>) {
         guard let waiting = coalescing.removeValue(forKey: key) else { return }
         for completion in waiting { completion(result) }
+        scheduleIdleClose()
     }
 
     /// Hands back the account's page once it is usable, loading it if it is not.
@@ -213,6 +217,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     /// Reads have their own path into this because they carry a request that has to be queued;
     /// a mutation only needs the page itself.
     private func withReadyPage(_ body: @escaping (Result<WKWebView, Error>) -> Void) {
+        cancelIdleClose()
         if pageReady, let webView {
             body(.success(webView))
             return
@@ -245,10 +250,30 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     }
 
     private func destroyPage() {
+        cancelIdleClose()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView = nil
         pageReady = false
+    }
+
+    private func cancelIdleClose() {
+        idleCloseTask?.cancel()
+        idleCloseTask = nil
+    }
+
+    private func scheduleIdleClose() {
+        guard pageReady, let webView, waiting.isEmpty, running.isEmpty,
+              coalescing.isEmpty, pageWaiters.isEmpty else { return }
+        cancelIdleClose()
+        idleCloseTask = Task { @MainActor [weak self, weak webView] in
+            try? await Task.sleep(for: Self.idleCloseDelay)
+            guard !Task.isCancelled, let self, let webView,
+                  self.webView === webView, self.waiting.isEmpty, self.running.isEmpty,
+                  self.coalescing.isEmpty, self.pageWaiters.isEmpty else { return }
+            self.note("page-idle-closed")
+            self.destroyPage()
+        }
     }
 
     private func failAll(with error: Error) {
@@ -276,6 +301,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
         let readyWaiters = pageWaiters
         pageWaiters.removeAll()
         for waiter in readyWaiters { waiter(.success(webView)) }
+        scheduleIdleClose()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -303,6 +329,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
     private func run(_ request: Request, in webView: WKWebView) {
         guard let program = Self.program else {
             request.completion(.failure(PersonalCatalogError.programMissing))
+            scheduleIdleClose()
             return
         }
         running[request.id] = request
@@ -329,6 +356,7 @@ final class PersonalCatalogHost: NSObject, WKNavigationDelegate {
             }
             Task { @MainActor [weak self] in
                 guard let self, let request = self.running.removeValue(forKey: id) else { return }
+                defer { self.scheduleIdleClose() }
                 let elapsed = Int(Date().timeIntervalSince(request.submittedAt) * 1000)
                 if let failure {
                     self.note("failed", ["browse": request.browseID, "elapsed": "\(elapsed)ms", "reason": failure])

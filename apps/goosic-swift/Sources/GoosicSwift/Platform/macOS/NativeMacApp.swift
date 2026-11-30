@@ -327,13 +327,13 @@ private struct NativeMacTransparentToolbar: SwiftUI.ViewModifier {
 private struct NativeMacArtworkBackdrop: SwiftUI.View {
     let file: URL?
     @SwiftUI.Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SwiftUI.State private var rendered: (file: URL, image: CGImage)?
 
     var body: some SwiftUI.View {
-        let image = file.flatMap { ArtworkBackdropRenderer.backdrop(for: $0) }
         SwiftUI.Color.clear
             .overlay {
-                if let file, let image {
-                    SwiftUI.Image(decorative: image, scale: 1)
+                if let file, let rendered, rendered.file == file {
+                    SwiftUI.Image(decorative: rendered.image, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .id(file)
@@ -341,7 +341,7 @@ private struct NativeMacArtworkBackdrop: SwiftUI.View {
                 }
             }
             .overlay {
-                if image != nil {
+                if rendered?.file == file {
                     SwiftUI.Color(nsColor: .windowBackgroundColor)
                         .opacity(ArtworkBackdropRenderer.tintOpacity)
                 }
@@ -351,6 +351,13 @@ private struct NativeMacArtworkBackdrop: SwiftUI.View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: file)
+            .task(id: file) {
+                rendered = nil
+                guard let file else { return }
+                let image = await ArtworkBackdropRenderer.backdrop(for: file)
+                guard !Task.isCancelled else { return }
+                if let image { rendered = (file, image) }
+            }
     }
 }
 
