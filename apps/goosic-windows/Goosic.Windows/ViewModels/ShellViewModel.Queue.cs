@@ -338,6 +338,8 @@ public sealed partial class ShellViewModel
 
         _station = null;
         _stationRevision++;
+        // The old load may finish, but the new queue must not join its recommendations.
+        _stationLoad = null;
         _unshuffled = null;
         Queue.Clear();
         TrackViewModel? first = null;
@@ -501,6 +503,8 @@ public sealed partial class ShellViewModel
         _unshuffled = IsShuffled ? _unshuffled?.Where(Queue.Contains).ToList() ?? [] : null;
         _station = null;
         _stationRevision++;
+        // The old load may finish, but the new queue must not join its recommendations.
+        _stationLoad = null;
         QueueChanged();
         return true;
     }
@@ -554,12 +558,14 @@ public sealed partial class ShellViewModel
 
             _unshuffled = null;
             IsShuffled = false;
+            QueueChanged();
             SaveQueueModes();
             return;
         }
 
         IsShuffled = true;
         ShuffleUpcoming();
+        QueueChanged();
         SaveQueueModes();
     }
 
