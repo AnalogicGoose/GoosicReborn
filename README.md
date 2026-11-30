@@ -36,6 +36,9 @@ access personal content, or browse the catalog without an account.
 
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
+The latest stable release is **0.4.6**; the latest experimental release is **0.4.7 beta 2**.
+Experimental builds are available on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
+
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |

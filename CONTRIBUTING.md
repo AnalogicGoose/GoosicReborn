@@ -27,6 +27,7 @@ for the branch workflow. For shared work, branch from `development` and target i
 request; Linux-only work targets `platform/linux`. Explain the problem, your change, and how you
 tested it. Include screenshots or a recording for visual changes when possible.
 
-Run `make test` where supported, along with any relevant platform checks. If a check needs a
-platform or account you do not have, say what you could not verify in the pull request. The
-maintainers can help with next steps.
+For application code changes, run `make test` where supported, along with any relevant platform
+checks. Changes that do not modify application code do not require app tests or builds; check
+the changed material as appropriate. If a check needs a platform or account you do not have,
+say what you could not verify in the pull request. The maintainers can help with next steps.
