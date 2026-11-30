@@ -16,7 +16,10 @@ command can be repeated: it finds what an earlier run already did and carries on
 short by a failed check or a closed laptop is resumed by running it again.
 
 1. **Write `docs/RELEASE_<version>.md`**, in the style described in AGENTS.md. It can sit
-   uncommitted in the checkout; the next step commits it.
+   uncommitted in the checkout; the next step commits it. Before freezing the release, update
+   the README on `development` for the version being shipped. Check its platform availability,
+   downloads, installation instructions and features against the release. For a pre-release,
+   identify it as experimental and retain the current stable version as the stable download.
 2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, cuts
    `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes, and merges the freeze pull request when CI
    passes. It then opens the deploy pull request from development into main and comments
@@ -46,8 +49,9 @@ The version is frozen before the deploy pull request opens. Version 0.3.0 was
 renamed after its deploy pull request had opened, and the rename cost a second full round of CI.
 `tools/bump-version.sh` moves the workspace version in `Cargo.toml` and the workspace's entries in
 `Cargo.lock`, and the Windows and macOS packaging defaults; the release workflow reads the tag
-and the notes file from the version, so it has nothing to edit. The bump leaves the README's prose
-and the protocol's own version, which shares numbers with a release but is not one, and lists
+and the notes file from the version, so it has nothing to edit. The bump does not update the
+README; its release information must be reviewed and updated separately before the freeze. It
+also leaves the protocol's own version, which shares numbers with a release but is not one, and lists
 every line that still mentions the old version so a missed default is visible. Tagging in the
 workflow rather than by hand means a deployment cannot be merged and then forgotten untagged, and
 a push to main that is not a release — the CI workflow kept current there, a hotfix that did not

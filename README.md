@@ -5,8 +5,8 @@
 <h1 align="center">GoosicReborn</h1>
 
 <p align="center">
-  <strong>A fast, native YouTube Music desktop client powered by a single Rust playback authority.</strong><br />
-  Tailored native shells: SwiftUI on macOS, WinUI 3 on Windows, and GTK 4 on Linux. Zero Electron.
+  <strong>Your YouTube Music, at home on your desktop.</strong><br />
+  A native, open-source music player for Windows and macOS, with a Linux shell in development.
 </p>
 
 <p align="center">
@@ -18,31 +18,49 @@
 
 ---
 
-GoosicReborn replaces web wrappers with real native interfaces powered by a dedicated Rust core (`goosic-core`). Rust acts as the single playback authority and anonymous catalog reader, communicating with each platform shell over newline-delimited JSON across a private stdio channel.
+Listen to YouTube Music with a player designed for your desktop. Browse and search the catalog,
+follow synchronized lyrics, manage your queue, and use your system's media controls. Sign in to
+access personal content, or browse the catalog without an account.
 
-- **macOS:** Built with SwiftUI and AppKit, adopting `NSGlassEffectView` material styling, synced lyrics motion, and native system media controls.
-- **Windows:** Built with WinUI 3 and Windows App SDK, featuring Mica/acrylic materials, compact sidebar docking, matching lyrics motion, and smooth media transport.
-- **Linux:** Built with GTK 4 and WebKitGTK, integrating with desktop themes and MPRIS without depending on GNOME's Libadwaita.
+---
+
+## A look at Goosic on macOS
+
+![Goosic on macOS showing an artist page and playback controls](assets/screenshots/macos-artist.jpg)
+
+![Goosic on macOS showing the full player and synchronized lyrics](assets/screenshots/macos-player.jpg)
 
 ---
 
 ## Downloads
 
-| Platform | Channel | Format | Notes |
-| :--- | :--- | :--- | :--- |
-| **Windows** (x64) | **Stable** (`v0.4.3`) | [**Setup Executable (`.exe`)**](https://github.com/AnalogicGoose/GoosicReborn/releases) \| [Portable ZIP](https://github.com/AnalogicGoose/GoosicReborn/releases) | Built with WinUI 3. Self-updating from `v0.2.0+`. Includes lyrics motion and dock customization. |
-| **macOS** (Universal) | **Alpha** (`v0.4.3`) | [**Universal `.zip`**](https://github.com/AnalogicGoose/GoosicReborn/releases) | SwiftUI/AppKit. macOS 14+ required. Universal x86_64/arm64 binary with lyrics motion. |
-| **Linux** (x86_64) | **Development** | Flatpak / Source | Native GTK 4 shell. See [the Linux shell notes](docs/LINUX_SHELL.md). |
+**[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
-*Unsigned builds may trigger an unknown-publisher warning on first launch.*
+The latest stable release is **0.4.6**; the latest experimental release is **0.4.7 beta 2**.
+Experimental builds are available on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
+
+| Platform | Availability | What to download |
+| :--- | :--- | :--- |
+| **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
+| **macOS** (Apple silicon and Intel) | Alpha; macOS 14 or later | The universal macOS ZIP. |
+| **Linux** | In development | See the [Linux shell notes](docs/LINUX_SHELL.md) for its status and build instructions. |
+
+On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
+is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
+ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
+Check the release notes for first-launch instructions and SHA-256 checksums. Verify the publisher
+and download source before overriding a system warning.
+
+Installed Windows copies can update through Goosic. On macOS, use **Goosic → Check for Updates**.
+The portable Windows ZIP reports updates but does not install them. Both desktop apps offer stable
+and experimental update channels; experimental releases may be less reliable.
 
 ---
 
 ## Features
 
-- **Blazing Fast Native UI:** No Electron bloat or heavy web container UI. Shells render directly with platform-native controls and materials.
+- **Native desktop design:** SwiftUI and AppKit on macOS, and WinUI on Windows.
 - **Live Catalog & Search:** Home shelves, Explore, Charts, Moods & genres, New releases, and instant search results backed directly by YouTube Music.
-- **Real Playback Authority:** Rust enforces strictly one playback owner at a time, lease generations, and monotonic sample sequencing.
 - **Synchronized Lyrics & Motion:** Live lyrics powered by LRCLIB with line-by-line timing, end timestamp tracking, and fluid kinetic scrolling.
 - **Personal Content & Accounts:** Authenticated sessions run inside platform-isolated WebKit stores. Cookies and credentials never touch the service protocol or network stdout.
 - **System Media Integration:** Native macOS `MPNowPlayingInfoCenter`, Windows System Media Transport Controls (SMTC), and Linux MPRIS support.
@@ -81,6 +99,9 @@ For full architectural invariants, contracts, and boundaries, see [docs/ARCHITEC
 
 ## Building and Testing
 
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md) for reporting issues, making a first
+contribution, and the project’s development workflow.
+
 ### Prerequisites
 
 - **Rust:** 1.88+ with `rust-src`, `rustfmt`, and `clippy`.
@@ -105,15 +126,8 @@ make package-macos  # Package Goosic.app for macOS
 
 ## Release Notes & History
 
-- [Release 0.4.3](docs/RELEASE_0.4.3.md): On macOS, a song YouTube Music swaps before it starts plays instead of skipping to the next row, and a song it refuses is named, dimmed and left out of new queues.
-- [Release 0.4.2](docs/RELEASE_0.4.2.md): Lyrics matched to the playing recording, Mac-style lyrics and timed import on Windows, and Go to Artist and Album on queue rows and song cards.
-- [Release 0.4.1](docs/RELEASE_0.4.1.md): Synchronized lyrics motion, end timestamps, and kinetic scrolling across platforms.
-- [Release 0.4.0](docs/RELEASE_0.4.0.md): Windows docked sidebar, black acrylic material, Settings categories, universal macOS alpha.
-- [Release 0.3.2](docs/RELEASE_0.3.2.md): Windows track fallback stability and responsive logging.
-- [Release 0.3.1](docs/RELEASE_0.3.1.md): Multi-display fixes and artist top songs deduplication.
-- [Release 0.3.0](docs/RELEASE_0.3.0.md): Dynamic artist hero banners and unified audio-taper volume curves.
-- [Release 0.2.9](docs/RELEASE_0.2.9.md): Compact sidebar rail and native macOS settings window.
-- [Browse all past releases](docs/)
+See [GitHub Releases](https://github.com/AnalogicGoose/GoosicReborn/releases) for current
+downloads, release notes, and previous versions.
 
 ---
 
