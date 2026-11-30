@@ -37,7 +37,10 @@ make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
 ```
 
-`make test` must pass before you hand work back. CI runs the affected suites for pull
+When a change modifies application code, `make test` must pass before you hand work back.
+Commits that do not change application code do not require application tests or builds; check
+the changed files as appropriate, such as checking links and rendering for documentation.
+CI runs the affected suites for pull
 requests and integration pushes. When selected, the Rust suite runs on all three operating
 systems and the Windows suite tests the presentation rules and builds WinUI. Source behind a
 platform-specific `#if` needs a build on that platform. See [docs/BRANCHING.md](docs/BRANCHING.md)
@@ -185,6 +188,10 @@ job, and it only removes branches whose commits already live in an integration b
 - **Documentation is written, not suggested.** Markdown under `docs/`, the README, and this
   file are edited directly. If a code change makes a document wrong, fix the document in the
   same change.
+- **Update the README for every release.** Check and update its release versions, platform
+  availability, download and installation instructions, and feature descriptions to match
+  what is shipping. Identify stable releases and pre-releases separately; never present a beta
+  as the latest stable release. Include the README update in the release preparation.
 - **Prose over bullets in `docs/`.** Existing documents explain *why* a contract exists, not
   just what it is. Match that.
 - **Codex reviews releases, not pull requests.** Do not ask for `@codex review` on a feature
