@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Your YouTube Music, at home on your desktop.</strong><br />
-  A native, open-source music player for Windows and macOS, with a Linux shell in development.
+  A native, open-source music player for Windows and macOS, with a Linux alpha.
 </p>
 
 <p align="center">
@@ -42,8 +42,8 @@ Experimental builds are available on the [releases page](https://github.com/Anal
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
-| **macOS** (Apple silicon and Intel) | Alpha; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** | In development | See the [Linux shell notes](docs/LINUX_SHELL.md) for its status and build instructions. |
+| **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
+| **Linux** (x86_64) | Alpha | [Linux alpha Flatpak and installation instructions](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.3-linux-alpha.1). See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
 
 On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
 is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the

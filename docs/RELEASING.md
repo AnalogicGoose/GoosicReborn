@@ -6,7 +6,7 @@ A **deployment** is `development` → `main`, described in [BRANCHING.md](BRANCH
 "shipped" means, and it happens when the trunk is coherent on every platform it claims.
 
 A **test build** is a pre-release download for platform acceptance. A deployment can contain a
-stable Windows build and an explicitly labeled macOS alpha without claiming Linux acceptance.
+stable Windows and macOS builds while Linux remains an explicitly labelled alpha.
 The native shells are now integrated on development; releases no longer tag a platform branch.
 
 ## Making one
@@ -31,8 +31,8 @@ short by a failed check or a closed laptop is resumed by running it again.
    Windows installer and portable ZIP and the universal macOS app, verifies the Mac bundle's
    signature and architectures, and attaches both checksum files to a draft release.
 4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication makes
-   the Windows updater offer the version, and nothing undoes that quietly. The macOS download
-   remains an alpha until native acceptance is complete.
+   the Windows updater offer the version, and nothing undoes that quietly. Describe each
+   platform according to its actual release status and acceptance evidence.
 5. **`sh tools/release.sh feed <version>`** puts the release in front of installed Macs. Publishing
    does not reach a Mac: every installed copy reads `updates/macos-alpha.xml` from `development`.
    The command downloads the published ZIP, reads the app's `CFBundleVersion`, signs the ZIP with
@@ -209,8 +209,7 @@ count. Green CI is necessary and nowhere near sufficient: CI proves the code com
 rules hold, and every gate below is something CI cannot see.
 
 **Every platform the release names has passed acceptance.** For macOS that means the acceptance
-matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build, after which the download
-stops being called an alpha. Linux is either accepted, which means the open rows in
+matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build. Linux is either accepted, which means the open rows in
 [LINUX_SHELL.md](LINUX_SHELL.md) that belong to "a person" are closed and the release workflow
 builds the Flatpak, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
 Linux left out is honest; implying it is included is not. The rule is the one a deployment
@@ -230,8 +229,8 @@ correction of the last.
 Windows updater offers 1.0 and installs it, and Sparkle does the same on a Mac, with the account
 still signed in afterwards. This is checked on real installs, because the Mac half depends on
 the hand-signed feed described above, which nothing in CI exercises. The feed is named
-`macos-alpha.xml` and every installed copy reads it by that path, so dropping the alpha label
-must not rename or move it: a copy that cannot find its feed never hears of another release.
+`macos-alpha.xml` and every installed copy reads it by that path, so its historical name
+must not be renamed or moved: a copy that cannot find its feed never hears of another release.
 If a new feed name is wanted, a release first ships the new address and the old feed keeps
 pointing at that release.
 
