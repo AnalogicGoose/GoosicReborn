@@ -24,6 +24,14 @@ access personal content, or browse the catalog without an account.
 
 ---
 
+## A look at Goosic on macOS
+
+![Goosic on macOS showing an artist page and playback controls](assets/screenshots/macos-artist.jpg)
+
+![Goosic on macOS showing the full player and synchronized lyrics](assets/screenshots/macos-player.jpg)
+
+---
+
 ## Downloads
 
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
