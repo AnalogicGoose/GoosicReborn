@@ -1,5 +1,8 @@
 # Lyrics motion handoff
 
+This is a historical handoff; branch names and release status below describe the original
+work. For new work, use [BRANCHING.md](BRANCHING.md) and [RELEASING.md](RELEASING.md).
+
 The optional shared line end landed in #154 on development. The macOS presentation landed
 in #155 on platform/macos. The Windows native port is #158, with GTK fixture compatibility
 in #157. Release preparation targets 0.4.1; publication and the signed Sparkle feed remain

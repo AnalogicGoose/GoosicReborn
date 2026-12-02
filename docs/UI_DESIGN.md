@@ -609,7 +609,8 @@ on the platform/linux ref above. [CONTENT_PARITY.md](CONTENT_PARITY.md) and
 Before editing, identify the affected design sections and inspect the corresponding controls
 in the other shells or their platform branch. A current discrepancy is a parity gap to record,
 not a precedent for introducing another interpretation. Keep shared specification changes on
-development-based branches and native implementation work on the correct platform branch.
+development-based branches, including macOS and Windows implementation work. Linux-only
+implementation work targets `platform/linux`; see [BRANCHING.md](BRANCHING.md).
 Avoid copying presentation constants into several unrelated files; use each shell's existing
 shared theme/layout definitions when applying a token.
 

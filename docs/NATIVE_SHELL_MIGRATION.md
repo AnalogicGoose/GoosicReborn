@@ -77,7 +77,9 @@ CI becomes path-aware. Rust, protocol, fixture, release-manifest, and shared pac
 
 ## Branches and document transition
 
-The five-branch model remains valid. Rust, protocol, fixture, release-manifest, and plan work is cross-platform work from `development`; native shell work comes from `platform/<os>`. A platform branch never introduces a shared protocol change first.
+The current branch model is documented in [BRANCHING.md](BRANCHING.md). Shared work and
+macOS and Windows shell work start from `development`; Linux-only work starts from
+`platform/linux`. Shared protocol changes land on `development` first.
 
 Current documents remain the source of truth for what ships today. Each phase updates the relevant claim: architecture removes SwiftCrossUI constraints, content parity changes when a host genuinely lands, legacy compatibility preserves its GPL and credential guarantees, branching changes when CI and release workflows exist, and the README changes commands and supported-platform statements. This keeps the destination architecture from being represented as shipped work.
 

@@ -1,5 +1,9 @@
 # Windows lyrics motion port: handoff (November 16, 2026)
 
+This is a historical handoff. Its branch names, release checklist and status describe the
+process at the time, not current instructions. Use [the current branching guide](../../docs/BRANCHING.md)
+and [release guide](../../docs/RELEASING.md) for new work.
+
 ## Goal
 
 Port the macOS lyrics motion (commit `d747f8f` on `feature/macos/lyrics-motion`) to Windows, then
