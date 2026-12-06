@@ -198,7 +198,7 @@ enum OfficialBridge {
         sharedText(goosic_bridge_observer_script(token, generation, videoID))
     }
 
-    /// Clears the page's Media Session metadata and action handlers so macOS has one owner:
-    /// `SystemMediaControls`. The script contains no Goosic state, URLs, or credentials.
-    static let mediaSessionGuardScript = sharedText(goosic_bridge_media_session_guard_script())
+    // macOS does not use the shared Media Session guard: WebKit publishes a Now Playing player
+    // for the renderer regardless, so the Mac takes that session over instead. See
+    // `WebKitNowPlaying`.
 }

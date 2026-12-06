@@ -221,6 +221,22 @@ from the model's *current* snapshot before it reaches the model, not against wha
 when a panel drew the button. Anything else would let a remote caller ask for a transition the
 app itself would refuse.
 
+On macOS that adapter publishes through the playback renderer's own Media Session, not
+`MPNowPlayingInfoCenter`. WebKit registers a Now Playing player for any page whose media plays,
+and nothing a page or an app can do turns it off; clearing the page's metadata and handlers only
+leaves WebKit's defaults in place. With a second player of Goosic's own beside it, macOS showed
+two rows for one song, the notch among them, and sent the media keys to whichever had started
+playing last. When that was WebKit's, Play and Pause acted on the media element directly, behind
+the model, and Next and Previous did nothing, which is how skipping from the keyboard came to
+work only after a pause. So WebKit's player is the only one, and Goosic decides everything it
+shows and does. The page's own writes to the session are made inert before its scripts run.
+Goosic writes from an isolated script world the page cannot see, relays Play, Pause and Stop
+from the moment the document exists so WebKit never acts on the element itself, and offers Next,
+Previous and seeking only while the availability allows them. The handlers post to a message
+handler registered only in that world, and each command is rechecked as above. Windows needs
+none of this: WebView2 starts with Chromium's media session switched off, so the System Media
+Transport Controls are the only player there.
+
 MPRIS makes this concrete because it is a bus interface rather than a system API: any process
 on the session bus can call it. Two rules follow. A method appears in the introspection XML
 only when Goosic can honour it, since a declared method that refuses at runtime becomes a dead
