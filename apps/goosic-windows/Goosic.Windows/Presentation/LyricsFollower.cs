@@ -60,12 +60,14 @@ public sealed class LyricsFollower
 
     /// <summary>Takes a confirmed position. Returns whether the current line or its rest changed.</summary>
     /// <param name="confirmedSeconds">The position the page confirmed, or a pending seek's target.</param>
-    /// <param name="frozen">Paused, an advertisement, or anything else that stops the position advancing.</param>
-    public bool Confirm(double confirmedSeconds, bool frozen, DateTimeOffset now)
+    /// <param name="frozen">Paused, buffering, an advertisement, or anything else that stops the position advancing.</param>
+    /// <param name="now">The wall-clock instant this confirmation applies to.</param>
+    /// <param name="isSeek">True for an explicit seek, snapping directly without keeping an earlier line or rest.</param>
+    public bool Confirm(double confirmedSeconds, bool frozen, DateTimeOffset now, bool isSeek = false)
     {
         var before = (Index, Resting);
-        var predicted = _anchored
-            ? LyricsTiming.DisplayPosition(_base, (now - _sampledAt).TotalSeconds, false, _rate)
+        var predicted = _anchored && !isSeek
+            ? LyricsTiming.DisplayPosition(_base, (now - _sampledAt).TotalSeconds, _frozen, _rate)
             : double.NaN;
         (_base, _rate) = LyricsTiming.Reanchor(predicted, confirmedSeconds, frozen);
         _sampledAt = now;
@@ -75,7 +77,7 @@ public sealed class LyricsFollower
 
         var position = (long)(_base * 1_000);
         var current = LyricsTiming.ActiveIndex(_lines, _synced, position);
-        if (LyricsTiming.KeepsPresented(Index, current, _lines, position))
+        if (!isSeek && LyricsTiming.KeepsPresented(Index, current, _lines, position))
         {
             // The line already shown is about to start; it is neither stepped back nor at rest.
             Resting = false;
@@ -84,7 +86,7 @@ public sealed class LyricsFollower
         {
             var rests = LyricsTiming.Rests(_lines, current, position);
             // A rest already shown survives a confirmation just short of the line's end.
-            if (!rests && Resting && current == Index && current >= 0 && _lines[current].EndMs is { } end
+            if (!isSeek && !rests && Resting && current == Index && current >= 0 && _lines[current].EndMs is { } end
                 && end - position is >= 1 and <= 250)
             {
                 rests = true;
@@ -96,7 +98,7 @@ public sealed class LyricsFollower
 
         if (!frozen)
         {
-            foreach (var moment in LyricsTiming.UpcomingChanges(_lines, _synced, position))
+            foreach (var moment in LyricsTiming.UpcomingChanges(_lines, _synced, position, _rate))
             {
                 _pending.Enqueue(moment);
             }

@@ -2275,7 +2275,12 @@ private struct NativeMacNowPlayingInspector: SwiftUI.View {
 
 private struct NativeMacLyricsPanel: SwiftUI.View {
     @ObservedObject var store: NativeMacModelStore
-    var body: some SwiftUI.View { NativeMacLyricsView(store: store, clock: store.model.lyricsClock, immersive: false) }
+    var body: some SwiftUI.View {
+        NativeMacLyricsView(
+            store: store, clock: store.model.lyricsClock,
+            immersive: false, isVisible: !store.model.fullPlayerOpen
+        )
+    }
 }
 
 private struct NativeMacPanelArtwork: SwiftUI.View {

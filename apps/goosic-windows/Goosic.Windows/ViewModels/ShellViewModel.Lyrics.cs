@@ -48,7 +48,7 @@ public sealed partial class ShellViewModel
     /// claim a position the document never stated. The position is the one shown, so a pending
     /// seek's target counts once (see <see cref="LyricsPosition"/>), and nothing runs on while the page is paused or in an advertisement.
     /// </remarks>
-    private void FollowLyrics(double position, bool frozen)
+    private void FollowLyrics(double position, bool frozen, double? sampledAtMs = null, bool isSeek = false)
     {
         _lyricsFrozen = frozen;
         if (!_lyricFollower.Synced || Lyrics.Count == 0)
@@ -56,7 +56,9 @@ public sealed partial class ShellViewModel
             return;
         }
 
-        if (_lyricFollower.Confirm(position, frozen, DateTimeOffset.Now))
+        var now = DateTimeOffset.Now;
+        var age = isSeek ? 0 : LyricsTiming.SampleAgeSeconds(now, sampledAtMs, frozen);
+        if (_lyricFollower.Confirm(Math.Max(0, position) + age, frozen, now, isSeek))
         {
             PresentLyricLine();
         }
@@ -139,8 +141,22 @@ public sealed partial class ShellViewModel
 
         _lyricFollower.Load(timed, document.Synced);
         SetLyricsIntroduction(LyricsTiming.Introduction(timed, document.Synced));
+        if (_lyricFollower.Synced && Lyrics.Count > 0)
+        {
+            var now = DateTimeOffset.Now;
+            _lyricFollower.Confirm(Math.Max(0, PlaybackPosition), _lyricsFrozen, now);
+            var index = _lyricFollower.Index;
+            var resting = _lyricFollower.Resting;
+            foreach (var line in Lyrics)
+            {
+                line.IsCurrent = LyricsAppearance.Lit(line.Index, index, resting);
+            }
+
+            LyricClockChanged?.Invoke();
+            ScheduleLyricChange();
+        }
+
         LyricsLoaded?.Invoke();
-        FollowLyrics(PlaybackPosition, _lyricsFrozen);
     }
 
     /// <summary>The largest timed-lyrics file the import reads, as on macOS.</summary>

@@ -254,4 +254,136 @@ final class LyricsTimingTests: XCTestCase {
             XCTAssertEqual(model.lyrics?.lines, Self.document.lines)
         }
     }
+
+    func testSampleAgeClampsDeliveryLatencyAndIgnoresFrozenSamples() {
+        let now = Date(timeIntervalSince1970: 100.08)
+        XCTAssertEqual(LyricsTiming.sampleAge(now: now, sampledAtMs: 100_000, frozen: false), 0.08, accuracy: 1e-6)
+        XCTAssertEqual(LyricsTiming.sampleAge(now: now, sampledAtMs: 90_000, frozen: false), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(LyricsTiming.sampleAge(now: now, sampledAtMs: 101_000, frozen: false), 0, accuracy: 1e-6)
+        XCTAssertEqual(LyricsTiming.sampleAge(now: now, sampledAtMs: 100_000, frozen: true), 0, accuracy: 1e-6)
+        XCTAssertEqual(LyricsTiming.sampleAge(now: now, sampledAtMs: nil, frozen: false), 0, accuracy: 1e-6)
+    }
+
+    func testUpcomingChangesRespectClockSlewRate() {
+        let lines = [
+            GoosicLyricsLine(atMs: 1_000, text: "A"),
+            GoosicLyricsLine(atMs: 1_900, text: "B"),
+            GoosicLyricsLine(atMs: 2_100, text: "C"),
+        ]
+        XCTAssertEqual(LyricsTiming.upcomingChanges(lines: lines, synced: true, afterMs: 1_000, rate: 1.0), [1_900])
+        XCTAssertTrue(LyricsTiming.upcomingChanges(lines: lines, synced: true, afterMs: 1_000, rate: 0.85).isEmpty)
+        XCTAssertEqual(LyricsTiming.upcomingChanges(lines: lines, synced: true, afterMs: 1_000, rate: 1.15), [1_900, 2_100])
+    }
+
+    func testKeepsPresentedSurvivesEqualTimestampLines() {
+        let lines = [
+            GoosicLyricsLine(atMs: 1_000, text: "One"),
+            GoosicLyricsLine(atMs: 5_000, text: "Voice A"),
+            GoosicLyricsLine(atMs: 5_000, text: "Voice B"),
+        ]
+        XCTAssertTrue(LyricsTiming.keepsPresented(2, confirmed: 0, lines: lines, positionMs: 4_950))
+        XCTAssertFalse(LyricsTiming.keepsPresented(2, confirmed: 0, lines: lines, positionMs: 4_500))
+    }
+
+    func testShortLyricSeeksIgnoreStalePreSeekSamples() {
+        XCTAssertFalse(LyricsTiming.seekSettled(confirmed: 11.25, target: 10.0, origin: 11.2, elapsed: 0.1))
+        XCTAssertTrue(LyricsTiming.seekSettled(confirmed: 10.05, target: 10.0, origin: 11.2, elapsed: 0.2))
+        XCTAssertTrue(LyricsTiming.seekSettled(confirmed: 61.2, target: 60.0, origin: 10.0, elapsed: 0.2))
+        XCTAssertFalse(LyricsTiming.seekSettled(confirmed: 10.5, target: 60.0, origin: 10.0, elapsed: 0.2))
+        XCTAssertTrue(LyricsTiming.seekSettled(confirmed: 11.25, target: 10.0, origin: 11.2, elapsed: 1.0))
+    }
+
+    func testLyricsFollowerResumingFromPauseDoesNotJumpForward() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        var follower = LyricsFollower()
+        follower.load(lines: [
+            GoosicLyricsLine(atMs: 1_000, text: "One"),
+            GoosicLyricsLine(atMs: 10_100, text: "Two"),
+        ], synced: true)
+        follower.confirm(seconds: 10.0, frozen: true, now: t0)
+        // Resuming 200 ms later must not pretend the clock ran ahead during the pause.
+        follower.confirm(seconds: 10.0, frozen: false, now: t0.addingTimeInterval(0.2))
+        XCTAssertEqual(follower.positionMs(at: t0.addingTimeInterval(0.2)), 10_000, accuracy: 1e-6)
+        XCTAssertEqual(follower.index, 0)
+        // Advancing 100 ms later hits line 1 right on time.
+        XCTAssertTrue(follower.advance(to: t0.addingTimeInterval(0.3)))
+        XCTAssertEqual(follower.index, 1)
+    }
+
+    func testLyricsFollowerExplicitSeekBypassesKeepsPresentedAndRestPreservation() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        var follower = LyricsFollower()
+        follower.load(lines: [
+            GoosicLyricsLine(atMs: 1_000, endMs: 3_000, text: "One"),
+            GoosicLyricsLine(atMs: 5_000, text: "Two"),
+        ], synced: true)
+        follower.confirm(seconds: 5.0, frozen: false, now: t0)
+        XCTAssertEqual(follower.index, 1)
+        // An explicit seek 100 ms before line 1 lands on line 0 instead of clinging to line 1.
+        XCTAssertTrue(follower.confirm(seconds: 4.9, frozen: true, now: t0.addingTimeInterval(0.1), isSeek: true))
+        XCTAssertEqual(follower.index, 0)
+        XCTAssertTrue(follower.resting)
+        // An explicit seek 100 ms before line 0's end cancels rest instead of preserving it.
+        XCTAssertTrue(follower.confirm(seconds: 2.9, frozen: true, now: t0.addingTimeInterval(0.2), isSeek: true))
+        XCTAssertEqual(follower.index, 0)
+        XCTAssertFalse(follower.resting)
+    }
+
+    func testLyricsLookupQueryFallsBackToBareSubtitle() {
+        let bare = GoosicTrack(
+            id: "1", title: " Song ", subtitle: " Artist Name ", artist: "", artistID: nil,
+            album: " Album ", albumID: nil, duration: "3:20", videoID: "v1", explicit: false)
+        let query = GoosicAppModel.lyricsLookupQuery(for: bare, measured: nil)
+        XCTAssertEqual(query.title, "Song")
+        XCTAssertEqual(query.artist, "Artist Name")
+        XCTAssertEqual(query.album, "Album")
+        XCTAssertEqual(query.durationSeconds, 200)
+
+        let bulleted = GoosicTrack(
+            id: "2", title: "Song", subtitle: "Song • Artist Name", artist: "", artistID: nil,
+            album: "", albumID: nil, duration: "3:20", videoID: "v2", explicit: false)
+        XCTAssertEqual(GoosicAppModel.lyricsLookupQuery(for: bulleted, measured: 198.4).artist, "")
+        XCTAssertEqual(GoosicAppModel.lyricsLookupQuery(for: bulleted, measured: 198.4).durationSeconds, 198)
+    }
+
+    func testLyricsColumnLayoutAdvancesMonotonicallyAndPlacesEveryRowAtAnchor() {
+        var layout = LyricsColumnLayout()
+        let heights: [Double] = [58, 116, 58, 48, 58, 174, 58, 58, 116, 58]
+        let spacing = 40.0
+        let viewport = 800.0
+        let anchor = 0.36
+        // Out-of-order geometry arrival waits until all rows are measured before targeting.
+        for index in heights.indices.reversed() {
+            let changed = layout.setHeight(
+                heights[index], at: index, totalCount: heights.count, spacing: spacing)
+            XCTAssertTrue(changed)
+            if index > 0 {
+                XCTAssertNil(layout.targetOffset(forOrder: index, viewport: viewport, immersive: true, anchor: anchor))
+            }
+        }
+        XCTAssertTrue(layout.isComplete)
+        // Re-reporting identical heights during scroll animations is a no-op.
+        for (index, h) in heights.enumerated() {
+            XCTAssertFalse(layout.setHeight(h, at: index, totalCount: heights.count, spacing: spacing))
+        }
+        let pad = LyricsColumnLayout.padding(for: viewport, immersive: true, anchor: anchor)
+        var previousOffset = -1.0
+        for order in heights.indices {
+            guard let offset = layout.targetOffset(
+                forOrder: order, viewport: viewport, immersive: true, anchor: anchor),
+                  let frame = layout.frames[order]
+            else {
+                XCTFail("Missing target offset or frame for row \(order)")
+                continue
+            }
+            XCTAssertGreaterThan(offset, previousOffset)
+            // Every row's 36% point lands squarely on 36% of the viewport height.
+            let screenAnchorY = pad.top + frame.minY + frame.height * anchor - offset
+            XCTAssertEqual(screenAnchorY, viewport * anchor, accuracy: 1e-6)
+            previousOffset = offset
+        }
+        layout.reset()
+        XCTAssertFalse(layout.isComplete)
+        XCTAssertNil(layout.targetOffset(forOrder: 0, viewport: viewport, immersive: true, anchor: anchor))
+    }
 }

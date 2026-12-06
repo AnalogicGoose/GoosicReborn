@@ -792,7 +792,9 @@ final class OfficialPlaybackHost: NSObject {
             duration: event.duration,
             isAdvertisement: event.isAdvertisement,
             volume: event.volume,
-            isMuted: event.muted
+            isMuted: event.muted,
+            isBuffering: event.buffering ?? false,
+            sampledAtMs: event.sampledAt
         ))
     }
 

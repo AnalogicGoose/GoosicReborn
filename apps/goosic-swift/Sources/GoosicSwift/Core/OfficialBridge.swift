@@ -12,6 +12,8 @@ struct OfficialPlaybackEvent {
     let isAdvertisement: Bool
     let volume: Double
     let isMuted: Bool
+    let isBuffering: Bool
+    let sampledAtMs: Double?
 }
 
 /// The official page replaced the requested track with another video before any of it played.

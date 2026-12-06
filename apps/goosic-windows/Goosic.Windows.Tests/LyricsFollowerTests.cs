@@ -128,4 +128,33 @@ public class LyricsFollowerTests
         follower.Clear();
         Assert.Empty(follower.Lines);
     }
+
+    [Fact]
+    public void ResumingFromPauseDoesNotJumpForward()
+    {
+        var follower = Follower(new TimedLine(1000, "One"), new TimedLine(10_100, "Two"));
+        follower.Confirm(10.0, frozen: true, At(0));
+        // Resuming 200 ms later must not pretend the clock advanced during the pause.
+        follower.Confirm(10.0, frozen: false, At(0.2));
+        Assert.Equal(10_000, follower.PositionMs(At(0.2)), 6);
+        Assert.Equal(0, follower.Index);
+        Assert.True(follower.Advance(At(0.3)));
+        Assert.Equal(1, follower.Index);
+    }
+
+    [Fact]
+    public void ExplicitSeekBypassesKeepsPresentedAndRestPreservation()
+    {
+        var follower = Follower(new TimedLine(1000, 3000, "One", []), new TimedLine(5000, "Two"));
+        follower.Confirm(5.0, false, At(0));
+        Assert.Equal(1, follower.Index);
+        // Seeking 100 ms before line 1 lands on line 0 instead of clinging to line 1.
+        Assert.True(follower.Confirm(4.9, frozen: true, At(0.1), isSeek: true));
+        Assert.Equal(0, follower.Index);
+        Assert.True(follower.Resting);
+        // Seeking 100 ms before line 0's end cancels rest instead of preserving it.
+        Assert.True(follower.Confirm(2.9, frozen: true, At(0.2), isSeek: true));
+        Assert.Equal(0, follower.Index);
+        Assert.False(follower.Resting);
+    }
 }

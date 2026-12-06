@@ -329,12 +329,12 @@ struct NativeMacFullPlayer: View {
     private var loading: Bool { busy || model.isLoadingTrack }
     private var canControl: Bool { model.currentTrack != nil && model.serviceConnected && !busy }
     private var backdropFile: URL? { model.artworkFile(for: model.currentTrack?.thumbnail) }
-    private var lyricsUnavailable: Bool {
-        model.lyrics == nil && (model.lyricsStatus == "No lyrics were found for this track."
-            || model.lyricsStatus.hasPrefix("Could not load lyrics:"))
+    private var lyricsNotFound: Bool {
+        model.lyrics == nil && !model.isLoadingLyrics && !model.lyricsFailed
+            && model.lyricsStatus == "No lyrics were found for this track."
     }
     private var visibleRightPane: RightPane {
-        lyricsUnavailable && rightPane == .lyrics ? .none : rightPane
+        lyricsNotFound && rightPane == .lyrics ? .none : rightPane
     }
 
     var body: some View {
@@ -427,12 +427,12 @@ struct NativeMacFullPlayer: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: rightPane)
         .onChange(of: model.currentTrack?.id) { _, _ in isScrubbing = false }
         .onChange(of: model.lyricsStatus) { _, _ in
-            if lyricsUnavailable && rightPane == .lyrics && !compact {
+            if lyricsNotFound && rightPane == .lyrics && !compact {
                 lyricsMessage = "Lyrics are not available for this song."
             }
         }
         .onAppear {
-            if lyricsUnavailable && rightPane == .lyrics && !compact {
+            if lyricsNotFound && rightPane == .lyrics && !compact {
                 lyricsMessage = "Lyrics are not available for this song."
             }
         }
@@ -448,8 +448,13 @@ struct NativeMacFullPlayer: View {
     private func paneButton(_ pane: RightPane, _ symbol: String, _ title: String) -> some View {
         let active = visibleRightPane == pane
         return Button {
-            if pane == .lyrics && lyricsUnavailable {
+            if pane == .lyrics && lyricsNotFound {
                 lyricsMessage = "Lyrics are not available for this song."
+                return
+            }
+            if pane == .lyrics && !active && model.lyricsFailed {
+                rightPane = .lyrics
+                model.retryLyrics()
                 return
             }
             rightPane = active ? .none : pane
