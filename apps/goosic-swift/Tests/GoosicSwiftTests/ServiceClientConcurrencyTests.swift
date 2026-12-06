@@ -218,12 +218,18 @@ final class ServiceClientConcurrencyTests: XCTestCase {
         let client = try GoosicServiceClient(executablePath: try makeStubService(delay: 0))
         defer { client.close() }
 
-        // One at a time, so each answer is a read of its own, as a playback sample is.
+        // One at a time, so each answer is a read of its own, as a playback sample is. The
+        // expectation is a standalone one, not `expectation(description:)`, and each exchange
+        // drains its own pool: a test case keeps every expectation it creates until the test
+        // ends, and Xcode 27.2 made that record large enough that 1,500 of them alone outgrew
+        // the margin, failing the test with the read loop's fix in place.
         func exchange(_ count: Int) {
             for _ in 0..<count {
-                let answered = expectation(description: "answered")
-                client.send(command: "playback.sample") { _ in answered.fulfill() }
-                wait(for: [answered], timeout: 5)
+                autoreleasepool {
+                    let answered = XCTestExpectation(description: "answered")
+                    client.send(command: "playback.sample") { _ in answered.fulfill() }
+                    wait(for: [answered], timeout: 5)
+                }
             }
         }
 
