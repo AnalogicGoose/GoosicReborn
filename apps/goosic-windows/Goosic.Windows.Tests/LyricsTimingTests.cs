@@ -206,7 +206,9 @@ public class LyricsTimingTests
     [Fact]
     public void SampleAgeClampsDeliveryLatencyAndIgnoresFrozenSamples()
     {
-        var now = DateTimeOffset.UnixEpoch.AddSeconds(100.08);
+        // Built from whole milliseconds: from .NET 7, AddSeconds(100.08) truncates the binary
+        // fraction to 100.0799999 s, which is a tenth of a microsecond short of the age asserted.
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(100_080);
         Assert.Equal(0.08, LyricsTiming.SampleAgeSeconds(now, 100_000, false), 9);
         Assert.Equal(0.5, LyricsTiming.SampleAgeSeconds(now, 90_000, false), 9);
         Assert.Equal(0, LyricsTiming.SampleAgeSeconds(now, 101_000, false), 9);
