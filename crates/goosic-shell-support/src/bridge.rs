@@ -394,6 +394,11 @@ const OBSERVER_BODY: &str = r#"  let sequence = 0;
 /// Clears the page's Media Session metadata and action handlers so the operating system has one
 /// owner of its media controls: the shell's adapter. The script carries no Goosic state, URLs, or
 /// credentials.
+///
+/// It is enough only where the engine's own media session can also be switched off, as WebView2's
+/// can with `--disable-features=MediaSessionService`. WebKit publishes a Now Playing player for
+/// any playing page whatever the page does, so the Mac does not use this script: it locks the
+/// page out and publishes through that player instead (`WebKitNowPlaying` in the Swift shell).
 pub const MEDIA_SESSION_GUARD_SCRIPT: &str = r#"(() => {
   const descriptor = (object, name) => {
     for (let current = object; current; current = Object.getPrototypeOf(current)) {

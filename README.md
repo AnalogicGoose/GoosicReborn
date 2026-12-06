@@ -36,7 +36,7 @@ access personal content, or browse the catalog without an account.
 
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
-The latest stable release is **0.4.6**; the latest experimental release is **0.4.7 beta 2**.
+The latest stable release is **0.4.7**.
 Experimental builds are available on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
 
 | Platform | Availability | What to download |
@@ -63,7 +63,7 @@ and experimental update channels; experimental releases may be less reliable.
 - **Live Catalog & Search:** Home shelves, Explore, Charts, Moods & genres, New releases, and instant search results backed directly by YouTube Music.
 - **Synchronized Lyrics & Motion:** Live lyrics powered by LRCLIB with line-by-line timing, end timestamp tracking, and fluid kinetic scrolling.
 - **Personal Content & Accounts:** Authenticated sessions run inside platform-isolated WebKit stores. Cookies and credentials never touch the service protocol or network stdout.
-- **System Media Integration:** Native macOS `MPNowPlayingInfoCenter`, Windows System Media Transport Controls (SMTC), and Linux MPRIS support.
+- **System Media Integration:** Native macOS Now Playing and media keys, Windows System Media Transport Controls (SMTC), and Linux MPRIS support.
 - **Smart Queue & Radio:** Replaces automated web autoplay with a strict local queue that respects what you chose to play, falling back smoothly to infinite auto-radio when your queue ends.
 - **Persistent Preferences:** Volume curves (with natural audio tapers), shuffle, repeat, muted states, and window placements survive relaunches.
 
