@@ -19,6 +19,14 @@ final class OfficialPlaybackHost: NSObject {
     private weak var webView: WKWebView?
     private weak var container: OfficialPlaybackContainer?
     private var messageProxy: ScriptMessageProxy?
+    private var nowPlayingProxy: NowPlayingMessageProxy?
+    /// The isolated world that owns the renderer's Now Playing; see `WebKitNowPlaying`.
+    private let nowPlayingWorld = WKContentWorld.world(name: WebKitNowPlaying.worldName)
+    /// What Now Playing should show, and what the current document was last told to show.
+    private var nowPlayingState: WebKitNowPlayingState?
+    private var appliedNowPlaying: WebKitNowPlayingState?
+    /// A Now Playing action or media key, already validated; the shell rechecks availability.
+    var onMediaCommand: ((WebKitNowPlayingCommand) -> Void)?
     private var expectedToken: String?
     private var expectedGeneration: UInt64?
     private var expectedVideoID: String?
@@ -110,16 +118,15 @@ final class OfficialPlaybackHost: NSObject {
         let userContentController = WKUserContentController()
         let proxy = ScriptMessageProxy(host: self)
         userContentController.add(proxy, name: OfficialBridge.name)
+        // Registered only in the isolated world, so the page's own scripts cannot post commands.
+        let nowPlayingProxy = NowPlayingMessageProxy(host: self)
+        userContentController.add(
+            nowPlayingProxy, contentWorld: nowPlayingWorld, name: WebKitNowPlaying.commandHandlerName
+        )
         // The observer is installed per load, in `load(videoID:generation:)`, because it carries
         // that load's identity.
         configuration.userContentController = userContentController
-        // The embedded page must not publish a competing Now Playing session. This runs before
-        // the page's own scripts; the short watchdog also clears handlers the app installs later.
-        userContentController.addUserScript(WKUserScript(
-            source: OfficialBridge.mediaSessionGuardScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
+        addNowPlayingScripts(to: userContentController)
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
@@ -127,6 +134,8 @@ final class OfficialPlaybackHost: NSObject {
         view.allowsMagnification = false
         webView = view
         messageProxy = proxy
+        self.nowPlayingProxy = nowPlayingProxy
+        appliedNowPlaying = nil
         container?.addSubview(view)
         return view
     }
@@ -217,13 +226,10 @@ final class OfficialPlaybackHost: NSObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
-        // `removeAllUserScripts` also removes the configuration-time guard, so restore it for
-        // every document before adding this load's identity-bound observer.
-        controller.addUserScript(WKUserScript(
-            source: OfficialBridge.mediaSessionGuardScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
+        // `removeAllUserScripts` also removes the configuration-time Now Playing scripts, so
+        // restore them for every document before adding this load's identity-bound observer.
+        addNowPlayingScripts(to: controller)
+        appliedNowPlaying = nil
         controller.addUserScript(WKUserScript(
             source: OfficialBridge.observerScript(token: token, generation: generation, videoID: videoID),
             injectionTime: .atDocumentEnd,
@@ -376,11 +382,70 @@ final class OfficialPlaybackHost: NSObject {
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: OfficialBridge.name)
+        webView?.configuration.userContentController.removeScriptMessageHandler(
+            forName: WebKitNowPlaying.commandHandlerName, contentWorld: nowPlayingWorld
+        )
         webView?.removeFromSuperview()
         webView = nil
         messageProxy = nil
+        nowPlayingProxy = nil
+        appliedNowPlaying = nil
         loadedVideoID = nil
         isLoading = false
+    }
+
+    /// WebKit publishes a Now Playing player for this page whatever the page does, so Goosic makes
+    /// it the only one and decides what it shows; see `WebKitNowPlaying`. The page's own writes
+    /// are locked out first, then the isolated world takes the session.
+    private func addNowPlayingScripts(to controller: WKUserContentController) {
+        controller.addUserScript(WKUserScript(
+            source: WebKitNowPlaying.pageLockScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        controller.addUserScript(WKUserScript(
+            source: WebKitNowPlaying.isolatedScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: nowPlayingWorld
+        ))
+    }
+
+    /// Shows the confirmed playback in Now Playing. Only a change is sent to the page, and a new
+    /// document is told again once it has loaded.
+    func publishNowPlaying(_ state: WebKitNowPlayingState) {
+        nowPlayingState = state
+        applyNowPlaying()
+    }
+
+    private func applyNowPlaying() {
+        guard let state = nowPlayingState, state != appliedNowPlaying, let webView else { return }
+        appliedNowPlaying = state
+        webView.callAsyncJavaScript(
+            WebKitNowPlaying.applyBody,
+            arguments: ["state": state.scriptArgument],
+            in: nil,
+            in: nowPlayingWorld
+        ) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // A document that has not run the isolated script yet is told again at didFinish.
+                if case .success(let value) = result, value as? String == "applied" { return }
+                if self.appliedNowPlaying == state { self.appliedNowPlaying = nil }
+            }
+        }
+    }
+
+    private func handleNowPlayingMessage(_ message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.world == nowPlayingWorld else { return }
+        let origin = message.frameInfo.securityOrigin
+        guard origin.protocol == "https", origin.host == OfficialBridge.allowedHost,
+              origin.port == 0 || origin.port == 443 else { return }
+        guard let command = WebKitNowPlayingCommand.parse(message.body) else {
+            Diagnostics.note(.officialPlayback, "media-command-rejected")
+            return
+        }
+        onMediaCommand?(command)
     }
 
     private func requestTransport(paused: Bool, fromListener: Bool) {
@@ -812,6 +877,20 @@ final class OfficialPlaybackHost: NSObject {
         }
     }
 
+    private final class NowPlayingMessageProxy: NSObject, WKScriptMessageHandler {
+        weak var host: OfficialPlaybackHost?
+
+        init(host: OfficialPlaybackHost) {
+            self.host = host
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            Task { @MainActor [weak host] in
+                host?.handleNowPlayingMessage(message)
+            }
+        }
+    }
+
     private final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
         weak var host: OfficialPlaybackHost?
 
@@ -843,6 +922,8 @@ extension OfficialPlaybackHost: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor [weak self] in
             self?.isLoading = false
+            self?.appliedNowPlaying = nil
+            self?.applyNowPlaying()
             self?.onStatus?("Official host is ready; waiting for a validated player event.")
             Diagnostics.note(.officialPlayback, "page-ready", [
                 "origin": Diagnostics.origin(of: webView.url),

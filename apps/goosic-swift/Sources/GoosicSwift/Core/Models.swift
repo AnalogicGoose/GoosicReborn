@@ -541,7 +541,12 @@ final class GoosicAppModel: Combine.ObservableObject {
         officialPlaybackHost.onStatus = { [weak self] message in
             self?.hostStatus = message
         }
-        systemMediaControls = SystemMediaControls(model: self)
+        systemMediaControls = SystemMediaControls(model: self) { [weak self] state in
+            self?.officialPlaybackHost.publishNowPlaying(state)
+        }
+        officialPlaybackHost.onMediaCommand = { [weak self] command in
+            self?.systemMediaControls?.perform(command)
+        }
         updateSystemMediaControls()
         recentSearches = shellDefaults.stringArray(forKey: ShellDefaultsKey.recentSearches) ?? []
         debugMode = shellDefaults.bool(forKey: ShellDefaultsKey.debugMode)

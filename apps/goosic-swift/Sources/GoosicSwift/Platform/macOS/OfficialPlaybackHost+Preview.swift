@@ -28,6 +28,9 @@ final class OfficialPlaybackHost {
     var onPageSwappedBeforePlaying: ((OfficialPageSwap) -> Void)?
     var onNeverStarted: ((String) -> Void)?
     var onLoadingChanged: ((Bool) -> Void)?
+    var onMediaCommand: ((WebKitNowPlayingCommand) -> Void)?
+    /// Nothing plays here, so there is no renderer session to publish into.
+    func publishNowPlaying(_ state: WebKitNowPlayingState) {}
     func seek(to seconds: Double) { onStatus?("Official playback is disabled in this preview.") }
     func setVolume(_ volume: Double) { onStatus?("Official playback is disabled in this preview.") }
     func setMuted(_ muted: Bool) { onStatus?("Official playback is disabled in this preview.") }
