@@ -3176,6 +3176,19 @@ final class GoosicAppModel: Combine.ObservableObject {
         status = "Pause requested; waiting for a validated official-player event."
     }
 
+    /// Pauses before the computer sleeps, so the renderer has nothing to resume on wake.
+    /// Unlike a media key it does not wait for the command to be available: a track still
+    /// loading is paused too, because its queued play would otherwise start after waking.
+    /// Returns whether a pause was requested.
+    @discardableResult
+    func pauseForSystemSleep() -> Bool {
+        guard playbackState.owner == .officialWebView,
+              officialPlaybackHost.loadedVideoID != nil,
+              !listenerPaused else { return false }
+        pauseOfficialVideo()
+        return listenerPaused
+    }
+
     func stopOfficialVideo() {
         guard allowPlaybackInteraction() else { return }
         guard playbackState.owner == .officialWebView else {

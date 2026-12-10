@@ -352,6 +352,13 @@ so a loading track can still be paused, and a pause the listener chose always sh
 The indicator ends with the start watch (`playback::shows_loading` and `playback::start_watch`
 in `goosic-shell-support`), so it can never become the permanent spinner forbidden above.
 
+When the computer goes to sleep, Goosic pauses as though the listener had pressed Pause, and
+waking it stays silent until they press Play. Without this the renderer resumes on its own: WebKit
+treats sleep as an interruption and restarts what was playing when the Mac wakes, Power Nap's
+dark wakes included, and nobody expects music from a laptop they just opened. macOS hears it from
+`NSWorkspace.willSleepNotification` and Windows from the App SDK's `PowerManager`. A pause the
+listener already chose is left alone.
+
 The timeline is restrained during listening. Hover or scrubbing can reveal elapsed/remaining
 time and a thicker track without enlarging the whole bar. Drag sends a bounded seek operation;
 keyboard and assistive actions also adjust position. While seeking, live ticks must not pull
