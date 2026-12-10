@@ -47,4 +47,13 @@ public sealed class LyricsPositionTests
     {
         Assert.Equal(0.0, LyricsPosition.Choose(-1, null, false, Now));
     }
+
+    [Fact]
+    public void AShortLyricSeekIgnoresStalePreSeekSamples()
+    {
+        var pending = new PendingSeek(10.0, Now, Origin: 11.2);
+        Assert.Null(LyricsPosition.Choose(11.25, pending, false, Now.AddMilliseconds(100)));
+        Assert.Equal(10.05, LyricsPosition.Choose(10.05, pending, false, Now.AddMilliseconds(200)));
+        Assert.Equal(11.25, LyricsPosition.Choose(11.25, pending, false, Now.AddSeconds(1)));
+    }
 }

@@ -2,8 +2,11 @@ using System;
 
 namespace Goosic.Windows.Presentation;
 
-/// <summary>A seek that has been asked for and not yet confirmed by the player.</summary>
-public readonly record struct PendingSeek(double Target, DateTimeOffset RequestedAt);
+/// <summary>
+/// A seek that has been asked for and not yet confirmed by the player. <paramref name="Origin"/>
+/// records where playback was before the seek so short lyric-line seeks tighten their landed tolerance.
+/// </summary>
+public readonly record struct PendingSeek(double Target, DateTimeOffset RequestedAt, double? Origin = null);
 
 /// <summary>
 /// What the position line shows while a seek is on its way.

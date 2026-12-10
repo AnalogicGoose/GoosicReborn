@@ -15,12 +15,14 @@ public static class LyricsPosition
     public static double? Choose(double sampleSeconds, PendingSeek? pending, bool scrubbing, DateTimeOffset now)
     {
         var reported = Math.Max(0, sampleSeconds);
-        if (scrubbing)
+        if (scrubbing || pending is not { } seek)
         {
             return reported;
         }
 
-        var (_, settled) = SeekSettle.Show(reported, pending, now);
+        var settled = seek.Origin is not null
+            ? LyricsTiming.SeekSettled(reported, seek.Target, seek.Origin, now - seek.RequestedAt)
+            : SeekSettle.Show(reported, seek, now).Settled;
         return settled ? reported : null;
     }
 }

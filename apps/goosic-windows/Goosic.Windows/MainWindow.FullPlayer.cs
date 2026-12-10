@@ -381,9 +381,13 @@ public sealed partial class MainWindow : Window
             : Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
     }
 
-    private void OnToggleFullPlayerLyrics(object sender, RoutedEventArgs e)
+    private async void OnToggleFullPlayerLyrics(object sender, RoutedEventArgs e)
     {
         ApplyFullPlayerLayout();
+        if (FullPlayerLyricsToggle.IsChecked == true && Model.Lyrics.Count == 0)
+        {
+            await Model.LoadLyricsAsync();
+        }
     }
 
     /// <summary>Seeks to a synced line. Plain lyrics carry no times, so their lines do nothing.</summary>

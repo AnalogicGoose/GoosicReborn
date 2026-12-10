@@ -673,10 +673,12 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     /// <summary>Shows a requested seek at once, and holds it until the player confirms it.</summary>
     internal void BeginSeek(double target)
     {
-        _pendingSeek = new PendingSeek(target, DateTimeOffset.Now);
+        var origin = PlaybackPosition;
+        _pendingSeek = new PendingSeek(target, DateTimeOffset.Now, origin);
         PlaybackPosition = target;
-        // The one confirmation the target gets; samples do not repeat it while the seek is held.
-        FollowLyrics(target, _lyricsFrozen);
+        // Jump the lyrics immediately to the clicked line and hold calmly until the page lands
+        // the seek, rather than sweeping ahead while the renderer buffers and snapping back.
+        FollowLyrics(target, frozen: true, isSeek: true);
     }
 
     /// <summary>The listener paused the current play; a pause near its end is theirs, not the end.</summary>
@@ -999,12 +1001,18 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     internal bool ReportPlayback(BridgeEvent sample)
     {
         IsAdvertisement = sample.IsAdvertisement;
+        var now = DateTimeOffset.Now;
         var position = TimeSpan.FromSeconds(Math.Max(0, sample.CurrentTime));
         var total = TimeSpan.FromSeconds(Math.Max(0, sample.Duration));
-        var lyricPosition = LyricsPosition.Choose(sample.CurrentTime, _pendingSeek, IsScrubbing, DateTimeOffset.Now);
+        var lyricPosition = LyricsPosition.Choose(sample.CurrentTime, _pendingSeek, IsScrubbing, now);
         if (!IsScrubbing)
         {
-            var (shown, settled) = SeekSettle.Show(Math.Max(0, sample.CurrentTime), _pendingSeek, DateTimeOffset.Now);
+            var reported = Math.Max(0, sample.CurrentTime);
+            var (shown, settled) = _pendingSeek is { Origin: not null } pendingSeek
+                ? LyricsTiming.SeekSettled(reported, pendingSeek.Target, pendingSeek.Origin, now - pendingSeek.RequestedAt)
+                    ? (reported, true)
+                    : (pendingSeek.Target, false)
+                : SeekSettle.Show(reported, _pendingSeek, now);
             PlaybackPosition = shown;
             if (settled)
             {
@@ -1030,16 +1038,21 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
                 // this, coming back to the same queue entry kept a "found" state with no lines.
                 _lyricsTrack = null;
                 _lyricsAwaitingLength = null;
+                _lyricsCatalogFallbackSeconds = null;
+                _lastSampledTime = null;
                 ResetLyricFollowing();
                 ConfirmedTrackChanged?.Invoke();
                 AnnounceConfirmed(pending);
                 PresentTracks();
             }
 
-            var frozen = sample.State != "playing";
+            var stalledBuffering = sample.Buffering == true
+                && (_lastSampledTime is null || Math.Abs(sample.CurrentTime - _lastSampledTime.Value) < 0.02);
+            _lastSampledTime = sample.CurrentTime;
+            var frozen = sample.State != "playing" || stalledBuffering;
             if (lyricPosition is { } followed)
             {
-                FollowLyrics(followed, frozen);
+                FollowLyrics(followed, frozen, sample.SampledAt);
             }
 
             if (sample.Duration > 0 && ReferenceEquals(_lyricsAwaitingLength, pending))
@@ -1048,10 +1061,17 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
                 _lyricsAwaitingLength = null;
                 _ = LoadLyricsAsync(force: true);
             }
-            else if (frozen != _lyricsFrozen)
+            else if (sample.Duration > 0 && _lyricsCatalogFallbackSeconds is { } fallback
+                && ReferenceEquals(fallback.Track, pending))
             {
-                // A held seek target is not re-confirmed, but pausing or resuming still lands on it.
-                FollowLyrics(PlaybackPosition, frozen);
+                _lyricsCatalogFallbackSeconds = null;
+                var rounded = (uint)Math.Round(sample.Duration, MidpointRounding.AwayFromZero);
+                var differs = fallback.Seconds is not { } catalogSeconds
+                    || Math.Abs((long)catalogSeconds - rounded) >= 2;
+                if (differs && LyricsState.Source != "Imported")
+                {
+                    _ = LoadLyricsAsync(force: true);
+                }
             }
             NowPlayingArtwork = pending.Artwork;
             NowPlayingTitle = pending.Title;
@@ -1147,6 +1167,12 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
     /// <summary>The track whose wait for a length ran out, so its catalog length is used.</summary>
     private TrackViewModel? _lyricsLengthWaitOver;
 
+    /// <summary>Catalog duration sent when a lookup ran before the player reported its own length.</summary>
+    private (TrackViewModel Track, uint? Seconds)? _lyricsCatalogFallbackSeconds;
+
+    /// <summary>Previous sample time, used to distinguish real stalls from transient MSE readyState blips.</summary>
+    private double? _lastSampledTime;
+
     /// <summary>How long a lookup waits for the page's own length before using the catalog's, as on macOS.</summary>
     private static readonly TimeSpan LyricsLengthWait = TimeSpan.FromSeconds(4);
 
@@ -1189,6 +1215,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
 
         var lookup = LyricsLookup.For(track.Title, track.Artist, track.Subtitle, track.Album, track.Duration,
             measured > 0 ? measured : null);
+        _lyricsCatalogFallbackSeconds = measured <= 0 ? (track, lookup.DurationSeconds) : null;
         var next = await RequestLyricsAsync(lookup, request).ConfigureAwait(true);
         // One quiet retry: a lookup that timed out usually succeeds a moment later, once LRCLIB
         // has fetched the song. Listeners had to close and reopen the panel to get that retry.

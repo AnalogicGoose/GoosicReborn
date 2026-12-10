@@ -202,4 +202,34 @@ public class LyricsTimingTests
         Assert.False(LyricsTiming.Valid([L(1000, "a"), L(1000, "b")], true));
         Assert.True(LyricsTiming.Valid([L(1000, "Hi")], true));
     }
+
+    [Fact]
+    public void SampleAgeClampsDeliveryLatencyAndIgnoresFrozenSamples()
+    {
+        // Built from whole milliseconds: from .NET 7, AddSeconds(100.08) truncates the binary
+        // fraction to 100.0799999 s, which is a tenth of a microsecond short of the age asserted.
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(100_080);
+        Assert.Equal(0.08, LyricsTiming.SampleAgeSeconds(now, 100_000, false), 9);
+        Assert.Equal(0.5, LyricsTiming.SampleAgeSeconds(now, 90_000, false), 9);
+        Assert.Equal(0, LyricsTiming.SampleAgeSeconds(now, 101_000, false), 9);
+        Assert.Equal(0, LyricsTiming.SampleAgeSeconds(now, 100_000, true), 9);
+        Assert.Equal(0, LyricsTiming.SampleAgeSeconds(now, null, false), 9);
+    }
+
+    [Fact]
+    public void UpcomingChangesRespectClockSlewRate()
+    {
+        TimedLine[] lines = [L(1_000, "A"), L(1_900, "B"), L(2_100, "C")];
+        Assert.Equal([1_900L], LyricsTiming.UpcomingChanges(lines, true, 1_000, 1.0));
+        Assert.Empty(LyricsTiming.UpcomingChanges(lines, true, 1_000, 0.85));
+        Assert.Equal([1_900L, 2_100L], LyricsTiming.UpcomingChanges(lines, true, 1_000, 1.15));
+    }
+
+    [Fact]
+    public void KeepsPresentedSurvivesEqualTimestampLines()
+    {
+        TimedLine[] lines = [L(1_000, "One"), L(5_000, "Voice A"), L(5_000, "Voice B")];
+        Assert.True(LyricsTiming.KeepsPresented(2, 0, lines, 4_950));
+        Assert.False(LyricsTiming.KeepsPresented(2, 0, lines, 4_500));
+    }
 }

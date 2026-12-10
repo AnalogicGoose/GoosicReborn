@@ -369,8 +369,8 @@ impl LyricsClient {
             }
             let request = request.config().timeout_global(Some(EXACT_TIMEOUT)).build();
             match self.send(request) {
-                Ok(Some(record)) => return Ok(record),
-                Ok(None) | Err(LyricsError::Upstream(404)) => {}
+                Ok(Some(record)) if Self::document_ref(&record).is_some() => return Ok(record),
+                Ok(Some(_)) | Ok(None) | Err(LyricsError::Upstream(404)) => {}
                 // A slow or failing exact lookup used to end the whole request, so the shell
                 // said "unavailable" for lyrics that search would have found in a moment.
                 Err(error) if falls_back_to_search(&error) => exact_failure = Some(error),

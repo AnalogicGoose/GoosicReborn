@@ -5,249 +5,313 @@ import SwiftUI
 /// Both listening presentations keep lyric navigation, readability and following in step.
 struct NativeMacLyricsView: View {
     @ObservedObject var store: NativeMacModelStore
-    /// The active line follows the confirmed position on every sample, which the model does not
-    /// publish and the throttled `PlaybackClock` would deliver too late.
+    /// Shared presentation clock and active-line follower. Only line, rest, running-state,
+    /// document, and seek changes publish here, so intermediate bridge samples never redraw
+    /// the whole lyric list.
     @ObservedObject var clock: LyricsClock
     let immersive: Bool
+    /// False while covered (such as the side-panel inspector behind the full player) so
+    /// hidden presentations pause their display timers and ignore scroll events.
+    var isVisible = true
+
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var model: GoosicAppModel { store.model }
+    /// Horizontal bleed around the immersive column so glow, hover pills, and `TextRenderer`
+    /// display padding (`fontSize * 0.4`) never touch the viewport clip or fade mask.
+    fileprivate static let bleed: CGFloat = 32
+    private var fontSize: CGFloat { immersive ? 48 : 25 }
+
+    var body: some View {
+        if let lyrics = model.lyrics {
+            if lyrics.synced {
+                NativeMacSyncedLyricsColumn(
+                    store: store,
+                    clock: clock,
+                    lyrics: lyrics,
+                    immersive: immersive,
+                    isVisible: isVisible
+                )
+                .id(clock.documentRevision)
+            } else {
+                unsyncedBody(lyrics)
+                    .id(clock.documentRevision)
+            }
+        } else {
+            placeholderBody
+        }
+    }
+
+    // MARK: - Placeholder
+
+    @ViewBuilder
+    private var placeholderBody: some View {
+        Group {
+            if model.isLoadingLyrics {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text(model.lyricsStatus)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Lyrics", systemImage: "quote.bubble")
+                } description: {
+                    Text(model.lyricsStatus)
+                } actions: {
+                    if model.lyricsFailed {
+                        Button("Try Again") { model.retryLyrics() }
+                            .buttonStyle(.bordered)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if model.currentTrack != nil {
+                Button("Import Timed Lyrics…") { NativeMacLyricsImport.open(model: model) }
+            }
+        }
+    }
+
+    // MARK: - Unsynced lyrics
+
+    private func unsyncedBody(_ lyrics: GoosicLyrics) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: immersive ? 28 : 18) {
+                ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { _, line in
+                    let empty = line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Text(empty ? " " : line.text)
+                        .font(.system(size: fontSize, weight: .bold, design: immersive ? .default : .rounded))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, immersive ? Self.bleed : 18)
+            .padding(.top, immersive ? 96 : 24)
+            .padding(.bottom, immersive ? 96 : 48)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .mask { NativeMacLyricsFadeMask(immersive: immersive, increasedContrast: contrast == .increased) }
+        .padding(.horizontal, immersive ? -Self.bleed : 0)
+        .contextMenu {
+            Button("Import Timed Lyrics…") { NativeMacLyricsImport.open(model: model) }
+        }
+    }
+}
+
+private struct NativeMacLyricsFadeMask: View {
+    let immersive: Bool
+    let increasedContrast: Bool
+
+    var body: some View {
+        if increasedContrast {
+            Rectangle()
+        } else {
+            // The full player's column fills the window, so its fade is Music's: short under
+            // the title-bar controls, long and gradual toward the bottom edge, where coming
+            // lines thin out rather than stop.
+            LinearGradient(stops: immersive ? [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: 0.16),
+                .init(color: .black, location: 0.58),
+                .init(color: .black.opacity(0.35), location: 0.82),
+                .init(color: .clear, location: 1)
+            ] : [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: 0.1),
+                .init(color: .black, location: 0.86),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+/// Synced lyrics presentation keyed per `documentRevision`, so every new song or imported
+/// lyrics document starts with fresh layout measurements and scroll state without racing
+/// `.onGeometryChange` against `.onChange` resets.
+private struct NativeMacSyncedLyricsColumn: View {
+    @ObservedObject var store: NativeMacModelStore
+    @ObservedObject var clock: LyricsClock
+    let lyrics: GoosicLyrics
+    let immersive: Bool
+    let isVisible: Bool
+
     @Environment(\.goosicReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var followsPlayback = true
-    @State private var positionSample = Date()
-    /// Where the presentation's clock stood at `positionSample`, and how fast it runs from
-    /// there. It follows the confirmed position without stepping to it; see `reanchor`.
-    @State private var positionBase: Double = 0
-    @State private var positionRate: Double = 1
-    /// The line being sung. It follows the interpolated position, not only the confirmed one,
-    /// which arrives about once a second and would make every line change late.
-    @State private var activeIndex: Int?
-    /// The current line has reached its supplied end and the next has not begun. Nothing is
-    /// lit then, as in Music, and a long enough rest shows the interlude dots.
-    @State private var resting = false
-    /// How far every row is drawn below its place, in points. A line change scrolls the
-    /// column at once and sets this to the distance scrolled, so nothing has moved yet; each
-    /// row then springs back to zero in its own time. That is how Music moves its lyrics: no
-    /// two lines travel together.
-    @State private var shift: CGFloat = 0
-    /// The line the rows fall in behind: rows at or above it move first.
+    @State private var displayOffset: CGFloat = 0
+    @State private var shouldAnimateScroll = false
+    @State private var moveTogether = true
     @State private var leader = 0
-    @State private var viewport: CGFloat = 0
+    @State private var viewportSize: CGSize = .zero
+    @State private var hasPositioned = false
     @State private var rows = RowBox()
-    @State private var hoveredLine: String?
-    @FocusState private var focusedLine: String?
+    @State private var hoveredLine: Int?
+    @FocusState private var focusedLine: Int?
 
     private var model: GoosicAppModel { store.model }
+    private var viewport: CGFloat { viewportSize.height }
+    private var rowSpacing: CGFloat { immersive ? 40 : 22 }
     private var canSeek: Bool {
         model.isSeekable && model.serviceConnected && !model.accountOperationInProgress
             && model.playbackTransition == .idle
     }
-    /// Nothing may be interpolated while the position is not actually advancing.
-    private var clockFrozen: Bool {
-        model.isPaused || model.isAdvertisement || !model.serviceConnected
-            || model.playbackTransition != .idle
-    }
 
     var body: some View {
-        if let lyrics = model.lyrics {
-            ScrollViewReader { reader in
-                VStack(alignment: .leading, spacing: 12) {
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: immersive ? 40 : 22) {
-                            if let intro = LyricsTiming.interlude(
-                                lines: lyrics.lines, synced: lyrics.synced, index: nil) {
-                                placed(
-                                    interludeDots(intro, active: activeIndex == nil)
-                                        .frame(maxWidth: .infinity, alignment: .leading),
-                                    id: Self.introID, order: -1)
-                            }
-                            ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                                placed(
-                                    lyricLine(line, index: index, active: index == activeIndex && !resting,
-                                              synced: lyrics.synced),
-                                    id: index, order: index)
-                                if let gap = LyricsTiming.interlude(
-                                    lines: lyrics.lines, synced: lyrics.synced, after: index) {
-                                    placed(
-                                        interludeDots(gap, active: resting && index == activeIndex)
-                                            .frame(maxWidth: .infinity, alignment: .leading),
-                                        id: Self.gapID(after: index), order: index + 1)
-                                }
-                            }
-                        }
-                        .coordinateSpace(name: Self.rowSpace)
-                        .padding(.horizontal, immersive ? Self.bleed : 18)
-                        // Room for any row to reach the anchor, the first and the last
-                        // included. The move below relies on the column scrolling by exactly
-                        // the distance between two rows, which a clamped scroll would not.
-                        .padding(.top, max(immersive ? 160 : 120, viewport * Self.anchor))
-                        .padding(.bottom, max(immersive ? 160 : 120, viewport * (1 - Self.anchor)))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
-                    .mask {
-                        if contrast == .increased {
-                            Rectangle()
-                        } else {
-                            // The full player's column fills the window, so its fade is Music's:
-                            // short under the title-bar controls, long and gradual toward the
-                            // bottom edge, where the coming lines thin out rather than stop.
-                            LinearGradient(stops: immersive ? [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.16),
-                                .init(color: .black, location: 0.58),
-                                .init(color: .black.opacity(0.35), location: 0.82),
-                                .init(color: .clear, location: 1)
-                            ] : [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.1),
-                                .init(color: .black, location: 0.86),
-                                .init(color: .clear, location: 1)
-                            ], startPoint: .top, endPoint: .bottom)
-                        }
-                    }
-                    // The scroll view clips at its edges and the immersive column has no side
-                    // padding of its own, so the swelling dots, a held letter's glow and the
-                    // pointer highlight were cut off on the left. This widens the scroll view
-                    // and leaves the text where it was. It comes after the mask on purpose: a
-                    // mask applied to the narrowed view trimmed the sides straight off again.
-                    .padding(.horizontal, immersive ? -Self.bleed : 0)
-                    .contextMenu {
-                        Button("Import Timed Lyrics…") { NativeMacLyricsImport.open(model: model) }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if lyrics.synced && !followsPlayback {
-                            Button("Resume lyrics", systemImage: "arrow.down.to.line") {
-                                followsPlayback = true
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .padding(12)
-                        }
-                    }
-                    .background(NativeMacScrollInteractionObserver { followsPlayback = false })
-                    .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in followsPlayback = false })
-                    .onAppear {
-                        rows.followed = nil
-                        let current = model.activeLyricIndex
-                        activeIndex = current
-                        resting = LyricsTiming.rests(
-                            lines: lyrics.lines, index: current,
-                            positionMs: Int64(model.lyricsPosition * 1_000))
-                        scroll(reader, to: anchor(lyrics, index: current, resting: resting), animated: false)
-                    }
-                    .onChange(of: viewport) { _, _ in
-                        // The padding just changed, so the anchor row is no longer at the anchor.
-                        if followsPlayback {
-                            scroll(reader, to: anchor(lyrics, index: activeIndex, resting: resting), animated: false)
-                        }
-                    }
-                    .onChange(of: activeIndex) { _, current in
-                        if followsPlayback {
-                            scroll(reader, to: anchor(lyrics, index: current, resting: resting), animated: true)
-                        }
-                    }
-                    .onChange(of: resting) { _, rests in
-                        if followsPlayback {
-                            scroll(reader, to: anchor(lyrics, index: activeIndex, resting: rests), animated: true)
-                        }
-                    }
-                    .onChange(of: followsPlayback) { _, follow in
-                        if follow {
-                            scroll(reader, to: anchor(lyrics, index: activeIndex, resting: resting), animated: true)
-                        }
+        let items = rowItems(for: lyrics)
+        let currentAnchor = anchorRow(in: items, lyrics: lyrics)
+        let spacing = rowSpacing
+        let _ = clock.seekRevision
+        return GeometryReader { proxy in
+            let height = proxy.size.height
+            let pad = padding(for: height)
+            ZStack(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: spacing) {
+                    ForEach(items) { item in
+                        placed(
+                            item, totalCount: items.count, spacing: spacing,
+                            lyrics: lyrics, currentAnchor: currentAnchor,
+                            viewport: height, topPad: pad.top
+                        )
                     }
                 }
-                .task(id: FollowSample(
-                    position: model.lyricsPosition, frozen: clockFrozen,
-                    track: model.currentTrack?.id, lyrics: lyrics
-                )) { await follow(lyrics) }
-                .onChange(of: model.currentTrack?.id) { _, _ in
+                // SwiftUI's `TextRenderer.displayPadding` widens `Text`'s line-break box by
+                // `fontSize * 0.4` on the trailing edge; reserving that extra room keeps lines
+                // wrapped inside the column rather than reaching the right clip edge.
+                .padding(.leading, immersive ? NativeMacLyricsView.bleed : 18)
+                .padding(
+                    .trailing,
+                    (immersive ? NativeMacLyricsView.bleed : 18) + ceil(fontSize * 0.45)
+                )
+                .padding(.top, pad.top)
+                .padding(.bottom, pad.bottom)
+                .frame(width: proxy.size.width, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: proxy.size.width, height: height, alignment: .topLeading)
+            .clipped()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                viewportSize = newSize
+                guard newSize.height > 0 else { return }
+                if followsPlayback {
+                    snapToAnchor(currentAnchor, viewport: newSize.height)
+                } else {
+                    setOffsetImmediate(min(max(displayOffset, 0), maxScrollOffset(viewport: newSize.height)))
+                }
+            }
+        }
+        .mask { NativeMacLyricsFadeMask(immersive: immersive, increasedContrast: contrast == .increased) }
+        // The column clips at its edges and the immersive column has no side padding of its own,
+        // so swelling dots, held-letter glow and the pointer highlight were cut off on the left.
+        // Widening after the mask preserves that room without clipping the sides again.
+        .padding(.horizontal, immersive ? -NativeMacLyricsView.bleed : 0)
+        .contextMenu {
+            Button("Import Timed Lyrics…") { NativeMacLyricsImport.open(model: model) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !followsPlayback {
+                Button("Resume lyrics", systemImage: "arrow.down.to.line") {
                     followsPlayback = true
-                    activeIndex = nil
-                    resting = false
-                    rows.reset()
-                    shift = 0
+                    moveToAnchor(currentAnchor, together: true, animated: true)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(12)
+            }
+        }
+        .background(
+            NativeMacScrollInteractionObserver(
+                isEnabled: isVisible,
+                followsPlayback: followsPlayback
+            ) { deltaY in
+                let maxOffset = maxScrollOffset(viewport: viewport)
+                followsPlayback = false
+                moveTogether = true
+                setOffsetImmediate(min(max(displayOffset - deltaY, 0), maxOffset))
+            }
+        )
+        .onChange(of: currentAnchor) { _, next in
+            guard followsPlayback else { return }
+            moveToAnchor(next, together: false, animated: true)
+        }
+        .onChange(of: isVisible) { _, visible in
+            if visible, followsPlayback, viewport > 0 {
+                snapToAnchor(currentAnchor, viewport: viewport)
+            }
+        }
+        .onChange(of: canSeek) { _, seekable in
+            if !seekable { hoveredLine = nil }
+        }
+        .onChange(of: focusedLine) { _, focused in
+            guard let focused,
+                  let item = items.first(where: { $0.id == .line(focused) }),
+                  rows.layout.frames.indices.contains(item.order),
+                  let frame = rows.layout.frames[item.order],
+                  viewport > 0
+            else { return }
+            let pad = padding(for: viewport)
+            let top = pad.top + CGFloat(frame.minY) - displayOffset
+            let bottom = top + CGFloat(frame.height)
+            if top < viewport * 0.12 || bottom > viewport * 0.88,
+               let target = targetOffset(forOrder: item.order, viewport: viewport) {
+                followsPlayback = false
+                moveTogether = true
+                if reduceMotion {
+                    setOffsetImmediate(target)
+                } else {
+                    shouldAnimateScroll = true
+                    displayOffset = target
                 }
             }
-        } else {
-            ContentUnavailableView(
-                "Lyrics", systemImage: "quote.bubble", description: Text(model.lyricsStatus)
-            )
         }
     }
 
-    /// What restarts the following: a newly confirmed position, a pause or resume, another
-    /// track, or different lyrics for the same one.
-    private struct FollowSample: Equatable {
-        let position: Double
-        let frozen: Bool
-        let track: String?
-        let lyrics: GoosicLyrics
-    }
-
-    /// Takes the confirmed position, then changes line on time for every line that begins
-    /// before the next confirmation is due. It only ever draws; it never moves playback.
-    private func follow(_ lyrics: GoosicLyrics) async {
-        let sample = Date()
-        let anchor = LyricsTiming.reanchor(
-            predicted: LyricsTiming.displayPosition(
-                confirmed: positionBase, elapsed: sample.timeIntervalSince(positionSample),
-                frozen: false, rate: positionRate),
-            confirmed: model.lyricsPosition, frozen: clockFrozen)
-        let confirmed = anchor.base
-        positionBase = anchor.base
-        positionRate = anchor.rate
-        positionSample = sample
-        let positionMs = Int64(confirmed * 1_000)
-        let lines = lyrics.lines
-        let current = GoosicAppModel.activeLyricIndex(
-            lines: lines, synced: lyrics.synced, positionMs: positionMs)
-        if LyricsTiming.keepsPresented(activeIndex, confirmed: current, lines: lines, positionMs: positionMs) {
-            // The line already shown is about to start; it is neither stepped back nor at rest.
-            resting = false
-        } else {
-            var rests = LyricsTiming.rests(lines: lines, index: current, positionMs: positionMs)
-            // A rest already shown survives a confirmation just short of the line's end.
-            if !rests, resting, current == activeIndex, let current, let end = lines[current].endMs,
-               (1...250).contains(end - positionMs) {
-                rests = true
-            }
-            activeIndex = current
-            resting = rests
-        }
-        guard !clockFrozen else { return }
-        for moment in LyricsTiming.upcomingChanges(
-            lines: lines, synced: lyrics.synced, afterMs: positionMs) {
-            let wait = (Double(moment) / 1_000 - confirmed) / anchor.rate - Date().timeIntervalSince(sample)
-            if wait > 0 {
-                try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(8))
-            }
-            if Task.isCancelled { return }
-            let index = GoosicAppModel.activeLyricIndex(
-                lines: lines, synced: lyrics.synced, positionMs: moment)
-            activeIndex = index
-            resting = LyricsTiming.rests(lines: lines, index: index, positionMs: moment)
+    private func setOffsetImmediate(_ offset: CGFloat) {
+        shouldAnimateScroll = false
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            displayOffset = offset
         }
     }
 
-    /// The row the column follows: the dots while an interlude plays, otherwise the line.
-    private func anchor(_ lyrics: GoosicLyrics, index: Int?, resting: Bool) -> Int? {
-        guard let index, resting,
-              LyricsTiming.interlude(lines: lyrics.lines, synced: lyrics.synced, after: index) != nil
-        else { return index }
-        return Self.gapID(after: index)
+    // MARK: - Row identity, layout & spring positioning
+
+    private enum RowID: Hashable {
+        case intro
+        case line(Int)
+        case gap(Int)
     }
 
-    /// The row of dots drawn after a line whose rest is long enough to show.
-    private static func gapID(after index: Int) -> Int { -2 - index }
+    private struct AnchorTarget: Equatable {
+        let id: RowID
+        let order: Int
+    }
 
-    /// The row drawn before the first line while the introduction plays.
-    private static let introID = -1
-    /// Room beside the immersive text for what is drawn outside its bounds.
-    private static let bleed: CGFloat = 16
+    private struct RowItem: Identifiable {
+        let id: RowID
+        let order: Int
+        let kind: Kind
+
+        enum Kind {
+            case intro(LyricsTiming.Interlude)
+            case line(index: Int, line: GoosicLyricsLine)
+            case gap(after: Int, interlude: LyricsTiming.Interlude)
+        }
+    }
+
     /// The full player's size matches Music's full-screen lyrics, about 1.6 times the panel's.
     private var fontSize: CGFloat { immersive ? 48 : 25 }
 
-    private static let rowSpace = "lyricRows"
     /// Where the row being followed sits in the viewport, as a fraction of its height.
     private static let anchor: CGFloat = 0.36
     /// One row's motion, measured from a recording of Music on November 16, 2026: a critically
@@ -256,85 +320,218 @@ struct NativeMacLyricsView: View {
     /// How long each row below the leader waits after the one above, from the same recording.
     private static let rowDelay = 0.05
 
-    /// Where the rows are laid out and which one the column follows. It is not view state:
-    /// every row reports its place, and none of those reports should redraw anything.
+    /// Intrinsic row heights and static cumulative positions, kept outside `@State` value
+    /// observation so geometry updates never trigger redundant view-tree diffs.
     @MainActor
     private final class RowBox {
-        var tops: [Int: CGFloat] = [:]
-        var followed: Int?
-        func reset() {
-            tops = [:]
-            followed = nil
-        }
+        var layout = LyricsColumnLayout()
+        func reset() { layout.reset() }
     }
 
-    /// A row in the column: it reports where it is laid out, and is drawn `shift` below that.
-    private func placed<Row: View>(_ row: Row, id: Int, order: Int) -> some View {
-        let delay = Double(min(max(order - leader, 0), 10)) * Self.rowDelay
-        return row
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.rowSpace)).minY } action: {
-                rows.tops[id] = $0
+    private func rowItems(for lyrics: GoosicLyrics) -> [RowItem] {
+        var items: [RowItem] = []
+        items.reserveCapacity(lyrics.lines.count + 4)
+        var order = 0
+        if let intro = LyricsTiming.interlude(lines: lyrics.lines, synced: true, index: nil) {
+            items.append(RowItem(id: .intro, order: order, kind: .intro(intro)))
+            order += 1
+        }
+        for (index, line) in lyrics.lines.enumerated() {
+            items.append(RowItem(id: .line(index), order: order, kind: .line(index: index, line: line)))
+            order += 1
+            if let gap = LyricsTiming.interlude(lines: lyrics.lines, synced: true, after: index) {
+                items.append(RowItem(id: .gap(index), order: order, kind: .gap(after: index, interlude: gap)))
+                order += 1
             }
-            .offset(y: shift)
-            // Taking up the shift is instant; only giving it back is a movement.
-            .animation(shift == 0 && !reduceMotion ? Self.rowSpring.delay(delay) : nil, value: shift)
-            .id(id)
+        }
+        return items
     }
 
-    private func scroll(_ reader: ScrollViewProxy, to index: Int?, animated: Bool) {
-        // Before the first line the introduction's row is the current one, when there is one.
-        let id = index ?? Self.introID
-        let point = UnitPoint(x: 0, y: Self.anchor)
-        let from = rows.followed
-        rows.followed = id
-        guard animated, !reduceMotion else {
-            reader.scrollTo(id, anchor: point)
+    /// The row the column follows: the dots while an interlude plays, otherwise the active line,
+    /// or the first row before the first line when there is no introduction interlude.
+    private func anchorRow(in items: [RowItem], lyrics: GoosicLyrics) -> AnchorTarget? {
+        guard !items.isEmpty else { return nil }
+        let wanted: RowID
+        if let index = clock.activeIndex {
+            if clock.resting,
+               LyricsTiming.interlude(lines: lyrics.lines, synced: true, after: index) != nil {
+                wanted = .gap(index)
+            } else {
+                wanted = .line(index)
+            }
+        } else {
+            wanted = items[0].id
+        }
+        guard let item = items.first(where: { $0.id == wanted }) else {
+            return AnchorTarget(id: items[0].id, order: items[0].order)
+        }
+        return AnchorTarget(id: item.id, order: item.order)
+    }
+
+    private func padding(for height: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let pad = LyricsColumnLayout.padding(
+            for: Double(height), immersive: immersive, anchor: Double(Self.anchor)
+        )
+        return (CGFloat(pad.top), CGFloat(pad.bottom))
+    }
+
+    private func maxScrollOffset(viewport height: CGFloat) -> CGFloat {
+        CGFloat(rows.layout.maxScrollOffset(
+            viewport: Double(height), immersive: immersive, anchor: Double(Self.anchor)
+        ))
+    }
+
+    private func targetOffset(forOrder order: Int, viewport height: CGFloat) -> CGFloat? {
+        rows.layout.targetOffset(
+            forOrder: order, viewport: Double(height),
+            immersive: immersive, anchor: Double(Self.anchor)
+        ).map { CGFloat($0) }
+    }
+
+    private func snapToAnchor(_ anchor: AnchorTarget?, viewport height: CGFloat) {
+        guard let anchor, let target = targetOffset(forOrder: anchor.order, viewport: height)
+        else { return }
+        hasPositioned = true
+        moveTogether = true
+        leader = anchor.order
+        setOffsetImmediate(target)
+    }
+
+    private func moveToAnchor(_ anchor: AnchorTarget?, together: Bool, animated: Bool) {
+        guard let anchor, let target = targetOffset(forOrder: anchor.order, viewport: viewport)
+        else { return }
+        if !hasPositioned || !animated || !isVisible || reduceMotion {
+            hasPositioned = true
+            moveTogether = true
+            leader = anchor.order
+            setOffsetImmediate(target)
             return
         }
-        guard let from, from != id, let old = rows.tops[from], let new = rows.tops[id] else {
-            // Returning to the row already followed, or a row not laid out yet: the column
-            // moves as one.
-            withAnimation(Self.rowSpring) { reader.scrollTo(id, anchor: point) }
+        guard abs(target - displayOffset) >= 0.5 else {
+            leader = anchor.order
             return
         }
-        var still = Transaction()
-        still.disablesAnimations = true
-        withTransaction(still) {
-            reader.scrollTo(id, anchor: point)
-            leader = activeIndex ?? -1
-            shift = new - old
-        }
-        // On the next turn, so the shift is taken up before it is given back; set in the same
-        // turn the two would cancel and the rows would simply jump.
-        DispatchQueue.main.async { shift = 0 }
+        let farJump = viewport > 0 && abs(target - displayOffset) > viewport * 1.5
+        shouldAnimateScroll = true
+        moveTogether = together || farJump
+        leader = anchor.order
+        displayOffset = target
+    }
+
+    private func rowAnimation(order: Int) -> Animation? {
+        guard shouldAnimateScroll, !reduceMotion else { return nil }
+        if moveTogether { return Self.rowSpring }
+        let delay = Double(min(max(order - leader, 0), 10)) * Self.rowDelay
+        return Self.rowSpring.delay(delay)
     }
 
     @ViewBuilder
-    private func lyricLine(_ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool) -> some View {
-        if synced && canSeek {
-            Button {
-                followsPlayback = true
-                model.seek(to: Double(line.atMs) / 1_000)
-            } label: {
-                lineLabel(line, index: index, active: active, synced: synced)
-                    // The line under the pointer is marked the way Music marks it.
-                    .background {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.primary.opacity(hoveredLine == line.id ? 0.08 : 0))
-                            .padding(.horizontal, -10)
-                            .padding(.vertical, -6)
-                            .animation(.easeOut(duration: 0.15), value: hoveredLine)
-                    }
+    private func placed(
+        _ item: RowItem, totalCount: Int, spacing: CGFloat,
+        lyrics: GoosicLyrics, currentAnchor: AnchorTarget?,
+        viewport height: CGFloat, topPad: CGFloat
+    ) -> some View {
+        let frame = rows.layout.frames.indices.contains(item.order)
+            ? rows.layout.frames[item.order] : nil
+        let isNearViewport: Bool = {
+            guard height > 0, let frame else {
+                if case .line(let index, _) = item.kind {
+                    return abs(index - (clock.activeIndex ?? 0)) <= 12
+                }
+                return true
             }
-            .buttonStyle(.plain)
-            .focused($focusedLine, equals: line.id)
-            .onHover { hoveredLine = $0 ? line.id : nil }
-            .accessibilityLabel("Play from: \(line.text.isEmpty ? "Instrumental" : line.text)")
-            .accessibilityValue(active ? "Current line" : "")
-        } else {
-            lineLabel(line, index: index, active: active, synced: synced)
-                .accessibilityValue(active ? "Current line" : "")
+            let top = topPad + CGFloat(frame.minY) - displayOffset
+            let bottom = top + CGFloat(frame.height)
+            return bottom > -height * 0.5 && top < height * 1.5
+        }()
+        let isHitVisible: Bool = {
+            guard height > 0, let frame else { return true }
+            let top = topPad + CGFloat(frame.minY) - displayOffset
+            let bottom = top + CGFloat(frame.height)
+            return bottom > 0 && top < height
+        }()
+
+        Group {
+            switch item.kind {
+            case .intro(let intro):
+                interludeDots(intro, active: clock.activeIndex == nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            case .line(let index, let line):
+                lyricLine(
+                    line, index: index, order: item.order,
+                    active: index == clock.activeIndex && !clock.resting,
+                    synced: lyrics.synced,
+                    lines: lyrics.lines,
+                    allowEffects: isNearViewport)
+            case .gap(let after, let gap):
+                interludeDots(gap, active: clock.resting && after == clock.activeIndex)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            guard newHeight > 0 else { return }
+            guard rows.layout.setHeight(
+                Double(newHeight), at: item.order, totalCount: totalCount, spacing: Double(spacing)
+            ) else { return }
+            let liveViewport = viewport > 0 ? viewport : height
+            guard rows.layout.isComplete, liveViewport > 0 else { return }
+            if viewportSize.height <= 0 {
+                viewportSize = CGSize(width: viewportSize.width, height: liveViewport)
+            }
+            if !hasPositioned || !shouldAnimateScroll {
+                if followsPlayback {
+                    snapToAnchor(currentAnchor, viewport: liveViewport)
+                } else {
+                    setOffsetImmediate(min(max(displayOffset, 0), maxScrollOffset(viewport: liveViewport)))
+                }
+            }
+        }
+        .allowsHitTesting(isHitVisible)
+        .offset(y: -displayOffset)
+        .animation(rowAnimation(order: item.order), value: displayOffset)
+    }
+
+    // MARK: - Line rendering
+
+    private func lyricLine(
+        _ line: GoosicLyricsLine, index: Int, order: Int, active: Bool, synced: Bool,
+        lines: [GoosicLyricsLine], allowEffects: Bool
+    ) -> some View {
+        let empty = line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Button {
+            guard canSeek else { return }
+            let wasFollowing = followsPlayback
+            followsPlayback = true
+            moveTogether = !wasFollowing
+            model.seek(to: Double(line.atMs) / 1_000)
+            if !wasFollowing {
+                let target = AnchorTarget(id: .line(index), order: order)
+                moveToAnchor(target, together: true, animated: true)
+            }
+        } label: {
+            lineLabel(line, index: index, active: active, synced: synced,
+                      lines: lines, allowEffects: allowEffects)
+                // The line under the pointer is marked the way Music marks it.
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(canSeek && hoveredLine == index ? 0.08 : 0))
+                        .padding(.horizontal, -10)
+                        .padding(.vertical, -6)
+                        .animation(.easeOut(duration: 0.15), value: hoveredLine)
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSeek)
+        .focused($focusedLine, equals: index)
+        .onHover { hovering in
+            if hovering {
+                if canSeek { hoveredLine = index }
+            } else if hoveredLine == index {
+                hoveredLine = nil
+            }
+        }
+        .accessibilityLabel("Play from: \(empty ? "Instrumental" : line.text)")
+        .accessibilityValue(active ? "Current line" : "")
     }
 
     /// Redraws its content at display cadence while `live`, handing it the position to draw
@@ -344,11 +541,9 @@ struct NativeMacLyricsView: View {
     ) -> some View {
         // At 30 frames a second the sweep visibly stepped. Only the one line being sung, or one
         // row of dots, is ever live, so drawing it at 60 costs little.
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !live || clockFrozen)) { context in
-            content(LyricsTiming.displayPosition(
-                confirmed: live && !clockFrozen ? positionBase : model.lyricsPosition,
-                elapsed: context.date.timeIntervalSince(positionSample),
-                frozen: !live || clockFrozen, rate: positionRate) * 1_000)
+        let running = live && isVisible && clock.isRunning
+        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running)) { context in
+            content(clock.positionMs(at: context.date))
         }
     }
 
@@ -375,14 +570,17 @@ struct NativeMacLyricsView: View {
     }
 
     /// Whether this line is being swept word by word right now.
-    private func sweeps(_ line: GoosicLyricsLine, active: Bool, synced: Bool) -> Bool {
+    private func sweeps(_ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool) -> Bool {
         active && synced && !(line.words ?? []).isEmpty && followsPlayback
-            && !reduceMotion && contrast != .increased && focusedLine != line.id
+            && !reduceMotion && contrast != .increased && focusedLine != index
     }
 
-    private func lineLabel(_ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool) -> some View {
-        let gap = line.text.isEmpty
-            ? LyricsTiming.interlude(lines: model.lyrics?.lines ?? [], synced: synced, index: index) : nil
+    private func lineLabel(
+        _ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool,
+        lines: [GoosicLyricsLine], allowEffects: Bool
+    ) -> some View {
+        let empty = line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let gap = empty ? LyricsTiming.interlude(lines: lines, synced: synced, index: index) : nil
         // Every line keeps this one structure, so a line becoming current animates into its
         // emphasis instead of being replaced by a different view. Only the line being swept
         // redraws at display cadence.
@@ -390,16 +588,18 @@ struct NativeMacLyricsView: View {
             if let gap {
                 interludeDots(gap, active: active)
             } else {
-                ticking(sweeps(line, active: active, synced: synced)) { position in
-                    lineText(line, active: active, synced: synced, position: position)
+                ticking(sweeps(line, index: index, active: active, synced: synced)) { position in
+                    lineText(line, index: index, active: active, synced: synced, position: position)
                 }
             }
         }
-        .modifier(emphasis(line, index: index, active: active, synced: synced))
+        .modifier(emphasis(index: index, active: active, synced: synced, allowEffects: allowEffects))
     }
 
-    private func lineText(_ line: GoosicLyricsLine, active: Bool, synced: Bool, position: Double) -> some View {
-        let swept = sweeps(line, active: active, synced: synced)
+    private func lineText(
+        _ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool, position: Double
+    ) -> some View {
+        let swept = sweeps(line, index: index, active: active, synced: synced)
         // The words must spell the line exactly, or the line is drawn whole.
         let segments = LyricsTiming.segments(line)
         let words = synced && segments.map(\.text).joined() == line.text ? segments : []
@@ -423,7 +623,8 @@ struct NativeMacLyricsView: View {
     private func lineContent(
         _ line: GoosicLyricsLine, words: [GoosicLyricsWord], swept: Bool, position: Double
     ) -> Text {
-        let plain = Text(line.text.isEmpty ? "♪" : line.text)
+        let empty = line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let plain = Text(empty ? "♪" : line.text)
         guard !words.isEmpty else { return plain }
         if #available(macOS 15, *) {
             return words.enumerated().reduce(Text("")) { text, word in
@@ -449,15 +650,17 @@ struct NativeMacLyricsView: View {
 
     /// The listening treatment shared by a line of text and a row of dots: context is dimmed,
     /// softened and set back; exploration and accessibility keep it sharp.
-    private func emphasis(_ line: GoosicLyricsLine, index: Int, active: Bool, synced: Bool) -> NativeMacLyricEmphasis {
+    private func emphasis(
+        index: Int, active: Bool, synced: Bool, allowEffects: Bool
+    ) -> NativeMacLyricEmphasis {
         // Before the first line every line is still to come.
-        let offset = index - (activeIndex ?? -1)
+        let offset = index - (clock.activeIndex ?? -1)
         let distance = Double(abs(offset))
-        let softened = synced && !active && followsPlayback && contrast != .increased
-            && focusedLine != line.id && hoveredLine != line.id
+        let pointed = focusedLine == index || (canSeek && hoveredLine == index)
+        let softened = synced && !active && followsPlayback && contrast != .increased && !pointed
         // Nothing is being sung: the introduction, or a line that has reached its end.
-        let idle = resting || activeIndex == nil
-        let upcoming = offset > 0 || (resting && offset == 0)
+        let idle = clock.resting || clock.activeIndex == nil
+        let upcoming = offset > 0 || (clock.resting && offset == 0)
         let opacity: Double
         let blur: Double
         if !softened {
@@ -465,21 +668,21 @@ struct NativeMacLyricsView: View {
         } else if upcoming {
             // What is about to be sung stays readable, and sharp while nothing is lit.
             opacity = idle ? 0.62 : max(0.3, 0.6 - (distance - 1) * 0.07)
-            blur = idle ? 0 : min(3, distance * 0.5)
+            blur = idle || !allowEffects ? 0 : min(3, distance * 0.5)
         } else {
             // What has been sung falls back further.
             opacity = max(0.16, 0.34 - (distance - 1) * 0.06)
-            blur = min(3, 0.8 + distance * 0.6)
+            blur = allowEffects ? min(3, 0.8 + distance * 0.6) : 0
         }
         return NativeMacLyricEmphasis(
             opacity: opacity,
             blur: blur,
-            glow: active && contrast != .increased ? (immersive ? 8 : 5) : 0,
+            glow: active && allowEffects && contrast != .increased ? (immersive ? 8 : 5) : 0,
             // Lines below the current one follow it a beat apart, so a line change travels
             // down the column instead of every line moving at once.
             stagger: reduceMotion ? nil : Double(min(max(offset, 0), 6)) * 0.05,
-            trigger: (activeIndex ?? -1) * 2 + (resting ? 1 : 0),
-            revealed: focusedLine == line.id || hoveredLine == line.id)
+            trigger: (clock.activeIndex ?? -1) * 2 + (clock.resting ? 1 : 0),
+            revealed: pointed)
     }
 }
 
@@ -577,9 +780,12 @@ private struct NativeMacLyricSweepRenderer: TextRenderer {
                 }
             }
         }
-        for (index, runs) in words {
-            draw(runs, sweep: sweeps[index],
-                 characters: characters.indices.contains(index) ? characters[index] : 0, in: context)
+        // Draw in deterministic word order so overlapping swell/glow never flickers with hash order.
+        for index in words.keys.sorted() {
+            if let runs = words[index] {
+                draw(runs, sweep: sweeps[index],
+                     characters: characters.indices.contains(index) ? characters[index] : 0, in: context)
+            }
         }
     }
 
@@ -658,22 +864,39 @@ private struct NativeMacLyricSweepRenderer: TextRenderer {
     }
 }
 
-/// Observe wheel/trackpad input without intercepting it, including on macOS 14.
-/// The window and bounds check confines the monitor to this lyric viewport.
+/// Receives wheel and trackpad scroll gestures inside the synced lyrics viewport.
+///
+/// Ignores post-release trackpad momentum while following is active so coasting inertia never
+/// undoes "Resume lyrics" or click-to-seek, and ignores events when the presentation is covered.
 private struct NativeMacScrollInteractionObserver: NSViewRepresentable {
-    let onScroll: () -> Void
+    let isEnabled: Bool
+    let followsPlayback: Bool
+    let onScrollDeltaY: (CGFloat) -> Void
 
     func makeNSView(context: Context) -> ScrollObserverView {
         let view = ScrollObserverView()
-        view.onScroll = onScroll
+        view.isEnabled = isEnabled
+        view.followsPlayback = followsPlayback
+        view.onScrollDeltaY = onScrollDeltaY
         return view
     }
 
-    func updateNSView(_ view: ScrollObserverView, context: Context) { view.onScroll = onScroll }
+    func updateNSView(_ view: ScrollObserverView, context: Context) {
+        view.isEnabled = isEnabled
+        if followsPlayback && !view.followsPlayback {
+            view.engageAccumulator = 0
+        }
+        view.followsPlayback = followsPlayback
+        view.onScrollDeltaY = onScrollDeltaY
+    }
+
     static func dismantleNSView(_ view: ScrollObserverView, coordinator: ()) { view.stopObserving() }
 
     final class ScrollObserverView: NSView {
-        var onScroll: (() -> Void)?
+        var isEnabled = true
+        var followsPlayback = true
+        var engageAccumulator: CGFloat = 0
+        var onScrollDeltaY: ((CGFloat) -> Void)?
         private var monitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -683,14 +906,43 @@ private struct NativeMacScrollInteractionObserver: NSViewRepresentable {
             stopObserving()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                MainActor.assumeIsolated {
-                    if let self, event.window === self.window,
-                       self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
-                       event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
-                        self.onScroll?()
+                let consumed = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, self.isEnabled, !self.isHiddenOrHasHiddenAncestor,
+                          event.window === self.window,
+                          self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+                    else { return false }
+                    if event.phase == .began || event.phase == .ended || event.phase == .cancelled {
+                        self.engageAccumulator = 0
                     }
+                    if self.followsPlayback {
+                        // Ignore leftover coasting inertia and resting-finger preparation phases.
+                        if event.momentumPhase != [] || event.phase == .mayBegin || event.phase == .cancelled {
+                            return event.momentumPhase != []
+                        }
+                    }
+                    let deltaY = event.hasPreciseScrollingDeltas
+                        ? event.scrollingDeltaY
+                        : event.scrollingDeltaY * 14
+                    guard abs(deltaY) > 0.01,
+                          abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) * 0.5
+                    else { return false }
+                    if self.followsPlayback && event.hasPreciseScrollingDeltas {
+                        // Require an intentional scroll gesture (>= 8 pt) before disengaging
+                        // playback follow so resting fingers on a Magic Mouse/Trackpad never
+                        // freeze auto-scrolling.
+                        self.engageAccumulator += deltaY
+                        guard abs(self.engageAccumulator) >= 8 else { return true }
+                        let initialDelta = self.engageAccumulator
+                        self.engageAccumulator = 0
+                        self.followsPlayback = false
+                        self.onScrollDeltaY?(initialDelta)
+                        return true
+                    }
+                    self.followsPlayback = false
+                    self.onScrollDeltaY?(deltaY)
+                    return true
                 }
-                return event
+                return consumed ? nil : event
             }
         }
 

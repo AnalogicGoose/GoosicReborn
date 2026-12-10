@@ -36,6 +36,10 @@ enum LyricsTiming {
 
     /// How far the presentation may run ahead of the last confirmed playback position.
     static let interpolationLimit: TimeInterval = 1
+    /// Maximum bridge delivery latency compensated from a sample's `sampledAt` timestamp.
+    static let maxSampleAge: TimeInterval = 0.5
+    /// Narrowest seek-landed tolerance for short lyric seeks.
+    static let shortSeekMinTolerance: TimeInterval = 0.35
 
     // MARK: Word motion
 
@@ -161,11 +165,14 @@ enum LyricsTiming {
 
     /// The moments inside the interpolation limit after `positionMs` at which the presentation
     /// changes: a line starting, or a line reaching its supplied end. In order, without repeats.
+    /// The horizon scales with `rate` so a slowed clock never schedules a change after it has
+    /// frozen at the one-second limit, and a slightly fast clock catches lines reached before it.
     static func upcomingChanges(
-        lines: [GoosicLyricsLine], synced: Bool, afterMs positionMs: Int64
+        lines: [GoosicLyricsLine], synced: Bool, afterMs positionMs: Int64, rate: Double = 1
     ) -> [Int64] {
-        guard synced else { return [] }
-        let limit = positionMs + Int64(interpolationLimit * 1_000)
+        guard synced, rate.isFinite, rate > 0 else { return [] }
+        let horizon = max(0, Int64((interpolationLimit * rate * 1_000).rounded()))
+        let limit = positionMs > Int64.max - horizon ? Int64.max : positionMs + horizon
         var moments = Set<Int64>()
         for (index, line) in lines.enumerated() {
             if line.atMs > positionMs, line.atMs <= limit { moments.insert(line.atMs) }
@@ -213,7 +220,7 @@ enum LyricsTiming {
     static func interlude(lines: [GoosicLyricsLine], synced: Bool, after index: Int) -> Interlude? {
         guard synced, lines.indices.contains(index), index + 1 < lines.count,
               let end = lines[index].endMs, end > lines[index].atMs,
-              !lines[index].text.trimmingCharacters(in: .whitespaces).isEmpty,
+              !lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               lines[index + 1].atMs - end >= interludeMinMs else { return nil }
         return Interlude(startMs: end, endMs: lines[index + 1].atMs)
     }
@@ -227,9 +234,34 @@ enum LyricsTiming {
             return first.atMs >= interludeMinMs ? Interlude(startMs: 0, endMs: first.atMs) : nil
         }
         guard lines.indices.contains(index), index + 1 < lines.count,
-              lines[index].text.trimmingCharacters(in: .whitespaces).isEmpty,
+              lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               lines[index + 1].atMs - lines[index].atMs >= interludeMinMs else { return nil }
         return Interlude(startMs: lines[index].atMs, endMs: lines[index + 1].atMs)
+    }
+
+    /// Clamped bridge delivery latency, in seconds, for a sample read at `sampledAtMs` (epoch ms).
+    /// Frozen samples carry zero age because playback is not advancing.
+    static func sampleAge(now: Date, sampledAtMs: Double?, frozen: Bool) -> TimeInterval {
+        guard !frozen, let sampledAtMs, sampledAtMs.isFinite, sampledAtMs >= 0 else { return 0 }
+        let age = now.timeIntervalSince1970 - sampledAtMs / 1_000
+        return min(maxSampleAge, max(0, age))
+    }
+
+    /// Whether a pending seek has landed for lyric following. Short seeks tighten the landed
+    /// tolerance so stale pre-seek samples do not snap lyrics back to the previous line.
+    static func seekSettled(
+        confirmed: Double, target: Double, origin: Double?, elapsed: TimeInterval
+    ) -> Bool {
+        let waited = !elapsed.isFinite || elapsed < 0 || elapsed >= 1
+        if waited || !target.isFinite || !confirmed.isFinite { return true }
+        let maxTolerance = 1.5
+        let tolerance: Double
+        if let origin, origin.isFinite {
+            tolerance = min(maxTolerance, max(shortSeekMinTolerance, abs(target - origin) * 0.5))
+        } else {
+            tolerance = maxTolerance
+        }
+        return abs(confirmed - target) < tolerance
     }
 
     /// The position to draw at: the confirmed one, carried forward by the time since it was
@@ -273,9 +305,254 @@ enum LyricsTiming {
     static func keepsPresented(
         _ presented: Int?, confirmed: Int?, lines: [GoosicLyricsLine], positionMs: Int64
     ) -> Bool {
-        guard let presented, lines.indices.contains(presented), presented == (confirmed ?? -1) + 1
+        guard let presented, lines.indices.contains(presented), presented > (confirmed ?? -1)
         else { return false }
         let lead = lines[presented].atMs - positionMs
         return lead > 0 && lead <= 250
+    }
+}
+
+/// Pure presentation clock and active-line scheduler shared by both macOS lyrics views.
+///
+/// Mirrors Windows `LyricsFollower`: it interpolates between confirmed bridge samples, slews
+/// instead of stepping (`LyricsTiming.reanchor`), freezes on pause/buffering/ads/seeks, and
+/// schedules upcoming line starts and rests within the interpolation limit. It only ever draws
+/// and never writes playback position or authorizes playback.
+struct LyricsFollower {
+    private(set) var lines: [GoosicLyricsLine] = []
+    private(set) var synced = false
+    private var base: Double = 0
+    private var rate: Double = 1
+    private var sampledAt = Date()
+    private var anchored = false
+    private var frozen = true
+    private var pending: [Int64] = []
+    private var pendingHead = 0
+
+    /// The line currently drawn as active, or `nil` before the first line / for unsynced lyrics.
+    private(set) var index: Int?
+    /// Whether the current line has reached its supplied end and the next has not begun.
+    private(set) var resting = false
+
+    /// Whether the presentation clock is actively running.
+    var isRunning: Bool { !frozen && anchored }
+
+    mutating func load(lines: [GoosicLyricsLine], synced: Bool) {
+        self.lines = lines
+        self.synced = synced
+        anchored = false
+        frozen = true
+        rate = 1
+        pending = []
+        pendingHead = 0
+        index = nil
+        resting = false
+    }
+
+    mutating func clear() { load(lines: [], synced: false) }
+
+    /// The presentation position in milliseconds at `now`.
+    func positionMs(at now: Date) -> Double {
+        LyricsTiming.displayPosition(
+            confirmed: base, elapsed: now.timeIntervalSince(sampledAt),
+            frozen: frozen, rate: rate
+        ) * 1_000
+    }
+
+    /// Applies a confirmed playback position (or an explicit seek target).
+    /// Returns whether the active line or its rest changed.
+    @discardableResult
+    mutating func confirm(
+        seconds confirmedSeconds: Double, frozen: Bool, now: Date, isSeek: Bool = false
+    ) -> Bool {
+        let beforeIndex = index
+        let beforeResting = resting
+        let predicted: Double = (anchored && !isSeek)
+            ? LyricsTiming.displayPosition(
+                confirmed: base, elapsed: now.timeIntervalSince(sampledAt),
+                frozen: self.frozen, rate: rate)
+            : .nan
+        let anchor = LyricsTiming.reanchor(
+            predicted: predicted, confirmed: confirmedSeconds, frozen: frozen)
+        base = anchor.base
+        rate = anchor.rate
+        sampledAt = now
+        anchored = true
+        self.frozen = frozen
+        pending = []
+        pendingHead = 0
+
+        let positionMs = Int64(base * 1_000)
+        let current = Self.activeLineIndex(lines: lines, synced: synced, positionMs: positionMs)
+        if !isSeek, LyricsTiming.keepsPresented(index, confirmed: current, lines: lines, positionMs: positionMs) {
+            resting = false
+        } else {
+            var rests = LyricsTiming.rests(lines: lines, index: current, positionMs: positionMs)
+            if !isSeek, !rests, resting, current == index, let current,
+               let end = lines[current].endMs, (1...250).contains(end - positionMs) {
+                rests = true
+            }
+            index = current
+            resting = rests
+        }
+
+        if !frozen {
+            pending = LyricsTiming.upcomingChanges(
+                lines: lines, synced: synced, afterMs: positionMs, rate: rate)
+        }
+        return beforeIndex != index || beforeResting != resting
+    }
+
+    /// Freezes the clock where it currently stands and cancels any scheduled changes.
+    mutating func freeze(at now: Date) {
+        guard anchored, !frozen else { return }
+        base = positionMs(at: now) / 1_000
+        sampledAt = now
+        rate = 1
+        frozen = true
+        pending = []
+        pendingHead = 0
+    }
+
+    /// When the next scheduled line start or rest is due, or `nil` when none falls inside the limit.
+    var nextChange: Date? {
+        guard pendingHead < pending.count else { return nil }
+        return due(pending[pendingHead])
+    }
+
+    /// Applies every scheduled change due by `now`. Returns whether anything changed.
+    @discardableResult
+    mutating func advance(to now: Date) -> Bool {
+        let beforeIndex = index
+        let beforeResting = resting
+        // 1 µs tolerance absorbs IEEE-754 Date reference-epoch rounding (2001 vs 1970).
+        let cutoff = now.addingTimeInterval(1e-6)
+        while pendingHead < pending.count, due(pending[pendingHead]) <= cutoff {
+            let moment = pending[pendingHead]
+            pendingHead += 1
+            index = Self.activeLineIndex(lines: lines, synced: synced, positionMs: moment)
+            resting = LyricsTiming.rests(lines: lines, index: index, positionMs: moment)
+        }
+        return beforeIndex != index || beforeResting != resting
+    }
+
+    private func due(_ moment: Int64) -> Date {
+        sampledAt.addingTimeInterval((Double(moment) / 1_000 - base) / rate)
+    }
+
+    static func activeLineIndex(
+        lines: [GoosicLyricsLine], synced: Bool, positionMs: Int64
+    ) -> Int? {
+        guard synced, let first = lines.first, first.atMs <= positionMs else { return nil }
+        var active = 0
+        for (offset, line) in lines.enumerated() where line.atMs <= positionMs {
+            active = offset
+        }
+        return active
+    }
+}
+
+/// Static vertical layout table for the offset-positioned synced lyrics column.
+///
+/// Computes each row's unshifted `minY` purely from intrinsic row heights and stack spacing
+/// rather than reading `GeometryProxy.frame(in:)`, which includes ancestor `.offset(y:)`
+/// translations in SwiftUI and would feed the scroll offset back into row positions.
+struct LyricsColumnLayout {
+    struct Frame: Equatable {
+        let minY: Double
+        let height: Double
+    }
+
+    private(set) var heights: [Double] = []
+    private(set) var frames: [Frame?] = []
+    private(set) var stackHeight: Double = 0
+    private(set) var measuredCount = 0
+
+    var isComplete: Bool { !heights.isEmpty && measuredCount == heights.count }
+
+    mutating func reset() {
+        heights = []
+        frames = []
+        stackHeight = 0
+        measuredCount = 0
+    }
+
+    /// Records row `order`'s intrinsic height and rebuilds cumulative positions when changed.
+    @discardableResult
+    mutating func setHeight(
+        _ height: Double, at order: Int, totalCount: Int, spacing: Double
+    ) -> Bool {
+        guard height.isFinite, height > 0, order >= 0, order < totalCount else { return false }
+        if heights.count != totalCount {
+            heights = Array(repeating: 0, count: totalCount)
+            frames = Array(repeating: nil, count: totalCount)
+            stackHeight = 0
+            measuredCount = 0
+        }
+        if abs(heights[order] - height) < 0.05, frames[order] != nil {
+            return false
+        }
+        heights[order] = height
+        recompute(spacing: spacing)
+        return true
+    }
+
+    private mutating func recompute(spacing: Double) {
+        let count = heights.count
+        var nextFrames = Array<Frame?>(repeating: nil, count: count)
+        var y = 0.0
+        var prefixComplete = true
+        var measured = 0
+        for index in 0..<count {
+            let h = heights[index]
+            if h > 0 {
+                measured += 1
+            } else {
+                prefixComplete = false
+            }
+            if prefixComplete {
+                nextFrames[index] = Frame(minY: y, height: h)
+                y += h
+                if index + 1 < count { y += spacing }
+            }
+        }
+        frames = nextFrames
+        measuredCount = measured
+        if measured == count {
+            stackHeight = y
+        }
+    }
+
+    static func padding(
+        for viewportHeight: Double, immersive: Bool, anchor: Double = 0.36
+    ) -> (top: Double, bottom: Double) {
+        let floor = immersive ? 160.0 : 120.0
+        return (
+            max(floor, viewportHeight * anchor),
+            max(floor, viewportHeight * (1 - anchor))
+        )
+    }
+
+    func maxScrollOffset(
+        viewport viewportHeight: Double, immersive: Bool, anchor: Double = 0.36
+    ) -> Double {
+        guard viewportHeight > 0 else { return 0 }
+        let pad = Self.padding(for: viewportHeight, immersive: immersive, anchor: anchor)
+        return max(0, pad.top + stackHeight + pad.bottom - viewportHeight)
+    }
+
+    func targetOffset(
+        forOrder order: Int, viewport viewportHeight: Double,
+        immersive: Bool, anchor: Double = 0.36
+    ) -> Double? {
+        guard isComplete, viewportHeight > 0,
+              frames.indices.contains(order), let frame = frames[order]
+        else { return nil }
+        let pad = Self.padding(for: viewportHeight, immersive: immersive, anchor: anchor)
+        let raw = pad.top + frame.minY + frame.height * anchor - viewportHeight * anchor
+        return min(
+            max(raw, 0),
+            maxScrollOffset(viewport: viewportHeight, immersive: immersive, anchor: anchor)
+        )
     }
 }

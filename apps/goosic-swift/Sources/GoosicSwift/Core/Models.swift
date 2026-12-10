@@ -392,6 +392,11 @@ final class GoosicAppModel: Combine.ObservableObject {
     @Combine.Published private(set) var fullPlayerOpen = false
     @Combine.Published private(set) var lyrics: GoosicLyrics?
     @Combine.Published private(set) var lyricsStatus = "Nothing playing."
+    /// True while lyrics are being looked up (or waiting for the real track length).
+    @Combine.Published private(set) var isLoadingLyrics = false
+    /// True when the last lookup failed for a recoverable reason (network/service error),
+    /// distinct from "no lyrics found" so the UI can offer Retry.
+    @Combine.Published private(set) var lyricsFailed = false
     @Combine.Published private(set) var legacyImportAvailable = false
     @Combine.Published private(set) var legacyImported = false
     @Combine.Published private(set) var playbackTransition: PlaybackTransition = .idle
@@ -444,8 +449,17 @@ final class GoosicAppModel: Combine.ObservableObject {
 
     private var client: GoosicServiceClient?
     /// A seek the user asked for but the player has not confirmed yet. Without this the slider
-    /// snaps back to the live position between a drag and the next bridge event.
-    private var pendingSeek: (position: Double, requestedAt: Date)?
+    /// snaps back to the live position between a drag and the next bridge event. `origin` lets
+    /// short lyric-line seeks tighten their landed tolerance against stale pre-seek samples.
+    private var pendingSeek: (position: Double, origin: Double, requestedAt: Date)?
+    /// Whether the active media element reported a stalled buffer or seek on the latest sample.
+    private var isBuffering = false
+    /// Previous confirmed `currentTime`, used to distinguish real stalls from transient MSE
+    /// `readyState < 3` reports while audio is actively advancing.
+    private var lastSampledTime: Double?
+    /// Catalog duration used when a lyrics lookup ran before the player reported a real length;
+    /// if the measured length later differs by >= 2 s (e.g. a video cut), lyrics are re-fetched.
+    private var lyricsCatalogFallbackDuration: (videoID: String, seconds: UInt32?)?
     /// When this play's end moves the queue, and whether an advertisement left it paused. Begun
     /// again for every load, so the player's repeated `ended` polls cannot skip several tracks.
     private var endGuard = EndGuard()
@@ -485,7 +499,8 @@ final class GoosicAppModel: Combine.ObservableObject {
     let artwork = ArtworkCache()
     /// The track the loaded lyrics belong to, so a stale answer cannot land on a new song.
     private var lyricsVideoID: String?
-    private var lyricsRequestInFlight = false
+    /// Monotonic token invalidating superseded lyrics lookups and retries across track changes.
+    private var lyricsRequestVersion: UInt64 = 0
     /// Bumped when artwork arrives. Views read it so a late thumbnail re-renders its card.
     @Combine.Published private(set) var artworkVersion: UInt64 = 0
     private var lastPublishedArtwork: URL?
@@ -626,8 +641,10 @@ final class GoosicAppModel: Combine.ObservableObject {
             detail = .playlist("ui-quality")
             adoptFixtureQueue(Array(tracks.prefix(4)), current: 1)
             currentTrack = tracks[1]
-            lyrics = GoosicLyrics(source: "fixture", synced: true,
+            let fixtureLyrics = GoosicLyrics(source: "fixture", synced: true,
                 lines: (0..<20).map { GoosicLyricsLine(atMs: Int64($0 * 5000), text: "Fixture lyric line \($0 + 1)") })
+            lyrics = fixtureLyrics
+            lyricsClock.load(fixtureLyrics, position: 0, frozen: true)
             lyricsStatus = "Synced lyrics"
             queueVisible = true
         }
@@ -1184,14 +1201,16 @@ final class GoosicAppModel: Combine.ObservableObject {
 
     // MARK: - Lyrics
 
+    /// Nothing may be interpolated while the position cannot actually advance.
+    var lyricsFrozen: Bool {
+        isPaused || isBuffering || isAdvertisement || !serviceConnected
+            || playbackTransition != .idle
+    }
+
     /// The lyric line to highlight at the current position, or `nil` when nothing should be.
     var activeLyricIndex: Int? {
-        guard let lyrics else { return nil }
-        return Self.activeLyricIndex(
-            lines: lyrics.lines,
-            synced: lyrics.synced,
-            positionMs: Int64(displayedPosition * 1_000)
-        )
+        guard lyrics != nil else { return nil }
+        return lyricsClock.activeIndex
     }
 
     /// Which line is current at `positionMs`.
@@ -1206,12 +1225,7 @@ final class GoosicAppModel: Combine.ObservableObject {
         synced: Bool,
         positionMs: Int64
     ) -> Int? {
-        guard synced, let first = lines.first, first.atMs <= positionMs else { return nil }
-        var index = 0
-        for (offset, line) in lines.enumerated() where line.atMs <= positionMs {
-            index = offset
-        }
-        return index
+        LyricsFollower.activeLineIndex(lines: lines, synced: synced, positionMs: positionMs)
     }
 
     func toggleLyrics() {
@@ -1234,30 +1248,45 @@ final class GoosicAppModel: Combine.ObservableObject {
             announce("Invalid lyrics timing. Check the line and word timestamps.", isError: true)
             return
         }
+        lyricsRequestVersion &+= 1
         var imported = document
         imported.source = "Imported"
         lyrics = imported
         lyricsVideoID = track.videoID
+        lyricsCatalogFallbackDuration = nil
+        lyricsFailed = false
+        isLoadingLyrics = false
         lyricsStatus = "Imported lyrics for this listening session."
+        lyricsClock.load(imported, position: lyricsPosition, frozen: lyricsFrozen)
         announce("Imported lyrics")
     }
 
+    /// Retries a failed lyrics lookup for the current track.
+    func retryLyrics() {
+        loadLyricsIfNeeded(force: true)
+    }
+
     /// Fetches lyrics for the current track, unless they are already loaded for it.
-    func loadLyricsIfNeeded() {
+    func loadLyricsIfNeeded(force: Bool = false) {
         guard lyricsVisible || fullPlayerOpen else { return }
         guard let track = currentTrack else {
+            lyricsRequestVersion &+= 1
             lyrics = nil
             lyricsVideoID = nil
+            lyricsFailed = false
+            isLoadingLyrics = false
             lyricsStatus = "Nothing playing."
+            lyricsClock.reset()
             return
         }
-        guard lyricsVideoID != track.videoID, !lyricsRequestInFlight else { return }
+        if !force, lyricsVideoID == track.videoID { return }
         let measured = measuredDuration?.videoID == track.videoID ? measuredDuration?.seconds : nil
         // While the official player is loading the recording its first samples may belong to an
         // advertisement, whose length would match the wrong lyrics. Wait for a real one.
-        if measured == nil, playbackState.owner == .officialWebView,
+        if !force, measured == nil, playbackState.owner == .officialWebView,
            lyricsLengthWaitExpired != track.videoID {
-            // Say what is happening rather than leave the previous song's status in place.
+            isLoadingLyrics = true
+            lyricsFailed = false
             lyricsStatus = "Looking up lyrics for \(track.title)…"
             if lyricsLengthWaitVideoID != track.videoID {
                 lyricsLengthWaitVideoID = track.videoID
@@ -1272,24 +1301,33 @@ final class GoosicAppModel: Combine.ObservableObject {
             }
             return
         }
-        lyricsRequestInFlight = true
+        lyricsRequestVersion &+= 1
+        let version = lyricsRequestVersion
         lyricsVideoID = track.videoID
         lyrics = nil
+        lyricsFailed = false
+        isLoadingLyrics = true
         lyricsStatus = "Looking up lyrics for \(track.title)…"
-        let requestedFor = track.videoID
+        lyricsClock.reset()
+        let query = Self.lyricsLookupQuery(for: track, measured: measured)
+        lyricsCatalogFallbackDuration = (measured == nil && playbackState.owner == .officialWebView)
+            ? (track.videoID, query.durationSeconds)
+            : nil
+        performLyricsLookup(query: query, videoID: track.videoID, version: version, allowRetry: true)
+    }
+
+    private func performLyricsLookup(
+        query: GoosicLyricsQuery, videoID: String, version: UInt64, allowRetry: Bool
+    ) {
         send(
             command: "lyrics.get",
-            payload: GoosicRequestPayload(lyrics: GoosicLyricsQuery(
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                durationSeconds: Self.lyricsLookupDuration(measured: measured, catalog: track.duration)
-            ))
+            payload: GoosicRequestPayload(lyrics: query)
         ) { [weak self] response in
-            guard let self else { return }
-            self.lyricsRequestInFlight = false
-            // The track may have changed while this was in flight.
-            guard self.currentTrack?.videoID == requestedFor, self.lyrics?.source != "Imported" else { return }
+            guard let self, self.lyricsRequestVersion == version,
+                  self.currentTrack?.videoID == videoID,
+                  self.lyrics?.source != "Imported" else { return }
+            self.isLoadingLyrics = false
+            self.lyricsFailed = false
             guard let document = response.payload?.lyrics, !document.lines.isEmpty else {
                 self.lyricsStatus = "No lyrics were found for this track."
                 return
@@ -1298,16 +1336,53 @@ final class GoosicAppModel: Combine.ObservableObject {
             self.lyricsStatus = document.synced
                 ? "Synced lyrics from \(document.source)."
                 : "Lyrics from \(document.source); this version is not synced."
+            self.lyricsClock.load(document, position: self.lyricsPosition, frozen: self.lyricsFrozen)
         } failure: { [weak self] error in
-            guard let self else { return }
-            self.lyricsRequestInFlight = false
-            guard self.currentTrack?.videoID == requestedFor, self.lyrics?.source != "Imported" else { return }
-            self.lyrics = nil
+            guard let self, self.lyricsRequestVersion == version,
+                  self.currentTrack?.videoID == videoID,
+                  self.lyrics?.source != "Imported" else { return }
             let described = Self.describe(error)
-            self.lyricsStatus = described.code == "lyricsNotFound"
-                ? "No lyrics were found for this track."
-                : "Could not load lyrics: \(described.message)"
+            if described.code == "lyricsNotFound" {
+                self.isLoadingLyrics = false
+                self.lyricsFailed = false
+                self.lyrics = nil
+                self.lyricsStatus = "No lyrics were found for this track."
+                return
+            }
+            // One quiet retry after two seconds, matching Windows: LRCLIB timeouts frequently
+            // succeed on the second ask once its cache warms up.
+            if allowRetry {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard let self, self.lyricsRequestVersion == version,
+                          self.currentTrack?.videoID == videoID,
+                          self.lyrics?.source != "Imported" else { return }
+                    self.performLyricsLookup(
+                        query: query, videoID: videoID, version: version, allowRetry: false)
+                }
+                return
+            }
+            self.isLoadingLyrics = false
+            self.lyricsFailed = true
+            self.lyrics = nil
+            self.lyricsStatus = "Could not load lyrics: \(described.message)"
         }
+    }
+
+    /// Builds a lyrics query from structured fields, falling back to a bare subtitle when
+    /// `artist` is missing, matching Windows `LyricsLookup.For`.
+    nonisolated static func lyricsLookupQuery(for track: GoosicTrack, measured: Double?) -> GoosicLyricsQuery {
+        let trimmedArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSubtitle = track.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isBareSubtitle = !trimmedSubtitle.isEmpty
+            && !trimmedSubtitle.contains("•") && !trimmedSubtitle.contains("·")
+        let artist = !trimmedArtist.isEmpty ? trimmedArtist : (isBareSubtitle ? trimmedSubtitle : "")
+        return GoosicLyricsQuery(
+            title: track.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            artist: artist,
+            album: track.album.trimmingCharacters(in: .whitespacesAndNewlines),
+            durationSeconds: lyricsLookupDuration(measured: measured, catalog: track.duration)
+        )
     }
 
     /// The length sent with a lyrics lookup. YouTube Music may play a different cut than the
@@ -2741,18 +2816,20 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// the position the player last confirmed.
     var displayedPosition: Double {
         guard let pending = pendingSeek else { return currentTime }
-        return PlaybackRules.settleSeek(
+        let settled = LyricsTiming.seekSettled(
             confirmed: currentTime, target: pending.position,
-            elapsed: Date().timeIntervalSince(pending.requestedAt)).shown
+            origin: pending.origin, elapsed: Date().timeIntervalSince(pending.requestedAt))
+        return settled ? currentTime : pending.position
     }
 
-    /// Where the lyrics follow from: the pending seek while it is still settling, as for
-    /// `displayedPosition`, otherwise the last confirmed position, unthrottled.
+    /// Where the lyrics follow from: the pending seek while it is still settling, otherwise
+    /// the last confirmed position, unthrottled.
     var lyricsPosition: Double {
         guard let pending = pendingSeek else { return lyricsClock.position }
-        return PlaybackRules.settleSeek(
+        let settled = LyricsTiming.seekSettled(
             confirmed: lyricsClock.position, target: pending.position,
-            elapsed: Date().timeIntervalSince(pending.requestedAt)).shown
+            origin: pending.origin, elapsed: Date().timeIntervalSince(pending.requestedAt))
+        return settled ? lyricsClock.position : pending.position
     }
 
     /// The scrubber's upper bound. Zero-length media would make an empty range, so it is only
@@ -2786,9 +2863,11 @@ final class GoosicAppModel: Combine.ObservableObject {
             return
         }
         let clamped = min(max(position, 0), duration)
-        pendingSeek = (clamped, Date())
-        // `lyricsPosition` reads the pending seek, which is not published; tell the lyrics.
-        lyricsClock.objectWillChange.send()
+        let origin = lyricsClock.position
+        pendingSeek = (clamped, origin, Date())
+        // Jump the lyrics immediately to the clicked line and hold calmly until the page lands
+        // the seek, rather than sweeping ahead while the renderer buffers and snapping back.
+        lyricsClock.confirm(position: clamped, frozen: true, isSeek: true)
         officialPlaybackHost.seek(to: clamped)
     }
 
@@ -3254,7 +3333,9 @@ final class GoosicAppModel: Combine.ObservableObject {
             generation: playbackState.generation, sampleSequence: 0
         )
         isPaused = true
+        isBuffering = false
         pendingSeek = nil
+        lyricsClock.freeze()
         // The bridge that would report the advertisement's end is gone, and Play refuses while
         // this flag is set, so leaving it would block playback until the app restarted.
         isAdvertisement = false
@@ -3267,6 +3348,7 @@ final class GoosicAppModel: Combine.ObservableObject {
     private func beginPlaybackTransition(_ transition: PlaybackTransition) -> UInt64 {
         playbackTransitionToken &+= 1
         playbackTransition = transition
+        lyricsClock.freeze()
         updateSystemMediaControls()
         return playbackTransitionToken
     }
@@ -3278,19 +3360,33 @@ final class GoosicAppModel: Combine.ObservableObject {
     private func finishPlaybackTransition(_ token: UInt64) {
         guard playbackTransitionToken == token else { return }
         playbackTransition = .idle
+        if !lyricsFrozen {
+            lyricsClock.confirm(position: lyricsClock.position, frozen: false)
+        }
         updateSystemMediaControls()
     }
 
     /// Clears everything the previous track confirmed, so no stale position or end marker is
     /// carried into the next one.
     private func beginTrack() {
-        // A new track invalidates the loaded lyrics; the next render asks for the right ones.
+        // A new track invalidates the loaded lyrics and any in-flight lookup/retry for the old one.
+        lyricsRequestVersion &+= 1
         lyrics = nil
         lyricsVideoID = nil
+        lyricsFailed = false
+        isLoadingLyrics = false
+        if let track = currentTrack {
+            lyricsStatus = "Looking up lyrics for \(track.title)…"
+        } else {
+            lyricsStatus = "Nothing playing."
+        }
         isPaused = true
+        isBuffering = false
+        lastSampledTime = nil
         currentTime = 0
-        lyricsClock.position = 0
+        lyricsClock.reset()
         measuredDuration = nil
+        lyricsCatalogFallbackDuration = nil
         lyricsLengthWaitVideoID = nil
         lyricsLengthWaitExpired = nil
         duration = 0
@@ -3303,6 +3399,7 @@ final class GoosicAppModel: Combine.ObservableObject {
         requestedVolume = nil
         requestedMuted = nil
         updateSystemMediaControls()
+        loadLyricsIfNeeded()
     }
 
     private func apply(_ response: GoosicResponse) {
@@ -3330,21 +3427,19 @@ final class GoosicAppModel: Combine.ObservableObject {
             hasConfirmedPlaybackSample = true
             presentationChanged = true
         }
-        if !event.isAdvertisement {
-            // Kept under the chosen song's id: an adopted version plays under another id, and the
-            // lyrics lookup asks by the song the listener chose, so keying by the event's id left
-            // an adopted version's real length unused.
-            if event.duration > 0 {
-                measuredDuration = (currentTrack?.videoID ?? event.videoID, event.duration)
-            }
-            if lyricsClock.position != event.currentTime { lyricsClock.position = event.currentTime }
-        }
-        loadLyricsIfNeeded()
+        let now = Date()
         let nextPaused = event.state != "playing"
         let pausedChanged = isPaused != nextPaused
         if isPaused != nextPaused {
             isPaused = nextPaused
             presentationChanged = true
+        }
+        let previousSampleTime = lastSampledTime
+        lastSampledTime = event.currentTime
+        if event.isBuffering {
+            isBuffering = previousSampleTime.map { abs(event.currentTime - $0) < 0.02 } ?? true
+        } else {
+            isBuffering = false
         }
         if isAdvertisement != event.isAdvertisement {
             // YouTube Music can replace its media element when a pre-roll ends. That new content
@@ -3362,12 +3457,47 @@ final class GoosicAppModel: Combine.ObservableObject {
             isAdvertisement = event.isAdvertisement
             presentationChanged = true
         }
+        let hadPendingSeek = pendingSeek != nil
+        let seekSettled: Bool
+        if let pending = pendingSeek {
+            seekSettled = LyricsTiming.seekSettled(
+                confirmed: event.currentTime, target: pending.position,
+                origin: pending.origin, elapsed: now.timeIntervalSince(pending.requestedAt))
+            if seekSettled { pendingSeek = nil }
+        } else {
+            seekSettled = true
+        }
+        if !event.isAdvertisement {
+            // Kept under the chosen song's id: an adopted version plays under another id, and the
+            // lyrics lookup asks by the song the listener chose, so keying by the event's id left
+            // an adopted version's real length unused.
+            if event.duration > 0 {
+                let targetID = currentTrack?.videoID ?? event.videoID
+                measuredDuration = (targetID, event.duration)
+                if let fallback = lyricsCatalogFallbackDuration, fallback.videoID == targetID {
+                    lyricsCatalogFallbackDuration = nil
+                    let rounded = UInt32(event.duration.rounded())
+                    let differs = fallback.seconds.map { abs(Int($0) - Int(rounded)) >= 2 } ?? true
+                    if differs, lyrics?.source != "Imported" {
+                        loadLyricsIfNeeded(force: true)
+                    }
+                }
+            }
+            if seekSettled {
+                lyricsClock.confirm(
+                    position: event.currentTime, frozen: lyricsFrozen,
+                    sampledAtMs: event.sampledAtMs, now: now)
+            }
+        } else {
+            lyricsClock.freeze(now: now)
+        }
+        loadLyricsIfNeeded()
         // A one-second visual cadence is smooth enough for a music progress bar and halves the
         // number of whole-shell invalidations caused by WebKit's 500 ms observer. A seek must
         // always copy its confirmation before the pending position is cleared, even if paused,
         // and so must a pause or resume, so the exact point shows. The lyrics have their own
         // unthrottled `lyricsClock` and do not depend on this cadence.
-        if pendingSeek != nil || pausedChanged || abs(currentTime - event.currentTime) >= 0.9
+        if hadPendingSeek || pausedChanged || abs(currentTime - event.currentTime) >= 0.9
             || event.state == "ended" {
             currentTime = event.currentTime
             presentationChanged = true
@@ -3409,15 +3539,6 @@ final class GoosicAppModel: Combine.ObservableObject {
             } else {
                 volumeAppliedForLoad = true
             }
-        }
-        if let pending = pendingSeek,
-           PlaybackRules.settleSeek(
-            confirmed: event.currentTime, target: pending.position,
-            elapsed: Date().timeIntervalSince(pending.requestedAt)).settled {
-            pendingSeek = nil
-            // A seek the page refused while paused leaves the reported position unchanged, so
-            // nothing else would move the lyrics off the target they were holding.
-            lyricsClock.objectWillChange.send()
         }
         // A queued playing sample must not undo a listener's asynchronous pause request.
         // Explicit resume and a new load clear this intent.
