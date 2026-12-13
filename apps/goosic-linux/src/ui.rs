@@ -41,6 +41,7 @@ pub struct Actions {
     pub toggle_shuffle: Box<dyn Fn()>,
     /// Pauses or resumes what is playing.
     pub toggle_pause: Box<dyn Fn()>,
+    pub set_update_channel: Box<dyn Fn(goosic_shell_support::updates::UpdateChannel)>,
     pub import_legacy: Box<dyn Fn()>,
     /// Fetches the next part of a page that continues.
     pub load_more: Box<dyn Fn()>,
@@ -1875,6 +1876,33 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         "Current version: v{}",
         crate::updater::CURRENT_VERSION
     )));
+    {
+        use goosic_shell_support::updates::UpdateChannel;
+        let channel_row = row(10);
+        channel_row.append(&plain("Updates:"));
+        let channel = gtk::DropDown::from_strings(&["Stable", "Experimental"]);
+        channel.set_selected(match facts.update_channel {
+            UpdateChannel::Stable => 0,
+            UpdateChannel::Experimental => 1,
+        });
+        channel.set_tooltip_text(Some("Which releases Goosic offers"));
+        let actions = actions.clone();
+        channel.connect_selected_notify(move |dropdown| {
+            (actions.set_update_channel)(if dropdown.selected() == 1 {
+                UpdateChannel::Experimental
+            } else {
+                UpdateChannel::Stable
+            });
+        });
+        channel_row.append(&channel);
+        updates.append(&channel_row);
+        updates.append(&dim(match facts.update_channel {
+            UpdateChannel::Experimental => {
+                "Get pre-release builds with new features first. They may have rough edges."
+            }
+            UpdateChannel::Stable => "Get tested releases only.",
+        }));
+    }
     let update_row = row(10);
     let check_btn = gtk::Button::builder()
         .label(match &facts.update_status {

@@ -4,6 +4,7 @@
 //! `goosic-service`). Only HTTPS `github.com` release and `.flatpak` download URLs are accepted;
 //! opening a download delegates to the desktop's `gtk::UriLauncher` / XDG OpenURI portal.
 
+use goosic_shell_support::updates::UpdateChannel;
 use gtk::glib;
 use serde_json::Value;
 use soup::prelude::*;
@@ -30,14 +31,21 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+/// How far along its version a build is. A Linux alpha tests a version before its betas, and a
+/// beta comes before the release, as in the shared `updates` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    LinuxAlpha(u32),
+    Beta(u32),
+    Release,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct ParsedVersion {
     major: u32,
     minor: u32,
     patch: u32,
-    /// `None` is a stable release, which sorts higher than `Some(n)` (`-linux-alpha.n`).
-    is_stable: bool,
-    alpha: u32,
+    stage: Stage,
 }
 
 impl ParsedVersion {
@@ -57,19 +65,20 @@ impl ParsedVersion {
         if parts.next().is_some() {
             return None;
         }
-        let (is_stable, alpha) = match suffix {
-            None => (true, 0),
-            Some(s) => {
-                let num = s.strip_prefix("linux-alpha.")?.parse::<u32>().ok()?;
-                (false, num)
-            }
+        let number = |text: &str| text.parse::<u32>().ok().filter(|n| *n > 0);
+        let stage = match suffix {
+            None => Stage::Release,
+            Some(s) => match (s.strip_prefix("linux-alpha."), s.strip_prefix("beta.")) {
+                (Some(n), _) => Stage::LinuxAlpha(number(n)?),
+                (_, Some(n)) => Stage::Beta(number(n)?),
+                _ => return None,
+            },
         };
         Some(Self {
             major,
             minor,
             patch,
-            is_stable,
-            alpha,
+            stage,
         })
     }
 }
@@ -85,7 +94,15 @@ fn is_allowed_https_url(url: &str) -> bool {
 }
 
 /// Evaluates the GitHub Releases JSON array against `current_version`.
-pub fn evaluate_releases(body: &[u8], current_version: &str) -> Result<UpdateStatus, String> {
+///
+/// The channel decides as it does on the Mac and Windows: a release marked as a pre-release is
+/// offered only on the experimental channel. Linux alphas are test builds of the Linux shell
+/// itself, offered to a copy that is one, whatever the channel.
+pub fn evaluate_releases(
+    body: &[u8],
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Result<UpdateStatus, String> {
     if body.is_empty() || body.len() > MAX_RESPONSE_BYTES {
         return Err("Update feed response was empty or too large.".to_owned());
     }
@@ -112,6 +129,19 @@ pub fn evaluate_releases(body: &[u8], current_version: &str) -> Result<UpdateSta
         if parsed <= current {
             continue;
         }
+        let alpha = matches!(parsed.stage, Stage::LinuxAlpha(_));
+        let prerelease = release
+            .get("prerelease")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let wanted = if alpha {
+            matches!(current.stage, Stage::LinuxAlpha(_))
+        } else {
+            channel == UpdateChannel::Experimental || !prerelease
+        };
+        if !wanted {
+            continue;
+        }
         let Some(html_url) = release
             .get("html_url")
             .and_then(Value::as_str)
@@ -130,8 +160,9 @@ pub fn evaluate_releases(body: &[u8], current_version: &str) -> Result<UpdateSta
                     (name.ends_with(".flatpak") && is_allowed_https_url(url)).then_some(url)
                 })
             });
-        // For stable releases without a Linux Flatpak asset yet, do not offer a non-Linux build.
-        if parsed.is_stable && flatpak_url.is_none() {
+        // A release or beta without a Linux Flatpak asset is not offered: its downloads are for
+        // another platform.
+        if !alpha && flatpak_url.is_none() {
             continue;
         }
         let download_url = flatpak_url.unwrap_or(html_url).to_owned();
@@ -159,7 +190,7 @@ pub fn evaluate_releases(body: &[u8], current_version: &str) -> Result<UpdateSta
 }
 
 /// Checks GitHub Releases asynchronously on the GTK main loop and passes the result to `on_done`.
-pub fn check(on_done: impl FnOnce(UpdateStatus) + 'static) {
+pub fn check(channel: UpdateChannel, on_done: impl FnOnce(UpdateStatus) + 'static) {
     let session = soup::Session::new();
     session.set_timeout(TIMEOUT_SECONDS);
     let Ok(message) = soup::Message::new("GET", RELEASES_URL) else {
@@ -177,7 +208,7 @@ pub fn check(on_done: impl FnOnce(UpdateStatus) + 'static) {
     glib::spawn_future_local(async move {
         let status = match fetched.await {
             Ok(bytes) if message.status() == soup::Status::Ok => {
-                match evaluate_releases(&bytes, CURRENT_VERSION) {
+                match evaluate_releases(&bytes, CURRENT_VERSION, channel) {
                     Ok(status) => status,
                     Err(reason) => UpdateStatus::Failed(reason),
                 }
@@ -233,7 +264,7 @@ mod tests {
                 ]
             }
         ]"#;
-        let result = evaluate_releases(feed, "0.4.3-linux-alpha.1").unwrap();
+        let result = evaluate_releases(feed, "0.4.3-linux-alpha.1", UpdateChannel::Stable).unwrap();
         assert_eq!(
             result,
             UpdateStatus::Available {
@@ -241,6 +272,69 @@ mod tests {
                 download_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.3-linux-alpha.2/Goosic.flatpak".into(),
                 release_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.3-linux-alpha.2".into(),
             }
+        );
+    }
+
+    #[test]
+    fn betas_sit_between_alphas_and_the_release() {
+        let alpha = ParsedVersion::parse("v0.4.7-linux-alpha.3").unwrap();
+        let beta = ParsedVersion::parse("v0.4.7-beta.2").unwrap();
+        let release = ParsedVersion::parse("v0.4.7").unwrap();
+        assert!(alpha < beta && beta < release);
+        assert!(ParsedVersion::parse("v0.4.7-beta.0").is_none());
+        assert!(ParsedVersion::parse("v0.4.7-rc.1").is_none());
+    }
+
+    #[test]
+    fn a_pre_release_is_offered_only_on_the_experimental_channel() {
+        let feed = br#"[
+            {
+                "tag_name": "v0.4.8-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.1",
+                "assets": [
+                    {"name": "Goosic-0.4.8-beta.1-linux-x86_64.flatpak", "browser_download_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.1/Goosic.flatpak"}
+                ]
+            },
+            {
+                "tag_name": "v0.4.7",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.7",
+                "assets": [
+                    {"name": "Goosic-0.4.7-linux-x86_64.flatpak", "browser_download_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.7/Goosic.flatpak"}
+                ]
+            },
+            {
+                "tag_name": "v0.4.7-linux-alpha.4",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.7-linux-alpha.4",
+                "assets": []
+            }
+        ]"#;
+        let offered = |current: &str, channel| match evaluate_releases(feed, current, channel) {
+            Ok(UpdateStatus::Available { version, .. }) => Some(version),
+            _ => None,
+        };
+        assert_eq!(
+            offered("0.4.6", UpdateChannel::Stable).as_deref(),
+            Some("0.4.7")
+        );
+        assert_eq!(
+            offered("0.4.6", UpdateChannel::Experimental).as_deref(),
+            Some("0.4.8-beta.1")
+        );
+        // A release copy is never offered a Linux alpha; an alpha copy is offered the next one.
+        assert_eq!(
+            offered("0.4.7-linux-alpha.3", UpdateChannel::Stable).as_deref(),
+            Some("0.4.7")
+        );
+        assert_eq!(offered("0.4.7", UpdateChannel::Stable), None);
+        assert_eq!(
+            offered("0.4.7-linux-alpha.1", UpdateChannel::Stable).as_deref(),
+            Some("0.4.7")
         );
     }
 
@@ -256,7 +350,7 @@ mod tests {
                 ]
             }
         ]"#;
-        let result = evaluate_releases(feed, "0.4.3-linux-alpha.1").unwrap();
+        let result = evaluate_releases(feed, "0.4.3-linux-alpha.1", UpdateChannel::Stable).unwrap();
         assert_eq!(result, UpdateStatus::UpToDate);
     }
 }

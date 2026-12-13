@@ -282,6 +282,15 @@ opens the `.flatpak` asset, or the release page when there is none, through the 
 the listener installs it as they installed the first. A failed check at launch stays silent; a
 failed check the listener asked for says so.
 
+Settings → Updates has the same channel picker as the Mac and Windows apps, stored in the
+service's `updateChannel` preference so all three read one setting. Stable offers tested releases
+only; Experimental also offers releases marked as pre-releases on GitHub, such as `0.4.8-beta.1`.
+Versions follow the shared order in `goosic_shell_support::updates`, with a Linux alpha of a version
+before its betas and its betas before the release. Linux alphas are test builds of this shell, so
+they are offered only to a copy that is itself an alpha, whatever the channel. A release or beta is
+offered only when it carries a `.flatpak` asset. Switching back to Stable never downgrades: the copy
+stays as it is until a stable release passes it.
+
 ## How it talks to Rust
 
 Exactly as every shell does. The shell starts its own `goosic-service` as a private child process

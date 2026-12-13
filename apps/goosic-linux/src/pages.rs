@@ -57,6 +57,8 @@ pub struct ShellFacts {
     pub autoplay: bool,
     pub shuffle: bool,
     pub update_status: crate::updater::UpdateStatus,
+    /// Which releases the updater offers, as on the Mac and Windows.
+    pub update_channel: goosic_shell_support::updates::UpdateChannel,
     /// The list now playing, by its launch key, and whether it is paused. A page whose own list
     /// it is offers Pause and Resume on its Play button instead of starting over.
     pub playing_from: Option<(String, bool)>,
@@ -82,6 +84,7 @@ impl Default for ShellFacts {
             autoplay: true,
             shuffle: false,
             update_status: crate::updater::UpdateStatus::Idle,
+            update_channel: goosic_shell_support::updates::UpdateChannel::Stable,
             playing_from: None,
         }
     }
