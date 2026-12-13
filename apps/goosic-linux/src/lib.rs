@@ -5,6 +5,7 @@
 //! here. See `docs/LINUX_SHELL.md` for why it is built this way.
 
 mod artwork;
+pub mod autostart;
 mod backdrop;
 mod background;
 pub mod bridge;

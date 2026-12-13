@@ -170,6 +170,7 @@ impl Shell {
                     weak,
                     Shell::set_now_playing_notifications,
                 )),
+                set_launch_at_login: Box::new(forward(weak, Shell::set_launch_at_login)),
                 set_debug_mode: Box::new(forward(weak, Shell::set_debug_mode)),
                 toggle_autoplay: Box::new(forward_unit(weak, Shell::toggle_autoplay)),
                 toggle_shuffle: Box::new(forward_unit(weak, Shell::toggle_shuffle)),
@@ -473,6 +474,7 @@ impl Shell {
             let facts = ShellFacts {
                 discord_status: initial_discord,
                 now_playing_notifications: initial_now_playing,
+                launch_at_login: crate::autostart::state(),
                 ..ShellFacts::default()
             };
 
@@ -831,6 +833,16 @@ impl Shell {
         self.facts.borrow_mut().now_playing_notifications = enabled;
         self.now_playing
             .set_enabled(self.window.application().as_ref(), enabled);
+        self.render_soon();
+    }
+
+    fn set_launch_at_login(self: &Rc<Self>, enabled: bool) {
+        let result = crate::autostart::set_enabled(enabled);
+        {
+            let mut facts = self.facts.borrow_mut();
+            facts.launch_at_login = crate::autostart::state();
+            facts.launch_at_login_error = result.err();
+        }
         self.render_soon();
     }
 
@@ -3953,6 +3965,32 @@ mod presentation_tests {
             settle();
         }
         capture(&shell.window, "settings-updates-narrow");
+        // A build in a target directory is not offered Launch at login; the capture shows the row
+        // an installed copy gets, with the sentence a failed change leaves under it.
+        assert_eq!(crate::autostart::state(), None);
+        {
+            let mut facts = shell.facts.borrow_mut();
+            facts.launch_at_login = Some(true);
+            facts.launch_at_login_error = Some("Goosic couldn’t change its login item.".into());
+        }
+        shell.render();
+        settle();
+        let login = labelled_descendant(&shell.scroller, "Launch at login")
+            .expect("an installed copy offers Launch at login");
+        for _ in 0..4 {
+            let content = shell.scroller.child().expect("settings content");
+            let top = login
+                .compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0))
+                .map_or(0.0, |point| f64::from(point.y()));
+            shell.scroller.vadjustment().set_value(top - 260.0);
+            settle();
+        }
+        capture(&shell.window, "settings-login-narrow");
+        {
+            let mut facts = shell.facts.borrow_mut();
+            facts.launch_at_login = None;
+            facts.launch_at_login_error = None;
+        }
         shell.set_update_channel(UpdateChannel::Stable);
         shell.scroller.vadjustment().set_value(0.0);
         settle();
@@ -3976,5 +4014,24 @@ mod presentation_tests {
         capture(&shell.window, "full-high-contrast-narrow");
         assert!(!shell.backdrop.widget.is_visible());
         shell.window.destroy();
+    }
+
+    /// The first widget under `root` holding a label that starts with `text`.
+    fn labelled_descendant(root: &impl IsA<gtk::Widget>, text: &str) -> Option<gtk::Widget> {
+        let mut pending = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = pending.pop() {
+            if widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text().starts_with(text))
+            {
+                return Some(widget);
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        None
     }
 }
