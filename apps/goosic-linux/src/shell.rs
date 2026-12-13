@@ -29,9 +29,9 @@ use goosic_shell_support::navigation::{
 };
 use goosic_shell_support::page_swap::{decide_early_switch, EarlySwitch, EarlySwitchDecision};
 use goosic_shell_support::playback::{
-    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences,
-    should_advance_after_end, volume_sync, EndSample, PendingSeek, ReportedSample, VolumeSync,
-    WatchChange, WatchSample, PREFERENCE_SAVE_DELAY,
+    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences, start_watch,
+    volume_sync, PendingSeek, ReportedSample, StartWatchAction, VolumeSync, WatchChange,
+    WatchSample, PREFERENCE_SAVE_DELAY,
 };
 use goosic_shell_support::queue_engine::{launch_kind_for, Command, Effect, LaunchKind};
 use goosic_shell_support::{ServiceClient, TransportError};
@@ -1917,6 +1917,7 @@ impl Shell {
         if start_paused {
             self.official.pause();
         }
+        self.watch_start();
         if changed {
             self.lyrics.borrow_mut().track_changed();
             self.load_lyrics();
@@ -1968,32 +1969,89 @@ impl Shell {
                 }
             }
             EarlySwitchDecision::Refused => {
-                let title = current_title.unwrap_or_else(|| "This song".to_owned());
-                {
-                    let mut player = self.player.borrow_mut();
-                    let refused_id = player
-                        .current
-                        .as_ref()
-                        .map(|t| t.video_id.clone())
-                        .unwrap_or_else(|| swap.requested_video_id.clone());
-                    player.refused_video_ids.insert(refused_id.clone());
-                    player.queue_command(
-                        Command::Refused {
-                            video_id: refused_id,
-                        },
-                        &[],
-                    );
-                    player.pause_next_load = listener_paused;
-                }
-                self.official.pause();
-                self.official_moved_on(swap.requested_video_id);
-                self.player.borrow_mut().pause_next_load = false;
-                self.set_status(&format!(
-                    "“{title}” isn’t available to play here, so it was skipped."
-                ));
-                self.render_soon();
+                self.skip_unplayable(swap.requested_video_id, "isn’t available to play here")
             }
         }
+    }
+
+    /// Marks the requested song as one the page will not play, says so, and moves the queue past
+    /// it like a finished song, keeping a pause the listener pressed meanwhile. The shared engine
+    /// leaves it out of new queues and radio for the rest of the session.
+    fn skip_unplayable(self: &Rc<Self>, requested_video_id: String, reason: &str) {
+        let title = {
+            let mut player = self.player.borrow_mut();
+            let refused_id = player
+                .current
+                .as_ref()
+                .map(|t| t.video_id.clone())
+                .unwrap_or_else(|| requested_video_id.clone());
+            player.refused_video_ids.insert(refused_id.clone());
+            player.queue_command(
+                Command::Refused {
+                    video_id: refused_id,
+                },
+                &[],
+            );
+            player.awaiting_start = false;
+            player.pause_next_load = player.listener_paused;
+            player
+                .current
+                .as_ref()
+                .map_or_else(|| "This song".to_owned(), |t| t.title.clone())
+        };
+        self.official.pause();
+        self.official_moved_on(requested_video_id);
+        self.player.borrow_mut().pause_next_load = false;
+        self.set_status(&format!("“{title}” {reason}, so it was skipped."));
+        self.render_soon();
+    }
+
+    /// Watches a requested song until it is heard: asks the page once to play a song it loaded
+    /// and left paused, and gives up on one that never starts, as macOS and Windows do.
+    fn watch_start(self: &Rc<Self>) {
+        let watch = self.player.borrow().start_watch;
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let (action, requested) = {
+                let player = shell.player.borrow();
+                if player.start_watch != watch || player.lease.owner != Owner::OfficialWebView {
+                    return glib::ControlFlow::Break;
+                }
+                let since = player
+                    .loaded_at
+                    .map_or(f64::NAN, |at| at.elapsed().as_secs_f64());
+                let action = start_watch(
+                    since,
+                    !player.awaiting_start,
+                    player.listener_took_over,
+                    player.start_nudged,
+                );
+                (action, player.current.as_ref().map(|t| t.video_id.clone()))
+            };
+            match action {
+                StartWatchAction::Wait => glib::ControlFlow::Continue,
+                StartWatchAction::Nudge => {
+                    shell.player.borrow_mut().start_nudged = true;
+                    shell.official.play();
+                    glib::ControlFlow::Continue
+                }
+                StartWatchAction::GiveUp => {
+                    eprintln!(
+                        "goosic: the requested track never started; treating it as unplayable"
+                    );
+                    shell.skip_unplayable(requested.unwrap_or_default(), "didn’t start playing");
+                    glib::ControlFlow::Break
+                }
+                StartWatchAction::Done => {
+                    shell.player.borrow_mut().awaiting_start = false;
+                    shell.refresh_player();
+                    glib::ControlFlow::Break
+                }
+            }
+        });
     }
 
     /// A report from the official page that passed the bridge's checks.
@@ -2082,19 +2140,20 @@ impl Shell {
             if settled {
                 player.pending_seek = None;
             }
-            let advance = should_advance_after_end(
-                &EndSample {
-                    state: &event.state,
-                    is_advertisement: event.is_advertisement,
-                    video_id: &event.video_id,
-                    position: event.current_time,
-                    duration: event.duration,
-                },
-                player.ended_video_id.as_deref(),
-                player.listener_paused,
+            // The sample already matched the requested load, advertisement included.
+            let verdict = player.end_guard.observe(
+                true,
+                event.is_advertisement,
+                &event.state,
+                event.current_time,
+                event.duration,
+                listener_paused,
             );
-            if advance {
-                player.ended_video_id = Some(event.video_id.clone());
+            let (advance, resume) = (verdict.advance, verdict.resume);
+            player.buffering = event.buffering.unwrap_or(false);
+            if event.state == "playing" {
+                // Heard: an advertisement counts, since the song follows it.
+                player.awaiting_start = false;
             }
             // The page's own autoplay is not guaranteed: on a fresh profile YouTube Music loads
             // the track paused. The user asked for this track to play, so the load's first paused
@@ -2105,6 +2164,9 @@ impl Shell {
                 && event.state == "paused";
             if nudge || event.state == "playing" {
                 player.start_pending = false;
+            }
+            if nudge {
+                player.start_nudged = true;
             }
             let title = player
                 .current
@@ -2122,7 +2184,12 @@ impl Shell {
                     other => format!("The player reports {other}."),
                 }
             };
-            (push, advance, player.sample_sequence(event.sequence), nudge)
+            (
+                push,
+                advance,
+                player.sample_sequence(event.sequence),
+                nudge || resume,
+            )
         };
         if let Some((volume, muted)) = push {
             self.official.set_volume(volume);
@@ -2159,15 +2226,13 @@ impl Shell {
 
     /// The official app followed its own queue. The requested track counts as finished, and
     /// Goosic's queue decides what plays, so the app never plays something nobody chose.
-    fn official_moved_on(self: &Rc<Self>, finished: String) {
+    fn official_moved_on(self: &Rc<Self>, _finished: String) {
         let advance = {
             let mut player = self.player.borrow_mut();
-            if player.lease.owner != Owner::OfficialWebView
-                || player.ended_video_id.as_deref() == Some(finished.as_str())
-            {
+            if player.lease.owner != Owner::OfficialWebView || !player.end_guard.page_ended(true) {
                 false
             } else {
-                player.ended_video_id = Some(finished);
+                player.awaiting_start = false;
                 player.paused = true;
                 player.confirmed = false;
                 true
@@ -2223,7 +2288,11 @@ impl Shell {
             .holds(Owner::OfficialWebView, generation)
             && self.official.is_loaded_for(generation)
         {
-            self.player.borrow_mut().listener_paused = !paused;
+            {
+                let mut player = self.player.borrow_mut();
+                player.listener_paused = !paused;
+                player.listener_took_over = true;
+            }
             if paused {
                 self.official.play();
                 self.set_status("Play requested; waiting for the player to confirm.");
@@ -2413,6 +2482,7 @@ impl Shell {
                 player.current = None;
                 player.begin_track();
                 player.start_pending = false;
+                player.awaiting_start = false;
                 player.finish_transition(token);
             }
             shell.lyrics.borrow_mut().track_changed();
@@ -2925,6 +2995,8 @@ impl Shell {
             player.current = None;
             player.begin_track();
             player.start_pending = false;
+            // Nothing is loading: nothing was asked for.
+            player.awaiting_start = false;
         }
         self.lyrics.borrow_mut().track_changed();
         self.load_lyrics();

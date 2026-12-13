@@ -401,13 +401,7 @@ impl PlayerBar {
 
         let idle = player.transition() == PlaybackTransition::Idle;
         let playing = player.confirmed && !player.paused;
-        self.play_pause.set_icon_name(if playing {
-            "media-playback-pause-symbolic"
-        } else {
-            "media-playback-start-symbolic"
-        });
-        self.play_pause
-            .set_tooltip_text(Some(if playing { "Pause" } else { "Play" }));
+        show_play_state(&self.play_pause, player.loading(), playing);
         self.play_pause
             .set_sensitive(idle && (official_loaded || !player.queue.is_empty()));
         let can_skip = idle && !player.queue.is_empty() && !player.advertisement;
@@ -632,6 +626,56 @@ fn placeholder_artwork() -> gtk::Frame {
         .build();
     frame.set_overflow(gtk::Overflow::Hidden);
     frame
+}
+
+/// Draws Play, Pause or, while the requested song has not started or is buffering, a spinner in
+/// place of a Play it cannot honour yet. Shared by the bar, the full player and the Mini Player.
+pub fn show_play_state(button: &gtk::Button, loading: bool, playing: bool) {
+    let stack = match button.child().and_downcast::<gtk::Stack>() {
+        Some(stack) => stack,
+        None => {
+            let image = button
+                .child()
+                .and_downcast::<gtk::Image>()
+                .unwrap_or_else(|| gtk::Image::from_icon_name("media-playback-start-symbolic"));
+            button.set_child(None::<&gtk::Widget>);
+            let size = image.pixel_size().max(16);
+            let spinner = gtk::Spinner::builder()
+                .width_request(size)
+                .height_request(size)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+            let stack = gtk::Stack::builder()
+                .transition_type(gtk::StackTransitionType::Crossfade)
+                .build();
+            stack.add_named(&image, Some("icon"));
+            stack.add_named(&spinner, Some("loading"));
+            button.set_child(Some(&stack));
+            stack
+        }
+    };
+    if let Some(image) = stack.child_by_name("icon").and_downcast::<gtk::Image>() {
+        image.set_icon_name(Some(if playing {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        }));
+    }
+    if let Some(spinner) = stack
+        .child_by_name("loading")
+        .and_downcast::<gtk::Spinner>()
+    {
+        spinner.set_spinning(loading);
+    }
+    stack.set_visible_child_name(if loading { "loading" } else { "icon" });
+    button.set_tooltip_text(Some(if loading {
+        "Loading"
+    } else if playing {
+        "Pause"
+    } else {
+        "Play"
+    }));
 }
 
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {

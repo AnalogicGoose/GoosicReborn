@@ -279,6 +279,16 @@ that it isn't available to play, and skipped, and a pause the listener pressed d
 kept. The macOS and Windows shells hold the same cases. A refused song is then left out of new
 queues and radio for the rest of the session, by the shared queue engine every shell uses.
 
+A requested song that the page loads and never starts is watched with `playback::start_watch`, the
+deadline macOS and Windows keep: the page is asked once to play, and a song still silent after
+twenty seconds is skipped the same way as a refusal, with a note that it didn't start. Until the
+song is heard, or while the page reports buffering, the Play button in the bar, the full player
+and the Mini Player shows a spinner, decided by `playback::shows_loading`; a pause the listener
+pressed always shows as paused. When a song ends is `playback::EndGuard`'s answer: only once it
+has been heard, never during or straight after an advertisement, and only once. If an
+advertisement's handoff leaves the song paused, the page is asked to play once, never against a
+listener's own pause.
+
 ## Identity
 
 The application ID is `io.github.analogicgoose.Goosic`: reverse-DNS under the GitHub owner of the

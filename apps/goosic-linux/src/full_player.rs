@@ -553,15 +553,7 @@ impl FullPlayer {
         if self.paused_visual.replace(paused_state) != paused_state {
             self.apply_cover_size();
         }
-        if let Some(image) = self.play_pause.child().and_downcast::<gtk::Image>() {
-            image.set_icon_name(Some(if playing {
-                "media-playback-pause-symbolic"
-            } else {
-                "media-playback-start-symbolic"
-            }));
-        }
-        self.play_pause
-            .set_tooltip_text(Some(if playing { "Pause" } else { "Play" }));
+        crate::player_bar::show_play_state(&self.play_pause, player.loading(), playing);
         self.play_pause
             .set_sensitive(idle && (loaded || !player.queue.is_empty()));
         let can_skip = idle && !player.queue.is_empty() && !player.advertisement;

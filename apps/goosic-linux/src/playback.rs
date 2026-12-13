@@ -9,7 +9,9 @@ use goosic_protocol::{Owner, PlaybackState, SettingsSnapshot};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::media::MediaSnapshot;
 use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
-use goosic_shell_support::playback::{clamp_volume, PendingSeek, PlaybackWatch};
+use goosic_shell_support::playback::{
+    clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackWatch,
+};
 use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrack, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -38,9 +40,21 @@ pub struct Player {
     /// empty until it is.
     pub confirmed: bool,
     pub pending_seek: Option<PendingSeek>,
-    /// The video whose end has already advanced the queue, so repeated `ended` reports cannot skip
-    /// several tracks at once.
-    pub ended_video_id: Option<String>,
+    /// When this play's end moves the queue: only once it has been heard, never during or just
+    /// after an advertisement, and only once. Shared with macOS and Windows.
+    pub end_guard: EndGuard,
+    /// The requested song has not been heard playing yet; the controls show that it is loading.
+    pub awaiting_start: bool,
+    /// The latest accepted sample said the media is buffering.
+    pub buffering: bool,
+    /// When the requested song was loaded, for the start watch's deadline.
+    pub loaded_at: Option<Instant>,
+    /// The page was asked, once, to play a song it loaded and left paused.
+    pub start_nudged: bool,
+    /// The listener pressed Play or Pause since the load; their choice ends the start watch.
+    pub listener_took_over: bool,
+    /// Bumped for every load, so a start watch for an earlier one stops.
+    pub start_watch: u64,
     /// Whether the stored volume has been pushed to this load's page yet.
     pub volume_applied_for_load: bool,
     /// Whether this load was asked to play and has not been seen playing yet. The page's own
@@ -101,7 +115,13 @@ impl Player {
             advertisement: false,
             confirmed: false,
             pending_seek: None,
-            ended_video_id: None,
+            end_guard: EndGuard::default(),
+            awaiting_start: false,
+            buffering: false,
+            loaded_at: None,
+            start_nudged: false,
+            listener_took_over: false,
+            start_watch: 0,
             volume_applied_for_load: false,
             start_pending: false,
             autoplay: true,
@@ -157,7 +177,13 @@ impl Player {
         self.current_time = 0.0;
         self.duration = 0.0;
         self.pending_seek = None;
-        self.ended_video_id = None;
+        self.end_guard.begin();
+        self.awaiting_start = true;
+        self.buffering = false;
+        self.loaded_at = Some(Instant::now());
+        self.start_nudged = false;
+        self.listener_took_over = false;
+        self.start_watch += 1;
         self.advertisement = false;
         self.confirmed = false;
         self.volume_applied_for_load = false;
@@ -305,6 +331,11 @@ impl Player {
 
     pub fn queued(&self) -> Option<&Track> {
         self.queue.get(self.index)
+    }
+
+    /// Whether the controls show that the song is loading rather than a Play they cannot honour.
+    pub fn loading(&self) -> bool {
+        shows_loading(self.awaiting_start, self.buffering, self.listener_paused)
     }
 
     /// Recommendations are on their way.
@@ -503,14 +534,18 @@ mod tests {
         player.paused = false;
         player.listener_paused = true;
         player.current_time = 42.0;
-        player.ended_video_id = Some("a".into());
+        player.end_guard.handled = true;
         player.volume_applied_for_load = true;
         player.begin_track();
         assert!(!player.confirmed);
         assert!(player.paused);
         assert!(!player.listener_paused);
         assert_eq!(player.current_time, 0.0);
-        assert_eq!(player.ended_video_id, None);
+        assert!(!player.end_guard.handled);
+        assert!(player.awaiting_start, "a new song shows that it is loading");
+        assert!(player.loading());
+        player.listener_paused = true;
+        assert!(!player.loading(), "a listener's pause shows as paused");
         assert!(!player.volume_applied_for_load);
     }
 
