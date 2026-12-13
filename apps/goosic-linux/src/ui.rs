@@ -69,6 +69,8 @@ pub struct Actions {
     pub clear_recent_searches: Box<dyn Fn()>,
     pub check_for_updates: Box<dyn Fn()>,
     pub open_url: Box<dyn Fn(String)>,
+    /// Opens an album, playlist or artist and plays it, shuffled or in order, once it is there.
+    pub play_entity: Box<dyn Fn(EntityReference, bool)>,
     /// Pins something to the top of the sidebar, or unpins it if it is there.
     pub toggle_pin: Box<dyn Fn(Pin)>,
     pub is_pinned: Box<PinnedTest>,
@@ -267,6 +269,8 @@ pub struct SidebarActions {
     pub move_pin: Box<dyn Fn(usize, isize)>,
     pub unpin: Box<dyn Fn(Pin)>,
     pub edit_sidebar: Box<dyn Fn()>,
+    /// What an item's menu can do, shared with the pages.
+    pub items: Rc<Actions>,
     pub artwork: Rc<ArtworkCache>,
 }
 
@@ -301,15 +305,10 @@ fn pin_icon(pin: &Pin) -> &'static str {
 /// Opens the menu `build` makes at the point a secondary click landed on `widget`. The popover is
 /// made for each click and unparented when it closes, so a redrawn sidebar leaves nothing behind.
 fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popover + 'static) {
-    let gesture = gtk::GestureClick::builder().button(3).build();
-    let target = widget.as_ref().downgrade();
-    gesture.connect_pressed(move |gesture, _, x, y| {
-        let Some(target) = target.upgrade() else {
-            return;
-        };
-        gesture.set_state(gtk::EventSequenceState::Claimed);
+    let build = Rc::new(build);
+    let show = move |target: &gtk::Widget, x: f64, y: f64| {
         let popover = build();
-        popover.set_parent(&target);
+        popover.set_parent(target);
         popover.set_has_arrow(false);
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         popover.connect_closed(|popover| {
@@ -317,8 +316,37 @@ fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popove
             glib::idle_add_local_once(move || popover.unparent());
         });
         popover.popup();
-    });
+    };
+    let show = Rc::new(show);
+    let gesture = gtk::GestureClick::builder().button(3).build();
+    {
+        let show = show.clone();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let Some(target) = gesture.widget() else {
+                return;
+            };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            show(&target, x, y);
+        });
+    }
     widget.add_controller(gesture);
+    // The keyboard's Menu key and Shift+F10 open the same menu, at the item's middle.
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |keys, key, _, modifiers| {
+        let menu_key = key == gtk::gdk::Key::Menu
+            || (key == gtk::gdk::Key::F10
+                && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+        let Some(target) = keys.widget().filter(|_| menu_key) else {
+            return glib::Propagation::Proceed;
+        };
+        let (x, y) = (
+            f64::from(target.width()) / 2.0,
+            f64::from(target.height()) / 2.0,
+        );
+        show(&target, x, y);
+        glib::Propagation::Stop
+    });
+    widget.add_controller(keys);
 }
 
 fn menu_popover() -> (gtk::Popover, gtk::Box) {
@@ -362,6 +390,14 @@ pub struct Sidebar {
     account_menu_box: gtk::Box,
     account_popover: gtk::Popover,
     actions: Rc<SidebarActions>,
+}
+
+impl Sidebar {
+    /// What an item's menu can do, for the layout fixture.
+    #[cfg(test)]
+    pub fn item_actions(&self) -> Rc<Actions> {
+        self.actions.items.clone()
+    }
 }
 
 impl Sidebar {
@@ -563,8 +599,20 @@ impl Sidebar {
                 .build();
             button.add_css_class("flat");
             button.add_css_class("goosic-sidebar-playlist");
-            let (actions, entity) = (self.actions.clone(), entity.clone());
-            button.connect_clicked(move |_| (actions.open_entity)(entity.clone()));
+            {
+                let (actions, entity) = (self.actions.clone(), entity.clone());
+                button.connect_clicked(move |_| (actions.open_entity)(entity.clone()));
+            }
+            let (items, entity, card) = (self.actions.items.clone(), entity.clone(), card.clone());
+            context_click(&button, move || {
+                entity_popover(
+                    &entity,
+                    &card.title,
+                    &card.subtitle,
+                    card.thumbnail.as_deref(),
+                    &items,
+                )
+            });
             self.playlists.append(&button);
         }
     }
@@ -1683,10 +1731,25 @@ fn track_row(
     button.set_hexpand(true);
     outer.append(&button);
     outer.append(&track_menu(track, context, actions));
+    let (track, context, actions) = (track.clone(), context.clone(), actions.clone());
+    context_click(&button, move || track_popover(&track, &context, &actions));
     outer
 }
 
 fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder()
+        .icon_name("view-more-horizontal-symbolic")
+        .tooltip_text("Song actions")
+        .valign(gtk::Align::Center)
+        .popover(&track_popover(track, context, actions))
+        .build();
+    button.add_css_class("goosic-song-menu");
+    button
+}
+
+/// A song's menu, from its More button or a right-click on it, in the order and with the names the
+/// Mac and Windows menus use.
+fn track_popover(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::Popover {
     let popover = gtk::Popover::new();
     popover.add_css_class("goosic-popover");
     let menu = column(4);
@@ -1806,14 +1869,106 @@ fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gt
         menu.append(&copy);
     }
     popover.set_child(Some(&menu));
-    let button = gtk::MenuButton::builder()
-        .icon_name("view-more-horizontal-symbolic")
-        .tooltip_text("Song actions")
-        .valign(gtk::Align::Center)
-        .popover(&popover)
-        .build();
-    button.add_css_class("goosic-song-menu");
-    button
+    popover
+}
+
+/// The public YouTube Music address of an album, playlist or artist.
+pub fn entity_link(entity: &EntityReference) -> Option<String> {
+    match entity {
+        EntityReference::Playlist(id) => Some(format!(
+            "https://music.youtube.com/playlist?list={}",
+            id.strip_prefix("VL").unwrap_or(id)
+        )),
+        EntityReference::Artist(id) => Some(format!("https://music.youtube.com/channel/{id}")),
+        EntityReference::Album(id) => Some(format!("https://music.youtube.com/browse/{id}")),
+        EntityReference::Category(_) => None,
+    }
+}
+
+fn copy_text(text: &str) {
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}
+
+/// The menu for an album, playlist or artist card: open it, play or shuffle it, pin it, keep it in
+/// the library or follow the artist, and copy its link, as on Windows.
+pub(crate) fn entity_popover(
+    entity: &EntityReference,
+    title: &str,
+    subtitle: &str,
+    thumbnail: Option<&str>,
+    actions: &Rc<Actions>,
+) -> gtk::Popover {
+    let (popover, menu) = menu_popover();
+    {
+        let (actions, entity) = (actions.clone(), entity.clone());
+        menu_item(&menu, &popover, "Open", move || {
+            (actions.open)(entity.clone())
+        });
+    }
+    let pin_kind = match entity {
+        EntityReference::Album(_) => Some("album"),
+        EntityReference::Artist(_) => Some("artist"),
+        EntityReference::Playlist(_) => Some("playlist"),
+        EntityReference::Category(_) => None,
+    };
+    let Some(pin_kind) = pin_kind else {
+        return popover;
+    };
+    for (label, shuffle) in [("Play", false), ("Shuffle", true)] {
+        let (actions, entity) = (actions.clone(), entity.clone());
+        menu_item(&menu, &popover, label, move || {
+            (actions.play_entity)(entity.clone(), shuffle)
+        });
+    }
+    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let id = match entity {
+        EntityReference::Album(id)
+        | EntityReference::Artist(id)
+        | EntityReference::Playlist(id) => id.clone(),
+        EntityReference::Category(id) => id.clone(),
+    };
+    let pin = Pin {
+        kind: pin_kind.to_owned(),
+        id: id.clone(),
+        title: title.to_owned(),
+        subtitle: subtitle.to_owned(),
+        thumbnail: thumbnail.map(str::to_owned),
+    };
+    {
+        let label = pin_label(&pin, actions);
+        let actions = actions.clone();
+        menu_item(&menu, &popover, &label, move || {
+            (actions.toggle_pin)(pin.clone())
+        });
+    }
+    if (actions.can_edit_library)() {
+        match entity {
+            EntityReference::Playlist(_) => {
+                for (label, saved) in [("Add to Library", true), ("Remove from Library", false)] {
+                    let (actions, id) = (actions.clone(), id.clone());
+                    menu_item(&menu, &popover, label, move || {
+                        (actions.save_playlist)(id.clone(), saved)
+                    });
+                }
+            }
+            EntityReference::Artist(_) => {
+                for (label, follow) in [("Subscribe", true), ("Unsubscribe", false)] {
+                    let (actions, id) = (actions.clone(), id.clone());
+                    menu_item(&menu, &popover, label, move || {
+                        (actions.subscribe_artist)(id.clone(), follow)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(link) = entity_link(entity) {
+        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        menu_item(&menu, &popover, "Copy Link", move || copy_text(&link));
+    }
+    popover
 }
 
 fn track_shelf(tracks: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::ScrolledWindow {
@@ -1858,6 +2013,9 @@ fn track_shelf(tracks: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::ScrolledWind
             button.set_hexpand(true);
             item.append(&button);
             item.append(&track_menu(&menu_track, &menu_context, &menu_actions));
+            context_click(&button, move || {
+                track_popover(&menu_track, &menu_context, &menu_actions)
+            });
             track_column.append(&item);
         }
         columns.append(&track_column);
@@ -2016,14 +2174,33 @@ fn card_widget(card: &Card, actions: &Rc<Actions>) -> gtk::Button {
     button.add_css_class("goosic-card");
     match &card.action {
         Some(CardAction::Show(entity)) => {
-            let entity = entity.clone();
-            let actions = actions.clone();
-            button.connect_clicked(move |_| (actions.open)(entity.clone()));
+            {
+                let entity = entity.clone();
+                let actions = actions.clone();
+                button.connect_clicked(move |_| (actions.open)(entity.clone()));
+            }
+            let (entity, card, actions) = (entity.clone(), card.clone(), actions.clone());
+            context_click(&button, move || {
+                entity_popover(
+                    &entity,
+                    &card.title,
+                    &card.subtitle,
+                    card.thumbnail.as_deref(),
+                    &actions,
+                )
+            });
         }
         Some(CardAction::Play(track)) => {
             let track = track.as_ref().clone();
+            {
+                let (track, actions) = (track.clone(), actions.clone());
+                button
+                    .connect_clicked(move |_| (actions.play)(track.clone(), Rc::from(Vec::new())));
+            }
             let actions = actions.clone();
-            button.connect_clicked(move |_| (actions.play)(track.clone(), Rc::from(Vec::new())));
+            context_click(&button, move || {
+                track_popover(&track, &Rc::from(Vec::new()), &actions)
+            });
         }
         None => button.set_sensitive(false),
     }
@@ -2661,5 +2838,35 @@ fn fill_pin_editor(panel: &gtk::Box, actions: &Rc<EditSidebarActions>) {
             line.append(&button);
         }
         panel.append(&line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_links_match_the_windows_app() {
+        let link = |entity| entity_link(&entity);
+        assert_eq!(
+            link(EntityReference::Playlist("VLPL123".into())).as_deref(),
+            Some("https://music.youtube.com/playlist?list=PL123")
+        );
+        assert_eq!(
+            link(EntityReference::Playlist("RDCLAK5".into())).as_deref(),
+            Some("https://music.youtube.com/playlist?list=RDCLAK5")
+        );
+        assert_eq!(
+            link(EntityReference::Artist("UC9".into())).as_deref(),
+            Some("https://music.youtube.com/channel/UC9")
+        );
+        assert_eq!(
+            link(EntityReference::Album("MPREb_1".into())).as_deref(),
+            Some("https://music.youtube.com/browse/MPREb_1")
+        );
+        assert_eq!(
+            link(EntityReference::Category("FEmusic_moods".into())),
+            None
+        );
     }
 }

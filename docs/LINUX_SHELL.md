@@ -279,6 +279,25 @@ with the same tags, so the two can be compared line by line. Both lists are kept
 cleaned on reading: unknown names, Home, duplicates, pins with no id or an unknown kind are dropped.
 A pin keeps ids, a title and a cover address, never anything an account keeps private.
 
+## Right-click menus
+
+A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and
+removed when they close. The Menu key or Shift+F10 opens a focused item's menu at its middle.
+
+- **A song,** in a list or a shelf, gets the menu its More button already opens.
+- **An album, playlist or artist card,** and a playlist in the sidebar, offers Open, Play, Shuffle
+  and Pin, then Add to Library or Remove from Library for a playlist, or Subscribe or Unsubscribe
+  for an artist, while an account is signed in, and Copy Link. A category card only opens.
+- **The window's empty space** opens the controls the Mac app keeps in its Controls menu: Play or
+  Pause, Next, Previous, Like Song, Shuffle and Repeat with their current setting, Lyrics, Queue,
+  the Mini Player and the full player, Search, the sidebar, Settings, Check for Updates and Quit,
+  each with its shortcut.
+
+Copy Link follows the Windows app's addresses: `music.youtube.com/watch?v=` for a song, `playlist?
+list=` with a leading `VL` removed for a playlist, `channel/` for an artist and `browse/` for an
+album. Play and Shuffle on a card open its page and start once its songs are there; Windows starts
+them without leaving the page on screen. Going somewhere else before the songs arrive calls it off.
+
 ## Launch at login
 
 When Launch at login is turned on in Settings, Goosic starts when the listener signs in, as Launch
@@ -619,7 +638,7 @@ apps/goosic-linux/
         cover.rs           larger cover renders and artist banner tint sampling
         backdrop.rs        cropped artwork blur through GTK's render graph
         layout.rs          tested window breakpoints and transport placement
-        shell_presentation.rs window layout, shortcuts and sleep-timer orchestration
+        shell_presentation.rs window layout, shortcuts, the window menu and sleep-timer orchestration
         side_panels.rs     the queue and lyrics panels
         artwork.rs         anonymous libsoup fetches into the XDG cache, under the shared rules
         theme.rs           gtk-interface-color-scheme, which GTK 4.20 made the way to choose
@@ -802,7 +821,7 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
-| Window and playlist context menus | `platform/linux` | Track actions and a checked owned-playlist manager are present; the native window menu is still pending |
+| Right-click menus driven by a real pointer | a person | The song, card, sidebar and window menus are built and the window menu and a card menu are captured offline; none has been opened with a mouse or the Menu key on a real desktop |
 | The `goosic-paths` crate from `rescue/native-mac-shell-and-paths` | `development` | Never merged, so path rules are still duplicated per crate |
 
 The credentialed Flatpak mutation/playback and renderer-level lease checks still gate the first

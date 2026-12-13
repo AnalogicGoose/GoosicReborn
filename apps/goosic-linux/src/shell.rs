@@ -101,6 +101,10 @@ pub struct Shell {
     now_playing: crate::now_playing::NowPlayingNotifier,
     /// Destinations hidden from the sidebar, and what is pinned to it.
     sidebar_prefs: RefCell<SidebarPrefs>,
+    /// A card's Play or Shuffle, waiting for the page it opened to have its songs.
+    pending_play: RefCell<Option<(CatalogKey, bool)>>,
+    /// The shell itself, for work that has to wait for an idle moment.
+    me: Weak<Shell>,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
     /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
@@ -173,6 +177,14 @@ impl Shell {
                     weak,
                     Shell::set_now_playing_notifications,
                 )),
+                play_entity: Box::new({
+                    let weak = weak.clone();
+                    move |entity, shuffle| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.play_entity(entity, shuffle);
+                        }
+                    }
+                }),
                 toggle_pin: Box::new(forward(weak, Shell::toggle_pin)),
                 is_pinned: Box::new({
                     let weak = weak.clone();
@@ -253,7 +265,7 @@ impl Shell {
                 toggle_pause: Box::new(forward_unit(weak, Shell::toggle_pause)),
                 artwork: artwork.clone(),
             });
-            let (scroller, rows) = ui::page_list(actions);
+            let (scroller, rows) = ui::page_list(actions.clone());
             let search_bar = ui::search_bar(
                 forward(weak, Shell::submit_search),
                 forward(weak, Shell::select_filter),
@@ -282,6 +294,7 @@ impl Shell {
                 }),
                 unpin: Box::new(forward(weak, Shell::unpin)),
                 edit_sidebar: Box::new(forward_unit(weak, Shell::edit_sidebar)),
+                items: actions,
                 artwork: artwork.clone(),
             });
             let official = OfficialHost::new(official_host::Handlers {
@@ -524,6 +537,8 @@ impl Shell {
                 discord,
                 now_playing,
                 sidebar_prefs: RefCell::new(SidebarPrefs::load()),
+                pending_play: RefCell::new(None),
+                me: weak.clone(),
                 official,
                 personal,
                 saved_pages: PageCache::new(),
@@ -563,6 +578,7 @@ impl Shell {
         });
         shell.sidebar.apply_prefs(&shell.sidebar_prefs.borrow());
         shell.wire_keyboard();
+        shell.wire_window_menu();
         shell.wire_layout();
         shell.wire_sleep_timer();
         shell.wire_lyrics_clock();
@@ -1204,6 +1220,51 @@ impl Shell {
     fn open(self: &Rc<Self>, entity: EntityReference) {
         self.browser.borrow_mut().open(entity);
         self.show_new_page();
+    }
+
+    /// A card's Play or Shuffle: open the album, playlist or artist and, once its songs are
+    /// there, play them. Going somewhere else first calls it off.
+    fn play_entity(self: &Rc<Self>, entity: EntityReference, shuffle: bool) {
+        let playable = !matches!(entity, EntityReference::Category(_));
+        self.browser.borrow_mut().open(entity);
+        let pending = self
+            .browser
+            .borrow()
+            .current_key()
+            .filter(|_| playable)
+            .map(|key| (key, shuffle));
+        *self.pending_play.borrow_mut() = pending;
+        self.show_new_page();
+    }
+
+    /// Starts a waiting Play or Shuffle once the page it is for shows its songs.
+    fn start_pending_play(&self, rows: &[crate::pages::PageRow]) {
+        let Some((key, shuffle)) = self.pending_play.borrow().clone() else {
+            return;
+        };
+        if self.browser.borrow().current_key().as_ref() != Some(&key) {
+            self.pending_play.replace(None);
+            return;
+        }
+        let tracks = rows.iter().find_map(|row| match row {
+            crate::pages::PageRow::CollectionHeader { tracks, .. }
+            | crate::pages::PageRow::ArtistHero { tracks, .. }
+                if !tracks.is_empty() =>
+            {
+                Some(tracks.clone())
+            }
+            _ => None,
+        });
+        let Some(tracks) = tracks else {
+            return;
+        };
+        self.pending_play.replace(None);
+        let me = self.me.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = me.upgrade() {
+                shell.launch(&tracks, None, Some(shuffle));
+            }
+        });
     }
 
     fn back(self: &Rc<Self>) {
@@ -1890,6 +1951,7 @@ impl Shell {
             let browser = self.browser.borrow();
             (browser.rows(&facts), browser.shows_search_bar())
         };
+        self.start_pending_play(&rows);
         ui::set_rows(&self.rows, rows);
         self.search_bar.set_visible(searching);
         self.apply_layout();
@@ -3588,6 +3650,35 @@ mod presentation_tests {
         }
     }
 
+    fn capture_popover(
+        popover: &(impl IsA<gtk::Popover> + IsA<gtk::Native> + IsA<gtk::Widget>),
+        name: &str,
+    ) {
+        let Some(directory) = std::env::var_os("GOOSIC_UI_CAPTURE_DIR") else {
+            return;
+        };
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let widget = popover.upcast_ref::<gtk::Widget>();
+        let (width, height) = (widget.width(), widget.height());
+        assert!(width > 0 && height > 0, "{name} is on screen");
+        let snapshot = gtk::Snapshot::new();
+        let rect = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+        snapshot.append_color(&gdk::RGBA::new(0.125, 0.125, 0.125, 1.0), &rect);
+        gtk::WidgetPaintable::new(Some(widget)).snapshot(
+            &snapshot,
+            f64::from(width),
+            f64::from(height),
+        );
+        let node = snapshot.to_node().expect("an open menu renders");
+        popover
+            .renderer()
+            .unwrap()
+            .render_texture(&node, Some(&rect))
+            .save_to_png(directory.join(format!("{name}.png")))
+            .unwrap();
+    }
+
     fn capture(window: &(impl IsA<gtk::Window> + IsA<gtk::Widget> + IsA<gtk::Native>), name: &str) {
         let Some(directory) = std::env::var_os("GOOSIC_UI_CAPTURE_DIR") else {
             return;
@@ -3866,6 +3957,42 @@ mod presentation_tests {
         shell.change_sidebar(|prefs| *prefs = crate::sidebar_prefs::SidebarPrefs::default());
         settle();
         assert!(!shell.sidebar.pins.is_visible());
+
+        // Capture the window's right-click menu and a playlist card's menu
+        let root = shell.window.child().unwrap();
+        let window_menu = gtk::PopoverMenu::from_model(Some(&shell.window_menu()));
+        window_menu.set_parent(&root);
+        window_menu.set_autohide(false);
+        window_menu.set_has_arrow(false);
+        window_menu.set_pointing_to(Some(&gdk::Rectangle::new(420, 120, 1, 1)));
+        window_menu.popup();
+        settle();
+        capture_popover(&window_menu, "window-menu");
+        window_menu.popdown();
+        window_menu.unparent();
+        settle();
+        let card_menu = ui::entity_popover(
+            &EntityReference::Playlist("VLPLnight".into()),
+            "Late Night Drive",
+            "Playlist",
+            None,
+            &shell.sidebar.item_actions(),
+        );
+        // A second popup does not stay open under Xvfb, so the menu's contents are shown in a
+        // window of their own for the picture.
+        let card_items = card_menu.child().unwrap();
+        card_menu.set_child(None::<&gtk::Widget>);
+        let card_window = gtk::Window::builder()
+            .title("Playlist menu")
+            .default_width(220)
+            .child(&card_items)
+            .build();
+        card_window.add_css_class("goosic-popover");
+        card_window.present();
+        settle();
+        capture(&card_window, "playlist-card-menu");
+        card_window.close();
+        settle();
 
         // Capture Search landing page (frosted pill + segmented picker + recent searches + colored Browse cards)
         shell

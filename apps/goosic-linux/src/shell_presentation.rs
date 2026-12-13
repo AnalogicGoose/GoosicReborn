@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// A shell method a menu or shortcut calls.
+type ShellMethod = fn(&Rc<Shell>);
+
 impl Shell {
     pub(super) fn wire_layout(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -277,6 +280,101 @@ impl Shell {
         focus_entry(self.search_bar.upcast_ref());
     }
 
+    /// A right-click on the window's empty space opens the same controls the Mac menu bar's
+    /// Controls menu and the Windows window menu hold, with the labels that fit what is playing.
+    pub(super) fn wire_window_menu(self: &Rc<Self>) {
+        let Some(root) = self.window.child() else {
+            return;
+        };
+        let gesture = gtk::GestureClick::builder().button(3).build();
+        let weak = Rc::downgrade(self);
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let (Some(shell), Some(target)) = (weak.upgrade(), gesture.widget()) else {
+                return;
+            };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let popover = gtk::PopoverMenu::from_model(Some(&shell.window_menu()));
+            popover.set_parent(&target);
+            popover.set_has_arrow(false);
+            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.connect_closed(|popover| {
+                let popover = popover.clone();
+                glib::idle_add_local_once(move || popover.unparent());
+            });
+            popover.popup();
+        });
+        root.add_controller(gesture);
+    }
+
+    pub(super) fn window_menu(&self) -> gio::Menu {
+        let (paused, has_track, shuffle, repeat) = {
+            let player = self.player.borrow();
+            (
+                player.paused || player.current.is_none(),
+                player.current.is_some(),
+                player.shuffle,
+                player.repeat,
+            )
+        };
+        let section = |items: &[(&str, &str)]| {
+            let section = gio::Menu::new();
+            for (label, action) in items {
+                section.append(Some(label), Some(action));
+            }
+            section
+        };
+        let menu = gio::Menu::new();
+        menu.append_section(
+            None,
+            &section(&[
+                (if paused { "Play" } else { "Pause" }, "win.play-pause"),
+                ("Next", "win.next"),
+                ("Previous", "win.previous"),
+            ]),
+        );
+        let mut song = Vec::new();
+        if has_track {
+            song.push(("Like Song", "win.like"));
+        }
+        song.push((
+            if shuffle {
+                "Shuffle: On"
+            } else {
+                "Shuffle: Off"
+            },
+            "win.shuffle",
+        ));
+        song.push((
+            match repeat {
+                goosic_shell_support::navigation::RepeatMode::Off => "Repeat: Off",
+                goosic_shell_support::navigation::RepeatMode::All => "Repeat: All",
+                goosic_shell_support::navigation::RepeatMode::One => "Repeat: One",
+            },
+            "win.repeat",
+        ));
+        menu.append_section(None, &section(&song));
+        menu.append_section(
+            None,
+            &section(&[
+                ("Lyrics", "win.lyrics"),
+                ("Queue", "win.queue"),
+                ("Mini Player", "win.mini-player"),
+                ("Full Player", "win.full-player"),
+            ]),
+        );
+        menu.append_section(
+            None,
+            &section(&[
+                ("Search", "win.search"),
+                ("Show or Hide Sidebar", "win.sidebar"),
+                ("Settings…", "win.settings"),
+                ("Check for Updates…", "win.check-updates"),
+            ]),
+        );
+        menu.append_section(None, &section(&[("Quit Goosic", "app.quit")]));
+        menu
+    }
+
     pub(super) fn wire_keyboard(self: &Rc<Self>) {
         type Shortcut = (&'static str, &'static [&'static str], fn(&Rc<Shell>));
         let bindings: &[Shortcut] = &[
@@ -358,6 +456,17 @@ impl Shell {
         });
         self.window.add_action(&settings);
         app.set_accels_for_action("win.settings", &["<Control>comma"]);
+        // Only the window menu offers these two; Space already plays and pauses.
+        let menu_only: [(&str, ShellMethod); 2] = [
+            ("play-pause", Shell::toggle_pause),
+            ("check-updates", |shell| shell.check_for_updates(true)),
+        ];
+        for (name, method) in menu_only {
+            let action = gio::SimpleAction::new(name, None);
+            let call = forward_unit(&Rc::downgrade(self), method);
+            action.connect_activate(move |_, _| call());
+            self.window.add_action(&action);
+        }
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
