@@ -448,7 +448,10 @@ mod tests {
         let t0 = Instant::now();
         player.watch.observe(&sample, t0);
         player.watch.observe(&sample, t0 + STALL_AFTER);
-        assert_eq!(player.watch.interruption(), Some(PlaybackInterruption::Stalled));
+        assert_eq!(
+            player.watch.interruption(),
+            Some(PlaybackInterruption::Stalled)
+        );
         player.begin_track();
         assert_eq!(player.watch.interruption(), None);
     }
@@ -659,6 +662,7 @@ mod tests {
             hide_explicit: false,
             start_page: "home".into(),
             reduce_motion: false,
+            update_channel: "stable".into(),
             imported_from_legacy: false,
             legacy_available: false,
         });

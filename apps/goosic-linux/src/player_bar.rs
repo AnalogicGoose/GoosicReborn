@@ -496,7 +496,8 @@ impl PlayerBar {
             .and_then(|overlay| overlay.last_child())
             .and_downcast::<gtk::Picture>()
         {
-            self.artwork_cache.show_picture(thumbnail.as_deref(), &picture);
+            self.artwork_cache
+                .show_picture(thumbnail.as_deref(), &picture);
         }
         self.artwork_slot.append(&frame);
         *self.artwork_shown.borrow_mut() = thumbnail;
