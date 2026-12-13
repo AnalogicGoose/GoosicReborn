@@ -248,6 +248,19 @@ work runs on its own thread, updates are coalesced to at most one every four sec
 ignores a client that writes faster, and a write that does not finish in half a second is
 abandoned, so a stalled Discord never blocks the main loop.
 
+## Now-playing notifications
+
+When Now-playing notifications is turned on in Settings, `now_playing.rs` names each new song in a
+desktop notification, as the Windows app does. It is off by default and kept in
+`$XDG_CONFIG_HOME/goosic/now_playing_notifications`, a shell preference like Discord status. A song
+is announced once, when the official player confirms it playing, and only while Goosic's window is
+hidden or not the one in front; a song that starts in front is never announced later. Every
+notification carries the same id, so each replaces the last instead of stacking, and turning the
+setting off withdraws the one showing. It goes through `GNotification`, so inside the Flatpak it
+uses the notification portal and needs no extra permission, and clicking it activates Goosic, which
+brings the window back. Unlike Windows, GNotification cannot ask for silence; whether the
+notification makes a sound is the desktop's choice.
+
 ## Saved pages
 
 `page_cache.rs` keeps a copy of every catalog page the shell has shown, the way the Mac and Windows

@@ -53,6 +53,8 @@ pub struct ShellFacts {
     pub reduce_motion: bool,
     pub artwork_background: bool,
     pub discord_status: bool,
+    /// A quiet notification when the song changes while Goosic is in the background.
+    pub now_playing_notifications: bool,
     pub debug_mode: bool,
     pub autoplay: bool,
     pub shuffle: bool,
@@ -80,6 +82,7 @@ impl Default for ShellFacts {
             reduce_motion: false,
             artwork_background: true,
             discord_status: false,
+            now_playing_notifications: false,
             debug_mode: false,
             autoplay: true,
             shuffle: false,

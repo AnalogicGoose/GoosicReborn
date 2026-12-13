@@ -36,6 +36,7 @@ pub struct Actions {
     pub set_reduce_motion: Box<dyn Fn(bool)>,
     pub set_artwork_background: Box<dyn Fn(bool)>,
     pub set_discord_status: Box<dyn Fn(bool)>,
+    pub set_now_playing_notifications: Box<dyn Fn(bool)>,
     pub set_debug_mode: Box<dyn Fn(bool)>,
     pub toggle_autoplay: Box<dyn Fn()>,
     pub toggle_shuffle: Box<dyn Fn()>,
@@ -1852,6 +1853,17 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         discord.connect_toggled(move |button| (actions.set_discord_status)(button.is_active()));
     }
     playback_group.append(&discord);
+    let notify = wrapped_check(
+        "Now-playing notifications — name the new song when Goosic is in the background",
+    );
+    notify.set_active(facts.now_playing_notifications);
+    {
+        let actions = actions.clone();
+        notify.connect_toggled(move |button| {
+            (actions.set_now_playing_notifications)(button.is_active())
+        });
+    }
+    playback_group.append(&notify);
     page.append(&playback_group);
 
     let motion = settings_group("Motion & Diagnostics");

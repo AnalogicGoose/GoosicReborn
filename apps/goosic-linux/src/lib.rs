@@ -18,6 +18,7 @@ mod login_host;
 pub mod lyrics;
 mod mini_player;
 mod mpris;
+mod now_playing;
 pub mod official_host;
 mod page_cache;
 pub mod pages;
