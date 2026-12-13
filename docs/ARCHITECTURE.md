@@ -158,6 +158,60 @@ That rule alone cost every song its ending. With YouTube Music's Automix on, the
 
 The page can also stop a song partway through without saying anything is wrong. YouTube's stream carries a protection status beside the media, and when that status turns to one that requires a check the session has not passed, the responses keep arriving but carry no media. The page's clock stops at the end of what it buffered, and soon after it empties its player and reports `paused` at zero. This was diagnosed on the GTK shell, where it happens intermittently, and nothing about it is specific to one operating system's API. A shell that trusted the page's word showed "Paused" for a song the listener never paused. `PlaybackWatch` in `goosic-shell-support` therefore watches every believed sample: a clock that has not moved for `STALL_AFTER` while the page says it is playing is a stall, and a pause nobody asked for that lasts `UNREQUESTED_PAUSE_AFTER` is the page stopping on its own. A pause the listener made, one Goosic requested, or a song that played through is never an interruption. The watch decides nothing about authority and requests nothing from the page: it tells the shell what to say, in words that name YouTube as the cause and choosing the song again as the way back, since a page that has emptied its player no longer answers play. The diagnosis is always logged, and an advertisement is still never skipped: a paused one is left to ad recovery, and only a stalled one is reported.
 
+A song can also exist twice: as the audio track and as the music video. The official page plays whichever its Song/Video switch prefers, and before starting it replaces the requested id with the other version when they disagree. With the switch on Video, a song chosen from a search was swapped for its video, and the video could then be swapped back, so the host saw two switches before a note had played. Goosic plays the song, as the web app does when Song is chosen: after each load the host presses the page's Song button (`SONG_VERSION_SCRIPT` in `goosic-shell-support`, `OfficialBridge.songVersionScript` in Swift). A track with only one version leaves the switch disabled, and a music video with no song version plays as a video. A switch that still happens before the requested track is heard is judged by `decide_early_switch`: another version of the same song, recognised by its title, is loaded in place of the listener's choice up to `MAX_ADOPTIONS` times, and anything else, or a page that keeps going round, is a refusal the listener is told about.
+
+## The listening queue
+
+The queue is decided once, in Rust, by `QueueEngine` in `goosic-shell-support`
+(`queue_engine.rs`). Each shell used to keep its own, and the copies drifted in ways no operating
+system explained: a song chosen from a search played the search list in order on macOS and
+started a radio on Windows; shuffle jumped to a random position on one and reordered what was
+left on the other; Next on the last song wrapped to the top on one and continued with
+recommendations on the other. A shell now tells the engine what happened — a song was chosen,
+Next or Previous was pressed, the track ended, a page of recommendations arrived — and the engine
+answers with effects (play this entry, seek to the start, fetch recommendations, stop for the
+sleep timer, save shuffle and repeat, say this sentence) and a snapshot the shell draws. The
+macOS shell links `goosic-shell-support-ffi` statically and the Windows shell loads it as a DLL;
+commands and outcomes cross as JSON, with the serde shapes in the crate as the one definition.
+
+The engine holds no audio, web view, network or clock. It asks for recommendations rather than
+fetching them, because an account's recommendations are read inside that account's web profile,
+where its cookies live; the shell fetches, then reports the page or the failure, and a personal
+station that fails before its first page falls back once to the anonymous catalog's. It is not a
+second authority either: whether a track may play is still `goosic-core`'s answer through the
+lease, and the engine only decides what to ask for.
+
+The rules it holds, which every shell now shares:
+
+- Where a song was chosen decides how it starts. An album, a playlist, Liked Music or an artist's
+  songs play in their order; a search result, a shelf card or a quick pick starts a station from
+  that one song, which plays at once while its recommendations load.
+- A radio keeps three songs ahead of the one playing, so Next never waits, and asks again after a
+  short page only when that page added something, so a station answering with nothing new cannot
+  spin. A cursor that repeats the one just used ends the station; it is never re-seeded from its
+  last recommendation, which is what made long queues wander. Recommendations already queued,
+  played in the last 200 songs, or refused this session are left out, and a page never repeats a
+  song within itself. A late page for a queue that has since been replaced or cleared is dropped.
+- At the end of the queue, autoplay continues with a radio from the last song. Autoplay governs
+  only that continuation: with it off, the list the listener chose still plays through, and then
+  stops. Next on the last song continues a running radio even with autoplay off, because pressing
+  Next asks for something to play.
+- Repeat-one governs natural ends and reloads the song; Next and Previous still move, and wrap at
+  either end as they do under repeat-all. Without repeat, Previous on the first song, or more
+  than three seconds into any song, starts that song again; Next on the last song never wraps to
+  the top.
+- Shuffle reorders only what follows the playing song and remembers the order it replaced, so
+  turning it off puts the rest back; a shuffled launch leads with the chosen song, so Previous
+  never reaches a song that was never heard. A page's Play button plays its list in order and
+  its Shuffle button shuffles it, and either sets the stored preference to match; a row chosen
+  from the list plays under the preference as it stands.
+- One end is acted on once per play, however often the player reports it. The sleep timer's
+  "end of this song" is honoured exactly where that end would otherwise advance.
+- Entries have engine-assigned ids, so a queue may hold a song twice and the one asked for is
+  the one with that id. The playing entry cannot be removed; Clear keeps history and the playing
+  entry, drops a pending page, and can be undone for ten seconds unless anything else changes the
+  queue first.
+
 ## System media controls
 
 The desktop's own transport — Now Playing on macOS, MPRIS over D-Bus on Linux — is an adapter
@@ -166,6 +220,22 @@ confirmed snapshot, and every command it receives is checked against the availab
 from the model's *current* snapshot before it reaches the model, not against whatever was true
 when a panel drew the button. Anything else would let a remote caller ask for a transition the
 app itself would refuse.
+
+On macOS that adapter publishes through the playback renderer's own Media Session, not
+`MPNowPlayingInfoCenter`. WebKit registers a Now Playing player for any page whose media plays,
+and nothing a page or an app can do turns it off; clearing the page's metadata and handlers only
+leaves WebKit's defaults in place. With a second player of Goosic's own beside it, macOS showed
+two rows for one song, the notch among them, and sent the media keys to whichever had started
+playing last. When that was WebKit's, Play and Pause acted on the media element directly, behind
+the model, and Next and Previous did nothing, which is how skipping from the keyboard came to
+work only after a pause. So WebKit's player is the only one, and Goosic decides everything it
+shows and does. The page's own writes to the session are made inert before its scripts run.
+Goosic writes from an isolated script world the page cannot see, relays Play, Pause and Stop
+from the moment the document exists so WebKit never acts on the element itself, and offers Next,
+Previous and seeking only while the availability allows them. The handlers post to a message
+handler registered only in that world, and each command is rechecked as above. Windows needs
+none of this: WebView2 starts with Chromium's media session switched off, so the System Media
+Transport Controls are the only player there.
 
 MPRIS makes this concrete because it is a bus interface rather than a system API: any process
 on the session bus can call it. Two rules follow. A method appears in the introspection XML
@@ -181,6 +251,8 @@ The protocol carries identifiers, playback metadata, and public catalog metadata
 Local diagnostics go through one type, `Diagnostics`, and only to stderr. Both halves of that are the security boundary rather than tidiness. stdout is the NDJSON channel, so a stray `print` there is not a cosmetic problem — it is a frame the other side will try to parse. And the way a credential reaches a log is never that somebody logs a password: it is that somebody logs a URL for context without thinking about its query string, which is where YouTube puts identifiers and where a signed media URL puts its signature. A URL therefore cannot be logged whole. `Diagnostics.origin(of:)` reduces one to scheme and host — dropping the path too, because a YouTube Music path is itself an identifier — field values are truncated so an error quoting an upstream body cannot carry it into a log, and newlines are flattened so a message cannot forge a second diagnostic line. Making the safe form the only convenient form is the part that survives contact with a hurry; tests assert it directly, including on a signed `googlevideo.com` URL, which is the single worst thing that could end up in a log and exactly what somebody reaches for when a playback failure needs explaining.
 
 What is recorded is what a failure report needs and cannot reconstruct: how long each service command took and why it failed, how long an account-scoped read took and how many bytes it returned, when a WebKit page became ready, and — kept distinct from both "requested" and "ready" — when the renderer confirmed it was playing the track that was actually asked for. Without that last distinction a load that silently never started looks identical to one that did.
+
+A load that never starts is also acted on, not only recorded. Both shells ask the page to play through one script from `goosic-shell-support`, `bridge::play_script`, which picks the active media element, asks again when the page interrupts the request (`AbortError`, or `NotSupportedError` while no source is attached yet), stops asking the moment a newer play or a pause is made, and names the error when the element still refuses. Before it, the Mac fired `play()` once and dropped the request on its first rejection without the reason, and Windows fired it and never looked at the answer, so a page that swapped its stream at the wrong moment left a silent track and an empty log. Around that, `playback::start_watch` gives a loaded page a deadline: asked to play once after four seconds of silence, given up on after twenty and skipped as a refused track, unless it played or the listener pressed Play or Pause in between. The rule was Windows' alone until it moved into the crate; the Mac had no deadline at all. A test run never writes the user's log file, because its deliberately failing fakes would read there as failures of the installed app.
 
 Where each WebKit surface may navigate is decided by `NavigationPolicy` in `Core`, not inside a delegate callback. That placement was bought the hard way. Both policies existed for the whole life of this code with a `decisionHandler` parameter that omitted the main-actor attribute the SDK declares, so neither method was ever adopted as the protocol's optional requirement, WebKit never called either one, and every navigation on both surfaces was allowed. Nothing detected it: not the compiler, which reported a warning about a method that "nearly matches"; not a test, because a rule reachable only through WebKit is a rule nothing can reach. The rules are now pure functions over a URL and a frame, a test asserts the two hosts actually implement the Objective-C selector, and the frame is named rather than inferred from a doubly-optional flag.
 
