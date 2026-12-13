@@ -135,7 +135,7 @@ pub fn texture(rgba: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         box_pass(&warped, &mut scratch, horizontal);
         std::mem::swap(&mut warped, &mut scratch);
     }
-    for pixel in warped.chunks_exact_mut(4) {
+    for pixel in warped.as_chunks_mut::<4>().0 {
         let [red, green, blue] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
         let luma = red * 0.2126 + green * 0.7152 + blue * 0.0722;
         pixel[0] = graded(red, luma);
@@ -457,12 +457,16 @@ mod tests {
         let field = texture(&solid(40, 30, [255, 255, 255]), 40, 30).unwrap();
         assert_eq!(field.len(), SIDE * SIDE * 4);
         assert!(field
-            .chunks_exact(4)
-            .all(|pixel| pixel == [204, 204, 204, 255]));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [204, 204, 204, 255]));
         let grey = texture(&solid(16, 16, [128, 128, 128]), 16, 16).unwrap();
         // Saturation leaves grey alone; the curve lifts the midtone.
         assert!(grey
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[0] == pixel[2] && pixel[0] > 110));
     }
 
