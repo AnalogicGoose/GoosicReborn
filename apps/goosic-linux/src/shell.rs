@@ -33,6 +33,7 @@ use goosic_shell_support::playback::{
     should_advance_after_end, volume_sync, EndSample, PendingSeek, ReportedSample, VolumeSync,
     WatchChange, WatchSample, PREFERENCE_SAVE_DELAY,
 };
+use goosic_shell_support::queue_engine::{launch_kind_for, Command, Effect, LaunchKind};
 use goosic_shell_support::{ServiceClient, TransportError};
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -54,7 +55,7 @@ use crate::official_host::{self, OfficialHost};
 use crate::pages::LibrarySection;
 use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
-use crate::playback::Player;
+use crate::playback::{queue_track, Player};
 use crate::player_bar::{BarActions, PlayerBar};
 use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
 use crate::status_icon::{StatusIcon, TrayHandlers};
@@ -121,10 +122,6 @@ pub struct Shell {
     sleep_end_track: RefCell<Option<String>>,
 }
 
-fn no_context() -> Rc<[Track]> {
-    Rc::from(Vec::new())
-}
-
 impl Shell {
     /// Builds the window, starts the service and asks it to say hello.
     pub fn start(app: &gtk::Application) -> Rc<Shell> {
@@ -148,6 +145,7 @@ impl Shell {
                     }
                 }),
                 shuffle_play: Box::new(forward(weak, Shell::shuffle_play)),
+                play_all: Box::new(forward(weak, Shell::play_all)),
                 start_radio_for: Box::new(forward(weak, Shell::start_radio_for)),
                 retry: Box::new(forward_unit(weak, Shell::retry)),
                 back: Box::new(forward_unit(weak, Shell::back)),
@@ -932,10 +930,10 @@ impl Shell {
     }
 
     fn start_radio_for(self: &Rc<Self>, track: Track) {
-        if self.player.borrow().radio_in_flight {
-            return;
-        }
-        self.begin_radio(track, "Starting radio from");
+        let command = Command::StartRadio {
+            track: queue_track(&track),
+        };
+        self.move_queue(command, std::slice::from_ref(&track));
     }
 
     /// Lightweight 30fps clock driving word-timed lyric sweeps, animated interlude dots,
@@ -1585,14 +1583,40 @@ impl Shell {
         self.apply_layout();
     }
 
+    /// A page's Shuffle button: the whole list, shuffled.
     fn shuffle_play(self: &Rc<Self>, tracks: Rc<[Track]>) {
+        self.launch(&tracks, None, Some(true));
+    }
+
+    /// A page's Play button: the whole list, in order.
+    fn play_all(self: &Rc<Self>, tracks: Rc<[Track]>) {
+        self.launch(&tracks, None, Some(false));
+    }
+
+    /// Plays a list the way the page it is on means it: an album, a playlist, Liked Music or an
+    /// artist in order; a search result or a shelf card as a station of its own.
+    fn launch(self: &Rc<Self>, tracks: &[Track], start: Option<usize>, shuffle: Option<bool>) {
         if tracks.is_empty() {
             return;
         }
-        if !self.player.borrow().shuffle {
-            self.toggle_shuffle();
-        }
-        self.play(tracks[0].clone(), tracks);
+        let (surface, (source_title, source_key)) = {
+            let browser = self.browser.borrow();
+            (browser.launch_surface(), browser.launch_source())
+        };
+        let kind = if shuffle.is_some() {
+            LaunchKind::Ordered
+        } else {
+            launch_kind_for(surface)
+        };
+        let command = Command::Launch {
+            tracks: tracks.iter().map(queue_track).collect(),
+            start,
+            kind,
+            source_title,
+            source_key,
+            shuffle,
+        };
+        self.move_queue(command, tracks);
     }
 
     fn like_current_track(self: &Rc<Self>) {
@@ -1609,73 +1633,31 @@ impl Shell {
 
     // MARK: playback
 
-    /// Plays `track`, making `context` the queue when it is not empty.
+    /// Plays `track`, chosen from `context`. A song chosen on its own, like a shelf card, starts a
+    /// station from itself.
     pub fn play(self: &Rc<Self>, track: Track, context: Rc<[Track]>) {
-        let owner = {
-            let player = self.player.borrow();
-            if self.facts.borrow().account_busy {
-                Err(ACCOUNT_CHANGING)
-            } else if player.transition() != PlaybackTransition::Idle {
-                Err(PENDING)
-            } else if player.advertisement {
-                Err(IN_ADVERTISEMENT)
-            } else {
-                Ok(player.lease.owner)
-            }
-        };
-        let owner = match owner {
-            Ok(owner) => owner,
-            Err(reason) => return self.set_status(reason),
-        };
-        if self.client.is_none() {
-            return self.set_status("Connect to the Rust service before playing.");
+        if context.is_empty() {
+            let command = Command::Launch {
+                tracks: vec![queue_track(&track)],
+                start: Some(0),
+                kind: LaunchKind::Station,
+                source_title: None,
+                source_key: None,
+                shuffle: None,
+            };
+            return self.move_queue(command, std::slice::from_ref(&track));
         }
-        {
-            let mut player = self.player.borrow_mut();
-            if context.is_empty() {
-                if !player.queued().is_some_and(|queued| queued.id == track.id) {
-                    player.select(&track);
-                }
-            } else {
-                player.set_queue(context.to_vec(), &track);
-            }
-        }
-        match owner {
-            Owner::OfficialWebView => self.load_official(track),
-            _ => self.claim_official(track),
-        }
+        let start = context
+            .iter()
+            .position(|candidate| candidate.id == track.id);
+        self.launch(&context, start.or(Some(0)), None);
     }
 
     /// Plays the queue from `index`, for a row chosen in the queue panel.
     fn play_queued(self: &Rc<Self>, index: usize) {
-        let track = self.player.borrow().queue.get(index).cloned();
-        if let Some(track) = track {
-            let reason = {
-                let player = self.player.borrow();
-                if self.facts.borrow().account_busy {
-                    Some(ACCOUNT_CHANGING)
-                } else if player.transition() != PlaybackTransition::Idle {
-                    Some(PENDING)
-                } else if player.advertisement {
-                    Some(IN_ADVERTISEMENT)
-                } else {
-                    None
-                }
-            };
-            if let Some(reason) = reason {
-                return self.set_status(reason);
-            }
-            if self.client.is_none() {
-                return self.set_status("Connect to the Rust service before playing.");
-            }
-            {
-                let mut player = self.player.borrow_mut();
-                if player.index != index {
-                    player.queue_changed();
-                }
-                player.index = index;
-            }
-            self.play(track, no_context());
+        let entry = self.player.borrow().entry_at(index);
+        if let Some(entry) = entry {
+            self.move_queue(Command::Jump { entry }, &[]);
         }
     }
 
@@ -1686,16 +1668,16 @@ impl Shell {
             return self.set_status(PENDING);
         }
         let title = track.title.clone();
-        {
-            let mut player = self.player.borrow_mut();
-            let at = if next && !player.queue.is_empty() {
-                (player.index + 1).min(player.queue.len())
-            } else {
-                player.queue.len()
-            };
-            player.queue.insert(at, track);
-            player.queue_changed();
-        }
+        let command = if next {
+            Command::PlayNext {
+                track: queue_track(&track),
+            }
+        } else {
+            Command::AddToQueue {
+                track: queue_track(&track),
+            }
+        };
+        self.queue(command, std::slice::from_ref(&track));
         self.set_status(&format!(
             "Added {title} {}.",
             if next { "to play next" } else { "to the queue" }
@@ -1715,27 +1697,149 @@ impl Shell {
         {
             return self.set_status(PENDING);
         }
-        {
-            let mut player = self.player.borrow_mut();
+        let commands: Vec<Command> = {
+            let player = self.player.borrow();
+            let now = player.seconds(Instant::now());
             match edit {
-                QueueEdit::Remove(index) => {
-                    player.remove_queued(index);
-                }
+                QueueEdit::Remove(index) => player
+                    .entry_at(index)
+                    .map(|entry| Command::Remove { entry })
+                    .into_iter()
+                    .collect(),
                 QueueEdit::Move(from, to) => {
-                    player.move_queued(from, to);
+                    let mut order: Vec<u64> = (0..player.queue.len())
+                        .filter_map(|row| player.entry_at(row))
+                        .collect();
+                    if from < order.len() && to < order.len() && from != to {
+                        let entry = order.remove(from);
+                        order.insert(to, entry);
+                        vec![Command::Reorder { entries: order }]
+                    } else {
+                        Vec::new()
+                    }
                 }
-                QueueEdit::ClearUpcoming => player.clear_upcoming(),
-                QueueEdit::ClearPlayed => player.clear_played(),
-                QueueEdit::UndoClear => {
-                    player.undo_clear(Instant::now());
+                QueueEdit::ClearUpcoming => vec![Command::ClearUpcoming { now }],
+                // Songs already played, before the one playing; Previous no longer reaches them.
+                QueueEdit::ClearPlayed => (0..player.index)
+                    .filter_map(|row| player.entry_at(row))
+                    .map(|entry| Command::Remove { entry })
+                    .collect(),
+                QueueEdit::UndoClear => vec![Command::UndoClear { now }],
+            }
+        };
+        for command in commands {
+            self.queue(command, &[]);
+        }
+    }
+
+    /// Why the queue may not move to another song right now, if it may not.
+    fn queue_move_blocked(&self) -> Option<&'static str> {
+        let player = self.player.borrow();
+        if self.facts.borrow().account_busy {
+            Some(ACCOUNT_CHANGING)
+        } else if player.transition() != PlaybackTransition::Idle {
+            Some(PENDING)
+        } else if player.advertisement {
+            Some(IN_ADVERTISEMENT)
+        } else if self.client.is_none() {
+            Some("Connect to the Rust service before playing.")
+        } else {
+            None
+        }
+    }
+
+    /// A command that may start another song, sent only when one may start.
+    fn move_queue(self: &Rc<Self>, command: Command, carried: &[Track]) {
+        if let Some(reason) = self.queue_move_blocked() {
+            return self.set_status(reason);
+        }
+        self.queue(command, carried);
+    }
+
+    /// Hands a command to the shared queue engine and carries out what it answers, in order.
+    fn queue(self: &Rc<Self>, command: Command, carried: &[Track]) {
+        let effects = self.player.borrow_mut().queue_command(command, carried);
+        for effect in effects {
+            match effect {
+                Effect::Play { entry } => {
+                    let track = self.player.borrow().entry_track(entry);
+                    if let Some(track) = track {
+                        self.begin_entry(track);
+                    }
                 }
+                Effect::SeekToStart => self.seek(0.0),
+                Effect::FetchRadio {
+                    request,
+                    seed_video_id,
+                    continuation,
+                    ..
+                } => self.fetch_radio(request, seed_video_id, continuation),
+                Effect::StopForSleep => self.pause_for_sleep(),
+                Effect::SavePreferences { shuffle, repeat } => {
+                    self.facts.borrow_mut().shuffle = shuffle;
+                    self.save_preferences(PreferencesPatch {
+                        shuffle: Some(shuffle),
+                        repeat_mode: Some(repeat.raw_value().to_owned()),
+                        ..Default::default()
+                    });
+                }
+                Effect::Notice { text } => self.set_status(&text),
             }
         }
+        // Drawn once the signal that asked has returned: a queue row may have asked to remove
+        // itself.
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh_player();
             }
+        });
+    }
+
+    /// Loads the song the engine chose, asking Rust for the official player first if needed.
+    fn begin_entry(self: &Rc<Self>, track: Track) {
+        if self.player.borrow().transition() != PlaybackTransition::Idle {
+            return self.set_status(PENDING);
+        }
+        let owner = self.player.borrow().lease.owner;
+        match owner {
+            Owner::OfficialWebView => self.load_official(track),
+            _ => self.claim_official(track),
+        }
+    }
+
+    /// Fetches the page of recommendations the engine asked for and hands it back.
+    ///
+    /// Recommendations are the anonymous catalog's: the GTK shell has no reader inside an
+    /// account's profile, so the engine is never given an account for its radio.
+    fn fetch_radio(self: &Rc<Self>, request: u64, seed: String, continuation: Option<String>) {
+        let payload = RequestPayload {
+            catalog_id: Some(seed),
+            continuation,
+            ..Default::default()
+        };
+        self.send("catalog.radio", payload, move |shell, answer| {
+            let page = match answer {
+                Ok(response) => response.payload.and_then(|payload| payload.catalog),
+                Err(error) => {
+                    let (code, message) = error.describe();
+                    shell.queue(Command::RadioFailed { request }, &[]);
+                    if code != "catalogEmpty" {
+                        shell.set_status(&format!("Could not load the radio: {message}"));
+                    }
+                    return;
+                }
+            };
+            let next_cursor = page.as_ref().and_then(|page| page.next_cursor.clone());
+            let tracks = page
+                .map(|page| PageView::from_wire(&page).tracks)
+                .unwrap_or_default();
+            let command = Command::RadioLoaded {
+                request,
+                tracks: tracks.iter().map(queue_track).collect(),
+                next_cursor,
+            };
+            shell.queue(command, &tracks);
         });
     }
 
@@ -1872,7 +1976,13 @@ impl Shell {
                         .as_ref()
                         .map(|t| t.video_id.clone())
                         .unwrap_or_else(|| swap.requested_video_id.clone());
-                    player.refused_video_ids.insert(refused_id);
+                    player.refused_video_ids.insert(refused_id.clone());
+                    player.queue_command(
+                        Command::Refused {
+                            video_id: refused_id,
+                        },
+                        &[],
+                    );
                     player.pause_next_load = listener_paused;
                 }
                 self.official.pause();
@@ -2069,8 +2179,8 @@ impl Shell {
         }
     }
 
-    /// Moves to the next queued track when one finishes. Unlike Next this does not wrap: the end
-    /// of the queue stops, so a single-track queue cannot loop forever on its own `ended` report.
+    /// Moves on when a song finishes: the shared engine decides what follows, including the
+    /// radio that continues past the end of the queue.
     fn advance_after_end(self: &Rc<Self>) {
         let current = self
             .player
@@ -2083,167 +2193,15 @@ impl Shell {
             self.pause_for_sleep();
             return;
         }
-        let (autoplay, next) = {
-            let player = self.player.borrow();
-            let next = player.next_index(false);
-            (player.autoplay, next)
-        };
-        if !autoplay {
-            return self.set_status("Track finished. Autoplay is off.");
-        }
-        match next {
-            Some(index) => self.play_queued(index),
-            None => self.extend_with_radio(),
-        }
+        self.move_queue(Command::Ended, &[]);
     }
 
-    /// Continues past the end of the queue with the radio that follows the last track — what the
-    /// previous Goosic called "auto radio".
-    fn extend_with_radio(self: &Rc<Self>) {
-        let (station, seed) = {
-            let player = self.player.borrow();
-            if player.lease.owner != Owner::OfficialWebView || player.radio_in_flight {
-                (None, None)
-            } else {
-                let station = player.radio_seed.clone().zip(player.radio_cursor.clone());
-                let seed = player
-                    .queued()
-                    .cloned()
-                    .or_else(|| player.current.clone())
-                    .filter(|seed| player.radio_seed.as_deref() != Some(seed.video_id.as_str()));
-                (station, seed)
-            }
-        };
-        if let Some((seed, cursor)) = station {
-            return self.continue_radio(seed, cursor);
-        }
-        match seed {
-            Some(seed) => self.begin_radio(seed, "Queue finished. Starting radio from"),
-            None => self.set_status("Queue finished."),
-        }
-    }
-
-    /// Replaces the queue with the radio that follows what is playing.
+    /// Start Radio: what is playing, then its recommendations.
     fn start_radio(self: &Rc<Self>) {
-        let seed = {
-            let player = self.player.borrow();
-            if player.radio_in_flight {
-                None
-            } else {
-                player.current.clone()
-            }
-        };
+        let seed = self.player.borrow().current.clone();
         if let Some(seed) = seed {
-            self.begin_radio(seed, "Starting radio from");
+            self.start_radio_for(seed);
         }
-    }
-
-    fn begin_radio(self: &Rc<Self>, seed: Track, intro: &str) {
-        {
-            let mut player = self.player.borrow_mut();
-            player.radio_in_flight = true;
-            player.radio_seed = Some(seed.video_id.clone());
-        }
-        self.set_status(&format!("{intro} {}…", seed.title));
-        let payload = RequestPayload {
-            catalog_id: Some(seed.video_id.clone()),
-            ..Default::default()
-        };
-        self.send("catalog.radio", payload, move |shell, answer| {
-            let still_wanted = {
-                let mut player = shell.player.borrow_mut();
-                player.radio_in_flight = false;
-                // A list chosen while this was in flight cleared the seed; it is not replaced.
-                player.radio_seed.as_deref() == Some(seed.video_id.as_str())
-            };
-            if !still_wanted {
-                return;
-            }
-            let page = match answer {
-                Ok(response) => response.payload.and_then(|payload| payload.catalog),
-                Err(error) => {
-                    let (_, message) = error.describe();
-                    return shell.set_status(&format!("Could not start radio: {message}"));
-                }
-            };
-            let cursor = page.as_ref().and_then(|page| page.next_cursor.clone());
-            let tracks = page
-                .map(|page| PageView::from_wire(&page).tracks)
-                .unwrap_or_default();
-            let Some(first) = tracks.first().cloned() else {
-                return shell.set_status("Radio had nothing to continue with.");
-            };
-            {
-                let mut player = shell.player.borrow_mut();
-                player.queue = std::iter::once(seed).chain(tracks).collect();
-                player.queue_changed();
-                player.index = 0;
-                player.radio_cursor = cursor;
-            }
-            shell.play(first, no_context());
-        });
-    }
-
-    /// Asks the station that is playing for its next part and appends it, so a radio keeps its
-    /// character rather than drifting through a new station seeded by its own last track.
-    fn continue_radio(self: &Rc<Self>, seed: String, cursor: String) {
-        self.player.borrow_mut().radio_in_flight = true;
-        self.set_status("Queue finished. Continuing the radio…");
-        let payload = RequestPayload {
-            catalog_id: Some(seed.clone()),
-            continuation: Some(cursor.clone()),
-            ..Default::default()
-        };
-        self.send("catalog.radio", payload, move |shell, answer| {
-            let same_station = {
-                let mut player = shell.player.borrow_mut();
-                player.radio_in_flight = false;
-                player.radio_seed.as_deref() == Some(seed.as_str())
-                    && player.radio_cursor.as_deref() == Some(cursor.as_str())
-            };
-            if !same_station {
-                return;
-            }
-            let page = match answer {
-                Ok(response) => response.payload.and_then(|payload| payload.catalog),
-                Err(error) => {
-                    shell.player.borrow_mut().radio_cursor = None;
-                    let (code, message) = error.describe();
-                    return shell.set_status(&if code == "catalogEmpty" {
-                        "The radio has nothing more to play.".to_owned()
-                    } else {
-                        format!("Could not continue the radio: {message}")
-                    });
-                }
-            };
-            let next_cursor = page.as_ref().and_then(|page| page.next_cursor.clone());
-            let first = {
-                let mut player = shell.player.borrow_mut();
-                // A station repeats itself across parts; a track already queued is not queued twice.
-                let fresh: Vec<Track> = page
-                    .map(|page| PageView::from_wire(&page).tracks)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|track| {
-                        !player
-                            .queue
-                            .iter()
-                            .any(|queued| queued.video_id == track.video_id)
-                    })
-                    .collect();
-                player.radio_cursor = next_cursor;
-                let first = fresh.first().cloned();
-                if !fresh.is_empty() {
-                    player.queue_changed();
-                }
-                player.queue.extend(fresh);
-                first
-            };
-            match first {
-                Some(track) => shell.play(track, no_context()),
-                None => shell.set_status("The radio has nothing more to play."),
-            }
-        });
     }
 
     fn toggle_pause(self: &Rc<Self>) {
@@ -2275,24 +2233,27 @@ impl Shell {
             }
             return;
         }
-        match queued {
-            Some(track) => self.play(track, no_context()),
+        let entry = queued.and_then(|_| self.player.borrow().current_entry());
+        match entry {
+            Some(entry) => self.move_queue(Command::Jump { entry }, &[]),
             None => self.set_status("Choose a track to begin."),
         }
     }
 
     fn previous(self: &Rc<Self>) {
-        let index = self.player.borrow().previous_index();
-        if let Some(index) = index {
-            self.play_queued(index);
-        }
+        let position = {
+            let player = self.player.borrow();
+            if is_seekable(player.duration, player.lease.owner, player.advertisement) {
+                player.current_time
+            } else {
+                0.0
+            }
+        };
+        self.move_queue(Command::Previous { position }, &[]);
     }
 
     fn next(self: &Rc<Self>) {
-        let index = self.player.borrow().next_index(true);
-        if let Some(index) = index {
-            self.play_queued(index);
-        }
+        self.move_queue(Command::Next, &[]);
     }
 
     fn seek(self: &Rc<Self>, position: f64) {
@@ -2372,44 +2333,21 @@ impl Shell {
     }
 
     fn toggle_shuffle(self: &Rc<Self>) {
-        let shuffle = {
-            let mut player = self.player.borrow_mut();
-            player.shuffle = !player.shuffle;
-            player.shuffle
-        };
-        self.facts.borrow_mut().shuffle = shuffle;
-        self.save_preferences(PreferencesPatch {
-            shuffle: Some(shuffle),
-            ..Default::default()
-        });
-        self.refresh_player();
+        self.queue(Command::ToggleShuffle, &[]);
     }
 
     fn cycle_repeat(self: &Rc<Self>) {
-        let repeat = {
-            let mut player = self.player.borrow_mut();
-            player.repeat = player.repeat.next();
-            player.repeat
-        };
-        self.save_preferences(PreferencesPatch {
-            repeat_mode: Some(repeat.raw_value().to_owned()),
-            ..Default::default()
-        });
-        self.refresh_player();
+        self.queue(Command::CycleRepeat, &[]);
     }
 
     fn toggle_autoplay(self: &Rc<Self>) {
-        let autoplay = {
-            let mut player = self.player.borrow_mut();
-            player.autoplay = !player.autoplay;
-            player.autoplay
-        };
+        let autoplay = !self.player.borrow().autoplay;
+        self.queue(Command::SetAutoplay { enabled: autoplay }, &[]);
         self.facts.borrow_mut().autoplay = autoplay;
         self.save_preferences(PreferencesPatch {
             autoplay: Some(autoplay),
             ..Default::default()
         });
-        self.refresh_player();
     }
 
     /// Stops playback and gives the lease back. The renderer is quiesced first and forgets its
@@ -2983,12 +2921,8 @@ impl Shell {
         self.personal.bind(None);
         {
             let mut player = self.player.borrow_mut();
-            player.queue.clear();
-            player.index = 0;
+            player.queue_command(Command::Reset, &[]);
             player.current = None;
-            player.radio_seed = None;
-            player.radio_cursor = None;
-            player.radio_in_flight = false;
             player.begin_track();
             player.start_pending = false;
         }
@@ -3116,7 +3050,8 @@ impl Shell {
                     .filter(|queued| queued.id == current.id)
                     .map(|_| player.index)
             });
-            self.queue_panel.update(&player.queue, current);
+            self.queue_panel
+                .update(&player.queue, current, player.up_next_text());
             self.queue_panel
                 .set_undo_available(player.can_undo_clear(Instant::now()));
         }
@@ -3366,7 +3301,16 @@ mod presentation_tests {
             .into();
         {
             let mut player = shell.player.borrow_mut();
-            player.queue = tracks.to_vec();
+            let launch = Command::Launch {
+                tracks: tracks.iter().map(queue_track).collect(),
+                start: Some(0),
+                kind: LaunchKind::Ordered,
+                source_title: Some("Fixture".into()),
+                source_key: None,
+                shuffle: Some(false),
+            };
+            // The fixture only draws the queue; nothing is loaded.
+            player.queue_command(launch, &tracks);
             player.current = Some(tracks[0].clone());
             player.duration = 244.0;
             player.current_time = 62.0;

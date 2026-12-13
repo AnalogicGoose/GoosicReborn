@@ -276,9 +276,8 @@ ago; a second in a row is acted on. Another version of the same song, such as th
 the audio track, is adopted once under the same lease and plays while Goosic keeps showing the song
 that was chosen. Anything else is a refusal: the song is dimmed wherever it is listed, with a note
 that it isn't available to play, and skipped, and a pause the listener pressed during the swap is
-kept. The macOS and Windows shells hold the same cases. They also leave a refused song out of new
-queues and radio for the rest of the session; the GTK shell records the refusal but does not yet
-filter on it, which is listed under [What is left](#what-is-left).
+kept. The macOS and Windows shells hold the same cases. A refused song is then left out of new
+queues and radio for the rest of the session, by the shared queue engine every shell uses.
 
 ## Identity
 
@@ -626,11 +625,21 @@ the browser. The floating surfaces are frosted glass blurred in the same render 
 [above](#frosted-glass-and-the-mesh-backdrop); that is GTK's own rendering, not a claim that the
 compositor blurs what lies behind the window.
 
+The queue is `goosic_shell_support::queue_engine`, the same state machine the macOS and Windows
+shells drive. The GTK shell tells it what happened (a song chosen, Next, Previous, an end, a page
+of recommendations) and carries out its answer: load an entry, seek to the start, fetch radio,
+save shuffle and repeat, or show a sentence. A song chosen on an album, a playlist, Liked Music or
+an artist plays that list in order; a search result or a shelf card starts a station of its own,
+which keeps a few recommendations ahead so Next never waits. Previous more than three seconds into
+a song starts it again. The queue panel's heading is the shared Up Next line, such as "From Liked
+Music · 99 songs". The GTK shell reads recommendations from the anonymous catalog only, since it
+has no reader inside an account's profile.
+
 Song menus offer Play next and Add to queue for guests as well as signed-in listeners. Queue
-rows have artwork, move and remove actions; the playing occurrence cannot be removed. Clear
-upcoming preserves the current entry and its history, invalidates a pending radio reply, and
-can be undone for ten seconds while the queue revision and listening context remain unchanged.
-Duplicate tracks retain their occurrence cursor when reordered or selected. Synced lyric lines
+rows have artwork, move and remove actions; the playing entry cannot be removed. Clear
+upcoming keeps the current entry and its history and can be undone for ten seconds until anything
+else changes the queue. A song queued twice is two entries, so the one chosen is the one that
+plays. Synced lyric lines
 request bounded seeks through the same shell method as the timeline. Manual wheel or keyboard
 exploration suspends following and reveals Resume lyrics; no timing is inferred from line text.
 The sleep timer pauses through the existing leased host after 15, 30, 45 or 60 minutes, or at the
@@ -639,7 +648,7 @@ end of the chosen song, without advancing the queue or quitting.
 The native desktop fixture exercises the actual shell at 1100 and 480 pixels with synthetic
 artwork and text in isolated XDG directories. It never signs in or produces sound. Captures cover
 browsing, search, light/dark settings, volume, queue, expanded cover and lyrics presentations;
-geometry assertions keep the transport in the window and preserve its bounds when volume opens. Pure tests cover queue occurrence preservation, clear/undo expiry
+geometry assertions keep the transport in the window and preserve its bounds when volume opens. Pure tests cover the engine-drawn queue, duplicate entries, clear/undo expiry
 and window breakpoints. These checks establish rendering and offline behavior, not real account,
 audio, screen-reader or compositor acceptance. The Mini Player, word-timed lyrics, Discord status
 and update checks are now in the shell. The mesh, lyrics, Discord and update rules have unit tests;
@@ -664,7 +673,6 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | The Mini Player during real playback | a person | The window drives the leased host; opening, closing and controlling it while a song plays has not been observed |
 | Discord status with a running Discord desktop app | a person | The IPC framing and coalescing are built; no presence has been seen on a real profile, natively or through the Flatpak's socket permissions |
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
-| A refused song left out of new queues and radio | `platform/linux` | The shell records refused songs and dims them, as macOS and Windows do, but queue and radio building do not yet filter on that set |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
 | Window and playlist context menus | `platform/linux` | Track actions and a checked owned-playlist manager are present; the native window menu is still pending |

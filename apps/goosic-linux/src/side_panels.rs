@@ -100,15 +100,14 @@ impl QueuePanel {
     }
 
     /// Draws `queue`, marking `current` — the queue position of the track that is playing.
-    pub fn update(&self, queue: &[Track], current: Option<usize>) {
+    /// Draws the queue. `summary` is the shared Up Next line, such as "From Liked Music · 99
+    /// songs".
+    pub fn update(&self, queue: &[Track], current: Option<usize>, summary: &str) {
+        self.count.set_label(summary);
         let key = (queue.to_vec(), current);
         if self.drawn.borrow().as_ref() == Some(&key) {
             return;
         }
-        self.count.set_label(&match queue.len() {
-            1 => "1 track".to_owned(),
-            count => format!("{count} tracks"),
-        });
         self.list.remove_all();
         for (index, track) in queue.iter().enumerate() {
             let playing = current == Some(index);

@@ -9,26 +9,19 @@ use goosic_protocol::{Owner, PlaybackState, SettingsSnapshot};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::media::MediaSnapshot;
 use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
-use goosic_shell_support::playback::{
-    clamp_volume, index_after, random_index, PendingSeek, PlaybackWatch,
-};
-use std::collections::HashSet;
+use goosic_shell_support::playback::{clamp_volume, PendingSeek, PlaybackWatch};
+use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrack, Snapshot};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-
-#[derive(Debug)]
-struct QueueUndo {
-    tracks: Vec<Track>,
-    index: usize,
-    revision: u64,
-    cleared_at: Instant,
-}
 
 /// The shell's playback state.
 #[derive(Debug)]
 pub struct Player {
     /// Rust's lease, as the service last reported it.
     pub lease: PlaybackState,
+    /// The queue as the shared engine last drew it, one row per entry, for the panels to show.
     pub queue: Vec<Track>,
+    /// The playing entry's row in `queue`, or 0 when nothing is playing.
     pub index: usize,
     pub current: Option<Track>,
     transition: PlaybackTransition,
@@ -56,21 +49,12 @@ pub struct Player {
     pub autoplay: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    pub radio_in_flight: bool,
-    /// The track the current radio grew from, so a radio that runs out does not reseed from the
-    /// same song and loop.
-    pub radio_seed: Option<String>,
-    /// Where the current radio station continues, so a radio that runs out asks for its own next
-    /// part rather than growing a new station from its last track.
-    pub radio_cursor: Option<String>,
     /// What the shell tells the user about playback.
     pub status: String,
     /// Video IDs the official player refused this session. Rows stay visible, dimmed, with a reason.
     pub refused_video_ids: HashSet<String>,
     /// Carries a listener pause across a refused-swap automatic advance into the next load.
     pub pause_next_load: bool,
-    /// Carries a listener pause across an automatic radio extension after a refused swap.
-    pub pause_after_radio: bool,
     /// When the last confirmed playback sample arrived, used to interpolate smooth lyrics motion.
     pub last_sample_at: Option<Instant>,
     /// Notices when the official page stops delivering a song the listener wanted, so the status
@@ -78,8 +62,14 @@ pub struct Player {
     pub watch: PlaybackWatch,
     sample_base: u64,
     last_sample_sent: u64,
-    queue_revision: u64,
-    undo: Option<QueueUndo>,
+    /// The queue itself: what plays next, shuffle, repeat, radio and Undo are decided once, in
+    /// `goosic-shell-support`, exactly as on macOS and Windows.
+    engine: QueueEngine,
+    /// The rich track behind each engine entry. The engine knows only video ids and titles.
+    entries: HashMap<u64, Track>,
+    view: Snapshot,
+    /// The engine has no clock; Clear's Undo window is measured in seconds from here.
+    clock: Instant,
 }
 
 impl Default for Player {
@@ -117,19 +107,17 @@ impl Player {
             autoplay: true,
             shuffle: false,
             repeat: RepeatMode::Off,
-            radio_in_flight: false,
-            radio_seed: None,
-            radio_cursor: None,
             status: "Choose a track to begin.".to_owned(),
             refused_video_ids: HashSet::new(),
             pause_next_load: false,
-            pause_after_radio: false,
             last_sample_at: None,
             watch: PlaybackWatch::default(),
             sample_base: 0,
             last_sample_sent: 0,
-            queue_revision: 0,
-            undo: None,
+            engine: QueueEngine::new(),
+            entries: HashMap::new(),
+            view: QueueEngine::new().snapshot(),
+            clock: Instant::now(),
         }
     }
 
@@ -164,7 +152,6 @@ impl Player {
     /// Forgets everything the previous track confirmed, so no position, end marker or volume
     /// decision is carried into the next one.
     pub fn begin_track(&mut self) {
-        self.queue_changed();
         self.paused = true;
         self.listener_paused = false;
         self.current_time = 0.0;
@@ -214,31 +201,6 @@ impl Player {
         }
     }
 
-    /// Makes `tracks` the queue, positioned on `chosen`. A deliberately chosen list is a fresh
-    /// listening context, so it may start its own radio when it runs out.
-    pub fn set_queue(&mut self, tracks: Vec<Track>, chosen: &Track) {
-        self.queue_changed();
-        self.index = tracks
-            .iter()
-            .position(|track| track.id == chosen.id)
-            .unwrap_or(0);
-        self.queue = tracks;
-        self.radio_seed = None;
-        self.radio_cursor = None;
-    }
-
-    /// Moves the queue to `track`, putting it at the front when it is not already in it.
-    pub fn select(&mut self, track: &Track) {
-        self.queue_changed();
-        match self.queue.iter().position(|queued| queued.id == track.id) {
-            Some(index) => self.index = index,
-            None => {
-                self.queue.insert(0, track.clone());
-                self.index = 0;
-            }
-        }
-    }
-
     /// Records the lease the service reported. A new owner, generation or account means nothing the
     /// renderer confirmed before still applies, and Rust has started counting samples from zero.
     pub fn apply_lease(&mut self, lease: PlaybackState) {
@@ -246,7 +208,6 @@ impl Player {
             || lease.generation != self.lease.generation
             || lease.account_id != self.lease.account_id;
         if changed {
-            self.queue_changed();
             self.sample_base = 0;
             self.last_sample_sent = 0;
         }
@@ -272,134 +233,94 @@ impl Player {
         sequence
     }
 
-    /// The queue position after the current one. `wrapping` is true for a deliberate Next.
-    pub fn next_index(&self, wrapping: bool) -> Option<usize> {
-        index_after(
-            self.index,
-            self.queue.len(),
-            self.repeat,
-            self.shuffle,
-            wrapping,
-            random_index,
-        )
+    /// Hands one command to the queue engine and draws its answer. `carried` is the list the
+    /// command's tracks came from, in the same order, so each new entry keeps its full track.
+    /// Returns what the shell must now do, in order.
+    pub fn queue_command(&mut self, command: Command, carried: &[Track]) -> Vec<Effect> {
+        let outcome = self.engine.handle(command);
+        for added in &outcome.added {
+            if let Some(track) = carried.get(added.input) {
+                self.entries.insert(added.entry, track.clone());
+            }
+        }
+        self.draw(outcome.snapshot);
+        outcome.effects
     }
 
-    /// The position before the current one, wrapping to the end from the first track.
-    pub fn previous_index(&self) -> Option<usize> {
-        if self.queue.is_empty() {
-            return None;
+    fn draw(&mut self, view: Snapshot) {
+        if view.undo_deadline.is_none() {
+            // While Undo is offered the cleared rows are kept so Undo can bring them back.
+            let live: HashSet<u64> = view.entries.iter().copied().collect();
+            self.entries.retain(|entry, _| live.contains(entry));
         }
-        Some(if self.index > 0 {
-            self.index - 1
-        } else {
-            self.queue.len() - 1
-        })
+        let mut index = 0;
+        self.queue = Vec::with_capacity(view.entries.len());
+        for (position, entry) in view.entries.iter().enumerate() {
+            if let Some(track) = self.entries.get(entry) {
+                if view.current == Some(position) {
+                    index = self.queue.len();
+                }
+                self.queue.push(track.clone());
+            }
+        }
+        self.index = index;
+        self.shuffle = view.shuffle;
+        self.repeat = view.repeat;
+        self.autoplay = view.autoplay;
+        self.view = view;
+    }
+
+    /// The track the engine asks to play for `entry`.
+    pub fn entry_track(&self, entry: u64) -> Option<Track> {
+        self.entries.get(&entry).cloned()
+    }
+
+    /// The engine entry drawn at `row` of `queue`.
+    pub fn entry_at(&self, row: usize) -> Option<u64> {
+        self.view
+            .entries
+            .iter()
+            .filter(|entry| self.entries.contains_key(entry))
+            .nth(row)
+            .copied()
+    }
+
+    /// The entry the engine says is playing.
+    pub fn current_entry(&self) -> Option<u64> {
+        self.view
+            .current
+            .and_then(|index| self.view.entries.get(index))
+            .copied()
+    }
+
+    /// Every entry, in play order.
+    pub fn entries(&self) -> Vec<u64> {
+        self.view.entries.clone()
+    }
+
+    /// Seconds on the clock the engine's Undo window is measured on.
+    pub fn seconds(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.clock).as_secs_f64()
     }
 
     pub fn queued(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
 
-    /// Removes a queue occurrence without interrupting its playing occurrence.
-    pub fn remove_queued(&mut self, index: usize) -> bool {
-        if index >= self.queue.len()
-            || (index == self.index
-                && self
-                    .current
-                    .as_ref()
-                    .is_some_and(|track| self.queue[index].id == track.id))
-        {
-            return false;
-        }
-        self.queue.remove(index);
-        self.queue_changed();
-        if index < self.index {
-            self.index -= 1;
-        }
-        self.index = self.index.min(self.queue.len().saturating_sub(1));
-        true
+    /// Recommendations are on their way.
+    pub fn radio_loading(&self) -> bool {
+        self.view.radio_loading
     }
 
-    /// Moves one occurrence, keeping the cursor attached to the same occurrence even for duplicates.
-    pub fn move_queued(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.queue.len() || to >= self.queue.len() || from == to {
-            return false;
-        }
-        let track = self.queue.remove(from);
-        self.queue.insert(to, track);
-        self.queue_changed();
-        self.index = if self.index == from {
-            to
-        } else if from < self.index && to >= self.index {
-            self.index - 1
-        } else if from > self.index && to <= self.index {
-            self.index + 1
-        } else {
-            self.index
-        };
-        true
-    }
-
-    pub fn clear_upcoming(&mut self) {
-        let tracks = self.queue.clone();
-        let index = self.index;
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|track| self.queued().is_some_and(|q| q.id == track.id))
-        {
-            self.queue.truncate(self.index + 1);
-        } else {
-            self.queue.clear();
-            self.index = 0;
-        }
-        self.radio_cursor = None;
-        self.radio_seed = None;
-        if tracks.len() != self.queue.len() {
-            self.queue_changed();
-            self.undo = Some(QueueUndo {
-                tracks,
-                index,
-                revision: self.queue_revision,
-                cleared_at: Instant::now(),
-            });
-        }
-    }
-
-    pub fn clear_played(&mut self) {
-        let end = self.index.min(self.queue.len());
-        self.queue.drain(..end);
-        self.index = 0;
-        if end > 0 {
-            self.queue_changed();
-        }
-    }
-
-    pub fn queue_changed(&mut self) {
-        self.queue_revision += 1;
-        self.undo = None;
+    /// "From Liked Music · 99 songs", as every shell says it.
+    pub fn up_next_text(&self) -> &str {
+        &self.view.up_next_text
     }
 
     pub fn can_undo_clear(&self, now: Instant) -> bool {
-        self.undo.as_ref().is_some_and(|undo| {
-            goosic_shell_support::queue::can_undo(
-                undo.revision,
-                self.queue_revision,
-                goosic_shell_support::queue::UNDO_WINDOW_SECONDS,
-                now.saturating_duration_since(undo.cleared_at).as_secs_f64(),
-            )
-        })
-    }
-
-    pub fn undo_clear(&mut self, now: Instant) -> bool {
-        if !self.can_undo_clear(now) {
-            return false;
-        }
-        let undo = self.undo.take().expect("available undo has a snapshot");
-        self.queue = undo.tracks;
-        self.index = undo.index;
-        self.queue_changed();
-        true
+        self.view
+            .undo_deadline
+            .is_some_and(|deadline| self.seconds(now) < deadline)
     }
 
     /// Adopts stored preferences. Where the shell opens is navigation's business, not this.
@@ -409,6 +330,12 @@ impl Player {
         self.autoplay = settings.autoplay;
         self.shuffle = settings.shuffle;
         self.repeat = RepeatMode::from_raw(&settings.repeat_mode).unwrap_or(RepeatMode::Off);
+        let configure = Command::Configure {
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            autoplay: self.autoplay,
+        };
+        self.queue_command(configure, &[]);
     }
 
     /// The state the system media controls are projected from.
@@ -427,6 +354,11 @@ impl Player {
             is_ready: self.confirmed,
         }
     }
+}
+
+/// What the queue engine needs of a track: what to load, and what to call it.
+pub fn queue_track(track: &Track) -> QueueTrack {
+    QueueTrack::new(track.video_id.clone(), track.title.clone())
 }
 
 #[cfg(test)]
@@ -493,64 +425,63 @@ mod tests {
         assert!(!player.holds(Owner::OfficialWebView, 8));
     }
 
+    fn launch(player: &mut Player, tracks: &[Track], start: usize) -> Vec<Effect> {
+        let command = Command::Launch {
+            tracks: tracks.iter().map(queue_track).collect(),
+            start: Some(start),
+            kind: goosic_shell_support::queue_engine::LaunchKind::Ordered,
+            source_title: Some("Album".into()),
+            source_key: None,
+            shuffle: None,
+        };
+        player.queue_command(command, tracks)
+    }
+
     #[test]
-    fn editing_the_queue_keeps_the_playing_occurrence_and_its_position() {
+    fn a_chosen_list_is_drawn_from_the_engine_positioned_on_the_choice() {
         let mut player = Player::new();
-        player.queue = vec![track("a"), track("b"), track("b"), track("c")];
-        player.index = 2;
-        player.current = Some(track("b"));
-        player.current_time = 42.0;
-        assert!(player.move_queued(2, 0));
-        assert_eq!(player.index, 0);
-        assert!(!player.remove_queued(0));
-        assert!(player.remove_queued(2));
-        assert_eq!(player.current_time, 42.0);
-        assert_eq!(player.queued(), player.current.as_ref());
-        assert!(player.move_queued(2, 0));
+        let list = [track("a"), track("b"), track("c")];
+        let effects = launch(&mut player, &list, 1);
+        let Some(Effect::Play { entry }) = effects.first() else {
+            panic!("a launch plays the chosen song: {effects:?}");
+        };
+        assert_eq!(player.entry_track(*entry), Some(track("b")));
+        assert_eq!(player.queue, list.to_vec());
         assert_eq!(player.index, 1);
-        player.clear_played();
-        assert_eq!(player.index, 0);
-        assert_eq!(player.queue.len(), 2);
-        player.clear_upcoming();
-        assert_eq!(player.queue, vec![track("b")]);
+        assert_eq!(player.current_entry(), Some(*entry));
+        assert_eq!(player.up_next_text(), "From Album · 1 song");
     }
 
     #[test]
-    fn invalid_queue_edits_leave_the_queue_untouched() {
+    fn a_song_queued_twice_is_two_entries_and_removing_one_keeps_the_other() {
         let mut player = Player::new();
-        player.queue = vec![track("a"), track("b")];
-        let before = player.queue.clone();
-        assert!(!player.move_queued(0, 99));
-        assert!(!player.remove_queued(99));
-        assert_eq!(player.queue, before);
-        player.current = None;
-        player.clear_upcoming();
-        assert!(player.queue.is_empty());
-    }
-
-    #[test]
-    fn undo_clear_expires_and_cannot_restore_another_listening_context() {
-        let mut player = Player::new();
-        player.queue = vec![track("a"), track("b"), track("c")];
-        player.current = Some(track("a"));
-        player.current_time = 24.0;
-        player.clear_upcoming();
-        assert!(player.undo_clear(Instant::now()));
-        assert_eq!(player.queue.len(), 3);
-        assert_eq!(player.current_time, 24.0);
-        player.clear_upcoming();
-        assert!(!player.can_undo_clear(Instant::now() + std::time::Duration::from_secs(10)));
-        player.begin_track();
-        assert!(!player.undo_clear(Instant::now()));
-        player.queue.push(track("b"));
-        player.clear_upcoming();
-        player.move_queued(0, 0);
-        assert!(
-            player.can_undo_clear(Instant::now()),
-            "a refused no-op is not a revision"
+        launch(&mut player, &[track("a"), track("b")], 0);
+        player.queue_command(
+            Command::AddToQueue {
+                track: queue_track(&track("b")),
+            },
+            &[track("b")],
         );
-        player.queue_changed();
-        assert!(!player.can_undo_clear(Instant::now()));
+        assert_eq!(player.queue.len(), 3);
+        let first_b = player.entry_at(1).unwrap();
+        player.queue_command(Command::Remove { entry: first_b }, &[]);
+        assert_eq!(player.queue, vec![track("a"), track("b")]);
+        assert_ne!(player.entry_at(1), Some(first_b));
+    }
+
+    #[test]
+    fn clearing_up_next_can_be_undone_inside_the_window_only() {
+        let mut player = Player::new();
+        launch(&mut player, &[track("a"), track("b"), track("c")], 0);
+        let now = Instant::now();
+        let seconds = player.seconds(now);
+        player.queue_command(Command::ClearUpcoming { now: seconds }, &[]);
+        assert_eq!(player.queue, vec![track("a")]);
+        assert!(player.can_undo_clear(now));
+        player.queue_command(Command::UndoClear { now: seconds }, &[]);
+        assert_eq!(player.queue.len(), 3, "the cleared rows came back whole");
+        player.queue_command(Command::ClearUpcoming { now: seconds }, &[]);
+        assert!(!player.can_undo_clear(now + std::time::Duration::from_secs(60)));
     }
 
     #[test]
@@ -563,29 +494,6 @@ mod tests {
         assert_eq!(player.transition(), PlaybackTransition::Releasing);
         player.finish_transition(second);
         assert_eq!(player.transition(), PlaybackTransition::Idle);
-    }
-
-    #[test]
-    fn a_chosen_list_becomes_the_queue_positioned_on_the_choice() {
-        let mut player = Player::new();
-        player.radio_seed = Some("old".into());
-        player.set_queue(vec![track("a"), track("b"), track("c")], &track("b"));
-        assert_eq!(player.index, 1);
-        assert_eq!(
-            player.radio_seed, None,
-            "a new list may start its own radio"
-        );
-    }
-
-    #[test]
-    fn a_track_outside_the_queue_goes_to_its_front() {
-        let mut player = Player::new();
-        player.set_queue(vec![track("a"), track("b")], &track("b"));
-        player.select(&track("z"));
-        assert_eq!(player.queued().map(|t| t.id.as_str()), Some("z"));
-        assert_eq!(player.queue.len(), 3);
-        player.select(&track("b"));
-        assert_eq!(player.index, 2);
     }
 
     #[test]
@@ -637,13 +545,18 @@ mod tests {
     }
 
     #[test]
-    fn previous_wraps_from_the_first_track_to_the_last() {
+    fn next_and_previous_follow_the_shared_rules() {
         let mut player = Player::new();
-        assert_eq!(player.previous_index(), None);
-        player.set_queue(vec![track("a"), track("b"), track("c")], &track("a"));
-        assert_eq!(player.previous_index(), Some(2));
-        player.index = 2;
-        assert_eq!(player.previous_index(), Some(1));
+        launch(&mut player, &[track("a"), track("b"), track("c")], 0);
+        let effects = player.queue_command(Command::Next, &[]);
+        assert!(matches!(effects.first(), Some(Effect::Play { .. })));
+        assert_eq!(player.index, 1);
+        // Well into a song, Previous starts it again rather than going back.
+        let effects = player.queue_command(Command::Previous { position: 30.0 }, &[]);
+        assert_eq!(effects, vec![Effect::SeekToStart]);
+        assert_eq!(player.index, 1);
+        player.queue_command(Command::Previous { position: 0.0 }, &[]);
+        assert_eq!(player.index, 0);
     }
 
     #[test]
@@ -671,6 +584,11 @@ mod tests {
         assert!(!player.autoplay);
         assert!(player.shuffle);
         assert_eq!(player.repeat, RepeatMode::One);
+        assert!(
+            player.queue_command(Command::Snapshot, &[]).is_empty(),
+            "restoring preferences is not a change to save"
+        );
+        assert!(player.shuffle, "the engine adopted them too");
     }
 
     #[test]
