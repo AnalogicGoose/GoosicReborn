@@ -97,6 +97,7 @@ pub struct Shell {
     full_player: FullPlayer,
     mini_player: MiniPlayer,
     discord: DiscordPresence,
+    now_playing: crate::now_playing::NowPlayingNotifier,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
     /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
@@ -141,6 +142,8 @@ impl Shell {
             let glass = GlassGroup::new();
             let discord = DiscordPresence::start();
             let initial_discord = discord.is_enabled();
+            let now_playing = crate::now_playing::NowPlayingNotifier::start();
+            let initial_now_playing = now_playing.is_enabled();
             let actions = Rc::new(ui::Actions {
                 navigate: Box::new(forward(weak, Shell::navigate)),
                 open: Box::new(forward(weak, Shell::open)),
@@ -163,6 +166,10 @@ impl Shell {
                 set_reduce_motion: Box::new(forward(weak, Shell::set_reduce_motion)),
                 set_artwork_background: Box::new(forward(weak, Shell::set_artwork_background)),
                 set_discord_status: Box::new(forward(weak, Shell::set_discord_status)),
+                set_now_playing_notifications: Box::new(forward(
+                    weak,
+                    Shell::set_now_playing_notifications,
+                )),
                 set_debug_mode: Box::new(forward(weak, Shell::set_debug_mode)),
                 toggle_autoplay: Box::new(forward_unit(weak, Shell::toggle_autoplay)),
                 toggle_shuffle: Box::new(forward_unit(weak, Shell::toggle_shuffle)),
@@ -465,6 +472,7 @@ impl Shell {
 
             let facts = ShellFacts {
                 discord_status: initial_discord,
+                now_playing_notifications: initial_now_playing,
                 ..ShellFacts::default()
             };
 
@@ -489,6 +497,7 @@ impl Shell {
                 full_player,
                 mini_player,
                 discord,
+                now_playing,
                 official,
                 personal,
                 saved_pages: PageCache::new(),
@@ -815,6 +824,13 @@ impl Shell {
             ),
             ..Default::default()
         });
+        self.render_soon();
+    }
+
+    fn set_now_playing_notifications(self: &Rc<Self>, enabled: bool) {
+        self.facts.borrow_mut().now_playing_notifications = enabled;
+        self.now_playing
+            .set_enabled(self.window.application().as_ref(), enabled);
         self.render_soon();
     }
 
@@ -3377,6 +3393,17 @@ impl Shell {
                 (self.facts.borrow().artwork_background || self.full_open.get())
                     && !self.window.has_css_class("goosic-high-contrast"),
             );
+            if player.confirmed && !player.paused && !player.advertisement {
+                if let Some(track) = &player.current {
+                    self.now_playing.song_started(
+                        self.window.application().as_ref(),
+                        self.window.is_visible() && self.window.is_active(),
+                        &track.video_id,
+                        &track.title,
+                        &track.secondary_text(),
+                    );
+                }
+            }
             let discord_activity = if player.confirmed && !player.paused && !player.advertisement {
                 player.current.as_ref().and_then(|track| {
                     DiscordActivity::from_playback(
