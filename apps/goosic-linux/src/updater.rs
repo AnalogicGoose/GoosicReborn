@@ -10,7 +10,7 @@ use serde_json::Value;
 use soup::prelude::*;
 
 /// The version of this Linux build, matching the alpha release tag without its leading `v`.
-pub const CURRENT_VERSION: &str = "0.4.3-linux-alpha.1";
+pub const CURRENT_VERSION: &str = "0.4.7-linux-alpha.1";
 
 const RELEASES_URL: &str =
     "https://api.github.com/repos/AnalogicGoose/GoosicReborn/releases?per_page=15";
