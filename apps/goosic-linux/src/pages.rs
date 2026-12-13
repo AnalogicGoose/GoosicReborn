@@ -103,6 +103,8 @@ pub enum PageRow {
         playlist_id: Option<String>,
         /// More of the list is still to come, so its count must not read as complete.
         has_more: bool,
+        /// The order a playlist is shown in; `None` where sorting is not offered.
+        sort: Option<TrackSort>,
     },
     /// macOS-style artist page hero with edge-to-edge banner/portrait, audience and round actions.
     ArtistHero {
@@ -138,6 +140,8 @@ pub enum PageRow {
     Track {
         track: Box<Track>,
         context: Rc<[Track]>,
+        /// A playlist gathers songs from many albums, so its rows name the album in a column.
+        album_column: bool,
     },
     ShelfTitle(String),
     /// Four compact song rows per horizontal column, matching macOS Quick picks.
@@ -221,6 +225,7 @@ pub struct Browser {
     submitted_query: String,
     recent_searches: Vec<String>,
     track_find: String,
+    track_sort: TrackSort,
     filter: SearchFilter,
     library_section: LibrarySection,
     pages: HashMap<CatalogKey, LoadState>,
@@ -245,6 +250,7 @@ impl Browser {
             submitted_query: String::new(),
             recent_searches: Vec::new(),
             track_find: String::new(),
+            track_sort: TrackSort::Custom,
             filter: SearchFilter::All,
             library_section: LibrarySection::Playlists,
             pages: HashMap::new(),
@@ -262,20 +268,33 @@ impl Browser {
         self.route = route;
         self.detail = None;
         self.track_find.clear();
+        self.track_sort = TrackSort::Custom;
     }
 
     pub fn open(&mut self, entity: EntityReference) {
         self.detail = Some(entity);
         self.track_find.clear();
+        self.track_sort = TrackSort::Custom;
     }
 
     pub fn back(&mut self) {
         self.detail = None;
         self.track_find.clear();
+        self.track_sort = TrackSort::Custom;
     }
 
     pub fn set_track_find(&mut self, query: &str) {
         self.track_find = query.trim().to_owned();
+    }
+
+    /// Shows the open playlist in `order`. Nothing is written back to the playlist.
+    pub fn set_track_sort(&mut self, order: TrackSort) {
+        self.track_sort = order;
+    }
+
+    /// Sorting is offered on lists of songs someone put together, as on the Mac and Windows.
+    pub fn can_sort_tracks(&self) -> bool {
+        matches!(self.detail, Some(EntityReference::Playlist(_)))
     }
 
     pub fn clear_recent_searches(&mut self) {
@@ -716,6 +735,9 @@ impl Browser {
                 _ => true,
             });
         }
+        if self.can_sort_tracks() {
+            rows = arrange_playlist(rows, self.track_sort);
+        }
         rows
     }
 
@@ -828,6 +850,7 @@ impl Browser {
                         tracks: tracks.clone(),
                         playlist_id,
                         has_more: false,
+                        sort: None,
                     });
                 } else {
                     rows.push(PageRow::Header {
@@ -960,7 +983,11 @@ fn body_rows(state: &LoadState, subject: &str) -> Vec<PageRow> {
 
 fn without_explicit(row: PageRow) -> Option<PageRow> {
     match row {
-        PageRow::Track { track, context } => {
+        PageRow::Track {
+            track,
+            context,
+            album_column,
+        } => {
             if track.explicit {
                 return None;
             }
@@ -970,7 +997,11 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 .cloned()
                 .collect::<Vec<_>>()
                 .into();
-            Some(PageRow::Track { track, context })
+            Some(PageRow::Track {
+                track,
+                context,
+                album_column,
+            })
         }
         PageRow::PlayAll(tracks) => {
             let tracks: Rc<[Track]> = tracks
@@ -1016,6 +1047,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             tracks,
             playlist_id,
             has_more,
+            sort,
         } => {
             let tracks: Rc<[Track]> = tracks
                 .iter()
@@ -1031,6 +1063,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 tracks,
                 playlist_id,
                 has_more,
+                sort,
             })
         }
         PageRow::ArtistHero {
@@ -1067,8 +1100,132 @@ fn track_rows(list: &Rc<[Track]>) -> Vec<PageRow> {
         .map(|track| PageRow::Track {
             track: Box::new(track.clone()),
             context: list.clone(),
+            album_column: false,
         })
         .collect()
+}
+
+/// The ways a playlist can be shown, as the Mac and Windows apps offer them. Each is a view over the
+/// rows already loaded: custom order is the playlist's own, the order its rows arrived in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackSort {
+    Custom,
+    Title,
+    Artist,
+    Album,
+    Duration,
+}
+
+impl TrackSort {
+    pub const ALL: [TrackSort; 5] = [
+        TrackSort::Custom,
+        TrackSort::Title,
+        TrackSort::Artist,
+        TrackSort::Album,
+        TrackSort::Duration,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TrackSort::Custom => "Custom order",
+            TrackSort::Title => "Title",
+            TrackSort::Artist => "Artist",
+            TrackSort::Album => "Album",
+            TrackSort::Duration => "Duration",
+        }
+    }
+
+    /// `tracks` in this order. Ties keep the playlist's own order, and a song whose length is
+    /// unknown goes last rather than first.
+    pub fn sorted(self, tracks: &[Track]) -> Vec<Track> {
+        self.order_of(tracks)
+            .into_iter()
+            .map(|at| tracks[at].clone())
+            .collect()
+    }
+
+    /// The positions of `tracks` in this order.
+    fn order_of(self, tracks: &[Track]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..tracks.len()).collect();
+        let text = |value: &str| value.to_lowercase();
+        let artist = |track: &Track| {
+            text(if track.artist.is_empty() {
+                &track.subtitle
+            } else {
+                &track.artist
+            })
+        };
+        // Every sort here is stable, so ties keep the order the rows arrived in.
+        match self {
+            TrackSort::Custom => {}
+            TrackSort::Title => order.sort_by_cached_key(|&at| text(&tracks[at].title)),
+            TrackSort::Artist => order.sort_by_cached_key(|&at| artist(&tracks[at])),
+            TrackSort::Album => order.sort_by_cached_key(|&at| text(&tracks[at].album)),
+            TrackSort::Duration => {
+                order.sort_by_key(|&at| duration_seconds(&tracks[at].duration).unwrap_or(u32::MAX))
+            }
+        }
+        order
+    }
+}
+
+/// A playlist's rows with the album column, in `order`. The header's Play and each row's list
+/// follow the order on screen, so what plays next is what the listener sees next.
+fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
+    let mut lists: HashMap<*const Track, Rc<[Track]>> = HashMap::new();
+    let mut arranged = |list: &Rc<[Track]>| -> Rc<[Track]> {
+        if order == TrackSort::Custom {
+            return list.clone();
+        }
+        lists
+            .entry(list.as_ptr())
+            .or_insert_with(|| order.sorted(list).into())
+            .clone()
+    };
+    let mut shown: Vec<(Box<Track>, Rc<[Track]>)> = Vec::new();
+    let mut slots = Vec::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        match row {
+            PageRow::Track { track, context, .. } => {
+                slots.push(out.len());
+                shown.push((track, arranged(&context)));
+                out.push(PageRow::Back);
+            }
+            PageRow::CollectionHeader {
+                title,
+                subtitle,
+                kind,
+                thumbnail,
+                tracks,
+                playlist_id,
+                has_more,
+                ..
+            } => out.push(PageRow::CollectionHeader {
+                title,
+                subtitle,
+                kind,
+                thumbnail,
+                tracks: arranged(&tracks),
+                playlist_id,
+                has_more,
+                sort: Some(order),
+            }),
+            other => out.push(other),
+        }
+    }
+    let shown_tracks: Vec<Track> = shown.iter().map(|(track, _)| (**track).clone()).collect();
+    let positions = order.order_of(&shown_tracks);
+    let mut shown: Vec<_> = shown.into_iter().map(Some).collect();
+    for (slot, from) in slots.into_iter().zip(positions) {
+        let (track, context) = shown[from].take().expect("each row is placed once");
+        out[slot] = PageRow::Track {
+            track,
+            context,
+            album_column: true,
+        };
+    }
+    out
 }
 
 /// "12 songs, 41 min" under an album or playlist, as the Mac app writes it: the count says "100+"
@@ -1219,6 +1376,95 @@ mod tests {
     }
 
     #[test]
+    fn a_playlist_sorts_in_view_with_an_album_column_and_plays_in_the_order_shown() {
+        let song = |id: &str, title: &str, album: &str, duration: Option<&str>| CatalogItem {
+            title: title.into(),
+            artist: Some(format!("Artist {id}")),
+            album: Some(album.into()),
+            duration: duration.map(Into::into),
+            ..item(CatalogItemKind::Song, id, Some(id))
+        };
+        let mut browser = Browser::new();
+        browser.open(EntityReference::Playlist("PL1".into()));
+        assert!(browser.can_sort_tracks());
+        let key = browser.current_key().unwrap();
+        browser.begin(&key, false);
+        browser.finish(
+            key,
+            answer(CatalogPage {
+                id: "PL1".into(),
+                title: "Mix".into(),
+                tracks: vec![
+                    song("a", "beta", "Zed", Some("4:00")),
+                    song("b", "Alpha", "yonder", None),
+                    song("c", "alpha", "Abbey", Some("2:10")),
+                ],
+                ..Default::default()
+            }),
+        );
+        let shown = |browser: &Browser| -> (Vec<String>, Vec<String>, Option<TrackSort>) {
+            let rows = rows(browser);
+            let header = rows.iter().find_map(|row| match row {
+                PageRow::CollectionHeader { tracks, sort, .. } => Some((tracks.clone(), *sort)),
+                _ => None,
+            });
+            let (tracks, sort) = header.expect("a playlist has a header");
+            let listed = rows
+                .iter()
+                .filter_map(|row| match row {
+                    PageRow::Track {
+                        track,
+                        context,
+                        album_column,
+                    } => {
+                        assert!(album_column, "a playlist shows its albums");
+                        assert_eq!(
+                            context.iter().map(|t| &t.id).collect::<Vec<_>>(),
+                            tracks.iter().map(|t| &t.id).collect::<Vec<_>>(),
+                            "a row plays the list in the order shown"
+                        );
+                        Some(track.id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            (listed, tracks.iter().map(|t| t.id.clone()).collect(), sort)
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(
+            shown(&browser),
+            (
+                ids(&["a", "b", "c"]),
+                ids(&["a", "b", "c"]),
+                Some(TrackSort::Custom)
+            )
+        );
+        browser.set_track_sort(TrackSort::Title);
+        // "Alpha" and "alpha" tie without regard to case, so they keep the playlist's order.
+        assert_eq!(shown(&browser).0, ids(&["b", "c", "a"]));
+        browser.set_track_sort(TrackSort::Album);
+        assert_eq!(shown(&browser).0, ids(&["c", "b", "a"]));
+        browser.set_track_sort(TrackSort::Duration);
+        assert_eq!(
+            shown(&browser),
+            (
+                ids(&["c", "a", "b"]),
+                ids(&["c", "a", "b"]),
+                Some(TrackSort::Duration)
+            )
+        );
+        browser.set_track_find("alpha");
+        assert_eq!(shown(&browser).0, ids(&["c", "b"]));
+
+        // A new page starts in its own order, and an album offers no sorting.
+        browser.back();
+        browser.open(EntityReference::Album("MPRE1".into()));
+        assert!(!browser.can_sort_tracks());
+        assert_eq!(browser.track_sort, TrackSort::Custom);
+    }
+
+    #[test]
     fn a_track_row_carries_the_list_it_belongs_to_and_a_detail_page_can_play_all() {
         let mut browser = Browser::new();
         let entity = EntityReference::Album("MPRE1".into());
@@ -1243,7 +1489,7 @@ mod tests {
             PageRow::CollectionHeader { tracks, .. } if tracks.len() == 2
         ));
         match &rows[3] {
-            PageRow::Track { track, context } => {
+            PageRow::Track { track, context, .. } => {
                 assert_eq!(track.video_id, "b");
                 let ids: Vec<&str> = context.iter().map(|t| t.video_id.as_str()).collect();
                 assert_eq!(ids, ["a", "b"], "playing b queues the album around it");
@@ -1646,7 +1892,7 @@ mod tests {
         let tracks = rows
             .iter()
             .filter_map(|row| match row {
-                PageRow::Track { track, context } => Some((track, context)),
+                PageRow::Track { track, context, .. } => Some((track, context)),
                 _ => None,
             })
             .collect::<Vec<_>>();
