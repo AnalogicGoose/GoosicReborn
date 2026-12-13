@@ -8,7 +8,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use goosic_shell_support::lyrics_motion::PAUSED_COVER_SCALE;
 use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
 use goosic_shell_support::playback::{
     displayed_position, is_seekable, now_playing_subtitle, time_text, volume_gain, volume_position,
@@ -56,8 +55,8 @@ pub struct FullPlayer {
     queue: RefCell<Option<gtk::Box>>,
     seeking: Rc<Cell<bool>>,
     updating: Rc<Cell<bool>>,
-    paused_visual: Cell<bool>,
-    base_cover_size: Cell<i32>,
+    paused_visual: Rc<Cell<bool>>,
+    base_cover_size: Rc<Cell<i32>>,
 }
 
 impl FullPlayer {
@@ -452,8 +451,8 @@ impl FullPlayer {
             queue: RefCell::new(None),
             seeking,
             updating,
-            paused_visual: Cell::new(false),
-            base_cover_size: Cell::new(360),
+            paused_visual: Rc::new(Cell::new(false)),
+            base_cover_size: Rc::new(Cell::new(360)),
         }
     }
 
@@ -524,24 +523,11 @@ impl FullPlayer {
     }
 
     fn apply_cover_size(&self) {
-        let base = self.base_cover_size.get().max(1);
-        // Step the artwork back while paused (matching `PAUSED_COVER_SCALE`), keeping controls stationary.
-        let visual = if self.paused_visual.get() {
-            ((f64::from(base) * PAUSED_COVER_SCALE).round() as i32).max(1)
-        } else {
-            base
-        };
-        let pad = (base - visual) / 2;
-        self.cover_slot.set_size_request(visual, visual);
-        self.cover_slot.set_margin_top(pad);
-        self.cover_slot.set_margin_bottom(pad);
-        self.cover_slot.set_margin_start(pad);
-        self.cover_slot.set_margin_end(pad);
-        if let Some(overlay) = self.cover_slot.first_child().and_downcast::<gtk::Overlay>() {
-            if let Some(picture) = overlay.last_child().and_downcast::<gtk::Picture>() {
-                picture.set_size_request(visual, visual);
-            }
-        }
+        crate::artwork::size_cover_slot(
+            &self.cover_slot,
+            self.base_cover_size.get(),
+            self.paused_visual.get(),
+        );
     }
 
     pub fn update(&self, player: &Player, loaded: bool) {
@@ -641,6 +627,12 @@ impl FullPlayer {
             let size = self.base_cover_size.get().max(1);
             let overlay = placeholder_cover(size);
             if let Some(picture) = overlay.last_child().and_downcast::<gtk::Picture>() {
+                crate::artwork::follow_cover_shape(
+                    &self.cover_slot,
+                    &picture,
+                    self.base_cover_size.clone(),
+                    self.paused_visual.clone(),
+                );
                 self.cache.show_high_res_picture(remote, &picture);
             }
             self.cover_slot.append(&overlay);

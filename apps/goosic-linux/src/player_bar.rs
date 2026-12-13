@@ -496,6 +496,17 @@ impl PlayerBar {
             .and_then(|overlay| overlay.last_child())
             .and_downcast::<gtk::Picture>()
         {
+            // The bar's cover keeps its height and takes the picture's shape, so a music video is
+            // shown whole and wide rather than cropped to a square.
+            let weak_frame = frame.downgrade();
+            picture.connect_paintable_notify(move |picture| {
+                let width = (f64::from(ARTWORK_SIZE) * crate::artwork::picture_aspect(picture))
+                    .round() as i32;
+                picture.set_size_request(width, ARTWORK_SIZE);
+                if let Some(frame) = weak_frame.upgrade() {
+                    frame.set_size_request(width, ARTWORK_SIZE);
+                }
+            });
             self.artwork_cache
                 .show_picture(thumbnail.as_deref(), &picture);
         }

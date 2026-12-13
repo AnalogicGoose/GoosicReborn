@@ -171,7 +171,10 @@ uses neutral light and dark palettes with native controls, and the floating surf
 glass, described [below](#frosted-glass-and-the-mesh-backdrop). Like macOS and Windows since 0.4.4,
 it has no colour accent: icons, active controls, the playing queue row and a page's Play button
 are drawn in the neutral primary colour, white in dark mode and near-black in light mode, and the
-full player stays white on its dark surface in both. The adaptive
+full player stays white on its dark surface in both. The playing cover takes the shape of its
+picture in the player bar, the full player and the Mini Player, through `cover_aspect` and
+`fit_cover` in `goosic-shell-support`: a song stays square and a music video is shown whole and
+wide rather than cropped, while pausing still steps the cover back inside the same footprint. The adaptive
 and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Frosted glass and the mesh backdrop
@@ -663,7 +666,6 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
 | A refused song left out of new queues and radio | `platform/linux` | The shell records refused songs and dims them, as macOS and Windows do, but queue and radio building do not yet filter on that set |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
-| Covers at their true shape | `platform/linux` | Shipped on macOS and Windows in 0.4.4 after this branch was cut from 0.4.3; the GTK shell still crops covers square |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
 | Window and playlist context menus | `platform/linux` | Track actions and a checked owned-playlist manager are present; the native window menu is still pending |
 | The `goosic-paths` crate from `rescue/native-mac-shell-and-paths` | `development` | Never merged, so path rules are still duplicated per crate |
