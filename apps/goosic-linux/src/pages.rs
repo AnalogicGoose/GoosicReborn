@@ -5,8 +5,9 @@
 //! the rows it is handed. The catalog conversions themselves come from `goosic-shell-support`, so
 //! every shell turns a page into the same rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use goosic_protocol::{
     AccountSummary, ArtistHeader, CatalogPage, RequestPayload, ResponseEnvelope,
@@ -17,6 +18,8 @@ use goosic_shell_support::catalog::{
 use goosic_shell_support::navigation::{CatalogKey, EntityReference, Route, SearchFilter, Theme};
 use goosic_shell_support::queue_engine::LaunchSurface;
 use goosic_shell_support::TransportError;
+
+use crate::page_cache::{self, Verdict};
 
 /// Where one catalog page stands.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +221,10 @@ pub struct Browser {
     library_section: LibrarySection,
     pages: HashMap<CatalogKey, LoadState>,
     more: HashMap<CatalogKey, More>,
+    /// When each loaded page's content was fetched, from this run or a saved copy.
+    saved_at: HashMap<CatalogKey, SystemTime>,
+    /// Loaded pages being asked for again behind the copy on screen.
+    refreshing: HashSet<CatalogKey>,
 }
 
 impl Default for Browser {
@@ -238,6 +245,8 @@ impl Browser {
             library_section: LibrarySection::Playlists,
             pages: HashMap::new(),
             more: HashMap::new(),
+            saved_at: HashMap::new(),
+            refreshing: HashSet::new(),
         }
     }
 
@@ -313,8 +322,11 @@ impl Browser {
             return false;
         }
         self.library_section = section;
-        self.pages.remove(&CatalogKey::Route(Route::Library));
-        self.more.remove(&CatalogKey::Route(Route::Library));
+        let key = CatalogKey::Route(Route::Library);
+        self.pages.remove(&key);
+        self.more.remove(&key);
+        self.saved_at.remove(&key);
+        self.refreshing.remove(&key);
         true
     }
 
@@ -324,11 +336,15 @@ impl Browser {
         self.pages
             .retain(|key, _| !matches!(key, CatalogKey::Playlist(_) | CatalogKey::Album(_)));
         self.more.clear();
+        self.refreshing.clear();
+        let pages = &self.pages;
+        self.saved_at.retain(|key, _| pages.contains_key(key));
     }
 
     pub fn cancel_loading(&mut self) {
         self.pages
             .retain(|_, state| !matches!(state, LoadState::Loading));
+        self.refreshing.clear();
         for more in self.more.values_mut() {
             if let More::Loading(cursor) = more {
                 *more = More::Available(cursor.clone());
@@ -394,33 +410,106 @@ impl Browser {
         self.pages.get(key).unwrap_or(&IDLE)
     }
 
-    /// The request `key` needs, marking it as loading — or `None` when it is already loading or
-    /// loaded and this is not a retry.
+    /// Shows a saved copy of `key` while nothing of this run's is on screen for it.
+    pub fn show_saved(&mut self, key: &CatalogKey, page: &CatalogPage, saved_at: SystemTime) {
+        if matches!(self.state(key), LoadState::Loading | LoadState::Loaded(_)) {
+            return;
+        }
+        self.more.remove(key);
+        self.pages.insert(
+            key.clone(),
+            LoadState::Loaded(Box::new(PageView::from_wire(page))),
+        );
+        self.saved_at.insert(key.clone(), saved_at);
+    }
+
+    /// Whether the loaded page `key` is old enough to be asked for again behind the user.
+    pub fn refresh_due(&self, key: &CatalogKey, now: SystemTime) -> bool {
+        matches!(self.state(key), LoadState::Loaded(_))
+            && !self.refreshing.contains(key)
+            && page_cache::verdict(
+                self.saved_at.get(key).copied(),
+                now,
+                page_cache::lifetime(key),
+            ) == Verdict::ServeAndRevalidate
+    }
+
+    /// Whether `key` needs asking for: `Some(true)` to load it in front of the user, `Some(false)`
+    /// to refresh the page already on screen behind them, `None` to leave it.
+    fn wants(&mut self, key: &CatalogKey, force: bool) -> Option<bool> {
+        match self.state(key) {
+            LoadState::Loading if !force => None,
+            LoadState::Loaded(_) if !force => {
+                if self.refresh_due(key, SystemTime::now()) {
+                    self.refreshing.insert(key.clone());
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            _ => Some(true),
+        }
+    }
+
+    /// The request `key` needs — marking it as loading unless a loaded page is being refreshed
+    /// behind the user — or `None` when it is already loading or fresh and this is not a retry.
     pub fn begin(
         &mut self,
         key: &CatalogKey,
         force: bool,
     ) -> Option<(&'static str, RequestPayload)> {
-        if !force && matches!(self.state(key), LoadState::Loading | LoadState::Loaded(_)) {
-            return None;
-        }
         let request = request_for(key)?;
-        self.pages.insert(key.clone(), LoadState::Loading);
+        if self.wants(key, force)? {
+            self.refreshing.remove(key);
+            self.pages.insert(key.clone(), LoadState::Loading);
+        }
         Some(request)
     }
 
     pub fn begin_personal(&mut self, key: &CatalogKey, force: bool) -> bool {
-        if !force && matches!(self.state(key), LoadState::Loading | LoadState::Loaded(_)) {
+        match self.wants(key, force) {
+            None => false,
+            Some(false) => true,
+            Some(true) => {
+                self.refreshing.remove(key);
+                self.more.remove(key);
+                self.pages.insert(key.clone(), LoadState::Loading);
+                true
+            }
+        }
+    }
+
+    /// Settles a refresh behind the user: `true` when it is settled here, either because the
+    /// answer matches the page on screen or because it failed and the page on screen stands.
+    fn settle_refresh(&mut self, key: &CatalogKey, answer: Option<&CatalogPage>) -> bool {
+        if !self.refreshing.remove(key) {
             return false;
         }
-        self.more.remove(key);
-        self.pages.insert(key.clone(), LoadState::Loading);
-        true
+        let unchanged = match self.state(key) {
+            LoadState::Loaded(shown) => answer.map(|page| **shown == PageView::from_wire(page)),
+            _ => return false,
+        };
+        match (unchanged, answer) {
+            (Some(true), Some(page)) => {
+                self.saved_at.insert(key.clone(), SystemTime::now());
+                if !matches!(self.more.get(key), Some(More::Loading(_))) {
+                    self.set_cursor(key, page.next_cursor.clone());
+                }
+                true
+            }
+            // The copy on screen is still worth looking at.
+            (None, _) => true,
+            _ => false,
+        }
     }
 
     pub fn finish_personal(&mut self, key: CatalogKey, result: Result<CatalogPage, String>) {
+        if self.settle_refresh(&key, result.as_ref().ok()) {
+            return;
+        }
         let state = match result {
             Ok(page) => {
+                self.saved_at.insert(key.clone(), SystemTime::now());
                 self.set_cursor(&key, page.next_cursor.clone());
                 LoadState::Loaded(Box::new(PageView::from_wire(&page)))
             }
@@ -465,9 +554,18 @@ impl Browser {
 
     /// Stores the service's answer for `key`, whichever page is on screen now.
     pub fn finish(&mut self, key: CatalogKey, result: Result<ResponseEnvelope, TransportError>) {
+        let answer = result
+            .as_ref()
+            .ok()
+            .and_then(|response| response.payload.as_ref())
+            .and_then(|payload| payload.catalog.as_ref());
+        if self.settle_refresh(&key, answer) {
+            return;
+        }
         let state = match result {
             Ok(response) => match response.payload.and_then(|payload| payload.catalog) {
                 Some(page) => {
+                    self.saved_at.insert(key.clone(), SystemTime::now());
                     self.set_cursor(&key, page.next_cursor.clone());
                     LoadState::Loaded(Box::new(PageView::from_wire(&page)))
                 }
@@ -1254,6 +1352,66 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_saved_page_shows_at_once_and_is_replaced_only_by_a_different_answer() {
+        let key = CatalogKey::Route(Route::Home);
+        let mut browser = Browser::new();
+        let an_hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        browser.show_saved(&key, &home_page(), an_hour_ago);
+        assert!(matches!(browser.state(&key), LoadState::Loaded(_)));
+
+        // Home is believable for five minutes, so an hour-old copy is refreshed behind the user.
+        assert!(browser.begin(&key, false).is_some());
+        assert!(
+            matches!(browser.state(&key), LoadState::Loaded(_)),
+            "the copy stays"
+        );
+        assert!(
+            browser.begin(&key, false).is_none(),
+            "one refresh at a time"
+        );
+
+        // The same answer leaves the page alone but takes its cursor.
+        browser.finish(
+            key.clone(),
+            answer(CatalogPage {
+                next_cursor: Some("page-2".into()),
+                ..home_page()
+            }),
+        );
+        assert_eq!(
+            rows(&browser).last(),
+            Some(&PageRow::More(MoreRow::Available))
+        );
+        assert!(!browser.refresh_due(&key, SystemTime::now()), "fresh again");
+
+        // A failed refresh keeps the copy on screen.
+        let later = SystemTime::now() + std::time::Duration::from_secs(600);
+        assert!(browser.refresh_due(&key, later));
+        browser.saved_at.insert(key.clone(), an_hour_ago);
+        assert!(browser.begin(&key, false).is_some());
+        browser.finish(
+            key.clone(),
+            Err(TransportError::Remote {
+                code: "catalogUnavailable".into(),
+                message: "timed out upstream".into(),
+            }),
+        );
+        assert!(matches!(browser.state(&key), LoadState::Loaded(_)));
+
+        // A different answer replaces it.
+        assert!(browser.begin(&key, false).is_some());
+        browser.finish(key.clone(), next_part("Fresh picks"));
+        assert!(rows(&browser)
+            .iter()
+            .any(|row| matches!(row, PageRow::CardShelf { title, .. } if title == "Fresh picks")));
+
+        // A copy that is still fresh is shown without asking again.
+        let album = CatalogKey::Album("MPRE1".into());
+        browser.show_saved(&album, &home_page(), SystemTime::now());
+        assert!(browser.begin(&album, false).is_none());
     }
 
     #[test]

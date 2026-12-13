@@ -248,6 +248,27 @@ work runs on its own thread, updates are coalesced to at most one every four sec
 ignores a client that writes faster, and a write that does not finish in half a second is
 abandoned, so a stalled Discord never blocks the main loop.
 
+## Saved pages
+
+`page_cache.rs` keeps a copy of every catalog page the shell has shown, the way the Mac and Windows
+apps do, so a page opened before appears at once, even after a restart. Copies live in memory and
+on disk, one folder per account and one for the signed-out catalog. Search results are never kept,
+and a copy never keeps its continuation cursor, since a cursor goes stale with the session.
+
+How long a copy is believed follows the Mac app's `CatalogFreshness`: the library for a minute, the
+home page for five, categories and routes for fifteen, search for ten, artists for thirty, albums
+and playlists for an hour. Within that time the copy is shown and nothing is asked. After it, the
+copy is still shown and the page is asked for behind it. An answer that matches the copy only
+refreshes its time and cursor, so the page does not flicker or lose its scroll position; a
+different answer replaces it, and a failed one leaves the copy on screen. A copy whose time is in
+the future is refreshed, as a clock that jumped would otherwise freeze it.
+
+After a sign-in, and when the active account changes, the shell reads the library's playlists,
+artists and albums one after another in the background, as the Windows app's `WarmLibraryAsync`
+does, so the Library opens filled. A section whose copy is still fresh is skipped. Creating or
+deleting a playlist, or any other change to the library, marks the account's copies for refreshing
+on their next showing. Removing an account deletes its folder.
+
 ## Update checks
 
 `updater.rs` checks GitHub Releases for a newer Linux build: once, quietly, a few seconds after
@@ -392,6 +413,7 @@ variables rather than spelling out a path.
 | Sign-in staging profiles | `$XDG_DATA_HOME/goosic/staging/<uuid>` | the shell |
 | Web engine cache, one per profile | `$XDG_CACHE_HOME/goosic/web/<uuid>` | the shell |
 | Catalog artwork | `$XDG_CACHE_HOME/goosic/artwork` | the shell |
+| Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
 out. Their HTTP cache is a cache, so it lives apart from them.
@@ -520,6 +542,7 @@ apps/goosic-linux/
         bridge.rs          carrying service answers onto the main loop
         shell.rs           the window, and the orchestration that ties the rest together
         pages.rs           navigation and catalog load state, decided without GTK
+        page_cache.rs      saved copies of catalog pages and how long each is believed
         playback.rs        queue, lease and transport state, decided without GTK
         lyrics.rs          the lyrics panel's lookups and highlight, decided without GTK
         ui.rs              page rows, sidebar, search bar, settings screen
