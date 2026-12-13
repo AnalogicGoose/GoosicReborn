@@ -468,7 +468,7 @@ impl PlayerBar {
         }
         self.autoplay.set_active(player.autoplay);
         self.radio
-            .set_sensitive(idle && player.current.is_some() && !player.radio_in_flight);
+            .set_sensitive(idle && player.current.is_some() && !player.radio_loading());
         self.stop
             .set_sensitive(idle && player.lease.owner != Owner::None);
         self.updating.set(false);

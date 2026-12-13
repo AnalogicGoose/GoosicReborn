@@ -25,6 +25,8 @@ pub struct Actions {
     /// Plays a track; the list is what becomes the queue, and may be empty.
     pub play: Box<dyn Fn(Track, Rc<[Track]>)>,
     pub shuffle_play: Box<dyn Fn(Rc<[Track]>)>,
+    /// A page's Play button: the whole list, in order.
+    pub play_all: Box<dyn Fn(Rc<[Track]>)>,
     pub start_radio_for: Box<dyn Fn(Track)>,
     pub retry: Box<dyn Fn()>,
     pub back: Box<dyn Fn()>,
@@ -824,9 +826,7 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             play_all.add_css_class("goosic-collection-play");
             let (actions, tracks) = (actions.clone(), tracks.clone());
             play_all.connect_clicked(move |_| {
-                if let Some(first) = tracks.first() {
-                    (actions.play)(first.clone(), tracks.clone());
-                }
+                (actions.play_all)(tracks.clone());
             });
             padded(&play_all, 4, 8)
         }
@@ -936,9 +936,7 @@ fn collection_header(
     {
         let (actions, tracks) = (actions.clone(), tracks.clone());
         play.connect_clicked(move |_| {
-            if let Some(first) = tracks.first() {
-                (actions.play)(first.clone(), tracks.clone());
-            }
+            (actions.play_all)(tracks.clone());
         });
     }
     buttons.append(&shuffle);
@@ -1126,9 +1124,7 @@ fn artist_hero(
     {
         let (actions, tracks) = (actions.clone(), tracks.clone());
         play_btn.connect_clicked(move |_| {
-            if let Some(first) = tracks.first() {
-                (actions.play)(first.clone(), tracks.clone());
-            }
+            (actions.play_all)(tracks.clone());
         });
     }
 

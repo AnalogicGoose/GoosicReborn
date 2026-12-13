@@ -15,6 +15,7 @@ use goosic_shell_support::catalog::{
     detail_subtitle, failure_text, Card, CardAction, PageView, Track,
 };
 use goosic_shell_support::navigation::{CatalogKey, EntityReference, Route, SearchFilter, Theme};
+use goosic_shell_support::queue_engine::LaunchSurface;
 use goosic_shell_support::TransportError;
 
 /// Where one catalog page stands.
@@ -348,6 +349,45 @@ impl Browser {
             Route::Library => Some(CatalogKey::Route(Route::Library)),
             route => route.catalog_route().map(|_| CatalogKey::Route(route)),
         }
+    }
+
+    /// Where a song chosen on the screen now was chosen, which decides whether it plays the
+    /// list in order or starts a station.
+    pub fn launch_surface(&self) -> LaunchSurface {
+        match &self.detail {
+            Some(EntityReference::Album(_)) => LaunchSurface::Album,
+            Some(EntityReference::Playlist(id)) if is_liked_music(id) => LaunchSurface::LikedMusic,
+            Some(EntityReference::Playlist(_)) => LaunchSurface::Playlist,
+            Some(EntityReference::Artist(_)) => LaunchSurface::Artist,
+            Some(EntityReference::Category(_)) => LaunchSurface::Shelf,
+            None => match self.route {
+                Route::Search => LaunchSurface::Search,
+                Route::Library if self.library_section == LibrarySection::Songs => {
+                    LaunchSurface::LikedMusic
+                }
+                _ => LaunchSurface::Shelf,
+            },
+        }
+    }
+
+    /// The list a song plays from, as Up Next names it, and a key for the list itself.
+    pub fn launch_source(&self) -> (Option<String>, Option<String>) {
+        if self.launch_surface() == LaunchSurface::LikedMusic {
+            return (Some("Liked Music".to_owned()), Some("liked".to_owned()));
+        }
+        let key = match &self.detail {
+            Some(EntityReference::Album(id)) => format!("album:{id}"),
+            Some(EntityReference::Playlist(id)) => format!("playlist:{id}"),
+            Some(EntityReference::Artist(id)) => format!("artist:{id}"),
+            _ => return (None, None),
+        };
+        let title = self
+            .current_key()
+            .and_then(|current| match self.state(&current) {
+                LoadState::Loaded(page) if !page.title.is_empty() => Some(page.title.clone()),
+                _ => None,
+            });
+        (title, Some(key))
     }
 
     pub fn state(&self, key: &CatalogKey) -> &LoadState {
@@ -904,6 +944,11 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
     }
 }
 
+/// Liked Music is a playlist upstream, under either spelling of its id.
+fn is_liked_music(id: &str) -> bool {
+    matches!(id, "LM" | "VLLM")
+}
+
 /// One row per track, each carrying the whole list so playing one queues the rest.
 fn track_rows(list: &Rc<[Track]>) -> Vec<PageRow> {
     list.iter()
@@ -1020,6 +1065,26 @@ mod tests {
             PageRow::CardShelf { title, cards } if title == "Albums" && cards.len() == 1
         ));
         assert_eq!(rows.last(), Some(&PageRow::Truncated));
+    }
+
+    #[test]
+    fn a_song_starts_the_way_the_page_it_was_chosen_on_means_it() {
+        let mut browser = Browser::new();
+        assert_eq!(browser.launch_surface(), LaunchSurface::Shelf);
+        browser.navigate(Route::Search);
+        assert_eq!(browser.launch_surface(), LaunchSurface::Search);
+        browser.open(EntityReference::Album("MPRE1".into()));
+        assert_eq!(browser.launch_surface(), LaunchSurface::Album);
+        assert_eq!(browser.launch_source().1.as_deref(), Some("album:MPRE1"));
+        browser.open(EntityReference::Playlist("VLLM".into()));
+        assert_eq!(browser.launch_surface(), LaunchSurface::LikedMusic);
+        assert_eq!(browser.launch_source().0.as_deref(), Some("Liked Music"));
+        browser.open(EntityReference::Artist("UC1".into()));
+        assert_eq!(browser.launch_surface(), LaunchSurface::Artist);
+        browser.back();
+        browser.navigate(Route::Library);
+        browser.select_library_section(LibrarySection::Songs);
+        assert_eq!(browser.launch_surface(), LaunchSurface::LikedMusic);
     }
 
     #[test]
