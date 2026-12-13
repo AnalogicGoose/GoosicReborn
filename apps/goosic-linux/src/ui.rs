@@ -728,7 +728,11 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             name,
             header,
             tracks,
-        } => padded(&artist_hero(artist_id, name, header, tracks, actions), 4, 18),
+        } => padded(
+            &artist_hero(artist_id, name, header, tracks, actions),
+            4,
+            18,
+        ),
         PageRow::RecentSearches(queries) => padded(&recent_searches(queries, actions), 8, 12),
         PageRow::SearchBrowse => padded(&search_browse(actions), 8, 20),
         PageRow::LibrarySections(active) => {
@@ -1234,11 +1238,7 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
         .build();
 
     for (route, icon_name, css_class) in [
-        (
-            Route::Explore,
-            "web-browser-symbolic",
-            "goosic-browse-blue",
-        ),
+        (Route::Explore, "web-browser-symbolic", "goosic-browse-blue"),
         (
             Route::Charts,
             "view-sort-ascending-symbolic",
@@ -1249,11 +1249,7 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
             "face-smile-symbolic",
             "goosic-browse-purple",
         ),
-        (
-            Route::NewReleases,
-            "starred-symbolic",
-            "goosic-browse-pink",
-        ),
+        (Route::NewReleases, "starred-symbolic", "goosic-browse-pink"),
     ] {
         let glyph = gtk::Image::builder()
             .icon_name(icon_name)
@@ -1341,8 +1337,10 @@ fn track_row(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk
     if refused {
         button.add_css_class("goosic-track-refused");
     }
-    let (selected, context_for_play, play_actions) = (track.clone(), context.clone(), actions.clone());
-    button.connect_clicked(move |_| (play_actions.play)(selected.clone(), context_for_play.clone()));
+    let (selected, context_for_play, play_actions) =
+        (track.clone(), context.clone(), actions.clone());
+    button
+        .connect_clicked(move |_| (play_actions.play)(selected.clone(), context_for_play.clone()));
     let outer = row(4);
     button.set_hexpand(true);
     outer.append(&button);
@@ -1598,7 +1596,10 @@ fn is_wide_video_card(card: &Card) -> bool {
 }
 
 fn card_widget(card: &Card, actions: &Rc<Actions>) -> gtk::Button {
-    let is_artist = matches!(&card.action, Some(CardAction::Show(EntityReference::Artist(_))));
+    let is_artist = matches!(
+        &card.action,
+        Some(CardAction::Show(EntityReference::Artist(_)))
+    );
     let is_wide = is_wide_video_card(card);
     let art_width = if is_wide { 280 } else { 158 };
     let art_height = 158;

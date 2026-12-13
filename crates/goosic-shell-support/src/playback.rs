@@ -87,7 +87,8 @@ pub fn index_before(index: usize, count: usize, repeat: RepeatMode) -> Option<us
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AdPlaybackRecovery {
     pub awaiting_content: bool,
-    resume_requested: bool,
+    /// Play has been asked for once since the advertisement ended; it is not asked again.
+    pub resume_requested: bool,
 }
 
 impl AdPlaybackRecovery {
@@ -350,8 +351,45 @@ impl PendingSeek {
     /// Whether a confirmed position means this seek is over — it landed, or it has had long
     /// enough that the player's own report is the truth again.
     pub fn is_settled_by(&self, confirmed_time: f64, now: Instant) -> bool {
-        (confirmed_time - self.position).abs() < SEEK_LANDED_TOLERANCE_SECONDS
-            || now.saturating_duration_since(self.requested_at) >= SEEK_SETTLE_WINDOW
+        let elapsed = now
+            .saturating_duration_since(self.requested_at)
+            .as_secs_f64();
+        settle_seek(confirmed_time, self.position, elapsed).settled
+    }
+}
+
+/// What the position line shows while a seek is on its way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeekShown {
+    /// The position to draw.
+    pub shown: f64,
+    /// Whether the pending seek is finished with and can be forgotten.
+    pub settled: bool,
+}
+
+/// Where the position line sits for a seek to `target` asked for `elapsed_seconds` ago, when the
+/// player now reports `confirmed`.
+///
+/// The player keeps reporting the old position for a moment after a seek, and drawing it made the
+/// thumb jump back before jumping forward. The target is shown until a report lands near it or
+/// the settle window has passed; a clock that cannot be read counts as the window having passed,
+/// so a broken timer never pins the thumb in place. This is the clock-free form both shells call,
+/// with the elapsed time measured on their own clocks.
+pub fn settle_seek(confirmed: f64, target: f64, elapsed_seconds: f64) -> SeekShown {
+    let landed = (confirmed - target).abs() < SEEK_LANDED_TOLERANCE_SECONDS;
+    let waited = !elapsed_seconds.is_finite()
+        || elapsed_seconds < 0.0
+        || elapsed_seconds >= SEEK_SETTLE_WINDOW.as_secs_f64();
+    if landed || waited || !target.is_finite() {
+        SeekShown {
+            shown: confirmed,
+            settled: true,
+        }
+    } else {
+        SeekShown {
+            shown: target,
+            settled: false,
+        }
     }
 }
 
@@ -415,6 +453,16 @@ pub fn has_finished(state: &str, position: f64, duration: f64, listener_paused: 
             && duration > 0.0
             && position.is_finite()
             && position >= duration - END_TOLERANCE_SECONDS)
+}
+
+/// The song is playing somewhere short of its end, which only a replay produces once that end
+/// has been acted on.
+fn is_playing_before_the_end(state: &str, position: f64, duration: f64) -> bool {
+    state == "playing"
+        && duration.is_finite()
+        && duration > 0.0
+        && position.is_finite()
+        && position < duration - END_TOLERANCE_SECONDS
 }
 
 /// A sample as [`should_advance_after_end`] needs to see it.
@@ -509,6 +557,7 @@ pub fn merge_preferences(
         hide_explicit: update.hide_explicit.or(pending.hide_explicit),
         start_page: update.start_page.or(pending.start_page),
         reduce_motion: update.reduce_motion.or(pending.reduce_motion),
+        update_channel: update.update_channel.or(pending.update_channel),
     }
 }
 
@@ -527,8 +576,307 @@ pub fn now_playing_subtitle(track: Option<&Track>) -> String {
     }
 }
 
+/// What one sample means for the queue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EndVerdict {
+    /// The track has played through, reported for the first time: move the queue on.
+    pub advance: bool,
+    /// An advertisement's handoff left content paused: ask the page to play, once.
+    pub resume: bool,
+}
+
+/// When a play's natural end moves the queue, decided identically by every shell.
+///
+/// The Mac and Windows once kept different guards, and each had a hole the other did not. The
+/// Mac counted any finish for a new video id, so a sample could end a play that had never been
+/// heard; Windows required the play to be heard but never resumed content an advertisement left
+/// paused. This holds all of it: an end counts only for the play being requested, only after it
+/// has been heard playing, never during or straight after an advertisement, and only once. A
+/// shell calls [`EndGuard::begin`] for every load, including a repeat of the same song.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EndGuard {
+    /// The current play has been heard playing, so an end for it is real.
+    pub heard: bool,
+    /// The current play's end has been acted on already.
+    pub handled: bool,
+    pub ads: AdPlaybackRecovery,
+}
+
+impl EndGuard {
+    /// Starts a new play.
+    pub fn begin(&mut self) {
+        *self = EndGuard::default();
+    }
+
+    /// Feeds one accepted sample. `is_current` says the sample describes the requested play; an
+    /// advertisement inside that play counts as current.
+    pub fn observe(
+        &mut self,
+        is_current: bool,
+        advertisement: bool,
+        state: &str,
+        position: f64,
+        duration: f64,
+        listener_paused: bool,
+    ) -> EndVerdict {
+        if !is_current {
+            return EndVerdict::default();
+        }
+        let resume = self.ads.observe(advertisement, state, listener_paused);
+        if self.handled && !advertisement && is_playing_before_the_end(state, position, duration) {
+            // Heard again after its end was acted on: a replay from Previous, a seek back, or
+            // Play after the queue stopped. Its next end is a new one, and must not be swallowed.
+            self.handled = false;
+        }
+        if !advertisement && state == "playing" && !self.handled {
+            self.heard = true;
+        }
+        let advance = !advertisement
+            && !self.handled
+            && self.heard
+            && !self.ads.awaiting_content
+            && has_finished(state, position, duration, listener_paused);
+        if advance {
+            self.handled = true;
+            self.heard = false;
+        }
+        EndVerdict { advance, resume }
+    }
+
+    /// The page moved past the requested play on its own after it was heard. Answers whether this
+    /// is the first end recorded for it, so the queue advances once.
+    pub fn page_ended(&mut self, is_current: bool) -> bool {
+        if !is_current || self.handled {
+            return false;
+        }
+        self.handled = true;
+        self.heard = false;
+        true
+    }
+}
+
+/// What to do about a requested track that has not been heard playing yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum StartWatchAction {
+    /// Keep waiting; the page may still be loading.
+    Wait = 0,
+    /// Ask the page to play, once, as the listener's click already did.
+    Nudge = 1,
+    /// The page will not play it: say so and let the queue move on.
+    GiveUp = 2,
+    /// Nothing more to watch for.
+    Done = 3,
+}
+
+/// How long a loaded page may sit silent before it is asked, once, to play.
+pub const START_NUDGE_AFTER_SECONDS: f64 = 4.0;
+
+/// How long a loaded page may go without playing before the track is given up on.
+pub const START_GIVE_UP_AFTER_SECONDS: f64 = 20.0;
+
+/// Decides how long a requested track may sit silent before the shell says it cannot be played.
+///
+/// The official page sometimes loads a track and never starts it: it swaps in another version
+/// that stays at an empty media element, its `play()` is interrupted and nobody asks again, or it
+/// stops behind something only the page can show. The page reports "paused" for all of those,
+/// exactly as it does for a track the listener paused, so without a deadline the player sat on
+/// a silent track and the click looked like it did nothing. A page that is merely slow reports
+/// "playing" while it buffers, which ends the watch.
+///
+/// `heard_playing` counts an advertisement: the page is working and the track follows it. A
+/// listener who pressed Play or Pause since the load has taken over, and their choice is theirs
+/// to end. A NaN or negative `since_loaded_seconds` waits.
+pub fn start_watch(
+    since_loaded_seconds: f64,
+    heard_playing: bool,
+    listener_took_over: bool,
+    nudged: bool,
+) -> StartWatchAction {
+    if heard_playing || listener_took_over {
+        return StartWatchAction::Done;
+    }
+    if since_loaded_seconds >= START_GIVE_UP_AFTER_SECONDS {
+        return StartWatchAction::GiveUp;
+    }
+    if !nudged && since_loaded_seconds >= START_NUDGE_AFTER_SECONDS {
+        return StartWatchAction::Nudge;
+    }
+    StartWatchAction::Wait
+}
+
+/// Whether the player shows that it is loading instead of a Play or Pause it cannot honour yet.
+///
+/// Loading is the wait between a request and sound: a requested track not yet heard playing
+/// (`awaiting_start`, which the start watch ends within [`START_GIVE_UP_AFTER_SECONDS`]), or a
+/// playing track the page reports as buffering. A pause the listener asked for always shows as
+/// paused, so the indicator never stands in for their choice, and it can never outlive the
+/// watch: the specification forbids a permanent preparation spinner.
+pub fn shows_loading(awaiting_start: bool, buffering: bool, listener_paused: bool) -> bool {
+    !listener_paused && (awaiting_start || buffering)
+}
+
+#[cfg(test)]
+mod start_watch_tests {
+    use super::{start_watch, StartWatchAction::*};
+
+    // The same cases the Windows shell's copy was held to before it moved here.
+
+    #[test]
+    fn a_page_that_just_loaded_is_given_time() {
+        assert_eq!(start_watch(1.0, false, false, false), Wait);
+        assert_eq!(start_watch(f64::NAN, false, false, false), Wait);
+    }
+
+    #[test]
+    fn a_page_still_silent_after_a_few_seconds_is_asked_to_play_once() {
+        assert_eq!(start_watch(4.0, false, false, false), Nudge);
+        assert_eq!(start_watch(6.0, false, false, true), Wait);
+    }
+
+    #[test]
+    fn a_track_that_never_plays_is_given_up_on() {
+        assert_eq!(start_watch(20.0, false, false, true), GiveUp);
+        assert_eq!(start_watch(45.0, false, false, false), GiveUp);
+    }
+
+    #[test]
+    fn a_track_that_has_played_is_never_given_up_on() {
+        assert_eq!(start_watch(60.0, true, false, false), Done);
+    }
+
+    #[test]
+    fn a_pause_the_listener_chose_is_left_alone() {
+        assert_eq!(start_watch(5.0, false, true, false), Done);
+        assert_eq!(start_watch(60.0, false, true, false), Done);
+    }
+
+    #[test]
+    fn loading_shows_while_waiting_for_sound_but_never_over_a_pause() {
+        use super::shows_loading;
+        assert!(
+            shows_loading(true, false, false),
+            "a requested track not yet heard"
+        );
+        assert!(
+            shows_loading(false, true, false),
+            "a playing track that is buffering"
+        );
+        assert!(!shows_loading(false, false, false), "playing");
+        assert!(!shows_loading(true, true, true), "the listener paused");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_replay_after_the_end_arms_a_new_end() {
+        let mut guard = EndGuard::default();
+        guard.begin();
+        guard.observe(true, false, "playing", 10.0, 200.0, false);
+        assert!(
+            guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance
+        );
+        assert!(
+            !guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance,
+            "the same end reported again"
+        );
+        assert!(
+            !guard
+                .observe(true, false, "playing", 199.5, 200.0, false)
+                .advance,
+            "a last sample at the end is not a replay"
+        );
+        assert!(
+            !guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance
+        );
+        guard.observe(true, false, "playing", 0.5, 200.0, false);
+        assert!(
+            guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance,
+            "heard again from the start, so it ends again"
+        );
+        assert!(!guard.page_ended(true), "and only once");
+    }
+
+    #[test]
+    fn an_end_counts_once_and_only_after_the_play_was_heard() {
+        let mut guard = EndGuard::default();
+        guard.begin();
+        assert!(
+            !guard
+                .observe(true, false, "ended", 0.0, 200.0, false)
+                .advance,
+            "a play never heard cannot end"
+        );
+        guard.observe(true, false, "playing", 10.0, 200.0, false);
+        assert!(
+            !guard
+                .observe(false, false, "ended", 200.0, 200.0, false)
+                .advance
+        );
+        assert!(
+            guard
+                .observe(true, false, "paused", 199.5, 200.0, false)
+                .advance
+        );
+        assert!(
+            !guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance
+        );
+        assert!(!guard.page_ended(true), "already handled");
+        guard.begin();
+        guard.observe(true, false, "playing", 1.0, 200.0, false);
+        assert!(
+            guard.page_ended(true),
+            "a repeat of the same song is a new play"
+        );
+    }
+
+    #[test]
+    fn an_advertisement_neither_ends_the_play_nor_leaves_it_paused() {
+        let mut guard = EndGuard::default();
+        guard.observe(true, false, "playing", 1.0, 200.0, false);
+        let during = guard.observe(true, true, "ended", 30.0, 30.0, false);
+        assert_eq!(during, EndVerdict::default());
+        let after = guard.observe(true, false, "paused", 200.0, 200.0, false);
+        assert!(
+            after.resume && !after.advance,
+            "content left paused is resumed, not ended"
+        );
+        assert!(
+            !guard
+                .observe(true, false, "paused", 200.0, 200.0, true)
+                .resume
+        );
+        guard.observe(true, false, "playing", 199.0, 200.0, false);
+        assert!(
+            guard
+                .observe(true, false, "ended", 200.0, 200.0, false)
+                .advance
+        );
+    }
+
+    #[test]
+    fn a_listener_pause_near_the_end_is_not_the_end() {
+        let mut guard = EndGuard::default();
+        guard.observe(true, false, "playing", 198.0, 200.0, false);
+        assert!(
+            !guard
+                .observe(true, false, "paused", 199.5, 200.0, true)
+                .advance
+        );
+    }
+
     use super::*;
 
     fn watch_sample(state: &str, position: f64) -> WatchSample<'_> {
@@ -901,6 +1249,29 @@ mod tests {
         }
         assert_eq!(volume_gain(f64::NAN), 0.0);
         assert_eq!(volume_position(-0.5), 0.0);
+    }
+
+    #[test]
+    fn a_seek_is_shown_until_the_player_lands_near_it_or_a_second_passes() {
+        let held = settle_seek(30.0, 120.0, 0.3);
+        assert_eq!(
+            held,
+            SeekShown {
+                shown: 120.0,
+                settled: false
+            }
+        );
+        assert_eq!(
+            settle_seek(119.5, 120.0, 0.4),
+            SeekShown {
+                shown: 119.5,
+                settled: true
+            }
+        );
+        assert!(settle_seek(30.0, 120.0, 1.0).settled, "the window ran out");
+        assert!(settle_seek(30.0, 120.0, f64::NAN).settled);
+        assert!(settle_seek(30.0, 120.0, -1.0).settled);
+        assert!(settle_seek(30.0, f64::NAN, 0.1).settled);
     }
 
     #[test]

@@ -198,8 +198,9 @@ impl Shell {
                 is_refused: Box::new({
                     let weak = weak.clone();
                     move |video_id| {
-                        weak.upgrade()
-                            .is_some_and(|shell| shell.player.borrow().refused_video_ids.contains(video_id))
+                        weak.upgrade().is_some_and(|shell| {
+                            shell.player.borrow().refused_video_ids.contains(video_id)
+                        })
                     }
                 }),
                 queue_track: Box::new({
@@ -354,7 +355,8 @@ impl Shell {
             base_scene.add_overlay(&content);
             let underlay_widget: gtk::Widget = base_scene.clone().upcast();
 
-            let sidebar_glass = glass.wrap(&sidebar.root, GlassKind::Sidebar, Some(&underlay_widget));
+            let sidebar_glass =
+                glass.wrap(&sidebar.root, GlassKind::Sidebar, Some(&underlay_widget));
             sidebar_glass.set_halign(gtk::Align::Start);
             sidebar_glass.set_valign(gtk::Align::Fill);
             sidebar.root.add_css_class("goosic-sidebar");
@@ -384,8 +386,11 @@ impl Shell {
                 let toggle = forward_unit(weak, Shell::toggle_sidebar);
                 move |_| toggle()
             });
-            let sidebar_toggle_glass =
-                glass.wrap(&sidebar_toggle, GlassKind::SearchPill, Some(&underlay_widget));
+            let sidebar_toggle_glass = glass.wrap(
+                &sidebar_toggle,
+                GlassKind::SearchPill,
+                Some(&underlay_widget),
+            );
             sidebar_toggle_glass.set_halign(gtk::Align::Start);
             sidebar_toggle_glass.set_valign(gtk::Align::Start);
             sidebar_toggle_glass.set_margin_start(14);
@@ -666,8 +671,10 @@ impl Shell {
         let reduce_motion = self.facts.borrow().reduce_motion;
         self.backdrop.set_appearance(light, self.full_open.get());
         self.glass.set_appearance(light, high_contrast);
-        self.full_player.set_appearance(reduce_motion, high_contrast);
-        self.mini_player.set_appearance(reduce_motion, high_contrast);
+        self.full_player
+            .set_appearance(reduce_motion, high_contrast);
+        self.mini_player
+            .set_appearance(reduce_motion, high_contrast);
         self.lyrics_panel
             .set_appearance(light, high_contrast, reduce_motion);
     }
@@ -803,11 +810,7 @@ impl Shell {
         if !url.starts_with("https://") {
             return;
         }
-        gtk::UriLauncher::new(&url).launch(
-            Some(&self.window),
-            None::<&gio::Cancellable>,
-            |_| {},
-        );
+        gtk::UriLauncher::new(&url).launch(Some(&self.window), None::<&gio::Cancellable>, |_| {});
     }
 
     fn clear_recent_searches(self: &Rc<Self>) {
@@ -1806,7 +1809,7 @@ impl Shell {
             )
         };
         self.official
-            .load(&track.video_id, generation, volume, muted, true);
+            .load(&track.video_id, generation, volume, muted, 0);
         if start_paused {
             self.official.pause();
         }
@@ -1818,7 +1821,8 @@ impl Shell {
     }
 
     /// Handles YouTube Music replacing a video before the requested song was heard playing.
-    /// Another version of the same song is adopted once under the same lease; anything else
+    /// Another version of the same song is adopted up to `MAX_ADOPTIONS` times under the same
+    /// lease, because the page can swap a song for its video and back again; anything else
     /// is treated as a refusal, marked dimmed, and skipped while preserving any user pause.
     fn official_swapped_early(self: &Rc<Self>, swap: official_host::PageSwapReport) {
         if self.facts.borrow().account_busy {
@@ -1843,7 +1847,7 @@ impl Shell {
             requested_video_id: &swap.requested_video_id,
             page_video_id: &swap.page_video_id,
             page_title: &swap.page_title,
-            may_adopt: swap.may_adopt,
+            adoptions: swap.adoptions,
         };
         match decide_early_switch(
             &early,
@@ -1854,7 +1858,7 @@ impl Shell {
             EarlySwitchDecision::Adopt { video_id } => {
                 self.player.borrow_mut().begin_load();
                 self.official
-                    .load(&video_id, generation, volume, muted, false);
+                    .load(&video_id, generation, volume, muted, swap.adoptions + 1);
                 if listener_paused {
                     self.official.pause();
                 }
@@ -3454,7 +3458,10 @@ mod presentation_tests {
         shell.toggle_queue();
 
         // Capture Search landing page (frosted pill + segmented picker + recent searches + colored Browse cards)
-        shell.browser.borrow_mut().submit_search("M83 Midnight City");
+        shell
+            .browser
+            .borrow_mut()
+            .submit_search("M83 Midnight City");
         shell.browser.borrow_mut().submit_search("Beach House");
         shell.browser.borrow_mut().submit_search("");
         shell.search_focus();
@@ -3520,7 +3527,9 @@ mod presentation_tests {
         shell.toggle_queue();
         shell.window.set_default_size(1180, 780);
         settle();
-        shell.layout_size.set((shell.window.width(), shell.window.height()));
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
         shell.apply_layout();
         shell.lyrics.borrow_mut().visible = true;
         shell.lyrics.borrow_mut().finish(

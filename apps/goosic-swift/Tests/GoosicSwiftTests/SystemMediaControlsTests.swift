@@ -1,10 +1,5 @@
 import XCTest
 
-#if os(macOS)
-import AppKit
-@preconcurrency import MediaPlayer
-#endif
-
 @testable import GoosicSwift
 
 final class SystemMediaProjectionTests: XCTestCase {
@@ -116,26 +111,75 @@ final class SystemMediaProjectionTests: XCTestCase {
         XCTAssertFalse(availability.stop)
     }
 
-    func testEmbeddedPageMediaSessionGuardClearsMetadataAndHandlers() {
-        let script = OfficialBridge.mediaSessionGuardScript
-        XCTAssertTrue(script.contains("session.metadata = null"))
-        XCTAssertTrue(script.contains("session.playbackState = 'none'"))
-        XCTAssertTrue(script.contains("Object.defineProperty(session, 'setActionHandler'"))
-        XCTAssertTrue(script.contains("setActionHandler(action, null)"))
+    func testNowPlayingStateOffersOnlyTheActionsTheSnapshotAllows() {
+        let playing = WebKitNowPlayingState.make(from: snapshot())
+        XCTAssertTrue(playing.active)
+        XCTAssertEqual(playing.title, "Afterglow")
+        XCTAssertEqual(playing.artist, "Signal Fires")
+        XCTAssertEqual(playing.album, "Night Windows")
+        XCTAssertEqual(playing.artworkURL, "https://example.test/art.jpg")
+        XCTAssertEqual(playing.playbackState, "playing")
+        XCTAssertEqual(playing.position, 42)
+        XCTAssertEqual(playing.duration, 222)
+        XCTAssertEqual(playing.actions, ["nexttrack", "previoustrack", "seekto", "seekbackward", "seekforward"])
+
+        XCTAssertEqual(WebKitNowPlayingState.make(from: snapshot(paused: true)).playbackState, "paused")
+        XCTAssertEqual(WebKitNowPlayingState.make(from: snapshot(advertisement: true)).actions, [])
+        XCTAssertEqual(WebKitNowPlayingState.make(from: snapshot(queue: false)).actions,
+                       ["seekto", "seekbackward", "seekforward"])
+        XCTAssertEqual(WebKitNowPlayingState.make(from: snapshot(transition: .claiming)).actions, [])
     }
 
-    #if os(macOS)
-    func testNowPlayingArtworkMayBeRequestedOffTheMainQueue() throws {
-        let png = try XCTUnwrap(Data(base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        ))
-        let artwork = try XCTUnwrap(SystemMediaControls.makeArtwork(from: png))
-
-        let rendered = DispatchQueue(label: "com.goosic.tests.now-playing-artwork").sync {
-            artwork.image(at: CGSize(width: 1, height: 1)) != nil
-        }
-
-        XCTAssertTrue(rendered)
+    func testNowPlayingStateIsClearedBeforeTheFirstConfirmedSample() {
+        let loading = WebKitNowPlayingState.make(from: snapshot(ready: false))
+        XCTAssertFalse(loading.active)
+        XCTAssertEqual(loading.title, "")
+        XCTAssertNil(loading.artworkURL)
+        XCTAssertEqual(loading.playbackState, "none")
+        XCTAssertEqual(loading.actions, [])
     }
-    #endif
+
+    func testNowPlayingArgumentCarriesOnlyPropertyListValues() {
+        let argument = WebKitNowPlayingState.make(from: snapshot()).scriptArgument
+        XCTAssertTrue(PropertyListSerialization.propertyList(argument, isValidFor: .binary))
+        XCTAssertEqual(argument["actions"] as? [String], ["nexttrack", "previoustrack", "seekto", "seekbackward", "seekforward"])
+    }
+
+    func testNowPlayingCommandsAcceptOnlyTheShapesTheIsolatedScriptPosts() {
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "play"]), .play)
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "pause"]), .pause)
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "stop"]), .stop)
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "nexttrack"]), .next)
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "previoustrack"]), .previous)
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "seekto", "position": 12.5]), .seekTo(12.5))
+        XCTAssertEqual(WebKitNowPlayingCommand.parse(["command": "seekby", "offset": -10]), .seekBy(-10))
+
+        XCTAssertNil(WebKitNowPlayingCommand.parse("nexttrack"))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "skipad"]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "nexttrack", "extra": 1]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekto"]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekto", "position": -1]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekto", "position": "12"]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekto", "position": true]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekby", "offset": 0]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": "seekby", "offset": 99_999]))
+        XCTAssertNil(WebKitNowPlayingCommand.parse(["command": String(repeating: "x", count: 400)]))
+    }
+
+    func testPageLockNeverWritesTheSessionItself() {
+        let script = WebKitNowPlaying.pageLockScript
+        XCTAssertTrue(script.contains("lock('metadata', null)"))
+        XCTAssertTrue(script.contains("lock('playbackState', 'none')"))
+        XCTAssertTrue(script.contains("'setActionHandler', 'setPositionState'"))
+        // Both worlds share one session: a write here would erase what Goosic published.
+        XCTAssertFalse(script.contains("session.metadata ="))
+        XCTAssertFalse(script.contains("setActionHandler("))
+    }
+
+    func testIsolatedScriptAlwaysRelaysPlayPauseAndStop() {
+        let script = WebKitNowPlaying.isolatedScript
+        XCTAssertTrue(script.contains("const always = ['play', 'pause', 'stop'];"))
+        XCTAssertTrue(script.contains("messageHandlers.\(WebKitNowPlaying.commandHandlerName).postMessage"))
+        XCTAssertTrue(WebKitNowPlaying.applyBody.contains("goosicNowPlaying.apply(state)"))
+    }
 }

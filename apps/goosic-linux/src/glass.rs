@@ -79,7 +79,9 @@ impl GlassKind {
             (Self::SidebarOverlay, true) => gdk::RGBA::new(0.96, 0.96, 0.99, 0.80),
             (Self::SidePanel, false) => gdk::RGBA::new(0.08, 0.07, 0.13, 0.68),
             (Self::SidePanel, true) => gdk::RGBA::new(0.95, 0.95, 0.98, 0.78),
-            (Self::PlayerPill | Self::PlayerStacked, false) => gdk::RGBA::new(0.13, 0.11, 0.19, 0.56),
+            (Self::PlayerPill | Self::PlayerStacked, false) => {
+                gdk::RGBA::new(0.13, 0.11, 0.19, 0.56)
+            }
             (Self::PlayerPill | Self::PlayerStacked, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.68),
             (Self::SearchPill, false) => gdk::RGBA::new(0.14, 0.12, 0.20, 0.52),
             (Self::SearchPill, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.70),
@@ -307,8 +309,8 @@ impl GlassFrame {
 
     pub fn set_appearance(&self, light: bool, high_contrast: bool) {
         let imp = self.imp();
-        let changed =
-            imp.light.replace(light) != light || imp.high_contrast.replace(high_contrast) != high_contrast;
+        let changed = imp.light.replace(light) != light
+            || imp.high_contrast.replace(high_contrast) != high_contrast;
         if changed {
             self.queue_draw();
         }

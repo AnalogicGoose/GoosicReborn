@@ -28,10 +28,11 @@ struct GoosicMacApp: SwiftUI.App {
     var body: some SwiftUI.Scene {
         SwiftUI.WindowGroup("Goosic", id: "main") {
             NativeMacRootView(store: store)
-                .tint(.goosicPink)
+                .tint(.goosicAccent)
                 .frame(minWidth: 920, minHeight: 680)
                 .onAppear {
                     NSApplication.shared.activate(ignoringOtherApps: true)
+                    store.model.onUpdateChannelChanged = { NativeMacUpdater.shared.setChannel($0) }
                     if !store.model.usesDebugSidebarFixture { store.model.connect() }
                     NativeMacScrollBenchmark.startIfRequested()
                 }
@@ -43,7 +44,7 @@ struct GoosicMacApp: SwiftUI.App {
         // one to keep in step; playback stays in the main window, where the player surface is.
         SwiftUI.Window("Mini Player", id: NativeMacMiniPlayer.windowID) {
             NativeMacMiniPlayer(store: store)
-                .tint(.goosicPink)
+                .tint(.goosicAccent)
         }
         .windowResizability(.contentMinSize)
         .defaultSize(width: 320, height: 470)
@@ -258,7 +259,7 @@ public struct GoosicMacUITestHost: SwiftUI.View {
 
     public var body: some SwiftUI.View {
         NativeMacRootView(store: store)
-            .tint(.goosicPink)
+            .tint(.goosicAccent)
             .frame(minWidth: 920, minHeight: 680)
             .onAppear {
                 NSApplication.shared.activate(ignoringOtherApps: true)
@@ -585,13 +586,13 @@ private struct NativeMacRootView: SwiftUI.View {
         }
         .buttonStyle(NativeMacPlayerButtonStyle())
         .padding(4)
-        .modifier(NativeMacGlassCapsule())
+        .modifier(NativeMacClearGlassCapsule())
         .environment(\.colorScheme, .dark)
     }
 
     private var fullPlayerVolume: some SwiftUI.View {
         NativeMacFullPlayerVolume(store: store)
-            .modifier(NativeMacGlassCapsule())
+            .modifier(NativeMacClearGlassCapsule())
             .environment(\.colorScheme, .dark)
     }
 
@@ -738,7 +739,8 @@ private struct NativeMacRootView: SwiftUI.View {
 
 /// The toolbar draws no background of its own, so the catalog scrolls under it and the sidebar
 /// column reads as one continuous surface from the traffic lights down. A visible toolbar bar
-/// is what split the sidebar into a titlebar band and a list band.
+/// is what split the sidebar into a titlebar band and a list band. In macOS full screen this
+/// setting does not reach the separate toolbar window; `NativeMacFullScreenTitlebar` covers that.
 private struct NativeMacTransparentToolbar: SwiftUI.ViewModifier {
     @SwiftUI.ViewBuilder
     func body(content: Content) -> some SwiftUI.View {
@@ -793,17 +795,24 @@ private struct NativeMacArtworkBackdrop: SwiftUI.View {
 }
 
 private struct NativeMacWindowChrome: NSViewRepresentable {
+    func makeCoordinator() -> NativeMacFullScreenTitlebar { NativeMacFullScreenTitlebar() }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { configure(view.window) }
+        let titlebar = context.coordinator
+        DispatchQueue.main.async { configure(view.window, titlebar) }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        configure(nsView.window)
+        configure(nsView.window, context.coordinator)
     }
 
-    private func configure(_ window: NSWindow?) {
+    static func dismantleNSView(_ nsView: NSView, coordinator: NativeMacFullScreenTitlebar) {
+        coordinator.stop()
+    }
+
+    private func configure(_ window: NSWindow?, _ titlebar: NativeMacFullScreenTitlebar) {
         guard let window else { return }
         // Only what differs is written. This runs on every SwiftUI update, and setting a
         // window property to the value it already has still asks AppKit for another layout
@@ -811,6 +820,75 @@ private struct NativeMacWindowChrome: NSViewRepresentable {
         if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
         if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
         if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+        titlebar.watch(window)
+    }
+}
+
+/// Keeps the title bar transparent in macOS full screen, as it is in a window.
+///
+/// In full screen AppKit moves the title bar and toolbar out of the window into a separate
+/// toolbar window, and there it fills each split-view column's title-bar background with an
+/// opaque window colour, ignoring `titlebarAppearsTransparent` and SwiftUI's
+/// `toolbarBackgroundVisibility(.hidden)`. That fill was a solid band about 52 points tall
+/// across the top of the catalog and the full player, under controls that are meant to float
+/// on the page. In a window AppKit hides those same background views; full screen should look
+/// the same, so this fades them out once the window has entered full screen.
+///
+/// It fades rather than hides them because AppKit sets `isHidden` back on every titlebar
+/// relayout (opening the full player is one), without going through anything observable, while
+/// it leaves the alpha alone. The views are found from the close button, whose title bar moves
+/// into the toolbar window with them. Matching the background view by class name is the one
+/// assumption on AppKit's private layout: if a later macOS renames it, nothing matches and the
+/// band comes back, but nothing else changes.
+@MainActor
+final class NativeMacFullScreenTitlebar {
+    private static let backgroundClassName = "NSTitlebarBackgroundView"
+
+    private weak var window: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+
+    func watch(_ window: NSWindow) {
+        if window !== self.window {
+            stop()
+            self.window = window
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(
+                    forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.setBackgroundAlpha(0) }
+                },
+                // After the exit, not before it: restoring during the exit animation would show
+                // the band for its duration. Back in the window, AppKit hides the views again.
+                center.addObserver(
+                    forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.setBackgroundAlpha(1) }
+                },
+            ]
+        }
+        // Applied again on every update while in full screen, in case AppKit rebuilt the title
+        // bar since the enter notification. Views already faded are left untouched.
+        if window.styleMask.contains(.fullScreen) { setBackgroundAlpha(0) }
+    }
+
+    func stop() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        window = nil
+    }
+
+    private func setBackgroundAlpha(_ alpha: CGFloat) {
+        guard let window,
+              let container = window.standardWindowButton(.closeButton)?.superview?.superview
+        else { return }
+        // Only ever cleared in the full-screen toolbar window, never in the window itself.
+        if alpha < 1 && container.window === window { return }
+        for view in container.subviews
+        where NSStringFromClass(type(of: view)) == Self.backgroundClassName
+            && view.alphaValue != alpha {
+            view.alphaValue = alpha
+        }
     }
 }
 
@@ -958,7 +1036,7 @@ private struct NativeMacSidebar: SwiftUI.View {
                 SwiftUI.Text(route.title).fontWeight(selected ? .semibold : .regular)
             } icon: {
                 NativeMacFixedSymbol(name: icon, glyphSize: 16, width: 22, height: 22)
-                    .foregroundStyle(SwiftUI.Color.goosicPink)
+                    .foregroundStyle(SwiftUI.Color.goosicAccent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -987,7 +1065,7 @@ private struct NativeMacSidebar: SwiftUI.View {
                 SwiftUI.Text(title).fontWeight(selected ? .semibold : .regular)
             } icon: {
                 NativeMacFixedSymbol(name: icon, glyphSize: 16, width: 22, height: 22)
-                    .foregroundStyle(SwiftUI.Color.goosicPink)
+                    .foregroundStyle(SwiftUI.Color.goosicAccent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -1011,7 +1089,7 @@ private struct NativeMacSidebar: SwiftUI.View {
                 SwiftUI.Text("Liked Music").fontWeight(selected ? .semibold : .regular)
             } icon: {
                 NativeMacFixedSymbol(name: "heart.square", glyphSize: 16, width: 22, height: 22)
-                    .foregroundStyle(SwiftUI.Color.goosicPink)
+                    .foregroundStyle(SwiftUI.Color.goosicAccent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -1190,7 +1268,7 @@ struct NativeMacAccountAvatar: SwiftUI.View {
                 SwiftUI.Text(fallback)
                     .font(.headline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(SwiftUI.Color.goosicPink)
+                    .background(SwiftUI.Color.secondary.opacity(0.3))
             }
         }
         .frame(width: 34, height: 34)
@@ -1210,10 +1288,10 @@ private struct NativeMacSidebarArtwork: SwiftUI.View {
             if let image {
                 image.resizable().scaledToFill()
             } else {
-                SwiftUI.Color.goosicPink.opacity(0.14)
+                SwiftUI.Color.goosicAccent.opacity(0.14)
                     .overlay(
                         NativeMacFixedSymbol(name: "music.note", glyphSize: 11, width: 18, height: 18)
-                            .foregroundStyle(SwiftUI.Color.goosicPink)
+                            .foregroundStyle(SwiftUI.Color.goosicAccent)
                     )
             }
         }
@@ -1247,6 +1325,9 @@ private struct NativeMacPlayerBar: SwiftUI.View {
 
     private var model: GoosicAppModel { store.model }
     private var busy: Bool { model.accountOperationInProgress || model.playbackTransition != .idle }
+    /// The spinner in Play's place: `busy`, or a track the player is still waiting to hear. Unlike
+    /// `busy` it disables nothing, so a listener can pause a track that is still loading.
+    private var loading: Bool { busy || model.isLoadingTrack }
     private var canControl: Bool { model.currentTrack != nil && model.serviceConnected && !busy }
     private var canAdjustVolume: Bool { !busy }
     /// Keep the player compact while listening. The timeline is the one interaction that needs
@@ -1341,15 +1422,16 @@ private struct NativeMacPlayerBar: SwiftUI.View {
             SwiftUI.ZStack {
                 NativeMacFixedSymbol(name: model.isPaused ? "play.fill" : "pause.fill",
                                      glyphSize: 19, width: 34, height: 30)
-                    .opacity(busy ? 0 : 1)
-                if busy { SwiftUI.ProgressView().controlSize(.small) }
+                    .opacity(loading ? 0 : 1)
+                if loading { SwiftUI.ProgressView().controlSize(.small) }
             }
             .frame(width: 34, height: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(NativeMacPlayerButtonStyle())
         .accessibilityLabel(model.isPaused ? "Play" : "Pause")
-        .help(busy ? "Preparing playback" : model.isPaused ? "Play" : "Pause")
+        .accessibilityValue(loading ? "Loading" : "")
+        .help(busy ? "Preparing playback" : model.isLoadingTrack ? "Loading" : model.isPaused ? "Play" : "Pause")
         .disabled(!canControl)
     }
 
@@ -1358,11 +1440,15 @@ private struct NativeMacPlayerBar: SwiftUI.View {
     private var nowPlaying: some SwiftUI.View {
         SwiftUI.VStack(alignment: .leading, spacing: 3) {
             SwiftUI.HStack(spacing: 10) {
-                NativeMacExpandableArtwork(
-                    url: model.currentTrack?.thumbnail,
-                    size: 34,
-                    enabled: model.currentTrack != nil
-                ) { model.setFullPlayerOpen(true) }
+                // The cover keeps its picture's shape: square for a song, wide for a video.
+                NativeMacCoverAspectReader(thumbnail: model.currentTrack?.thumbnail) { aspect in
+                    NativeMacExpandableArtwork(
+                        url: model.currentTrack?.thumbnail,
+                        size: 34,
+                        aspect: aspect,
+                        enabled: model.currentTrack != nil
+                    ) { model.setFullPlayerOpen(true) }
+                }
                 SwiftUI.VStack(alignment: .leading, spacing: 1) {
                     SwiftUI.Text(model.currentTrack?.title ?? "Nothing playing")
                         .font(.body.weight(.semibold)).lineLimit(1)
@@ -1435,7 +1521,7 @@ private struct NativeMacPlayerBar: SwiftUI.View {
         .focusEffectDisabled()
         .overlay {
             if progressFocused {
-                Capsule().stroke(SwiftUI.Color.goosicPink.opacity(0.5), lineWidth: 1)
+                Capsule().stroke(SwiftUI.Color.goosicAccent.opacity(0.5), lineWidth: 1)
                     .allowsHitTesting(false)
             }
         }
@@ -1531,7 +1617,7 @@ private struct NativeMacPlayerBar: SwiftUI.View {
             SwiftUI.Group { moreMenuItems }.labelStyle(.titleAndIcon)
         } label: {
             NativeMacFixedSymbol(name: "ellipsis", glyphSize: 15, width: 30, height: 30)
-                .foregroundStyle(model.sleepTimerActive ? SwiftUI.Color.goosicPink : SwiftUI.Color.primary)
+                .foregroundStyle(model.sleepTimerActive ? SwiftUI.Color.goosicAccent : SwiftUI.Color.primary)
                 .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -1581,7 +1667,7 @@ private struct NativeMacPlayerBar: SwiftUI.View {
                        subtle: Bool = false, action: @escaping () -> Void) -> some SwiftUI.View {
         SwiftUI.Button(action: action) {
             NativeMacFixedSymbol(name: name, glyphSize: size, width: 30, height: 30)
-                .foregroundStyle(active ? SwiftUI.Color.goosicPink : subtle ? SwiftUI.Color.secondary : SwiftUI.Color.primary)
+                .foregroundStyle(active ? SwiftUI.Color.goosicAccent : subtle ? SwiftUI.Color.secondary : SwiftUI.Color.primary)
                 .contentShape(Rectangle())
                 .background(active ? SwiftUI.Color.primary.opacity(0.12) : .clear, in: Circle())
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: active)
@@ -1597,9 +1683,9 @@ private struct NativeMacPlayerBar: SwiftUI.View {
 /// button style propagates through the environment, so one placed on the split view turns every
 /// list row and catalog card into a filled control too.
 ///
-/// The tint is cleared because the app tint is `goosicPink`, and a tinted glass button is drawn
-/// as a solid fill of that colour rather than as glass. Pink stays an accent applied to icons and
-/// selection, so call sites do not need to reset the tint themselves.
+/// The tint is cleared because the app tint is `goosicAccent`, and a tinted glass button is drawn
+/// as a solid fill of that colour rather than as glass. The accent stays on icons and selection,
+/// so call sites do not need to reset the tint themselves.
 struct NativeMacGlassButtons: SwiftUI.ViewModifier {
     @SwiftUI.ViewBuilder
     func body(content: Content) -> some SwiftUI.View {
@@ -1754,7 +1840,7 @@ private struct NativeMacSearchView: SwiftUI.View {
             }
             SwiftUI.Button("Search", action: submit)
                 .buttonStyle(.plain)
-                .foregroundStyle(SwiftUI.Color.goosicPink)
+                .foregroundStyle(SwiftUI.Color.goosicAccent)
                 .disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, 16)
@@ -1822,7 +1908,7 @@ private struct NativeMacSearchView: SwiftUI.View {
                 SwiftUI.Spacer()
                 SwiftUI.Button("Clear", action: model.clearRecentSearches)
                     .buttonStyle(.plain)
-                    .foregroundStyle(SwiftUI.Color.goosicPink)
+                    .foregroundStyle(SwiftUI.Color.goosicAccent)
             }
             SwiftUI.ScrollView(.horizontal, showsIndicators: false) {
                 SwiftUI.HStack(spacing: 16) {
@@ -1933,12 +2019,9 @@ private struct NativeMacPageMenu: SwiftUI.View {
                     // The songs the page shows, so Hide Explicit holds here as it does for Play.
                     let shown = model.visible(page.listedTracks)
                     SwiftUI.Button("Shuffle", systemImage: "shuffle") {
-                        if !model.shuffle { model.toggleShuffle() }
-                        if let pick = shown.randomElement() {
-                            model.launch(.ordered(pick, shown), source: QueueSource(
-                                title: page.title, key: .entity(entity)
-                            ))
-                        }
+                        model.launch(shown, shuffled: true, source: QueueSource(
+                            title: page.title, key: .entity(entity)
+                        ))
                     }
                     .disabled(shown.isEmpty)
                 }
@@ -2076,7 +2159,7 @@ struct NativeMacQueuePanel: SwiftUI.View {
     private func queueRow(_ track: GoosicTrack, index: Int) -> some SwiftUI.View {
         let isCurrent = index == model.queue.currentIndex
         return SwiftUI.Button {
-            model.play(track, queueIndex: index)
+            model.play(queueIndex: index)
         } label: {
             SwiftUI.HStack(spacing: 10) {
                 NativeMacPanelArtwork(url: track.thumbnail, size: 40)
@@ -2093,7 +2176,7 @@ struct NativeMacQueuePanel: SwiftUI.View {
                 if isCurrent {
                     SwiftUI.Image(systemName: "speaker.wave.2.fill")
                         .font(.caption)
-                        .foregroundStyle(SwiftUI.Color.goosicPink)
+                        .foregroundStyle(SwiftUI.Color.goosicAccent)
                 } else {
                     SwiftUI.Text(track.duration)
                         .font(.caption2.monospacedDigit())
@@ -2130,7 +2213,7 @@ private struct NativeMacNoticeView: SwiftUI.View {
     var body: some SwiftUI.View {
         SwiftUI.HStack(spacing: 8) {
             SwiftUI.Image(systemName: notice.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(notice.isError ? SwiftUI.Color.orange : SwiftUI.Color.goosicPink)
+                .foregroundStyle(notice.isError ? SwiftUI.Color.orange : SwiftUI.Color.goosicAccent)
             SwiftUI.Text(notice.text).font(.callout).lineLimit(2)
         }
         .padding(.horizontal, 14)
@@ -2198,6 +2281,8 @@ private struct NativeMacLyricsPanel: SwiftUI.View {
 private struct NativeMacPanelArtwork: SwiftUI.View {
     let url: String?
     var size: CGFloat = 42
+    /// Width over height; `size` is the height.
+    var aspect: Double = 1
 
     var body: some SwiftUI.View {
         NativeMacCachedImage(url: url, maxPixels: Int(size * 2)) { image in
@@ -2208,7 +2293,7 @@ private struct NativeMacPanelArtwork: SwiftUI.View {
                     .overlay(SwiftUI.Image(systemName: "music.note"))
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: size * aspect, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size / 6))
     }
 }
@@ -2218,6 +2303,7 @@ private struct NativeMacPanelArtwork: SwiftUI.View {
 private struct NativeMacExpandableArtwork: SwiftUI.View {
     let url: String?
     let size: CGFloat
+    var aspect: Double = 1
     let enabled: Bool
     let action: () -> Void
     @SwiftUI.Environment(\.goosicReduceMotion) private var reduceMotion
@@ -2227,7 +2313,8 @@ private struct NativeMacExpandableArtwork: SwiftUI.View {
 
     var body: some SwiftUI.View {
         SwiftUI.Button(action: action) {
-            NativeMacPanelArtwork(url: url, size: size)
+            NativeMacPanelArtwork(url: url, size: size, aspect: aspect)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: aspect)
                 .overlay {
                     if highlighted {
                         SwiftUI.ZStack {
@@ -2304,9 +2391,11 @@ private struct NativeMacOfficialPlaybackSurface: SwiftUI.NSViewRepresentable {
 }
 
 extension SwiftUI.Color {
-    /// Goosic's accent, used where Music uses its red. `Color.accentColor` is not it: that reads
-    /// the system accent and ignores the window's tint, which is how hearts came out blue.
-    static let goosicPink = SwiftUI.Color(red: 1.0, green: 0.02, blue: 0.32)
+    /// Goosic's accent, used where Music uses its red: the neutral primary colour, white in dark
+    /// mode and the full player and near-black in light mode, so the artwork is the only strong
+    /// colour on screen. `Color.accentColor` is not it: that reads the system accent and ignores
+    /// the window's tint, which is how hearts came out blue.
+    static let goosicAccent = SwiftUI.Color.primary
 }
 
 #if DEBUG
@@ -2320,7 +2409,7 @@ private struct NativeMacAppPreview: SwiftUI.View {
 
     var body: some SwiftUI.View {
         NativeMacRootView(store: store)
-            .tint(.goosicPink)
+            .tint(.goosicAccent)
             .preferredColorScheme(colorScheme)
             .frame(width: 1_280, height: height)
     }

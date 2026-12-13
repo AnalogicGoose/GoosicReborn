@@ -182,10 +182,9 @@ pub fn check(on_done: impl FnOnce(UpdateStatus) + 'static) {
                     Err(reason) => UpdateStatus::Failed(reason),
                 }
             }
-            Ok(_) => UpdateStatus::Failed(format!(
-                "GitHub returned status {:?}.",
-                message.status()
-            )),
+            Ok(_) => {
+                UpdateStatus::Failed(format!("GitHub returned status {:?}.", message.status()))
+            }
             Err(_) => UpdateStatus::Failed("Could not reach GitHub Releases.".to_owned()),
         };
         on_done(status);

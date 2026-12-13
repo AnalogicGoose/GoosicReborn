@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use goosic_protocol::{AccountSummary, ArtistHeader, CatalogPage, RequestPayload, ResponseEnvelope};
+use goosic_protocol::{
+    AccountSummary, ArtistHeader, CatalogPage, RequestPayload, ResponseEnvelope,
+};
 use goosic_shell_support::catalog::{
     detail_subtitle, failure_text, Card, CardAction, PageView, Track,
 };
