@@ -38,6 +38,12 @@ pub struct Lyrics {
     /// The track the lyrics were asked for, so one track is not asked about twice.
     video_id: Option<String>,
     in_flight: bool,
+    /// The length, in whole seconds, the last lookup for this track asked with.
+    asked_length: Option<u32>,
+    /// The lookup in flight is a second one, made once the real length was known.
+    rechecking: bool,
+    /// The lyrics were imported from a file, so no lookup replaces them.
+    imported: bool,
     status: String,
     /// Bumped whenever what the panel draws changes, so the panel redraws only then.
     revision: u64,
@@ -56,6 +62,9 @@ impl Lyrics {
             document: None,
             video_id: None,
             in_flight: false,
+            asked_length: None,
+            rechecking: false,
+            imported: false,
             status: NOTHING_PLAYING.to_owned(),
             revision: 0,
         }
@@ -76,12 +85,15 @@ impl Lyrics {
     /// Forgets what was loaded, because another track is starting.
     pub fn track_changed(&mut self) {
         self.video_id = None;
+        self.asked_length = None;
+        self.imported = false;
         self.set(None, NOTHING_PLAYING);
     }
 
     /// Installs session-only imported lyrics for `video_id`, without altering playback authority.
     pub fn install_imported(&mut self, video_id: &str, mut document: LyricsDocument, label: &str) {
         self.in_flight = false;
+        self.imported = true;
         self.video_id = Some(video_id.to_owned());
         if document.source.trim().is_empty() {
             document.source = label.to_owned();
@@ -94,38 +106,49 @@ impl Lyrics {
         self.set(Some(document), &status);
     }
 
-    /// Retries a failed lookup using the real duration reported by an adopted track version.
-    pub fn retry_with_duration(
+    /// A second lookup once the recording's real length is known, when it differs from the length
+    /// the first one asked with. YouTube Music may play another cut than the catalog row lists, and
+    /// lyrics timed to another length run seconds off, so the Mac and Windows apps look up by the
+    /// length that plays. What is on screen stays until the answer comes.
+    pub fn length_known(
         &mut self,
         track: &Track,
-        real_duration_seconds: f64,
+        played_seconds: Option<f64>,
     ) -> Option<(String, LyricsQuery)> {
         if !self.visible
             || self.in_flight
-            || self.document.is_some()
-            || !real_duration_seconds.is_finite()
-            || real_duration_seconds <= 0.0
+            || self.imported
+            || self.video_id.as_deref() != Some(track.video_id.as_str())
         {
             return None;
         }
-        let rounded = real_duration_seconds.round() as u32;
-        if duration_seconds(&track.duration) == Some(rounded) {
+        let length = played_length(played_seconds)?;
+        if self.asked_length == Some(length) {
             return None;
         }
         self.in_flight = true;
-        self.video_id = Some(track.video_id.clone());
-        let query = LyricsQuery {
+        self.rechecking = true;
+        Some((track.video_id.clone(), self.query(track, Some(length))))
+    }
+
+    fn query(&mut self, track: &Track, length: Option<u32>) -> LyricsQuery {
+        self.asked_length = length;
+        LyricsQuery {
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
-            duration_seconds: Some(rounded),
-        };
-        Some((track.video_id.clone(), query))
+            duration_seconds: length,
+        }
     }
 
     /// The lookup `current` needs, marked as in flight — or `None` when the panel is closed, the
-    /// lyrics are already loaded for it, or an earlier lookup has not answered yet.
-    pub fn begin(&mut self, current: Option<&Track>) -> Option<(String, LyricsQuery)> {
+    /// lyrics are already loaded for it, or an earlier lookup has not answered yet. The length the
+    /// player reports wins over the catalog's, which may describe another cut.
+    pub fn begin(
+        &mut self,
+        current: Option<&Track>,
+        played_seconds: Option<f64>,
+    ) -> Option<(String, LyricsQuery)> {
         if !self.visible {
             return None;
         }
@@ -138,15 +161,11 @@ impl Lyrics {
             return None;
         }
         self.in_flight = true;
+        self.rechecking = false;
         self.video_id = Some(track.video_id.clone());
         self.set(None, &format!("Looking up lyrics for {}…", track.title));
-        let query = LyricsQuery {
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            album: track.album.clone(),
-            duration_seconds: duration_seconds(&track.duration),
-        };
-        Some((track.video_id.clone(), query))
+        let length = played_length(played_seconds).or_else(|| duration_seconds(&track.duration));
+        Some((track.video_id.clone(), self.query(track, length)))
     }
 
     /// Takes the answer to a lookup made for `requested_for`, unless `current` is another track
@@ -158,7 +177,20 @@ impl Lyrics {
         answer: Result<ResponseEnvelope, TransportError>,
     ) {
         self.in_flight = false;
-        if current != Some(requested_for) {
+        let rechecking = std::mem::take(&mut self.rechecking);
+        if current != Some(requested_for) || self.imported {
+            return;
+        }
+        // A second look that finds nothing keeps what the first one found.
+        let empty = match &answer {
+            Ok(response) => response
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.lyrics.as_ref())
+                .is_none_or(|document| document.lines.is_empty()),
+            Err(_) => true,
+        };
+        if rechecking && empty && self.document.is_some() {
             return;
         }
         match answer {
@@ -208,6 +240,13 @@ impl Lyrics {
         self.status = status.to_owned();
         self.revision += 1;
     }
+}
+
+/// A length the player reported, in whole seconds, or `None` when it is unknown.
+pub fn played_length(seconds: Option<f64>) -> Option<u32> {
+    seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds < 86_400.0)
+        .map(|seconds| seconds.round() as u32)
 }
 
 #[cfg(test)]
@@ -264,34 +303,39 @@ mod tests {
     #[test]
     fn a_closed_panel_asks_for_nothing() {
         let mut lyrics = Lyrics::new();
-        assert!(lyrics.begin(Some(&track("a"))).is_none());
+        assert!(lyrics.begin(Some(&track("a")), None).is_none());
     }
 
     #[test]
     fn each_track_is_asked_about_once_with_its_length_in_seconds() {
         let mut lyrics = open();
-        let (requested, query) = lyrics.begin(Some(&track("a"))).expect("a first lookup");
+        let (requested, query) = lyrics
+            .begin(Some(&track("a")), None)
+            .expect("a first lookup");
         assert_eq!(requested, "a");
         assert_eq!(query.duration_seconds, Some(222));
         assert_eq!(query.artist, "Artist");
         assert!(
-            lyrics.begin(Some(&track("a"))).is_none(),
+            lyrics.begin(Some(&track("a")), None).is_none(),
             "already in flight"
         );
         lyrics.finish("a", Some("a"), found(true, 3));
-        assert!(lyrics.begin(Some(&track("a"))).is_none(), "already loaded");
+        assert!(
+            lyrics.begin(Some(&track("a")), None).is_none(),
+            "already loaded"
+        );
         assert_eq!(lyrics.status(), "Synced lyrics from LRCLIB.");
     }
 
     #[test]
     fn an_answer_for_a_track_that_is_no_longer_playing_is_dropped() {
         let mut lyrics = open();
-        lyrics.begin(Some(&track("a")));
+        lyrics.begin(Some(&track("a")), None);
         lyrics.track_changed();
         lyrics.finish("a", Some("b"), found(true, 3));
         assert!(lyrics.document().is_none());
         assert!(
-            lyrics.begin(Some(&track("b"))).is_some(),
+            lyrics.begin(Some(&track("b")), None).is_some(),
             "the new track is looked up once the old answer is out of the way"
         );
     }
@@ -299,12 +343,12 @@ mod tests {
     #[test]
     fn missing_lyrics_are_said_plainly() {
         let mut lyrics = open();
-        lyrics.begin(Some(&track("a")));
+        lyrics.begin(Some(&track("a")), None);
         lyrics.finish("a", Some("a"), found(true, 0));
         assert_eq!(lyrics.status(), NOT_FOUND);
 
         let mut lyrics = open();
-        lyrics.begin(Some(&track("a")));
+        lyrics.begin(Some(&track("a")), None);
         lyrics.finish(
             "a",
             Some("a"),
@@ -319,13 +363,13 @@ mod tests {
     #[test]
     fn only_synced_lyrics_highlight_and_they_follow_the_position() {
         let mut lyrics = open();
-        lyrics.begin(Some(&track("a")));
+        lyrics.begin(Some(&track("a")), None);
         lyrics.finish("a", Some("a"), found(true, 3));
         assert_eq!(lyrics.active_line(6.0), Some(1));
         assert_eq!(lyrics.active_line(11.0), Some(2));
 
         let mut plain = open();
-        plain.begin(Some(&track("a")));
+        plain.begin(Some(&track("a")), None);
         plain.finish("a", Some("a"), found(false, 3));
         assert_eq!(plain.active_line(6.0), None);
         assert_eq!(
@@ -337,10 +381,10 @@ mod tests {
     #[test]
     fn stopping_clears_the_panel() {
         let mut lyrics = open();
-        lyrics.begin(Some(&track("a")));
+        lyrics.begin(Some(&track("a")), None);
         lyrics.finish("a", Some("a"), found(true, 3));
         let before = lyrics.revision();
-        assert!(lyrics.begin(None).is_none());
+        assert!(lyrics.begin(None, None).is_none());
         assert!(lyrics.document().is_none());
         assert_eq!(lyrics.status(), NOTHING_PLAYING);
         assert!(lyrics.revision() > before, "the panel is told to redraw");
@@ -373,5 +417,69 @@ mod tests {
         assert!(lyrics.status().contains("song.json"));
         lyrics.track_changed();
         assert!(lyrics.document().is_none());
+    }
+
+    #[test]
+    fn the_playing_length_wins_and_a_new_length_looks_again() {
+        let mut lyrics = open();
+        let (_, query) = lyrics
+            .begin(Some(&track("a")), Some(251.6))
+            .expect("a first lookup");
+        assert_eq!(
+            query.duration_seconds,
+            Some(252),
+            "the player's length, not 3:42"
+        );
+
+        let mut lyrics = open();
+        lyrics.begin(Some(&track("a")), None);
+        assert!(
+            lyrics.length_known(&track("a"), Some(251.0)).is_none(),
+            "nothing is asked twice at once"
+        );
+        lyrics.finish("a", Some("a"), found(false, 3));
+        assert!(
+            lyrics.length_known(&track("a"), Some(222.2)).is_none(),
+            "the same length"
+        );
+        assert!(
+            lyrics.length_known(&track("a"), None).is_none(),
+            "no length yet"
+        );
+        let (_, query) = lyrics
+            .length_known(&track("a"), Some(251.0))
+            .expect("a second look at the real length");
+        assert_eq!(query.duration_seconds, Some(251));
+        assert!(
+            lyrics.document().is_some(),
+            "the first lyrics stay while it looks"
+        );
+        lyrics.finish("a", Some("a"), found(true, 0));
+        assert!(
+            lyrics.document().is_some(),
+            "a second look that finds nothing keeps the first"
+        );
+        assert!(
+            lyrics.length_known(&track("a"), Some(251.0)).is_none(),
+            "asked once"
+        );
+        lyrics.length_known(&track("a"), Some(260.0));
+        lyrics.finish("a", Some("a"), found(true, 4));
+        assert_eq!(lyrics.status(), "Synced lyrics from LRCLIB.");
+        assert!(
+            lyrics.length_known(&track("b"), Some(100.0)).is_none(),
+            "another track"
+        );
+    }
+
+    #[test]
+    fn imported_lyrics_are_never_looked_up_again() {
+        let mut lyrics = open();
+        let document = match found(true, 2) {
+            Ok(response) => response.payload.unwrap().lyrics.unwrap(),
+            Err(_) => unreachable!(),
+        };
+        lyrics.install_imported("a", document, "song.lrc");
+        assert!(lyrics.length_known(&track("a"), Some(300.0)).is_none());
     }
 }

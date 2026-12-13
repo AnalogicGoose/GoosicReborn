@@ -91,6 +91,13 @@ recording. Live, remix and other version qualifiers must survive. Reusing the ex
 search request also preserves the shell's request deadline rather than adding another pair
 of network requests. This belongs in `goosic-lyrics` on development and serves every shell.
 
+The length a lookup asks with is the one the player reports, as on Mac and Windows, because
+YouTube Music may play another cut than the catalog row lists and lyrics timed to another length
+run seconds off. A lookup made before the page confirms the song uses the catalog length; once
+the real length is known and differs, the lyrics are looked up again, and what is on screen stays
+until the answer comes. A second look that finds nothing keeps the first answer, advertisements
+never count, and imported lyrics are never replaced.
+
 The seek failure is specific to WebKitGTK's JavaScript worlds. The alpha calls the page's
 `seekTo` function from the isolated observer world, where page-defined functions are not
 visible. A local WebKitGTK fixture reproduced `seek-unsupported` in that world and

@@ -2573,6 +2573,7 @@ impl Shell {
             self.official.play();
         }
         self.refresh_player();
+        self.recheck_lyrics_length();
         let payload = RequestPayload {
             owner: Some(Owner::OfficialWebView),
             generation: Some(event.generation),
@@ -3457,8 +3458,30 @@ impl Shell {
     fn load_lyrics(self: &Rc<Self>) {
         let request = {
             let player = self.player.borrow();
-            self.lyrics.borrow_mut().begin(player.current.as_ref())
+            self.lyrics
+                .borrow_mut()
+                .begin(player.current.as_ref(), played_length(&player))
         };
+        self.ask_lyrics(request);
+    }
+
+    /// Looks the lyrics up again once the recording's real length is known, if it differs.
+    fn recheck_lyrics_length(self: &Rc<Self>) {
+        let request = {
+            let player = self.player.borrow();
+            let Some(track) = player.current.as_ref() else {
+                return;
+            };
+            self.lyrics
+                .borrow_mut()
+                .length_known(track, played_length(&player))
+        };
+        if request.is_some() {
+            self.ask_lyrics(request);
+        }
+    }
+
+    fn ask_lyrics(self: &Rc<Self>, request: Option<(String, goosic_protocol::LyricsQuery)>) {
         if let Some((requested_for, query)) = request {
             let payload = RequestPayload {
                 lyrics: Some(query),
@@ -3615,6 +3638,12 @@ impl Shell {
 
 /// Turns a method into a callback that holds the shell weakly, so no widget's closure keeps the
 /// shell alive on its own.
+/// The playing recording's length for the lyrics lookup: nothing during an advertisement or
+/// before the page has confirmed the song.
+fn played_length(player: &Player) -> Option<f64> {
+    (player.confirmed && !player.advertisement && player.duration > 0.0).then_some(player.duration)
+}
+
 fn forward<A: 'static>(weak: &Weak<Shell>, method: fn(&Rc<Shell>, A)) -> impl Fn(A) + 'static {
     let weak = weak.clone();
     move |argument| {
