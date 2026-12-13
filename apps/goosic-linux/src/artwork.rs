@@ -11,7 +11,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use goosic_shell_support::artwork::{cache_key, is_allowed, MAX_BYTES, MAX_CONCURRENT_FETCHES};
+use goosic_shell_support::artwork::{
+    cache_key, cover_aspect, fit_cover, is_allowed, MAX_BYTES, MAX_CONCURRENT_FETCHES,
+};
+use goosic_shell_support::lyrics_motion::PAUSED_COVER_SCALE;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use soup::prelude::*;
@@ -255,5 +258,77 @@ impl ArtworkCache {
     fn give_up(&self, remote: &str) {
         self.failed.borrow_mut().insert(remote.to_owned());
         self.waiting.borrow_mut().remove(remote);
+    }
+}
+
+/// The playing cover's width over its height, from the picture it shows, or square before one
+/// has arrived. `cover_aspect` keeps it between 9:16 and 16:9.
+pub fn picture_aspect(picture: &gtk::Picture) -> f64 {
+    picture.paintable().map_or(1.0, |paintable| {
+        cover_aspect(
+            f64::from(paintable.intrinsic_width()),
+            f64::from(paintable.intrinsic_height()),
+        )
+    })
+}
+
+/// Gives a now-playing cover slot the shape of its picture, as macOS and Windows do since 0.4.4:
+/// square for a song, wide for a music video, never cropped. The cover fits the `base` square it
+/// used to fill, so a wide one is as wide and shorter and the controls below move to meet it.
+/// While `paused` it steps back to `PAUSED_COVER_SCALE` inside that same footprint, so pausing
+/// never moves the controls. `slot` holds an overlay whose top child is the picture.
+pub fn size_cover_slot(slot: &gtk::Box, base: i32, paused: bool) {
+    let base = base.max(1);
+    let picture = slot
+        .first_child()
+        .and_downcast::<gtk::Overlay>()
+        .and_then(|overlay| overlay.last_child())
+        .and_downcast::<gtk::Picture>();
+    let aspect = picture.as_ref().map_or(1.0, picture_aspect);
+    let side = f64::from(base);
+    let (full_width, full_height) = fit_cover(aspect, side, side);
+    let scale = if paused { PAUSED_COVER_SCALE } else { 1.0 };
+    let (width, height) = fit_cover(aspect, side * scale, side * scale);
+    let (width, height) = (
+        (width.round() as i32).max(1),
+        (height.round() as i32).max(1),
+    );
+    let pad_x = ((full_width.round() as i32) - width).max(0) / 2;
+    let pad_y = ((full_height.round() as i32) - height).max(0) / 2;
+    slot.set_size_request(width, height);
+    slot.set_margin_start(pad_x);
+    slot.set_margin_end(pad_x);
+    slot.set_margin_top(pad_y);
+    slot.set_margin_bottom(pad_y);
+    if let Some(picture) = picture {
+        picture.set_size_request(width, height);
+    }
+}
+
+/// Re-sizes `slot` whenever its picture changes, because the shape is known only once the
+/// artwork has loaded. `base` and `paused` are read at that moment.
+pub fn follow_cover_shape(
+    slot: &gtk::Box,
+    picture: &gtk::Picture,
+    base: Rc<std::cell::Cell<i32>>,
+    paused: Rc<std::cell::Cell<bool>>,
+) {
+    let slot = slot.downgrade();
+    picture.connect_paintable_notify(move |_| {
+        if let Some(slot) = slot.upgrade() {
+            size_cover_slot(&slot, base.get(), paused.get());
+        }
+    });
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use goosic_shell_support::artwork::fit_cover;
+
+    #[test]
+    fn a_video_cover_keeps_its_width_and_loses_height_in_the_square_it_used_to_fill() {
+        let (width, height) = fit_cover(16.0 / 9.0, 360.0, 360.0);
+        assert_eq!(width, 360.0);
+        assert_eq!(height.round(), 203.0);
     }
 }

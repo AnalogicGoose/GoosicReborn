@@ -6,7 +6,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use goosic_shell_support::lyrics_motion::PAUSED_COVER_SCALE;
 use goosic_shell_support::navigation::PlaybackTransition;
 use goosic_shell_support::playback::{
     displayed_position, is_seekable, now_playing_subtitle, time_text, volume_gain, volume_position,
@@ -44,7 +43,7 @@ pub struct MiniPlayer {
     shown: RefCell<Option<String>>,
     seeking: Rc<Cell<bool>>,
     updating: Rc<Cell<bool>>,
-    paused_visual: Cell<bool>,
+    paused_visual: Rc<Cell<bool>>,
 }
 
 impl MiniPlayer {
@@ -346,7 +345,7 @@ impl MiniPlayer {
             shown: RefCell::new(None),
             seeking,
             updating,
-            paused_visual: Cell::new(false),
+            paused_visual: Rc::new(Cell::new(false)),
         }
     }
 
@@ -444,6 +443,12 @@ impl MiniPlayer {
             }
             let overlay = placeholder_cover(BASE_COVER);
             if let Some(picture) = overlay.last_child().and_downcast::<gtk::Picture>() {
+                crate::artwork::follow_cover_shape(
+                    &self.cover_slot,
+                    &picture,
+                    Rc::new(Cell::new(BASE_COVER)),
+                    self.paused_visual.clone(),
+                );
                 self.cache.show_high_res_picture(remote, &picture);
             }
             self.cover_slot.append(&overlay);
@@ -453,22 +458,7 @@ impl MiniPlayer {
     }
 
     fn apply_cover_size(&self) {
-        let visual = if self.paused_visual.get() {
-            ((f64::from(BASE_COVER) * PAUSED_COVER_SCALE).round() as i32).max(1)
-        } else {
-            BASE_COVER
-        };
-        let pad = (BASE_COVER - visual) / 2;
-        self.cover_slot.set_size_request(visual, visual);
-        self.cover_slot.set_margin_top(pad);
-        self.cover_slot.set_margin_bottom(pad);
-        self.cover_slot.set_margin_start(pad);
-        self.cover_slot.set_margin_end(pad);
-        if let Some(overlay) = self.cover_slot.first_child().and_downcast::<gtk::Overlay>() {
-            if let Some(picture) = overlay.last_child().and_downcast::<gtk::Picture>() {
-                picture.set_size_request(visual, visual);
-            }
-        }
+        crate::artwork::size_cover_slot(&self.cover_slot, BASE_COVER, self.paused_visual.get());
     }
 }
 
