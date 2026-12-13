@@ -15,7 +15,9 @@ use goosic_protocol::{
 use goosic_shell_support::catalog::{
     detail_subtitle, failure_text, Card, CardAction, PageView, Track,
 };
+use goosic_shell_support::lyrics::duration_seconds;
 use goosic_shell_support::navigation::{CatalogKey, EntityReference, Route, SearchFilter, Theme};
+use goosic_shell_support::player_text;
 use goosic_shell_support::queue_engine::LaunchSurface;
 use goosic_shell_support::TransportError;
 
@@ -99,6 +101,8 @@ pub enum PageRow {
         thumbnail: Option<String>,
         tracks: Rc<[Track]>,
         playlist_id: Option<String>,
+        /// More of the list is still to come, so its count must not read as complete.
+        has_more: bool,
     },
     /// macOS-style artist page hero with edge-to-edge banner/portrait, audience and round actions.
     ArtistHero {
@@ -684,6 +688,13 @@ impl Browser {
             .as_ref()
             .filter(|key| matches!(self.state(key), LoadState::Loaded(_)))
             .and_then(|key| self.more.get(key));
+        if more.is_some() {
+            for row in &mut rows {
+                if let PageRow::CollectionHeader { has_more, .. } = row {
+                    *has_more = true;
+                }
+            }
+        }
         rows.extend(more.map(|more| {
             PageRow::More(match more {
                 More::Available(_) => MoreRow::Available,
@@ -816,6 +827,7 @@ impl Browser {
                         thumbnail: cover,
                         tracks: tracks.clone(),
                         playlist_id,
+                        has_more: false,
                     });
                 } else {
                     rows.push(PageRow::Header {
@@ -1003,6 +1015,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             thumbnail,
             tracks,
             playlist_id,
+            has_more,
         } => {
             let tracks: Rc<[Track]> = tracks
                 .iter()
@@ -1017,6 +1030,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 thumbnail,
                 tracks,
                 playlist_id,
+                has_more,
             })
         }
         PageRow::ArtistHero {
@@ -1055,6 +1069,25 @@ fn track_rows(list: &Rc<[Track]>) -> Vec<PageRow> {
             context: list.clone(),
         })
         .collect()
+}
+
+/// "12 songs, 41 min" under an album or playlist, as the Mac app writes it: the count says "100+"
+/// while more rows are still to come, and the length is left off until the list is whole.
+pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
+    let count = player_text::song_count(tracks.len(), has_more);
+    if has_more {
+        return count;
+    }
+    let seconds: u32 = tracks
+        .iter()
+        .filter_map(|track| duration_seconds(&track.duration))
+        .sum();
+    let minutes = seconds / 60;
+    match minutes {
+        0 if seconds == 0 => count,
+        0..=59 => format!("{count}, {minutes} min"),
+        _ => format!("{count}, {} hr {} min", minutes / 60, minutes % 60),
+    }
 }
 
 #[cfg(test)]
@@ -1352,6 +1385,30 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_collection_counts_its_songs_and_length_only_once_the_list_is_whole() {
+        let track = |duration: &str| Track {
+            id: "v".into(),
+            title: "Song".into(),
+            subtitle: String::new(),
+            artist: "Artist".into(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: duration.into(),
+            video_id: "v".into(),
+            explicit: false,
+            thumbnail: None,
+        };
+        let album = [track("3:30"), track("4:00"), track("")];
+        assert_eq!(collection_count(&album, false), "3 songs, 7 min");
+        assert_eq!(collection_count(&album, true), "3+ songs");
+        assert_eq!(collection_count(&[track("")], false), "1 song");
+        let long: Vec<Track> = (0..20).map(|_| track("4:00")).collect();
+        assert_eq!(collection_count(&long, false), "20 songs, 1 hr 20 min");
+        assert_eq!(collection_count(&long[..1], true), "1+ songs");
     }
 
     #[test]
