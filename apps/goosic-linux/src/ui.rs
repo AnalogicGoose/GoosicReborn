@@ -15,7 +15,7 @@ use gtk::{gio, glib, pango};
 
 use crate::artwork::ArtworkCache;
 use crate::glass::{GlassFrame, GlassGroup, GlassKind};
-use crate::pages::{route_title, LibrarySection, MoreRow, PageRow, ShellFacts};
+use crate::pages::{route_title, LibrarySection, MoreRow, PageRow, ShellFacts, TrackSort};
 use crate::theme;
 
 /// What a row can ask the shell to do, and the artwork cache rows draw from.
@@ -42,6 +42,8 @@ pub struct Actions {
     pub import_legacy: Box<dyn Fn()>,
     /// Fetches the next part of a page that continues.
     pub load_more: Box<dyn Fn()>,
+    /// Shows the open playlist in another order, without changing the playlist.
+    pub sort_tracks: Box<dyn Fn(TrackSort)>,
     pub sign_in: Box<dyn Fn()>,
     pub switch_account: Box<dyn Fn(String)>,
     pub sign_out: Box<dyn Fn()>,
@@ -180,13 +182,16 @@ fn same_row(old: &PageRow, new: &PageRow) -> bool {
             PageRow::Track {
                 track: old_track,
                 context: old_context,
+                album_column: old_column,
             },
             PageRow::Track {
                 track: new_track,
                 context: new_context,
+                album_column: new_column,
             },
         ) => {
             old_track == new_track
+                && old_column == new_column
                 && (Rc::ptr_eq(old_context, new_context)
                     || (old_context.len() == new_context.len()
                         && old_context
@@ -811,7 +816,11 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             });
             padded(&play_all, 4, 8)
         }
-        PageRow::Track { track, context } => padded(&track_row(track, context, actions), 2, 2),
+        PageRow::Track {
+            track,
+            context,
+            album_column,
+        } => padded(&track_row(track, context, *album_column, actions), 2, 2),
         PageRow::ShelfTitle(title) => {
             let heading = plain(title);
             heading.add_css_class("goosic-shelf-title");
@@ -862,6 +871,7 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         tracks,
         playlist_id,
         has_more,
+        sort,
     } = header_row
     else {
         unreachable!("collection_header draws only a collection header");
@@ -938,12 +948,49 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         buttons.append(&save);
         buttons.append(&manage);
     }
+    if let Some(order) = sort {
+        buttons.append(&sort_menu(*order, actions));
+    }
     meta.append(&buttons);
 
     let header = row(28);
     header.append(&cover);
     header.append(&meta);
     header
+}
+
+/// The playlist's Sort menu: "Sort: Title", and a choice of the orders the Mac and Windows offer.
+fn sort_menu(current: TrackSort, actions: &Rc<Actions>) -> gtk::MenuButton {
+    let popover = gtk::Popover::new();
+    popover.add_css_class("goosic-popover");
+    let menu = column(2);
+    menu.set_margin_start(6);
+    menu.set_margin_end(6);
+    menu.set_margin_top(6);
+    menu.set_margin_bottom(6);
+    let mut group: Option<gtk::CheckButton> = None;
+    for order in TrackSort::ALL {
+        let choice = gtk::CheckButton::with_label(order.label());
+        choice.set_group(group.as_ref());
+        choice.set_active(order == current);
+        let (actions, close) = (actions.clone(), popover.clone());
+        choice.connect_toggled(move |choice| {
+            if choice.is_active() && order != current {
+                close.popdown();
+                (actions.sort_tracks)(order);
+            }
+        });
+        menu.append(&choice);
+        group.get_or_insert(choice);
+    }
+    popover.set_child(Some(&menu));
+    let button = gtk::MenuButton::builder()
+        .label(format!("Sort: {}", current.label()))
+        .popover(&popover)
+        .tooltip_text("Sort this playlist")
+        .build();
+    button.add_css_class("goosic-glass-pill-action");
+    button
 }
 
 /// macOS `NativeMacArtistHero`: edge-to-edge top-anchored banner (or circular portrait),
@@ -1271,7 +1318,12 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
     section
 }
 
-fn track_row(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::Box {
+fn track_row(
+    track: &Track,
+    context: &Rc<[Track]>,
+    album_column: bool,
+    actions: &Rc<Actions>,
+) -> gtk::Box {
     let line = row(12);
     line.append(&artwork_picture(
         &actions.artwork,
@@ -1295,10 +1347,30 @@ fn track_row(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk
         title_line.append(&badge);
     }
     text.append(&title_line);
-    let subtitle = single_line(dim(&track.secondary_text()));
+    // With an album column the line under the title names only the artist, as on the Mac.
+    let byline = if album_column && !track.artist.is_empty() {
+        track.artist.clone()
+    } else {
+        track.secondary_text()
+    };
+    let subtitle = single_line(dim(&byline));
     subtitle.add_css_class("goosic-track-subtitle");
     text.append(&subtitle);
-    line.append(&text);
+    if album_column {
+        // Title and album share the width evenly, so the album column lines up row to row.
+        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        columns.set_homogeneous(true);
+        columns.set_hexpand(true);
+        let album = single_line(dim(&track.album));
+        album.add_css_class("goosic-track-album");
+        album.set_xalign(0.0);
+        album.set_valign(gtk::Align::Center);
+        columns.append(&text);
+        columns.append(&album);
+        line.append(&columns);
+    } else {
+        line.append(&text);
+    }
 
     let duration = dim(&track.duration);
     duration.set_valign(gtk::Align::Center);

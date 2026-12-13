@@ -687,7 +687,11 @@ which keeps a few recommendations ahead so Next never waits. Previous more than 
 a song starts it again. The queue panel's heading is the shared Up Next line, such as "From Liked
 Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
 total length, as "12 songs, 41 min"; while more of the list is still to come it reads "12+ songs",
-so a partial list never presents itself as whole. The GTK shell reads recommendations from the anonymous catalog only, since it
+so a partial list never presents itself as whole. A playlist shows each song's album in a column of its
+own and has a Sort menu with the Mac and Windows orders: custom (the playlist's own), title, artist,
+album and length. Sorting is a view over the rows already loaded and never changes the playlist; ties
+keep the playlist's order, a song of unknown length goes last, and Play and each row queue the list
+in the order shown. A new page starts in its own order. The GTK shell reads recommendations from the anonymous catalog only, since it
 has no reader inside an account's profile.
 
 Song menus offer Play next and Add to queue for guests as well as signed-in listeners. Queue

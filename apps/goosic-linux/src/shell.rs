@@ -227,6 +227,7 @@ impl Shell {
                     }
                 }),
                 open_url: Box::new(forward(weak, Shell::open_url)),
+                sort_tracks: Box::new(forward(weak, Shell::sort_tracks)),
                 artwork: artwork.clone(),
             });
             let (scroller, rows) = ui::page_list(actions);
@@ -830,6 +831,11 @@ impl Shell {
 
     fn clear_recent_searches(self: &Rc<Self>) {
         self.browser.borrow_mut().clear_recent_searches();
+        self.render();
+    }
+
+    fn sort_tracks(self: &Rc<Self>, order: crate::pages::TrackSort) {
+        self.browser.borrow_mut().set_track_sort(order);
         self.render();
     }
 
@@ -3664,6 +3670,7 @@ mod presentation_tests {
                 PageRow::Track {
                     track: Box::new(tracks[2].clone()),
                     context: tracks.clone(),
+                    album_column: false,
                 },
             ],
         );
@@ -3685,10 +3692,22 @@ mod presentation_tests {
                     tracks: tracks.clone(),
                     playlist_id: None,
                     has_more: true,
+                    sort: Some(crate::pages::TrackSort::Album),
                 },
                 PageRow::Track {
                     track: Box::new(tracks[0].clone()),
                     context: tracks.clone(),
+                    album_column: true,
+                },
+                PageRow::Track {
+                    track: Box::new(tracks[1].clone()),
+                    context: tracks.clone(),
+                    album_column: true,
+                },
+                PageRow::Track {
+                    track: Box::new(tracks[2].clone()),
+                    context: tracks.clone(),
+                    album_column: true,
                 },
                 PageRow::More(crate::pages::MoreRow::Available),
             ],

@@ -239,7 +239,8 @@ scale.goosic-volume slider {
 .goosic-page button.goosic-carousel-arrow:hover { background: alpha(white, 0.20); }
 
 .goosic-page button.goosic-back-button,
-.goosic-page button.goosic-glass-pill-action {
+.goosic-page button.goosic-glass-pill-action,
+.goosic-page menubutton.goosic-glass-pill-action > button {
   border-radius: 999px;
   padding: 5px 14px;
   background: alpha(white, 0.11);
