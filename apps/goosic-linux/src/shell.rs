@@ -59,6 +59,7 @@ use crate::playback::{queue_track, Player};
 use crate::player_bar::{BarActions, PlayerBar};
 use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
 use crate::status_icon::{StatusIcon, TrayHandlers};
+use crate::system_sleep::SystemSleep;
 use crate::web_profile;
 use crate::{bridge, service, theme, ui};
 
@@ -97,6 +98,8 @@ pub struct Shell {
     personal: Rc<PersonalHost>,
     mpris: Rc<Mpris>,
     background: Rc<Background>,
+    /// Pauses when the computer goes to sleep, as macOS and Windows do.
+    _system_sleep: SystemSleep,
     status_icon: Rc<StatusIcon>,
     login: RefCell<Option<Rc<LoginHost>>>,
     /// The epoch of the accounts snapshot on screen, so a late answer cannot replace a newer one.
@@ -429,6 +432,14 @@ impl Shell {
             window.add_css_class("goosic-shell");
             theme::apply_window(&window, Theme::System);
             let background = Background::start(app, &window);
+            let system_sleep = SystemSleep::watch({
+                let weak = weak.clone();
+                move || {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.pause_for_system_sleep();
+                    }
+                }
+            });
             let status_icon = StatusIcon::start(TrayHandlers {
                 snapshot: Box::new({
                     let weak = weak.clone();
@@ -474,6 +485,7 @@ impl Shell {
                 personal,
                 mpris,
                 background,
+                _system_sleep: system_sleep,
                 status_icon,
                 login: RefCell::new(None),
                 account_epoch: Cell::new(0),

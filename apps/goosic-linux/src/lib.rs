@@ -26,6 +26,7 @@ pub mod service;
 pub mod shell;
 mod side_panels;
 mod status_icon;
+mod system_sleep;
 pub mod theme;
 mod ui;
 pub mod updater;

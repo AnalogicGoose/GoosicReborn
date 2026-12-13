@@ -13,6 +13,7 @@ finish-args:
   - --device=dri
   - --own-name=org.mpris.MediaPlayer2.goosic
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --system-talk-name=org.freedesktop.login1
   - --filesystem=xdg-run/app/com.discordapp.Discord:create
   - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=~/.local/share/com.github.ivasy.ytubic:ro
