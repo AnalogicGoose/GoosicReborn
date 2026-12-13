@@ -57,6 +57,9 @@ pub struct ShellFacts {
     pub autoplay: bool,
     pub shuffle: bool,
     pub update_status: crate::updater::UpdateStatus,
+    /// The list now playing, by its launch key, and whether it is paused. A page whose own list
+    /// it is offers Pause and Resume on its Play button instead of starting over.
+    pub playing_from: Option<(String, bool)>,
 }
 
 impl Default for ShellFacts {
@@ -79,6 +82,7 @@ impl Default for ShellFacts {
             autoplay: true,
             shuffle: false,
             update_status: crate::updater::UpdateStatus::Idle,
+            playing_from: None,
         }
     }
 }
@@ -105,6 +109,8 @@ pub enum PageRow {
         has_more: bool,
         /// The order a playlist is shown in; `None` where sorting is not offered.
         sort: Option<TrackSort>,
+        /// `Some(paused)` while this page's own list is playing.
+        playing_here: Option<bool>,
     },
     /// macOS-style artist page hero with edge-to-edge banner/portrait, audience and round actions.
     ArtistHero {
@@ -112,6 +118,8 @@ pub enum PageRow {
         name: String,
         header: Box<ArtistHeader>,
         tracks: Rc<[Track]>,
+        /// `Some(paused)` while this page's own list is playing.
+        playing_here: Option<bool>,
     },
     /// Recently searched queries on the Search landing page, with a Clear button.
     RecentSearches(Vec<String>),
@@ -407,6 +415,13 @@ impl Browser {
                 _ => LaunchSurface::Shelf,
             },
         }
+    }
+
+    /// `Some(paused)` when the list playing now is the one this page queued, as the Mac's
+    /// `isPlayingFrom` decides it.
+    fn playing_here(&self, facts: &ShellFacts) -> Option<bool> {
+        let (key, paused) = facts.playing_from.as_ref()?;
+        (self.launch_source().1.as_ref() == Some(key)).then_some(*paused)
     }
 
     /// The list a song plays from, as Up Next names it, and a key for the list itself.
@@ -805,6 +820,7 @@ impl Browser {
         let state = self.state(&CatalogKey::entity(entity));
         let kind = entity.kind_label();
         let mut rows = vec![PageRow::Back];
+        let playing_here = self.playing_here(facts);
         match state {
             LoadState::Loaded(page) => {
                 let tracks: Rc<[Track]> = page.listed_tracks().into();
@@ -815,6 +831,7 @@ impl Browser {
                             name: page.title.clone(),
                             header: Box::new(artist.clone()),
                             tracks: tracks.clone(),
+                            playing_here,
                         });
                     } else {
                         rows.push(PageRow::Header {
@@ -851,6 +868,7 @@ impl Browser {
                         playlist_id,
                         has_more: false,
                         sort: None,
+                        playing_here,
                     });
                 } else {
                     rows.push(PageRow::Header {
@@ -1048,6 +1066,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             playlist_id,
             has_more,
             sort,
+            playing_here,
         } => {
             let tracks: Rc<[Track]> = tracks
                 .iter()
@@ -1064,6 +1083,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 playlist_id,
                 has_more,
                 sort,
+                playing_here,
             })
         }
         PageRow::ArtistHero {
@@ -1071,6 +1091,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             name,
             header,
             tracks,
+            playing_here,
         } => {
             let tracks: Rc<[Track]> = tracks
                 .iter()
@@ -1083,6 +1104,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 name,
                 header,
                 tracks,
+                playing_here,
             })
         }
         other => Some(other),
@@ -1200,6 +1222,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
                 tracks,
                 playlist_id,
                 has_more,
+                playing_here,
                 ..
             } => out.push(PageRow::CollectionHeader {
                 title,
@@ -1210,6 +1233,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
                 playlist_id,
                 has_more,
                 sort: Some(order),
+                playing_here,
             }),
             other => out.push(other),
         }
@@ -1373,6 +1397,53 @@ mod tests {
         browser.navigate(Route::Library);
         browser.select_library_section(LibrarySection::Songs);
         assert_eq!(browser.launch_surface(), LaunchSurface::LikedMusic);
+    }
+
+    #[test]
+    fn a_page_knows_when_the_music_playing_is_its_own_list() {
+        let mut browser = Browser::new();
+        browser.open(EntityReference::Album("MPRE1".into()));
+        let key = browser.current_key().unwrap();
+        browser.begin(&key, false);
+        browser.finish(
+            key,
+            answer(CatalogPage {
+                id: "MPRE1".into(),
+                title: "Night Windows".into(),
+                tracks: vec![item(CatalogItemKind::Song, "a", Some("a"))],
+                ..Default::default()
+            }),
+        );
+        let header = |playing_from: Option<(&str, bool)>| {
+            let facts = ShellFacts {
+                playing_from: playing_from.map(|(key, paused)| (key.to_owned(), paused)),
+                ..ShellFacts::default()
+            };
+            browser.rows(&facts).into_iter().find_map(|row| match row {
+                PageRow::CollectionHeader { playing_here, .. } => Some(playing_here),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            header(None),
+            Some(None),
+            "nothing playing: Play starts the album"
+        );
+        assert_eq!(
+            header(Some(("album:MPRE1", false))),
+            Some(Some(false)),
+            "Pause"
+        );
+        assert_eq!(
+            header(Some(("album:MPRE1", true))),
+            Some(Some(true)),
+            "Play resumes"
+        );
+        assert_eq!(
+            header(Some(("album:OTHER", false))),
+            Some(None),
+            "another list"
+        );
     }
 
     #[test]

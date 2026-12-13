@@ -691,7 +691,10 @@ so a partial list never presents itself as whole. A playlist shows each song's a
 own and has a Sort menu with the Mac and Windows orders: custom (the playlist's own), title, artist,
 album and length. Sorting is a view over the rows already loaded and never changes the playlist; ties
 keep the playlist's order, a song of unknown length goes last, and Play and each row queue the list
-in the order shown. A new page starts in its own order. The GTK shell reads recommendations from the anonymous catalog only, since it
+in the order shown. A new page starts in its own order. While the list a page queued is the one
+playing, that page's Play button reads Pause, and pressing it pauses or resumes the music rather
+than starting the list over, on albums, playlists, Liked Music and artist pages alike, as on the Mac.
+The GTK shell reads recommendations from the anonymous catalog only, since it
 has no reader inside an account's profile.
 
 Song menus offer Play next and Add to queue for guests as well as signed-in listeners. Queue
