@@ -19,6 +19,7 @@ pub mod lyrics;
 mod mini_player;
 mod mpris;
 pub mod official_host;
+mod page_cache;
 pub mod pages;
 mod personal_host;
 pub mod playback;

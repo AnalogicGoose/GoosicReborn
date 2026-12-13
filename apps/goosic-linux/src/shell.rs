@@ -14,12 +14,13 @@
 //! already borrowed is a panic rather than a bug report.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use goosic_protocol::{
-    AccountUpsert, AccountsSnapshot, Owner, PreferencesPatch, RequestPayload, ResponseEnvelope,
-    SettingsSnapshot,
+    AccountUpsert, AccountsSnapshot, CatalogPage, Owner, PreferencesPatch, RequestPayload,
+    ResponseEnvelope, SettingsSnapshot,
 };
 use goosic_shell_support::bridge::BridgeEvent;
 use goosic_shell_support::catalog::{PageView, Track};
@@ -52,6 +53,7 @@ use crate::lyrics::{decode_imported_lyrics, Lyrics};
 use crate::mini_player::MiniPlayer;
 use crate::mpris::{Mpris, MprisHandlers};
 use crate::official_host::{self, OfficialHost};
+use crate::page_cache::{self, PageCache, Verdict};
 use crate::pages::LibrarySection;
 use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
@@ -96,6 +98,8 @@ pub struct Shell {
     discord: DiscordPresence,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
+    /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
+    saved_pages: PageCache,
     mpris: Rc<Mpris>,
     background: Rc<Background>,
     /// Pauses when the computer goes to sleep, as macOS and Windows do.
@@ -483,6 +487,7 @@ impl Shell {
                 discord,
                 official,
                 personal,
+                saved_pages: PageCache::new(),
                 mpris,
                 background,
                 _system_sleep: system_sleep,
@@ -1333,6 +1338,7 @@ impl Shell {
                 match result {
                     Ok(_) => {
                         shell.browser.borrow_mut().clear_account_pages();
+                        shell.expire_saved_pages(account.as_deref());
                         shell.navigate(Route::Library);
                         shell.set_status("Playlist deleted.");
                     }
@@ -1436,6 +1442,7 @@ impl Shell {
                         .catalog_epoch
                         .set(shell.catalog_epoch.get().wrapping_add(1));
                     shell.browser.borrow_mut().clear_account_pages();
+                    shell.expire_saved_pages(account.as_deref());
                     shell.set_status(success);
                     shell.load_current(true);
                 }
@@ -1466,8 +1473,19 @@ impl Shell {
             self.render();
             return;
         }
+        let slot = self.saved_slot(&key);
+        if !force {
+            // A page seen before, in this run or an earlier one, is drawn from its copy at once.
+            let saved = slot
+                .as_ref()
+                .and_then(|(scope, name)| self.saved_pages.get(scope, name));
+            if let Some((page, saved_at)) = saved {
+                self.browser.borrow_mut().show_saved(&key, &page, saved_at);
+            }
+        }
         if let Some((browse_id, title, shape)) = self.personal_source(&key) {
             if !self.browser.borrow_mut().begin_personal(&key, force) {
+                self.render();
                 return;
             }
             let epoch = self.catalog_epoch.get();
@@ -1490,15 +1508,10 @@ impl Shell {
                         shell.load_anonymous(key, true);
                         return;
                     }
-                    if is_playlists {
-                        if let Ok(page) = &answer {
-                            let view = PageView::from_wire(page);
-                            let playlists: Vec<goosic_shell_support::catalog::Card> = view
-                                .shelves
-                                .into_iter()
-                                .flat_map(|shelf| shelf.cards)
-                                .collect();
-                            shell.sidebar.set_playlists(&playlists);
+                    if let Ok(page) = &answer {
+                        shell.save_page(slot.as_ref(), page);
+                        if is_playlists {
+                            shell.show_sidebar_playlists(page);
                         }
                     }
                     shell
@@ -1517,13 +1530,23 @@ impl Shell {
     fn load_anonymous(self: &Rc<Self>, key: CatalogKey, force: bool) {
         let request = self.browser.borrow_mut().begin(&key, force);
         let Some((command, payload)) = request else {
+            self.render();
             return;
         };
         let epoch = self.catalog_epoch.get();
+        let slot = self.saved_slot(&key);
         self.render();
         self.send(command, payload, move |shell, answer| {
             if shell.catalog_epoch.get() != epoch {
                 return;
+            }
+            if let Some(page) = answer
+                .as_ref()
+                .ok()
+                .and_then(|response| response.payload.as_ref())
+                .and_then(|payload| payload.catalog.as_ref())
+            {
+                shell.save_page(slot.as_ref(), page);
             }
             shell.browser.borrow_mut().finish(key.clone(), answer);
             // An answer for a page the user has left is kept for when they come back, not drawn
@@ -1533,6 +1556,110 @@ impl Shell {
                 shell.render();
             }
         });
+    }
+
+    /// Where the copy of `key` is kept: the active account's copies for a page read through its
+    /// library, the shared catalog's otherwise, and none for a search.
+    fn saved_slot(&self, key: &CatalogKey) -> Option<(String, String)> {
+        let section = self.browser.borrow().library_section();
+        let name = page_cache::name_for(key, section.browse_id())?;
+        let scope = if self.personal_source(key).is_some() {
+            self.facts.borrow().active_account_id.clone()?
+        } else {
+            page_cache::CATALOG_SCOPE.to_owned()
+        };
+        Some((scope, name))
+    }
+
+    fn save_page(&self, slot: Option<&(String, String)>, page: &CatalogPage) {
+        let Some((scope, name)) = slot else {
+            return;
+        };
+        // A copy for an account that is no longer the active one is not kept under it.
+        if scope != page_cache::CATALOG_SCOPE
+            && self.facts.borrow().active_account_id.as_deref() != Some(scope.as_str())
+        {
+            return;
+        }
+        self.saved_pages.put(scope, name, page, SystemTime::now());
+    }
+
+    /// After the listener changes their library, every copy kept for it is refreshed on its next
+    /// showing, though still shown meanwhile.
+    fn expire_saved_pages(&self, account: Option<&str>) {
+        if let Some(account) = account {
+            self.saved_pages.expire(account);
+        }
+    }
+
+    fn show_sidebar_playlists(&self, page: &CatalogPage) {
+        let view = PageView::from_wire(page);
+        let playlists: Vec<goosic_shell_support::catalog::Card> = view
+            .shelves
+            .into_iter()
+            .flat_map(|shelf| shelf.cards)
+            .collect();
+        self.sidebar.set_playlists(&playlists);
+    }
+
+    /// Reads the library's main pages in the background after sign-in, as the Windows shell
+    /// does, so the first visit to each is instant as well. One at a time, and only those whose
+    /// copy is not fresh already.
+    fn warm_library(self: &Rc<Self>) {
+        let Some(scope) = self.facts.borrow().active_account_id.clone() else {
+            return;
+        };
+        self.warm_library_from(scope, 0);
+    }
+
+    fn warm_library_from(self: &Rc<Self>, scope: String, index: usize) {
+        const SECTIONS: [LibrarySection; 3] = [
+            LibrarySection::Playlists,
+            LibrarySection::Artists,
+            LibrarySection::Albums,
+        ];
+        let Some(section) = SECTIONS.get(index).copied() else {
+            return;
+        };
+        if self.facts.borrow().active_account_id.as_deref() != Some(scope.as_str()) {
+            return;
+        }
+        let key = CatalogKey::Route(Route::Library);
+        let Some(name) = page_cache::name_for(&key, section.browse_id()) else {
+            return;
+        };
+        let saved_at = self.saved_pages.get(&scope, &name).map(|(_, at)| at);
+        if page_cache::verdict(saved_at, SystemTime::now(), page_cache::lifetime(&key))
+            == Verdict::Serve
+        {
+            self.warm_library_from(scope, index + 1);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.personal.browse(
+            section.browse_id(),
+            section.title(),
+            None,
+            section.shape(),
+            move |answer| {
+                let Some(shell) = weak.upgrade() else {
+                    return;
+                };
+                match answer {
+                    Ok(page) => {
+                        let slot = (scope.clone(), name);
+                        shell.save_page(Some(&slot), &page);
+                        if section == LibrarySection::Playlists {
+                            shell.show_sidebar_playlists(&page);
+                        }
+                    }
+                    Err(message) => {
+                        eprintln!("goosic: library warm-up skipped {name}: {message}");
+                    }
+                }
+                shell.warm_library_from(scope, index + 1);
+            },
+        );
     }
 
     fn personal_source(&self, key: &CatalogKey) -> Option<(String, String, &'static str)> {
@@ -2562,6 +2689,13 @@ impl Shell {
             return;
         }
         let previous = self.facts.borrow().active_account_id.clone();
+        let previous_accounts: HashSet<String> = self
+            .facts
+            .borrow()
+            .accounts
+            .iter()
+            .map(|account| account.id.clone())
+            .collect();
         self.account_epoch.set(snapshot.epoch);
         self.accounts_read.set(true);
         let profile = {
@@ -2589,6 +2723,18 @@ impl Shell {
         if initial {
             self.personal.bind(profile);
             self.load_current(false);
+            self.warm_library();
+        }
+        // Copies kept for an account that is gone are deleted with it.
+        let present: HashSet<String> = self
+            .facts
+            .borrow()
+            .accounts
+            .iter()
+            .map(|account| account.id.clone())
+            .collect();
+        for removed in previous_accounts.difference(&present) {
+            self.saved_pages.forget(removed);
         }
     }
 
@@ -2697,6 +2843,7 @@ impl Shell {
         self.render_soon();
         self.set_status(message);
         self.load_current(false);
+        self.warm_library();
     }
 
     /// Stops whatever plays, gives its lease back and blanks the page before an account changes,
