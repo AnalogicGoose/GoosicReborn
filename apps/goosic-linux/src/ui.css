@@ -1,6 +1,6 @@
 /* macOS Goosic design language adapted natively for GTK 4.
  * Translucent full-height sidebar over the blurred ambient artwork backdrop,
- * vivid #FF0552 branded icons, floating frosted glass player capsule with inline
+ * neutral primary icons (no colour accent, as on macOS and Windows), floating frosted glass player capsule with inline
  * volume pill, clean artwork-led shelves, and dark vivid immersive full player. */
 
 window.goosic-shell { background: #181620; color: #f6f6f9; }
@@ -49,7 +49,7 @@ window.goosic-shell { background: #181620; color: #f6f6f9; }
   font-size: 11px;
   font-weight: 600;
 }
-.goosic-sidebar .goosic-route-icon { color: #ff0552; }
+.goosic-sidebar .goosic-route-icon { color: #f6f6f9; }
 
 button.goosic-sidebar-playlist {
   border-radius: 7px;
@@ -82,12 +82,12 @@ frame.goosic-sidebar-thumb { border-radius: 4px; }
   min-width: 32px;
   min-height: 32px;
   border-radius: 999px;
-  background: #ff0552;
-  color: white;
+  background: #f6f6f9;
+  color: #1d1d24;
   font-size: 13px;
   font-weight: 700;
 }
-.goosic-sidebar label.goosic-account-avatar { color: white; }
+.goosic-sidebar label.goosic-account-avatar { color: #1d1d24; }
 .goosic-account-name { font-size: 13px; font-weight: 600; }
 .goosic-sidebar .goosic-account-connection { font-size: 11px; color: alpha(#f6f6f9, 0.58); }
 
@@ -139,7 +139,7 @@ button.goosic-sidebar-toggle:hover { background: alpha(white, 0.16); }
 .goosic-player-pill .goosic-play-button:hover { background: alpha(white, 0.12); }
 .goosic-player-pill button:checked,
 .goosic-player-pill .goosic-control-active {
-  color: #ff0552;
+  color: #f6f6f9;
   background-color: alpha(white, 0.12);
 }
 
@@ -194,7 +194,7 @@ scale.goosic-volume trough {
   background: alpha(white, 0.24);
 }
 scale.goosic-volume highlight {
-  background: #2f88ff;
+  background: alpha(white, 0.78);
   border-radius: 999px;
 }
 scale.goosic-volume slider {
@@ -301,13 +301,13 @@ scale.goosic-volume slider {
 frame.goosic-artwork {
   border: 0;
   border-radius: 8px;
-  background: alpha(#ff0552, 0.14);
+  background: alpha(white, 0.08);
   box-shadow: none;
 }
 frame.goosic-artwork-round {
   border: 0;
   border-radius: 999px;
-  background: alpha(#ff0552, 0.14);
+  background: alpha(white, 0.08);
   box-shadow: none;
 }
 
@@ -330,12 +330,12 @@ frame.goosic-collection-cover {
   min-width: 144px;
   min-height: 36px;
   border-radius: 999px;
-  background: alpha(white, 0.14);
+  background: #f6f6f9;
   border: 1px solid alpha(white, 0.20);
-  color: #ff0552;
+  color: #141418;
   font-weight: 600;
 }
-.goosic-page button.goosic-collection-play label { color: #ff0552; font-weight: 600; }
+.goosic-page button.goosic-collection-play label { color: #141418; font-weight: 600; }
 .goosic-page button.goosic-collection-play:hover { background: alpha(white, 0.22); }
 
 /* Artist Hero (macOS NativeMacArtistHero). */
@@ -380,7 +380,7 @@ frame.goosic-collection-cover {
   box-shadow: none;
 }
 .goosic-page button.goosic-artist-round-btn:checked {
-  color: #ff0552;
+  color: #f6f6f9;
 }
 
 /* Floating Search pill & linked segmented selector (GlassFrame paints real frosted blur). */
@@ -408,7 +408,7 @@ button.goosic-search-submit {
   background: transparent;
   border: 0;
   box-shadow: none;
-  color: #ff0552;
+  color: #f6f6f9;
   font-weight: 600;
   padding: 4px 8px;
 }
@@ -589,14 +589,14 @@ scale.goosic-full-progress slider {
 }
 .goosic-full-transport button:checked,
 .goosic-full-transport .goosic-control-active {
-  color: #ff0552;
+  color: #f6f6f9;
   background: alpha(white, 0.16);
 }
 
 /* Queue & Lyrics panels. */
 .goosic-queue-row { padding: 6px 6px; border-radius: 8px; }
-.goosic-queue-current { background: alpha(#ff0552, 0.14); }
-.goosic-queue-current label { color: #ff0552; }
+.goosic-queue-current { background: alpha(white, 0.08); }
+.goosic-queue-current label { color: #f6f6f9; }
 .goosic-queue-row button { padding: 3px; min-width: 24px; background: transparent; border: 0; box-shadow: none; }
 
 .goosic-lyrics-lines label { font-size: 18px; font-weight: 600; padding: 8px 0; color: alpha(#f6f6f9, 0.42); }
@@ -657,7 +657,8 @@ window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
 .goosic-light .goosic-sidebar row:hover { background: alpha(black, 0.04); }
 .goosic-light .goosic-sidebar-section { color: alpha(#1d1d24, 0.48); }
 .goosic-light .goosic-sidebar-divider { background: alpha(black, 0.08); }
-.goosic-light .goosic-sidebar label.goosic-account-avatar { color: white; }
+.goosic-light .goosic-account-avatar { background: #1d1d24; }
+.goosic-light .goosic-sidebar label.goosic-account-avatar { color: #f6f6f9; }
 .goosic-light button.goosic-sidebar-toggle { color: #1d1d24; }
 .goosic-light .goosic-player-pill {
   background: transparent;
@@ -670,7 +671,7 @@ window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
 .goosic-light .goosic-player-pill .goosic-play-button { color: #1d1d24; }
 .goosic-light .goosic-player-pill button:checked,
 .goosic-light .goosic-player-pill .goosic-control-active {
-  color: #ff0552;
+  color: #1d1d24;
   background-color: alpha(black, 0.08);
 }
 .goosic-light .goosic-player-pill scale trough { background: alpha(black, 0.16); }
@@ -743,3 +744,16 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 .goosic-high-contrast .goosic-queue-current { border: 2px solid #ffffff; }
 .goosic-high-contrast .goosic-lyric-active { text-decoration: underline; }
 .goosic-high-contrast scale highlight { background: #ffffff; }
+
+/* Neutral primary in light mode: near-black where dark mode draws white. The full player stays
+   dark in both modes, so its rules are not overridden here. */
+.goosic-light .goosic-sidebar .goosic-route-icon,
+.goosic-light .goosic-page button.goosic-artist-round-btn:checked,
+.goosic-light button.goosic-search-submit,
+.goosic-light .goosic-side-panel .goosic-queue-current label { color: #1d1d24; }
+.goosic-light .goosic-side-panel .goosic-queue-current { background: alpha(black, 0.08); }
+.goosic-light frame.goosic-artwork,
+.goosic-light frame.goosic-artwork-round { background: alpha(black, 0.06); }
+.goosic-light .goosic-page button.goosic-collection-play { background: #1d1d24; border-color: alpha(black, 0.20); color: #f6f6f9; }
+.goosic-light .goosic-page button.goosic-collection-play label { color: #f6f6f9; }
+.goosic-light scale.goosic-volume highlight { background: alpha(black, 0.65); }

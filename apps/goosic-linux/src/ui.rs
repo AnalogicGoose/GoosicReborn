@@ -245,7 +245,7 @@ pub struct SidebarActions {
     pub artwork: Rc<ArtworkCache>,
 }
 
-/// The docked translucent sidebar, matching the macOS screenshot: grouped routes with `#FF0552`
+/// The docked translucent sidebar, matching the macOS screenshot: grouped routes with neutral
 /// symbolic icons, user playlists with thumbnails, and an anchored bottom account menu.
 pub struct Sidebar {
     pub root: gtk::Box,
