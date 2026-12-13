@@ -39,6 +39,8 @@ pub struct Actions {
     pub set_debug_mode: Box<dyn Fn(bool)>,
     pub toggle_autoplay: Box<dyn Fn()>,
     pub toggle_shuffle: Box<dyn Fn()>,
+    /// Pauses or resumes what is playing.
+    pub toggle_pause: Box<dyn Fn()>,
     pub import_legacy: Box<dyn Fn()>,
     /// Fetches the next part of a page that continues.
     pub load_more: Box<dyn Fn()>,
@@ -716,8 +718,9 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             name,
             header,
             tracks,
+            playing_here,
         } => padded(
-            &artist_hero(artist_id, name, header, tracks, actions),
+            &artist_hero(artist_id, name, header, tracks, *playing_here, actions),
             4,
             18,
         ),
@@ -872,6 +875,7 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         playlist_id,
         has_more,
         sort,
+        playing_here,
     } = header_row
     else {
         unreachable!("collection_header draws only a collection header");
@@ -918,21 +922,18 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         shuffle.connect_clicked(move |_| (actions.shuffle_play)(tracks.clone()));
     }
 
+    let playing_here = *playing_here;
+    let (label, icon) = page_play_face(playing_here);
     let play_content = row(8);
     play_content.set_halign(gtk::Align::Center);
-    play_content.append(&gtk::Image::from_icon_name("media-playback-start-symbolic"));
-    play_content.append(&plain("Play"));
+    play_content.append(&gtk::Image::from_icon_name(icon));
+    play_content.append(&plain(label));
     let play = gtk::Button::builder()
         .child(&play_content)
-        .sensitive(!tracks.is_empty())
+        .sensitive(!tracks.is_empty() || playing_here.is_some())
         .build();
     play.add_css_class("goosic-collection-play");
-    {
-        let (actions, tracks) = (actions.clone(), tracks.clone());
-        play.connect_clicked(move |_| {
-            (actions.play_all)(tracks.clone());
-        });
-    }
+    connect_page_play(&play, tracks, playing_here, actions);
     buttons.append(&shuffle);
     buttons.append(&play);
 
@@ -957,6 +958,33 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     header.append(&cover);
     header.append(&meta);
     header
+}
+
+/// A page's Play button reads Pause while that page's own list is playing, and Play otherwise.
+fn page_play_face(playing_here: Option<bool>) -> (&'static str, &'static str) {
+    if playing_here == Some(false) {
+        ("Pause", "media-playback-pause-symbolic")
+    } else {
+        ("Play", "media-playback-start-symbolic")
+    }
+}
+
+/// Starts the page's list, or pauses and resumes it when it is already the one playing, so the
+/// button never starts the listener's place over, as on the Mac.
+fn connect_page_play(
+    button: &gtk::Button,
+    tracks: &Rc<[Track]>,
+    playing_here: Option<bool>,
+    actions: &Rc<Actions>,
+) {
+    let (actions, tracks) = (actions.clone(), tracks.clone());
+    button.connect_clicked(move |_| {
+        if playing_here.is_some() {
+            (actions.toggle_pause)();
+        } else {
+            (actions.play_all)(tracks.clone());
+        }
+    });
 }
 
 /// The playlist's Sort menu: "Sort: Title", and a choice of the orders the Mac and Windows offer.
@@ -1000,6 +1028,7 @@ fn artist_hero(
     name: &str,
     header: &ArtistHeader,
     tracks: &Rc<[Track]>,
+    playing_here: Option<bool>,
     actions: &Rc<Actions>,
 ) -> gtk::Overlay {
     let hero_height = goosic_shell_support::hero::MIN_HEIGHT as i32;
@@ -1140,24 +1169,15 @@ fn artist_hero(
     about_glass.set_valign(gtk::Align::Center);
 
     // Large white Play button centered under artist name.
+    let (label, icon) = page_play_face(playing_here);
     let play_btn = gtk::Button::builder()
-        .child(
-            &gtk::Image::builder()
-                .icon_name("media-playback-start-symbolic")
-                .pixel_size(26)
-                .build(),
-        )
-        .tooltip_text("Play")
+        .child(&gtk::Image::builder().icon_name(icon).pixel_size(26).build())
+        .tooltip_text(label)
         .valign(gtk::Align::Center)
-        .sensitive(!tracks.is_empty())
+        .sensitive(!tracks.is_empty() || playing_here.is_some())
         .build();
     play_btn.add_css_class("goosic-artist-play-button");
-    {
-        let (actions, tracks) = (actions.clone(), tracks.clone());
-        play_btn.connect_clicked(move |_| {
-            (actions.play_all)(tracks.clone());
-        });
-    }
+    connect_page_play(&play_btn, tracks, playing_here, actions);
 
     // Frosted Subscribe star toggle on the right (balances About so Play stays centered).
     let sub_btn = gtk::ToggleButton::builder()

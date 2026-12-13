@@ -228,6 +228,7 @@ impl Shell {
                 }),
                 open_url: Box::new(forward(weak, Shell::open_url)),
                 sort_tracks: Box::new(forward(weak, Shell::sort_tracks)),
+                toggle_pause: Box::new(forward_unit(weak, Shell::toggle_pause)),
                 artwork: artwork.clone(),
             });
             let (scroller, rows) = ui::page_list(actions);
@@ -3319,6 +3320,12 @@ impl Shell {
     }
 
     fn refresh_player(&self) {
+        // A page whose own list starts, pauses or stops redraws its Play button.
+        let playing_from = self.player.borrow().playing_from();
+        if self.facts.borrow().playing_from != playing_from {
+            self.facts.borrow_mut().playing_from = playing_from;
+            self.render();
+        }
         let loaded = self.official.loaded_video_id().is_some();
         {
             let player = self.player.borrow();
@@ -3665,6 +3672,7 @@ mod presentation_tests {
                         subscribers: Some("1.8M".into()),
                     }),
                     tracks: tracks.clone(),
+                    playing_here: None,
                 },
                 PageRow::ShelfTitle("Top Songs".into()),
                 PageRow::Track {
@@ -3693,6 +3701,7 @@ mod presentation_tests {
                     playlist_id: None,
                     has_more: true,
                     sort: Some(crate::pages::TrackSort::Album),
+                    playing_here: Some(false),
                 },
                 PageRow::Track {
                     track: Box::new(tracks[0].clone()),

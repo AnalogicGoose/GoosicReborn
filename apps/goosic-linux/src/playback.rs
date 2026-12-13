@@ -344,6 +344,12 @@ impl Player {
     }
 
     /// "From Liked Music · 99 songs", as every shell says it.
+    /// The launch key of the list playing now and whether it is paused, while a song is current.
+    pub fn playing_from(&self) -> Option<(String, bool)> {
+        self.current.as_ref()?;
+        Some((self.view.source_key.clone()?, self.paused))
+    }
+
     pub fn up_next_text(&self) -> &str {
         &self.view.up_next_text
     }
