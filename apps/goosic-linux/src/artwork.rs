@@ -121,7 +121,7 @@ impl ArtworkCache {
         let Some(remote) = remote.filter(|remote| !remote.is_empty()) else {
             return;
         };
-        if let Some(upgraded) = crate::mesh::high_resolution_variant(remote, 1080) {
+        if let Some(upgraded) = crate::cover::high_resolution_variant(remote, 1080) {
             if let Some(texture) = self.cached(&upgraded) {
                 picture.set_paintable(Some(&texture));
                 return;

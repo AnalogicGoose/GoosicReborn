@@ -16,23 +16,31 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::artwork::ArtworkCache;
-use crate::glass::{GlassGroup, GlassKind};
+use crate::field::ArtworkField;
+use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::layout;
-use crate::mesh::MeshBackdrop;
 use crate::playback::Player;
 use crate::player_bar::BarActions;
 use crate::side_panels::LyricsPanel;
 
 const SEEK_SETTLE: Duration = Duration::from_millis(200);
+/// Space above the top capsules.
+const TOP_INSET: i32 = 18;
+/// Space the top capsules take, with the gap below them: what the cover keeps clear of.
+const TOP_CHROME: i32 = 82;
+/// Space the bottom-trailing Lyrics / Up Next capsule keeps clear of.
+const BOTTOM_CHROME: i32 = 68;
 
 pub struct FullPlayer {
     pub root: gtk::Overlay,
     pub lyrics: LyricsPanel,
-    mesh: MeshBackdrop,
+    field: ArtworkField,
     glass: GlassGroup,
     container: gtk::Box,
     body: gtk::Box,
     cover_column: gtk::Box,
+    leading_glass: GlassFrame,
+    volume_glass: GlassFrame,
     cover_slot: gtk::Box,
     cover_button: gtk::Button,
     title: gtk::Label,
@@ -68,22 +76,24 @@ impl FullPlayer {
     ) -> Self {
         let seeking = Rc::new(Cell::new(false));
         let updating = Rc::new(Cell::new(false));
-        let mesh = MeshBackdrop::new(cache.clone());
+        let field = ArtworkField::new(cache.clone());
         let glass = GlassGroup::new();
         {
             let glass = glass.clone();
-            mesh.widget.set_on_tick(Rc::new(move || glass.invalidate()));
+            field
+                .widget
+                .set_on_tick(Rc::new(move || glass.invalidate()));
         }
-        let underlay: gtk::Widget = mesh.widget.clone().upcast();
+        let underlay: gtk::Widget = field.widget.clone().upcast();
 
         let container = gtk::Box::new(gtk::Orientation::Vertical, 16);
         container.add_css_class("goosic-full-player");
         container.set_hexpand(true);
         container.set_vexpand(true);
 
-        // Top chrome: leading close + fullscreen + mini player glass capsule, trailing volume glass capsule.
-        let top_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        top_bar.set_valign(gtk::Align::Start);
+        // Top chrome: leading close + fullscreen + mini player glass capsule, trailing volume glass
+        // capsule. Each floats over the window on its own, so the lyrics can pass under them and
+        // the gap between them still scrolls the lyrics.
 
         let leading_capsule = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         leading_capsule.add_css_class("goosic-glass-capsule");
@@ -112,10 +122,7 @@ impl FullPlayer {
         leading_capsule.append(&close_btn);
         leading_capsule.append(&full_btn);
         leading_capsule.append(&mini_btn);
-        let leading_glass = glass.wrap(&leading_capsule, GlassKind::Capsule, Some(&underlay));
-
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
+        let leading_glass = glass.wrap(&leading_capsule, GlassKind::ClearCapsule, Some(&underlay));
 
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
         volume.set_draw_value(false);
@@ -146,12 +153,16 @@ impl FullPlayer {
         volume_capsule.add_css_class("goosic-full-volume-capsule");
         volume_capsule.append(&volume);
         volume_capsule.append(&mute);
-        let volume_glass = glass.wrap(&volume_capsule, GlassKind::Capsule, Some(&underlay));
+        let volume_glass = glass.wrap(&volume_capsule, GlassKind::ClearCapsule, Some(&underlay));
 
-        top_bar.append(&leading_glass);
-        top_bar.append(&spacer);
-        top_bar.append(&volume_glass);
-        container.append(&top_bar);
+        for (capsule, side) in [
+            (&leading_glass, gtk::Align::Start),
+            (&volume_glass, gtk::Align::End),
+        ] {
+            capsule.set_halign(side);
+            capsule.set_valign(gtk::Align::Start);
+            capsule.set_margin_top(TOP_INSET);
+        }
 
         // Cover art — clickable to exit full player, matching macOS.
         let cover_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -207,12 +218,12 @@ impl FullPlayer {
             like_button.connect_clicked(move |_| (actions.like_current)());
         }
 
-        let like_glass = glass.wrap(&like_button, GlassKind::Circle, Some(&underlay));
+        let like_glass = glass.wrap(&like_button, GlassKind::ClearCircle, Some(&underlay));
         like_glass.set_valign(gtk::Align::Center);
 
         let more_menu = build_full_more(&actions);
         more_menu.add_css_class("goosic-glass-circle-menu");
-        let more_glass = glass.wrap(&more_menu, GlassKind::Circle, Some(&underlay));
+        let more_glass = glass.wrap(&more_menu, GlassKind::ClearCircle, Some(&underlay));
         more_glass.set_valign(gtk::Align::Center);
 
         let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -407,7 +418,7 @@ impl FullPlayer {
         pane_capsule.add_css_class("goosic-pane-capsule");
         pane_capsule.append(&lyrics_toggle);
         pane_capsule.append(&queue_toggle);
-        let pane_glass = glass.wrap(&pane_capsule, GlassKind::Capsule, Some(&underlay));
+        let pane_glass = glass.wrap(&pane_capsule, GlassKind::ClearCapsule, Some(&underlay));
         pane_glass.set_halign(gtk::Align::End);
         pane_glass.set_valign(gtk::Align::End);
         pane_glass.set_margin_end(20);
@@ -417,18 +428,22 @@ impl FullPlayer {
         root.set_hexpand(true);
         root.set_vexpand(true);
         root.set_visible(false);
-        root.set_child(Some(&mesh.widget));
+        root.set_child(Some(&field.widget));
         root.add_overlay(&container);
+        root.add_overlay(&leading_glass);
+        root.add_overlay(&volume_glass);
         root.add_overlay(&pane_glass);
 
         Self {
             root,
             lyrics,
-            mesh,
+            field,
             glass,
             container,
             body,
             cover_column,
+            leading_glass,
+            volume_glass,
             cover_slot,
             cover_button,
             title,
@@ -485,8 +500,21 @@ impl FullPlayer {
         let h_margin = if width >= 900 { 44 } else { 20 };
         self.container.set_margin_start(h_margin);
         self.container.set_margin_end(h_margin);
-        self.container.set_margin_top(18);
-        self.container.set_margin_bottom(68);
+        self.leading_glass.set_margin_start(h_margin);
+        self.volume_glass.set_margin_end(h_margin);
+        // Beside the cover the lyrics take the window's full height, passing under the top
+        // capsules and fading out toward the bottom edge, as Music's do. The cover column keeps
+        // clear of the chrome itself.
+        let (top, bottom) = if split {
+            (0, 0)
+        } else {
+            (TOP_CHROME, BOTTOM_CHROME)
+        };
+        self.container.set_margin_top(top);
+        self.container.set_margin_bottom(bottom);
+        self.cover_column.set_margin_top(TOP_CHROME - top);
+        self.cover_column.set_margin_bottom(BOTTOM_CHROME - bottom);
+        self.lyrics.set_full_height(split);
         self.lyrics.root.set_visible(lyrics);
 
         let size = layout::cover_size(if split { width / 2 } else { width }, height);
@@ -516,7 +544,7 @@ impl FullPlayer {
     }
 
     pub fn set_appearance(&self, reduce_motion: bool, high_contrast: bool) {
-        self.mesh.set_options(reduce_motion, high_contrast);
+        self.field.set_options(reduce_motion, high_contrast);
         self.glass.set_appearance(false, high_contrast);
         self.lyrics
             .set_appearance(false, high_contrast, reduce_motion);
@@ -610,7 +638,7 @@ impl FullPlayer {
         }
 
         let remote = track.and_then(|track| track.thumbnail.as_deref());
-        self.mesh.update(remote);
+        self.field.update(remote);
         if self.shown.borrow().as_deref() != remote {
             *self.shown.borrow_mut() = remote.map(str::to_owned);
             while let Some(child) = self.cover_slot.first_child() {

@@ -994,7 +994,7 @@ fn artist_hero(
             let Some(texture) = picture.paintable().and_downcast::<gtk::gdk::Texture>() else {
                 return;
             };
-            if let Some((r, g, b)) = crate::mesh::sample_hero_tint(&texture) {
+            if let Some((r, g, b)) = crate::cover::sample_hero_tint(&texture) {
                 let (ri, gi, bi) = (
                     (r * 255.0).round() as u8,
                     (g * 255.0).round() as u8,

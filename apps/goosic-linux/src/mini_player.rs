@@ -1,5 +1,5 @@
 //! Compact Mini Player window, matching `NativeMacMiniPlayer`: the Full Player's visual language
-//! (animated 6x6 mesh backdrop, frosted glass capsules, cover step-back on pause, audio-taper
+//! (animated cover backdrop, frosted glass capsules, cover step-back on pause, audio-taper
 //! volume) in a 320x470 window that closes back into hiding without interrupting playback.
 
 use std::cell::{Cell, RefCell};
@@ -14,8 +14,8 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::artwork::ArtworkCache;
+use crate::field::ArtworkField;
 use crate::glass::{GlassGroup, GlassKind};
-use crate::mesh::MeshBackdrop;
 use crate::playback::Player;
 use crate::player_bar::BarActions;
 
@@ -24,7 +24,7 @@ const BASE_COVER: i32 = 168;
 
 pub struct MiniPlayer {
     pub window: gtk::Window,
-    mesh: MeshBackdrop,
+    field: ArtworkField,
     glass: GlassGroup,
     stack: gtk::Stack,
     cover_slot: gtk::Box,
@@ -55,13 +55,15 @@ impl MiniPlayer {
     ) -> Self {
         let seeking = Rc::new(Cell::new(false));
         let updating = Rc::new(Cell::new(false));
-        let mesh = MeshBackdrop::new(cache.clone());
+        let field = ArtworkField::new(cache.clone());
         let glass = GlassGroup::new();
         {
             let glass = glass.clone();
-            mesh.widget.set_on_tick(Rc::new(move || glass.invalidate()));
+            field
+                .widget
+                .set_on_tick(Rc::new(move || glass.invalidate()));
         }
-        let underlay: gtk::Widget = mesh.widget.clone().upcast();
+        let underlay: gtk::Widget = field.widget.clone().upcast();
 
         let window = gtk::Window::builder()
             .application(app)
@@ -320,13 +322,13 @@ impl MiniPlayer {
         stack.set_visible_child_name("empty");
 
         let root = gtk::Overlay::new();
-        root.set_child(Some(&mesh.widget));
+        root.set_child(Some(&field.widget));
         root.add_overlay(&stack);
         window.set_child(Some(&root));
 
         Self {
             window,
-            mesh,
+            field,
             glass,
             stack,
             cover_slot,
@@ -355,7 +357,7 @@ impl MiniPlayer {
     }
 
     pub fn set_appearance(&self, reduce_motion: bool, high_contrast: bool) {
-        self.mesh.set_options(reduce_motion, high_contrast);
+        self.field.set_options(reduce_motion, high_contrast);
         self.glass.set_appearance(false, high_contrast);
         if high_contrast {
             self.window.add_css_class("goosic-high-contrast");
@@ -427,7 +429,7 @@ impl MiniPlayer {
         self.mute.set_sensitive(!player.advertisement);
 
         let remote = track.and_then(|t| t.thumbnail.as_deref());
-        self.mesh.update(remote);
+        self.field.update(remote);
         if self.shown.borrow().as_deref() != remote {
             *self.shown.borrow_mut() = remote.map(str::to_owned);
             while let Some(child) = self.cover_slot.first_child() {
