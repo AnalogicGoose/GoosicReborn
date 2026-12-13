@@ -327,6 +327,12 @@ frame.goosic-collection-cover {
   background: alpha(white, 0.12);
   border: 1px solid alpha(white, 0.18);
 }
+
+/* A pinned page's pin reads as on, as a toggle does. */
+.goosic-page button.goosic-collection-circle.goosic-pinned {
+  background: alpha(white, 0.9);
+  color: #1c1c1e;
+}
 .goosic-page button.goosic-collection-play {
   min-width: 144px;
   min-height: 36px;

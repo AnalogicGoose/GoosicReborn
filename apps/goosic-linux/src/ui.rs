@@ -16,6 +16,7 @@ use gtk::{gio, glib, pango};
 use crate::artwork::ArtworkCache;
 use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::pages::{route_title, LibrarySection, MoreRow, PageRow, ShellFacts, TrackSort};
+use crate::sidebar_prefs::{Pin, SidebarPrefs};
 use crate::theme;
 
 /// What a row can ask the shell to do, and the artwork cache rows draw from.
@@ -68,8 +69,15 @@ pub struct Actions {
     pub clear_recent_searches: Box<dyn Fn()>,
     pub check_for_updates: Box<dyn Fn()>,
     pub open_url: Box<dyn Fn(String)>,
+    /// Pins something to the top of the sidebar, or unpins it if it is there.
+    pub toggle_pin: Box<dyn Fn(Pin)>,
+    pub is_pinned: Box<PinnedTest>,
+    pub edit_sidebar: Box<dyn Fn()>,
     pub artwork: Rc<ArtworkCache>,
 }
+
+/// Whether something, by kind and id, is pinned to the sidebar.
+pub type PinnedTest = dyn Fn(&str, &str) -> bool;
 
 /// A scrolled list that draws `PageRow`s, and the store that feeds it.
 pub fn page_list(actions: Rc<Actions>) -> (gtk::ScrolledWindow, gio::ListStore) {
@@ -254,7 +262,89 @@ pub struct SidebarActions {
     pub sign_in: Box<dyn Fn()>,
     pub switch_account: Box<dyn Fn(String)>,
     pub sign_out: Box<dyn Fn()>,
+    /// Opens a pinned page, or plays a pinned song.
+    pub open_pin: Box<dyn Fn(Pin)>,
+    pub move_pin: Box<dyn Fn(usize, isize)>,
+    pub unpin: Box<dyn Fn(Pin)>,
+    pub edit_sidebar: Box<dyn Fn()>,
     pub artwork: Rc<ArtworkCache>,
+}
+
+/// The tag a sidebar entry is hidden by, shared with the Windows app; `None` where it never hides.
+fn entry_tag(entry: SidebarEntry) -> Option<&'static str> {
+    match entry {
+        SidebarEntry::Route(Route::Explore) => Some("explore"),
+        SidebarEntry::Route(Route::Charts) => Some("charts"),
+        SidebarEntry::Route(Route::MoodsAndGenres) => Some("moodsAndGenres"),
+        SidebarEntry::Route(Route::NewReleases) => Some("newReleases"),
+        SidebarEntry::Library(LibrarySection::Songs, _, _) => Some("liked"),
+        SidebarEntry::Library(LibrarySection::Artists, _, _) => {
+            Some("library:FEmusic_library_corpus_track_artists")
+        }
+        SidebarEntry::Library(LibrarySection::Albums, _, _) => Some("library:FEmusic_liked_albums"),
+        SidebarEntry::Library(LibrarySection::Playlists, _, _) => {
+            Some("library:FEmusic_liked_playlists")
+        }
+        SidebarEntry::Route(_) | SidebarEntry::Section(_) => None,
+    }
+}
+
+fn pin_icon(pin: &Pin) -> &'static str {
+    match pin.kind.as_str() {
+        "album" => "media-optical-cd-audio-symbolic",
+        "artist" => "avatar-default-symbolic",
+        "playlist" => "folder-music-symbolic",
+        _ => "audio-x-generic-symbolic",
+    }
+}
+
+/// Opens the menu `build` makes at the point a secondary click landed on `widget`. The popover is
+/// made for each click and unparented when it closes, so a redrawn sidebar leaves nothing behind.
+fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popover + 'static) {
+    let gesture = gtk::GestureClick::builder().button(3).build();
+    let target = widget.as_ref().downgrade();
+    gesture.connect_pressed(move |gesture, _, x, y| {
+        let Some(target) = target.upgrade() else {
+            return;
+        };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        let popover = build();
+        popover.set_parent(&target);
+        popover.set_has_arrow(false);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
+    });
+    widget.add_controller(gesture);
+}
+
+fn menu_popover() -> (gtk::Popover, gtk::Box) {
+    let menu = column(4);
+    menu.set_margin_top(6);
+    menu.set_margin_bottom(6);
+    menu.set_margin_start(6);
+    menu.set_margin_end(6);
+    let popover = gtk::Popover::new();
+    popover.add_css_class("goosic-popover");
+    popover.set_child(Some(&menu));
+    (popover, menu)
+}
+
+fn menu_item(menu: &gtk::Box, popover: &gtk::Popover, label: &str, action: impl Fn() + 'static) {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("flat");
+    if let Some(child) = button.child().and_downcast::<gtk::Label>() {
+        child.set_xalign(0.0);
+    }
+    let close = popover.clone();
+    button.connect_clicked(move |_| {
+        close.popdown();
+        action();
+    });
+    menu.append(&button);
 }
 
 /// The docked translucent sidebar, matching the macOS screenshot: grouped routes with neutral
@@ -262,6 +352,8 @@ pub struct SidebarActions {
 pub struct Sidebar {
     pub root: gtk::Box,
     pub routes: gtk::ListBox,
+    /// What the listener pinned, under its own heading.
+    pub pins: gtk::Box,
     pub playlists: gtk::Box,
     pub account: gtk::Label,
     pub avatar: gtk::Label,
@@ -338,6 +430,108 @@ impl Sidebar {
             });
         }
         self.account_menu_box.append(&settings);
+    }
+
+    /// Hides what the listener hid, with any heading left empty, and draws their pins.
+    pub fn apply_prefs(&self, prefs: &SidebarPrefs) {
+        for (index, entry) in SIDEBAR_ENTRIES.into_iter().enumerate() {
+            let Some(row) = i32::try_from(index)
+                .ok()
+                .and_then(|index| self.routes.row_at_index(index))
+            else {
+                continue;
+            };
+            row.set_visible(match entry {
+                SidebarEntry::Section(heading) => prefs.section_has_items(heading),
+                entry => entry_tag(entry).is_none_or(|tag| prefs.is_shown(tag)),
+            });
+        }
+        while let Some(child) = self.pins.first_child() {
+            self.pins.remove(&child);
+        }
+        self.pins.set_visible(!prefs.pins.is_empty());
+        if prefs.pins.is_empty() {
+            return;
+        }
+        let heading = plain("Pinned");
+        heading.add_css_class("goosic-sidebar-section");
+        heading.set_xalign(0.0);
+        heading.set_margin_start(10);
+        heading.set_margin_top(6);
+        heading.set_margin_bottom(4);
+        self.pins.append(&heading);
+        let last = prefs.pins.len() - 1;
+        for (index, pin) in prefs.pins.iter().enumerate() {
+            let thumb = artwork_picture(
+                &self.actions.artwork,
+                pin.thumbnail.as_deref(),
+                22,
+                22,
+                pin.kind == "artist",
+                pin_icon(pin),
+            );
+            thumb.add_css_class("goosic-sidebar-thumb");
+            let label = single_line(plain(&pin.title));
+            label.set_hexpand(true);
+            let content = row(8);
+            content.set_valign(gtk::Align::Center);
+            content.append(&thumb);
+            content.append(&label);
+            let button = gtk::Button::builder()
+                .child(&content)
+                .tooltip_text(&pin.title)
+                .build();
+            button.add_css_class("flat");
+            button.add_css_class("goosic-sidebar-playlist");
+            {
+                let (actions, pin) = (self.actions.clone(), pin.clone());
+                button.connect_clicked(move |_| (actions.open_pin)(pin.clone()));
+            }
+            // A pin's menu: open it, move it, or unpin it. Move Up and Move Down are the reorder,
+            // as they are on Windows for anyone not dragging.
+            let (actions, pin) = (self.actions.clone(), pin.clone());
+            context_click(&button, move || {
+                let (popover, menu) = menu_popover();
+                let open = if pin.is_song() { "Play" } else { "Open" };
+                {
+                    let (actions, pin) = (actions.clone(), pin.clone());
+                    menu_item(&menu, &popover, open, move || {
+                        (actions.open_pin)(pin.clone())
+                    });
+                }
+                menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                if index > 0 {
+                    let actions = actions.clone();
+                    menu_item(&menu, &popover, "Move Up", move || {
+                        (actions.move_pin)(index, -1)
+                    });
+                }
+                if index < last {
+                    let actions = actions.clone();
+                    menu_item(&menu, &popover, "Move Down", move || {
+                        (actions.move_pin)(index, 1)
+                    });
+                }
+                {
+                    let (actions, pin) = (actions.clone(), pin.clone());
+                    menu_item(
+                        &menu,
+                        &popover,
+                        &format!("Unpin {}", pin.noun()),
+                        move || (actions.unpin)(pin.clone()),
+                    );
+                }
+                menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                {
+                    let actions = actions.clone();
+                    menu_item(&menu, &popover, "Edit Sidebar…", move || {
+                        (actions.edit_sidebar)()
+                    });
+                }
+                popover
+            });
+            self.pins.append(&button);
+        }
     }
 
     pub fn set_playlists(&self, cards: &[Card]) {
@@ -426,11 +620,31 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
         });
     }
 
+    {
+        let actions = actions.clone();
+        context_click(&routes, move || {
+            let (popover, menu) = menu_popover();
+            let actions = actions.clone();
+            menu_item(&menu, &popover, "Edit Sidebar…", move || {
+                (actions.edit_sidebar)()
+            });
+            popover
+        });
+    }
+
+    let pins = column(2);
+    pins.set_margin_start(4);
+    pins.set_margin_end(4);
+    pins.set_visible(false);
+
     let playlists = column(2);
     playlists.set_margin_start(4);
     playlists.set_margin_end(4);
 
+    // Pins sit at the top, as Apple Music keeps them, so they are never read as part of the
+    // playlists listed under All Playlists.
     let nav_body = column(2);
+    nav_body.append(&pins);
     nav_body.append(&routes);
     nav_body.append(&playlists);
 
@@ -503,6 +717,7 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
     let sidebar = Sidebar {
         root,
         routes,
+        pins,
         playlists,
         account,
         avatar,
@@ -879,6 +1094,7 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         has_more,
         sort,
         playing_here,
+        pin,
     } = header_row
     else {
         unreachable!("collection_header draws only a collection header");
@@ -939,6 +1155,9 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     connect_page_play(&play, tracks, playing_here, actions);
     buttons.append(&shuffle);
     buttons.append(&play);
+    if let Some(pin) = pin {
+        buttons.append(&pin_button(pin, actions));
+    }
 
     if let Some(id) = playlist_id {
         let save = gtk::Button::with_label("Save");
@@ -961,6 +1180,33 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     header.append(&cover);
     header.append(&meta);
     header
+}
+
+/// "Pin Album" or "Unpin Album", as Apple Music words it.
+fn pin_label(pin: &Pin, actions: &Actions) -> String {
+    let verb = if (actions.is_pinned)(&pin.kind, &pin.id) {
+        "Unpin"
+    } else {
+        "Pin"
+    };
+    format!("{verb} {}", pin.noun())
+}
+
+fn pin_button(pin: &Pin, actions: &Rc<Actions>) -> gtk::Button {
+    let pinned = (actions.is_pinned)(&pin.kind, &pin.id);
+    let label = pin_label(pin, actions);
+    let button = gtk::Button::builder()
+        .icon_name("view-pin-symbolic")
+        .tooltip_text(&label)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(&label)]);
+    button.add_css_class("goosic-collection-circle");
+    if pinned {
+        button.add_css_class("goosic-pinned");
+    }
+    let (actions, pin) = (actions.clone(), pin.clone());
+    button.connect_clicked(move |_| (actions.toggle_pin)(pin.clone()));
+    button
 }
 
 /// A page's Play button reads Pause while that page's own list is playing, and Play otherwise.
@@ -1157,13 +1403,30 @@ fn artist_hero(
         d.set_max_width_chars(46);
         about_box.append(&d);
     }
+    let artist_pin = Pin {
+        kind: "artist".to_owned(),
+        id: artist_id.to_owned(),
+        title: name.to_owned(),
+        subtitle: String::new(),
+        thumbnail: header.portrait.clone(),
+    };
+    about_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let pin_artist = gtk::Button::with_label(&pin_label(&artist_pin, actions));
+    pin_artist.add_css_class("flat");
+    {
+        let (actions, close) = (actions.clone(), about_popover.clone());
+        pin_artist.connect_clicked(move |_| {
+            close.popdown();
+            (actions.toggle_pin)(artist_pin.clone());
+        });
+    }
+    about_box.append(&pin_artist);
     about_popover.set_child(Some(&about_box));
     let about_btn = gtk::MenuButton::builder()
         .icon_name("dialog-information-symbolic")
-        .tooltip_text("About")
+        .tooltip_text("About and pin")
         .valign(gtk::Align::Center)
         .popover(&about_popover)
-        .sensitive(header.description.is_some() || header.subscribers.is_some())
         .build();
     about_btn.add_css_class("goosic-artist-round-menu");
     let about_glass = GlassFrame::new(GlassKind::Circle);
@@ -1466,6 +1729,16 @@ fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gt
         });
     }
     menu.append(&radio_btn);
+    if !track.video_id.is_empty() {
+        let pin = Pin::song(track);
+        let pin_btn = gtk::Button::with_label(&pin_label(&pin, actions));
+        let (action, close) = (actions.clone(), popover.clone());
+        pin_btn.connect_clicked(move |_| {
+            close.popdown();
+            (action.toggle_pin)(pin.clone());
+        });
+        menu.append(&pin_btn);
+    }
 
     if (actions.can_edit_library)() {
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1791,6 +2064,21 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
             .connect_toggled(move |button| (actions.set_artwork_background)(button.is_active()));
     }
     appearance.append(&backdrop);
+    let sidebar_row = row(12);
+    let sidebar_text = dim("Choose which destinations the sidebar shows, and reorder your pins.");
+    sidebar_text.set_hexpand(true);
+    sidebar_text.set_wrap(true);
+    sidebar_text.set_xalign(0.0);
+    let edit_sidebar = gtk::Button::with_label("Edit Sidebar…");
+    edit_sidebar.add_css_class("goosic-glass-pill-action");
+    edit_sidebar.set_valign(gtk::Align::Center);
+    {
+        let actions = actions.clone();
+        edit_sidebar.connect_clicked(move |_| (actions.edit_sidebar)());
+    }
+    sidebar_row.append(&sidebar_text);
+    sidebar_row.append(&edit_sidebar);
+    appearance.append(&sidebar_row);
     page.append(&appearance);
 
     let content = settings_group("Content");
@@ -2218,4 +2506,160 @@ fn single_line(label: gtk::Label) -> gtk::Label {
     label.set_wrap(false);
     label.set_ellipsize(pango::EllipsizeMode::End);
     label
+}
+
+/// Callbacks for the Edit Sidebar window.
+pub struct EditSidebarActions {
+    pub current: Box<dyn Fn() -> SidebarPrefs>,
+    pub set_shown: Box<dyn Fn(&'static str, bool)>,
+    pub move_pin: Box<dyn Fn(usize, isize)>,
+    pub unpin: Box<dyn Fn(Pin)>,
+}
+
+/// The Edit Sidebar window, as Windows has it: a box for each destination that can be hidden,
+/// grouped under its heading, and the pins with buttons to move or remove each one. Changes apply
+/// as they are made, so Done only closes it.
+pub fn edit_sidebar_window(parent: &gtk::Window, actions: EditSidebarActions) -> gtk::Window {
+    let actions = Rc::new(actions);
+    let prefs = (actions.current)();
+    let content = column(4);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(20);
+    content.set_margin_end(20);
+    let mut section = "";
+    for (tag, title, heading) in crate::sidebar_prefs::HIDEABLE {
+        if heading != section {
+            section = heading;
+            let label = bold(heading);
+            label.set_xalign(0.0);
+            if content.first_child().is_some() {
+                label.set_margin_top(10);
+            }
+            content.append(&label);
+        }
+        let check = gtk::CheckButton::with_label(title);
+        check.set_active(prefs.is_shown(tag));
+        let actions = actions.clone();
+        check.connect_toggled(move |check| (actions.set_shown)(tag, check.is_active()));
+        content.append(&check);
+    }
+    let note = dim("Search, Home and Settings always stay in the sidebar.");
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+    note.set_margin_top(6);
+    content.append(&note);
+    let pins_heading = bold("Pins");
+    pins_heading.set_xalign(0.0);
+    pins_heading.set_margin_top(14);
+    content.append(&pins_heading);
+    let pins = column(4);
+    content.append(&pins);
+    fill_pin_editor(&pins, &actions);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(520)
+        .child(&content)
+        .vexpand(true)
+        .build();
+    let done = gtk::Button::with_label("Done");
+    done.add_css_class("suggested-action");
+    done.set_halign(gtk::Align::End);
+    done.set_margin_end(20);
+    done.set_margin_top(12);
+    done.set_margin_bottom(16);
+    let body = column(0);
+    body.append(&scroller);
+    body.append(&done);
+    let window = gtk::Window::builder()
+        .title("Edit Sidebar")
+        .transient_for(parent)
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(380)
+        .default_height(600)
+        .resizable(false)
+        .child(&body)
+        .build();
+    window.set_application(parent.application().as_ref());
+    {
+        let window = window.clone();
+        done.connect_clicked(move |_| window.close());
+    }
+    window.set_default_widget(Some(&done));
+    window
+}
+
+/// An icon, its accessible name, whether it can be pressed, and what pressing it does.
+type PinEditButton = (&'static str, String, bool, Box<dyn Fn()>);
+
+fn fill_pin_editor(panel: &gtk::Box, actions: &Rc<EditSidebarActions>) {
+    while let Some(child) = panel.first_child() {
+        panel.remove(&child);
+    }
+    let pins = (actions.current)().pins;
+    if pins.is_empty() {
+        let hint = dim(
+            "Pin a playlist, album, artist or song from its menu to keep it at the top of the \
+             sidebar.",
+        );
+        hint.set_wrap(true);
+        hint.set_xalign(0.0);
+        panel.append(&hint);
+        return;
+    }
+    let last = pins.len() - 1;
+    for (index, pin) in pins.into_iter().enumerate() {
+        let line = row(4);
+        let title = single_line(plain(&pin.title));
+        title.set_hexpand(true);
+        line.append(&title);
+        let buttons: [PinEditButton; 3] = [
+            (
+                "go-up-symbolic",
+                format!("Move {} up", pin.title),
+                index > 0,
+                {
+                    let actions = actions.clone();
+                    Box::new(move || (actions.move_pin)(index, -1))
+                },
+            ),
+            (
+                "go-down-symbolic",
+                format!("Move {} down", pin.title),
+                index < last,
+                {
+                    let actions = actions.clone();
+                    Box::new(move || (actions.move_pin)(index, 1))
+                },
+            ),
+            (
+                "window-close-symbolic",
+                format!("Unpin {}", pin.title),
+                true,
+                {
+                    let (actions, pin) = (actions.clone(), pin.clone());
+                    Box::new(move || (actions.unpin)(pin.clone()))
+                },
+            ),
+        ];
+        for (icon, name, enabled, action) in buttons {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(&name)
+                .sensitive(enabled)
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(&name)]);
+            button.add_css_class("flat");
+            let (panel, actions) = (panel.clone(), actions.clone());
+            button.connect_clicked(move |_| {
+                action();
+                fill_pin_editor(&panel, &actions);
+            });
+            line.append(&button);
+        }
+        panel.append(&line);
+    }
 }
