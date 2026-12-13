@@ -261,6 +261,26 @@ uses the notification portal and needs no extra permission, and clicking it acti
 brings the window back. Unlike Windows, GNotification cannot ask for silence; whether the
 notification makes a sound is the desktop's choice.
 
+## Launch at login
+
+When Launch at login is turned on in Settings, Goosic starts when the listener signs in, as Launch
+at startup does on Windows. A launch at sign-in carries `--background`: the shell, the service, the
+media-player interface and the status icon all start, and the window stays hidden until Goosic is
+launched again. Only the launch that starts the process can be quiet; any later launch shows the
+window.
+
+Inside the Flatpak the sandbox cannot reach `~/.config/autostart`, so `autostart.rs` asks the
+Background portal, which writes and removes the entry itself and runs `goosic-linux --background`.
+The portal cannot be asked what it holds, so the choice is also kept in
+`$XDG_CONFIG_HOME/goosic/launch_at_login`, and every Background request carries it; without that,
+the request made at startup to keep running with no window would turn the login item off again. A
+native install writes `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` itself,
+and that file is the source of truth, so removing it in the desktop's own startup settings turns
+the setting off here too. As on Windows, where only an installed copy is offered the choice, a
+build run from a Cargo target directory is not offered it: it moves, and an entry pointing at a
+build that is gone is a leftover nobody can find. A change that fails leaves the box as it was and
+says so under it.
+
 ## Saved pages
 
 `page_cache.rs` keeps a copy of every catalog page the shell has shown, the way the Mac and Windows
@@ -416,7 +436,8 @@ the `org.freedesktop.appearance` namespace. That is the interface applications c
 portal *backends* implement, and an application never calls it.
 
 The shell uses the Inhibit portal for suspend while audible, the Background portal to run without a
-window, and the Notification portal for the one notice above, each through GTK and GIO, which choose
+window and, when Launch at login is on, to start at sign-in, and the Notification portal for the
+one notice above, each through GTK and GIO, which choose
 the portal when one is there. OpenURI opens an update's download or release page in the user's
 browser. Sign-in never goes there: it stays in the application's own window, under the shared
 navigation policy. The file chooser is used for one thing, Import Timed Lyrics; the legacy import
@@ -436,6 +457,7 @@ variables rather than spelling out a path.
 | Web engine cache, one per profile | `$XDG_CACHE_HOME/goosic/web/<uuid>` | the shell |
 | Catalog artwork | `$XDG_CACHE_HOME/goosic/artwork` | the shell |
 | Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
+| Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
 out. Their HTTP cache is a cache, so it lives apart from them.
@@ -591,6 +613,7 @@ apps/goosic-linux/
         status_icon.rs     StatusNotifierItem and its dbusmenu, where a watcher exists
         system_sleep.rs    pauses when logind announces that the computer is about to sleep
         background.rs      hiding on close, holding the app, Ctrl+Q, inhibit, the Background portal
+        autostart.rs       Launch at login: the Background portal or an XDG autostart entry
     data/                  desktop file, metainfo and scalable icon
     packaging/flatpak/     manifest and locked vendored crate source lists
 ```

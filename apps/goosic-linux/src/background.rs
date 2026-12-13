@@ -6,10 +6,9 @@
 //! nobody can find. While music is audible the session is asked not to suspend, and asked again as
 //! soon as it is not, so a paused Goosic never keeps a laptop awake. Inside a Flatpak the Background
 //! portal is asked for permission to keep running, which is what stops the sandbox from counting a
-//! windowless app as finished.
+//! windowless app as finished; `autostart` makes that request.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -55,7 +54,8 @@ impl Background {
             }
             glib::Propagation::Stop
         });
-        request_background_permission();
+        // Asking again with the stored choice keeps the portal from undoing Launch at login.
+        crate::autostart::request_background(crate::autostart::state().unwrap_or(false));
         background
     }
 
@@ -97,34 +97,4 @@ impl Background {
             self.inhibit.set(0);
         }
     }
-}
-
-/// Asks the Background portal to let Goosic keep running with no window. Outside a Flatpak there is
-/// nothing to ask: a native process is not ended for having closed its window.
-fn request_background_permission() {
-    if !Path::new("/.flatpak-info").exists() {
-        return;
-    }
-    let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>) else {
-        return;
-    };
-    let options = glib::VariantDict::new(None);
-    options.insert_value(
-        "reason",
-        &"Goosic keeps playing when its window is closed.".to_variant(),
-    );
-    options.insert_value("autostart", &false.to_variant());
-    let parameters = glib::Variant::tuple_from_iter(["".to_variant(), options.end()]);
-    connection.call(
-        Some("org.freedesktop.portal.Desktop"),
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Background",
-        "RequestBackground",
-        Some(&parameters),
-        None,
-        gio::DBusCallFlags::NONE,
-        -1,
-        None::<&gio::Cancellable>,
-        |_| {},
-    );
 }

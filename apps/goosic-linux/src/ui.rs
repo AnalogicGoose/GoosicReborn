@@ -37,6 +37,7 @@ pub struct Actions {
     pub set_artwork_background: Box<dyn Fn(bool)>,
     pub set_discord_status: Box<dyn Fn(bool)>,
     pub set_now_playing_notifications: Box<dyn Fn(bool)>,
+    pub set_launch_at_login: Box<dyn Fn(bool)>,
     pub set_debug_mode: Box<dyn Fn(bool)>,
     pub toggle_autoplay: Box<dyn Fn()>,
     pub toggle_shuffle: Box<dyn Fn()>,
@@ -1864,6 +1865,22 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         });
     }
     playback_group.append(&notify);
+    if let Some(enabled) = facts.launch_at_login {
+        let login = wrapped_check("Launch at login — start quietly when you sign in");
+        login.set_active(enabled);
+        {
+            let actions = actions.clone();
+            login.connect_toggled(move |button| (actions.set_launch_at_login)(button.is_active()));
+        }
+        playback_group.append(&login);
+        if let Some(error) = &facts.launch_at_login_error {
+            let reason = gtk::Label::new(Some(error));
+            reason.set_xalign(0.0);
+            reason.set_wrap(true);
+            reason.add_css_class("error");
+            playback_group.append(&reason);
+        }
+    }
     page.append(&playback_group);
 
     let motion = settings_group("Motion & Diagnostics");

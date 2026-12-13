@@ -55,6 +55,11 @@ pub struct ShellFacts {
     pub discord_status: bool,
     /// A quiet notification when the song changes while Goosic is in the background.
     pub now_playing_notifications: bool,
+    /// Whether Goosic starts quietly at sign-in; `None` when this copy cannot, as a build run from
+    /// its source tree cannot.
+    pub launch_at_login: Option<bool>,
+    /// Why the last change to Launch at login did not take.
+    pub launch_at_login_error: Option<String>,
     pub debug_mode: bool,
     pub autoplay: bool,
     pub shuffle: bool,
@@ -83,6 +88,8 @@ impl Default for ShellFacts {
             artwork_background: true,
             discord_status: false,
             now_playing_notifications: false,
+            launch_at_login: None,
+            launch_at_login_error: None,
             debug_mode: false,
             autoplay: true,
             shuffle: false,
