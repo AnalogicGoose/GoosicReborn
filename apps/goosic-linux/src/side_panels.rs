@@ -226,11 +226,13 @@ mod lyric_line_imp {
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let obj = self.obj();
-            let layout = obj.make_layout(if orientation == gtk::Orientation::Vertical && for_size > 0 {
-                for_size
-            } else {
-                320
-            });
+            let layout = obj.make_layout(
+                if orientation == gtk::Orientation::Vertical && for_size > 0 {
+                    for_size
+                } else {
+                    320
+                },
+            );
             let (w, h) = layout.pixel_size();
             let pad = if self.immersive.get() { 10 } else { 7 };
             if orientation == gtk::Orientation::Horizontal {
@@ -412,7 +414,9 @@ impl LyricLineWidget {
             || (imp.blur_radius.replace(blur_radius) - blur_radius).abs() > 0.05
             || imp.light.replace(light) != light
             || imp.high_contrast.replace(high_contrast) != high_contrast
-            || (active && has_words && (imp.position_ms.replace(position_ms) - position_ms).abs() > 8.0);
+            || (active
+                && has_words
+                && (imp.position_ms.replace(position_ms) - position_ms).abs() > 8.0);
         if changed {
             self.queue_draw();
         }
@@ -506,13 +510,22 @@ mod interlude_imp {
             let height = obj.height() as f32;
             let interlude = self.interlude.get();
             let pos_ms = self.position_ms.get();
-            let scale = interlude.scale(pos_ms, self.animated.get() && !self.high_contrast.get()) as f32;
+            let scale =
+                interlude.scale(pos_ms, self.animated.get() && !self.high_contrast.get()) as f32;
             if scale <= 0.01 {
                 return;
             }
-            let base_diameter = if self.immersive.get() { 11.0_f32 } else { 8.0_f32 };
+            let base_diameter = if self.immersive.get() {
+                11.0_f32
+            } else {
+                8.0_f32
+            };
             let diameter = base_diameter * scale;
-            let gap = if self.immersive.get() { 12.0_f32 } else { 9.0_f32 };
+            let gap = if self.immersive.get() {
+                12.0_f32
+            } else {
+                9.0_f32
+            };
             let cy = height * 0.5;
             let rgb = if self.light.get() && !self.immersive.get() && !self.high_contrast.get() {
                 (0.11_f32, 0.11_f32, 0.14_f32)

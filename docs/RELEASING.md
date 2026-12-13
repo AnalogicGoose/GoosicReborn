@@ -6,45 +6,67 @@ A **deployment** is `development` → `main`, described in [BRANCHING.md](BRANCH
 "shipped" means, and it happens when the trunk is coherent on every platform it claims.
 
 A **test build** is a pre-release download for platform acceptance. A deployment can contain a
-stable Windows build and an explicitly labeled macOS alpha without claiming Linux acceptance.
+stable Windows and macOS builds while Linux remains an explicitly labelled alpha.
 The native shells are now integrated on development; releases no longer tag a platform branch.
 
 ## Making one
 
-Start by freezing the version, before anything is promoted. Write `docs/RELEASE_<x.y.z>.md`,
-then run `sh tools/bump-version.sh <x.y.z>` on a `feature/` branch cut from development. It moves
-every default a release reads — the workspace version in `Cargo.toml` and the workspace's entries
-in `Cargo.lock`, the release workflow's default tag and notes file, the Windows and macOS
-packaging defaults, and the example tag below — refuses to finish if the notes file is missing,
-and lists every line that still mentions the old version so a missed default is visible. What it
-leaves is the README's prose and the protocol's own version, which shares numbers with a release
-but is not one. 0.3.0 was renamed late, after the deploy pull request had opened, and the rename
-cost a second full round of CI; freezing first means the deployment carries the final number.
+A release is three commands and one click, run from any clean checkout on the release Mac. Each
+command can be repeated: it finds what an earlier run already did and carries on, so a run cut
+short by a failed check or a closed laptop is resumed by running it again.
 
-Merge the coherent platform changes into development, run the required tests, and deploy
-by merging development into main. Tag that deployment commit with a numeric version such as
-`v0.4.3` and push the tag. The release workflow tests the tagged tree on Windows and macOS,
-builds the Windows installer and portable ZIP and the universal macOS app, verifies the Mac
-bundle signature and architectures, and attaches both checksum files to a draft release.
+1. **Write `docs/RELEASE_<version>.md`**, in the style described in AGENTS.md. It can sit
+   uncommitted in the checkout; the next step commits it. Before freezing the release, update
+   the README on `development` for the version being shipped. Check its platform availability,
+   downloads, installation instructions and features against the release. For a pre-release,
+   identify it as experimental and retain the current stable version as the stable download.
+2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, cuts
+   `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes, and merges the freeze pull request when CI
+   passes. It then opens the deploy pull request from development into main and comments
+   `@codex review` on it. macOS and Windows changes arrive directly on development through
+   their regular pull requests.
+3. **`sh tools/release.sh ship <version>`**, once Codex's findings are dealt with, merges the deploy
+   pull request when its CI is green. The release workflow sees a version on main that has no tag,
+   tags the merge `v<version>` itself, tests the tagged tree on Windows and macOS, builds the
+   Windows installer and portable ZIP and the universal macOS app, verifies the Mac bundle's
+   signature and architectures, and attaches both checksum files to a draft release.
+4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication makes
+   the Windows updater offer the version, and nothing undoes that quietly. Describe each
+   platform according to its actual release status and acceptance evidence.
+5. **`sh tools/release.sh feed <version>`** puts the release in front of installed Macs. Publishing
+   does not reach a Mac: every installed copy reads `updates/macos-alpha.xml` from `development`.
+   The command downloads the published ZIP, reads the app's `CFBundleVersion`, signs the ZIP with
+   Sparkle's `sign_update` and the private key in this Mac's keychain, adds an item to the top of
+   the feed, refuses if its build is not above the newest one there, and merges it into
+   `development` when CI is green.
 
-Inspect the downloads and their hashes before publishing the draft. Publication makes the
-Windows updater offer the version. The macOS download remains an alpha until native acceptance
-is complete.
+The script merges only after every check on a pull request has passed, and waits for them
+itself. The branches have no required checks, so `gh pr merge --auto` would merge at once rather
+than wait, which is why it is not part of the release. It works in a temporary worktree and never
+touches the checkout it is started from.
 
-Publishing does not reach a Mac. Every installed copy reads `updates/macos-alpha.xml` from
-`development`, and CI cannot sign that feed, so a release is not finished until someone on the
-release Mac has run Sparkle's `sign_update` on the published ZIP, added an item to the top of the
-feed, and landed it on `development`. The item's `sparkle:version` must equal the built app's
-`CFBundleVersion`, read from the downloaded ZIP with
-`/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Goosic.app/Contents/Info.plist`, and
-`sparkle:shortVersionString` the release version. Sparkle decides by the build number alone: an
+The version is frozen before the deploy pull request opens. Version 0.3.0 was
+renamed after its deploy pull request had opened, and the rename cost a second full round of CI.
+`tools/bump-version.sh` moves the workspace version in `Cargo.toml` and the workspace's entries in
+`Cargo.lock`, and the Windows and macOS packaging defaults; the release workflow reads the tag
+and the notes file from the version, so it has nothing to edit. The bump does not update the
+README; its release information must be reviewed and updated separately before the freeze. It
+also leaves the protocol's own version, which shares numbers with a release but is not one, and lists
+every line that still mentions the old version so a missed default is visible. Tagging in the
+workflow rather than by hand means a deployment cannot be merged and then forgotten untagged, and
+a push to main that is not a release — the CI workflow kept current there, a hotfix that did not
+move the version — finds its version already tagged and builds nothing. A tag pushed by hand
+still builds, for the rare release made another way.
+
+The feed item's `sparkle:version` must equal the built app's `CFBundleVersion`, and
+`sparkle:shortVersionString` the version as a person reads it ("0.4.7 beta 2"). Sparkle decides by the build number alone: an
 item whose `sparkle:version` is higher than the app inside it makes every Mac download the update,
-install it, and be offered it again. Skipping this looks like
-nothing at all: the feed stayed at 0.2.4 through later releases, and every Mac went on reporting
-0.2.4 as the newest version, even one already running something newer. Because the feed is read live, the
-correction reaches copies already installed without anyone reinstalling. Without the private
-signing key, publish the manual download and leave the signed feed unchanged. Never replace the
-key merely to make CI able to sign.
+install it, and be offered it again. Skipping the feed looks like nothing at all: it stayed at
+0.2.4 through later releases, and every Mac went on reporting 0.2.4 as the newest version, even
+one already running something newer. Because the feed is read live, a correction reaches copies
+already installed without anyone reinstalling. Without the private signing key, publish the manual
+download and leave the signed feed unchanged. Never replace the key merely to make CI able to
+sign.
 
 The two halves are built by scripts that also work locally, which is how they are debugged:
 
@@ -65,6 +87,45 @@ Each carries its own copy of the service because that is how the shells find it.
 looks beside its executable when `GOOSIC_SERVICE_PATH` is unset, which is the case for anything
 opened from the Finder; the Windows shell has always looked beside its own executable first.
 
+## Stable and experimental releases
+
+Every copy of Goosic follows one of two update channels, chosen in Settings and saved by the
+service with the other preferences: **stable**, the default, and **experimental**. An
+experimental release is an ordinary release marked as a GitHub pre-release.
+
+Versions follow Apple's scheme. A plain `x.y.z` is a release, and `x.y.z-beta.N` is the Nth beta
+of it, which a person reads as "0.4.7 beta 2": the tag is `v0.4.7-beta.2`, the notes are
+`docs/RELEASE_0.4.7-beta.2.md`, and the GitHub release is titled "Goosic 0.4.7 beta 2". A beta
+comes before the release it leads to, so 0.4.7 beta 2 is newer than 0.4.6 and older than 0.4.7,
+and a beta is always experimental. This replaced an earlier rule that every experiment spent a
+new plain number. That rule existed because the macOS build number was derived from the
+version, the Windows Setup file was named after it, and every installed copy compared plain
+triples; each of those now reads the beta too (the build number below, the Setup file
+`Goosic-0.4.7-beta.2-windows-x64-setup.exe`, and `updates::parse_release_version`). Any other
+suffix, such as `-linux-alpha.1`, still names a platform test build no updater installs.
+
+0.4.7 itself shipped as an experimental release under the plain tag `v0.4.7`, before betas had
+numbers. The shared rule reads a plain tag marked as a pre-release as beta 1 of its version, so
+a copy on 0.4.7 beta 2 is never offered it as the finished 0.4.7. The finished 0.4.7 needs that
+tag, so before releasing it, move the beta's release to `v0.4.7-beta.1`. Windows copies installed
+before betas existed compare plain triples only, so a copy on 0.4.7 is not offered 0.4.7 beta 2
+and is updated once by hand; Macs compare build numbers and are offered it normally.
+
+To make one, start `docs/RELEASE_<version>.md` with the line `<!-- channel: experimental -->`. GitHub
+does not render the comment, and `tools/release.sh` refuses a beta whose notes lack it. The release
+workflow reads it (a beta tag counts as experimental on its own), creates the draft as a pre-release,
+and leaves the last stable release marked as latest. After publication, `tools/release.sh feed`
+sees the pre-release flag and gives the Mac feed item `<sparkle:channel>experimental</sparkle:channel>`.
+
+Which release a copy is offered is one rule, `goosic_shell_support::updates`, asked by both shells.
+Windows reads the release list and lets `choose_release` pick the newest release its channel
+allows; macOS tells Sparkle which channels it may install from through `sparkle_channels`, and
+Sparkle skips any item whose channel is not allowed. (0.4.6's Mac app does not link the rules
+library yet, so it keeps a one-line Swift copy of `sparkle_channels` held to the same cases; the
+release after it asks Rust.) Copies older than 0.4.6 allow no channel, read
+`releases/latest`, and so stay on stable without any change. Leaving the experimental channel never
+downgrades: the copy keeps what it has until a stable release passes it.
+
 ## The macOS build number
 
 Sparkle offers an update only when its `sparkle:version` is higher than the installed app's
@@ -73,14 +134,20 @@ release workflow, and nobody raised it after 0.2.9: 0.2.10 and 0.3.0 both came o
 build 7, the same as 0.2.9, so the feed could not offer 0.3.0 until its Mac ZIP was rebuilt by
 hand from the tag as build 8 and replaced on the release.
 
-`tools/package-macos.sh` now derives it from the version as MAJOR × 10000 + MINOR × 100 + PATCH,
-so 0.3.1 is build 301 and 1.0.0 is build 10000. A higher version always gives a higher build, the
-same tag always gives the same build, so a retried workflow run produces an identical app, and
-every derived number is above the hand-numbered builds 1 to 8 already in the feed. The scheme
-holds while minor and patch stay below 100, and the script refuses a version that breaks that
-rather than producing a number that could go backwards. A commit count was the alternative, but
-it depends on how much history a checkout has and says nothing a person can read back to a
-release.
+`tools/package-macos.sh` derives it from the version, Apple-style: a version's builds rise
+through its betas and end with the release. The number is (MAJOR × 10000 + MINOR × 100 + PATCH) ×
+100, plus the beta number, or 99 for the release itself, so 0.4.7 beta 2 is build 40702, 0.4.7 is
+40799 and 0.4.8 beta 1 is 40801. The bundle's `CFBundleShortVersionString` stays the plain
+`0.4.7`, so the About window reads "Version 0.4.7 (40702)", and the feed's
+`sparkle:shortVersionString` carries "0.4.7 beta 2", which is what Sparkle shows. A higher version
+always gives a higher build, the same tag always gives the same build, so a retried workflow run
+produces an identical app, and every number is above the 1 to 407 the feed carried before betas
+existed (the earlier rule had no trailing two digits, so 0.4.7 was build 407). The scheme holds
+while minor and patch stay below 100 and a beta is numbered 1 to 98, and the script refuses
+anything else rather than producing a number that could go backwards. The same rule is
+`updates::ReleaseVersion::build_number` in `goosic-shell-support`, and the Windows updater orders
+versions by the same four fields. A commit count was the alternative, but it depends on how much
+history a checkout has and says nothing a person can read back to a release.
 
 The release workflow then compares the packaged app's `CFBundleVersion` with the highest
 `sparkle:version` in `updates/macos-alpha.xml` and fails if it is not above it, so a collision
@@ -89,29 +156,36 @@ overrides the derivation for the one case it cannot cover: two macOS builds of t
 such as a second `-macos-alpha` of one base version, where the later one needs a number above the
 derived one.
 
+## Codex reviews the release
+
+Codex reviews the deployment. Automatic reviews are switched off for feature and fix pull
+requests in the Codex settings (chatgpt.com/codex, Settings → Code review). Each connected
+Codex account controls this setting for its own reviews.
+
+The deploy pull request is where it reads instead. Its diff, `main...development`, is exactly
+what changed since the last release, every platform together, so one review sees the whole of
+what is about to ship and nothing that already has. `tools/release.sh` asks for the review when it
+opens the deploy pull request, by commenting `@codex review` through `gh`, which posts as the
+person running it. It has to come from a person's account linked to Codex: a comment written by a
+workflow is not acted on, which is why this runs from the release Mac and not in CI. Run `ship`
+only once the review has arrived. A
+finding that blocks the release — it breaks what the release notes promise, loses data, or
+crosses one of the invariants in AGENTS.md — is fixed on a `fix/` branch into `development`,
+which updates the open deploy pull request; ask for another review of the new commits if the fix
+is not small. Any other finding goes into a `fix/` branch for the next version, as the next
+section says, rather than holding the release.
+
+A pull request that needs a second opinion before then can still ask for one with the same
+comment. That is a choice made for that change, not the routine.
+
 ## Keeping the release moving
 
-A release is a chain of pull requests — feature into `development`, any platform promotions,
-then the deploy pull request into `main` — and each waits 15 to 20 minutes for CI. 0.3.0 took
-about an hour and fifty minutes from start to draft, and almost none of that was work: it was
-CI running one pull request after another, and green pull requests sitting unmerged until
-someone looked. Three habits remove most of it.
+The freeze pull request merges as soon as its checks pass. The deploy pull request can reuse
+CI's stamp if the exact combined tree already passed all applicable suites. The release workflow
+tests and packages the tagged deployment.
 
-Freeze the version first, as above, so no rename reopens a pull request that has already passed.
-
-Queue each merge instead of watching for it. `gh pr merge <number> --auto --merge` merges a pull
-request the moment its required checks pass, so the next one in the chain can open straight
-away rather than whenever someone next looks. Use it on the promotion pull requests and on the
-deploy pull request; `--merge` keeps the merge commit that `main`'s history is built from. It
-needs auto-merge enabled in the repository's settings (General → Pull Requests → Allow
-auto-merge), which only an administrator can switch on; until it is, the command is refused and
-the merge stays a manual click.
-
-Treat a late review finding as the next patch unless it blocks the release. A finding that
-arrives after the deploy pull request is green, and does not break what the release notes
-promise, goes into a `fix/` branch for the following version. Reopening the deployment for it
-costs another full round of CI on every pull request in the chain, which is what added two
-rounds to 0.3.0.
+Treat a review finding as the next patch unless it blocks what the release promises. A blocking
+finding goes through a fix pull request into development and updates the open deployment.
 
 ## What a tester has to click
 
@@ -135,8 +209,7 @@ count. Green CI is necessary and nowhere near sufficient: CI proves the code com
 rules hold, and every gate below is something CI cannot see.
 
 **Every platform the release names has passed acceptance.** For macOS that means the acceptance
-matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build, after which the download
-stops being called an alpha. Linux is either accepted, which means the open rows in
+matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build. Linux is either accepted, which means the open rows in
 [LINUX_SHELL.md](LINUX_SHELL.md) that belong to "a person" are closed and the release workflow
 builds the Flatpak, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
 Linux left out is honest; implying it is included is not. The rule is the one a deployment
@@ -156,8 +229,8 @@ correction of the last.
 Windows updater offers 1.0 and installs it, and Sparkle does the same on a Mac, with the account
 still signed in afterwards. This is checked on real installs, because the Mac half depends on
 the hand-signed feed described above, which nothing in CI exercises. The feed is named
-`macos-alpha.xml` and every installed copy reads it by that path, so dropping the alpha label
-must not rename or move it: a copy that cannot find its feed never hears of another release.
+`macos-alpha.xml` and every installed copy reads it by that path, so its historical name
+must not be renamed or moved: a copy that cannot find its feed never hears of another release.
 If a new feed name is wanted, a release first ships the new address and the old feed keeps
 pointing at that release.
 

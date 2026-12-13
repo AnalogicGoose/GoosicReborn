@@ -111,7 +111,8 @@ impl ArtworkBackdrop {
 
     pub fn set_appearance(&self, light: bool, immersive: bool) {
         let imp = self.widget.imp();
-        let changed = imp.light.replace(light) != light || imp.immersive.replace(immersive) != immersive;
+        let changed =
+            imp.light.replace(light) != light || imp.immersive.replace(immersive) != immersive;
         if changed {
             self.widget.queue_draw();
             if let Some(cb) = self.on_update.borrow().as_ref() {

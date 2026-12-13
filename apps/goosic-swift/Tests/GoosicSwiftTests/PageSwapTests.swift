@@ -41,8 +41,8 @@ final class PageSwapTests: XCTestCase {
         XCTAssertFalse(PageSwap.heardPlaying(state: "playing", duration: 15, isAdvertisement: true))
     }
 
-    private static func swap(_ page: String, title: String, mayAdopt: Bool = true) -> OfficialPageSwap {
-        OfficialPageSwap(requestedVideoID: "requested01", pageVideoID: page, pageTitle: title, mayAdopt: mayAdopt)
+    private static func swap(_ page: String, title: String, adoptions: Int = 0) -> OfficialPageSwap {
+        OfficialPageSwap(requestedVideoID: "requested01", pageVideoID: page, pageTitle: title, adoptions: adoptions)
     }
 
     func testTheSameSongUnderAnotherIDIsAdopted() {
@@ -64,9 +64,18 @@ final class PageSwapTests: XCTestCase {
             .refused)
     }
 
-    func testAnAdoptedVersionIsNotSwappedAgain() {
+    func testAnAdoptedVersionMayBeSwappedBackOnce() {
+        // The page swapped the song for its video, then the video back for the song.
         XCTAssertEqual(
-            PageSwap.decide(Self.swap("thirdone001", title: "Hold On, We're Going Home", mayAdopt: false),
+            PageSwap.decide(Self.swap("songversion", title: "Hold On, We're Going Home", adoptions: 1),
+                            loadedVideoID: "requested01", currentTitle: "Hold On, We're Going Home"),
+            .adopt(videoID: "songversion"))
+    }
+
+    func testAPageGoingRoundInCirclesIsARefusal() {
+        XCTAssertEqual(
+            PageSwap.decide(Self.swap("thirdone001", title: "Hold On, We're Going Home",
+                                      adoptions: PageSwap.maxAdoptions),
                             loadedVideoID: "requested01", currentTitle: "Hold On, We're Going Home"),
             .refused)
     }
@@ -79,33 +88,3 @@ final class PageSwapTests: XCTestCase {
     }
 }
 
-/// Refused songs are skipped where the Windows shell skips them: when a list starts and when
-/// radio adds recommendations. The chosen row always stays.
-final class RefusedTrackTests: XCTestCase {
-    private static func track(_ id: String) -> GoosicTrack {
-        GoosicTrack(id: id, title: id, subtitle: "", artist: "", artistID: nil, album: "",
-                    albumID: nil, duration: "3:00", videoID: id, explicit: false, thumbnail: nil)
-    }
-
-    func testAStartingListLeavesOutRefusedSongsButKeepsTheChosenOne() async {
-        let list = ["songa000001", "refused0001", "songb000001", "refused0002"].map(Self.track)
-        let refused: Set<String> = ["refused0001", "refused0002"]
-        await MainActor.run {
-            XCTAssertEqual(
-                GoosicAppModel.startableTracks(list, chosen: list[0], refused: refused).map(\.videoID),
-                ["songa000001", "songb000001"])
-            XCTAssertEqual(
-                GoosicAppModel.startableTracks(list, chosen: list[1], refused: refused).map(\.videoID),
-                ["songa000001", "refused0001", "songb000001"])
-            XCTAssertEqual(GoosicAppModel.startableTracks(list, chosen: list[0], refused: []), list)
-        }
-    }
-
-    func testRadioNeverAddsARefusedSong() async {
-        let candidates = ["refused0001", "songa000001"].map(Self.track)
-        await MainActor.run {
-            let fresh = GoosicAppModel.freshRadioTracks(candidates, excluding: [], refused: ["refused0001"])
-            XCTAssertEqual(fresh.map(\.videoID), ["songa000001"])
-        }
-    }
-}

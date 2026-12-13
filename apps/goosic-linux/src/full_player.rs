@@ -519,7 +519,8 @@ impl FullPlayer {
     pub fn set_appearance(&self, reduce_motion: bool, high_contrast: bool) {
         self.mesh.set_options(reduce_motion, high_contrast);
         self.glass.set_appearance(false, high_contrast);
-        self.lyrics.set_appearance(false, high_contrast, reduce_motion);
+        self.lyrics
+            .set_appearance(false, high_contrast, reduce_motion);
     }
 
     fn apply_cover_size(&self) {
@@ -608,11 +609,12 @@ impl FullPlayer {
         };
         self.volume.set_value(pos);
         self.volume.set_sensitive(!player.advertisement);
-        self.mute.set_icon_name(if player.muted || player.volume <= 0.001 {
-            "audio-volume-muted-symbolic"
-        } else {
-            "audio-volume-high-symbolic"
-        });
+        self.mute
+            .set_icon_name(if player.muted || player.volume <= 0.001 {
+                "audio-volume-muted-symbolic"
+            } else {
+                "audio-volume-high-symbolic"
+            });
         self.mute.set_sensitive(!player.advertisement);
 
         self.shuffle.set_active(player.shuffle);

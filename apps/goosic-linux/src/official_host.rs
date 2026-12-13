@@ -120,7 +120,8 @@ pub struct PageSwapReport {
     pub requested_video_id: String,
     pub page_video_id: String,
     pub page_title: String,
-    pub may_adopt: bool,
+    /// How many versions this choice has already been replaced with.
+    pub adoptions: u32,
 }
 
 /// Where the host tells the shell what happened.
@@ -166,7 +167,7 @@ pub struct OfficialHost {
     heard_requested: Cell<bool>,
     stray_reports: Cell<u32>,
     page_swap_handled: Cell<bool>,
-    allows_substitute: Cell<bool>,
+    adoptions: Cell<u32>,
     desired_volume: Cell<f64>,
     desired_muted: Cell<bool>,
     volume_guard_sequence: Cell<u64>,
@@ -199,7 +200,7 @@ impl OfficialHost {
             heard_requested: Cell::new(false),
             stray_reports: Cell::new(0),
             page_swap_handled: Cell::new(false),
-            allows_substitute: Cell::new(true),
+            adoptions: Cell::new(0),
             desired_volume: Cell::new(1.0),
             desired_muted: Cell::new(false),
             volume_guard_sequence: Cell::new(0),
@@ -309,14 +310,7 @@ impl OfficialHost {
 
     /// Loads the official page for `video_id`. Only call this while Rust holds the lease for
     /// `generation`: the page starts playing as soon as it can.
-    pub fn load(
-        &self,
-        video_id: &str,
-        generation: u64,
-        volume: f64,
-        muted: bool,
-        allows_substitute: bool,
-    ) {
+    pub fn load(&self, video_id: &str, generation: u64, volume: f64, muted: bool, adoptions: u32) {
         let view = self.view.borrow().clone();
         let Some(view) = view else {
             self.status("Official host is not attached to the window.");
@@ -337,7 +331,7 @@ impl OfficialHost {
         self.heard_requested.set(false);
         self.stray_reports.set(0);
         self.page_swap_handled.set(false);
-        self.allows_substitute.set(allows_substitute);
+        self.adoptions.set(adoptions);
         self.desired_volume.set(clamp_volume(volume).unwrap_or(1.0));
         self.desired_muted.set(muted);
         self.volume_guard_sequence.set(0);
@@ -758,7 +752,7 @@ impl OfficialHost {
             bridge::js_string_literal(&actual)
         );
         let weak = Rc::downgrade(self);
-        let may_adopt = self.allows_substitute.get();
+        let adoptions = self.adoptions.get();
         self.evaluate_in_world(&script, None, move |result| {
             let Some(host) = weak.upgrade() else {
                 return;
@@ -789,7 +783,7 @@ impl OfficialHost {
                 requested_video_id: requested,
                 page_video_id: actual,
                 page_title: title,
-                may_adopt,
+                adoptions,
             });
         });
     }

@@ -427,11 +427,12 @@ impl MiniPlayer {
         };
         self.volume.set_value(pos);
         self.volume.set_sensitive(!player.advertisement);
-        self.mute.set_icon_name(if player.muted || player.volume <= 0.001 {
-            "audio-volume-muted-symbolic"
-        } else {
-            "audio-volume-high-symbolic"
-        });
+        self.mute
+            .set_icon_name(if player.muted || player.volume <= 0.001 {
+                "audio-volume-muted-symbolic"
+            } else {
+                "audio-volume-high-symbolic"
+            });
         self.mute.set_sensitive(!player.advertisement);
 
         let remote = track.and_then(|t| t.thumbnail.as_deref());

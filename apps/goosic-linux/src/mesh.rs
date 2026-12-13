@@ -383,7 +383,11 @@ pub fn sample_texture_rgba(texture: &gdk::Texture) -> Option<(Vec<u8>, usize, us
 pub fn sample_hero_tint(texture: &gdk::Texture) -> Option<(f32, f32, f32)> {
     let (rgba, w, h) = sample_texture_rgba(texture)?;
     let [r, g, b] = goosic_shell_support::hero::tint(&rgba, w, h)?;
-    Some((f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0))
+    Some((
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    ))
 }
 
 mod imp {
@@ -614,7 +618,8 @@ impl MeshWidget {
                 imp.tick.borrow_mut().take();
                 return glib::ControlFlow::Break;
             }
-            imp.elapsed.set(imp.started_at.get().elapsed().as_secs_f64());
+            imp.elapsed
+                .set(imp.started_at.get().elapsed().as_secs_f64());
             widget.queue_draw();
             if let Some(cb) = imp.on_tick.borrow().as_ref() {
                 cb();
@@ -721,8 +726,11 @@ mod tests {
     #[test]
     fn high_resolution_variant_upgrades_google_and_youtube_urls() {
         assert_eq!(
-            high_resolution_variant("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", 1080)
-                .as_deref(),
+            high_resolution_variant(
+                "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj",
+                1080
+            )
+            .as_deref(),
             Some("https://lh3.googleusercontent.com/abc=w1080-h1080-l90-rj")
         );
         assert_eq!(
