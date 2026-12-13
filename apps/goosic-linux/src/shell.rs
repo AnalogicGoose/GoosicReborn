@@ -3672,6 +3672,30 @@ mod presentation_tests {
         settle();
         capture(&shell.window, "artist-hero-wide");
 
+        // Capture a playlist whose list continues: its count reads "N+ songs" until it is whole
+        ui::set_rows(
+            &shell.rows,
+            vec![
+                PageRow::Back,
+                PageRow::CollectionHeader {
+                    title: "Late Night Drive".into(),
+                    subtitle: "Playlist · Goosic".into(),
+                    kind: "Playlist".into(),
+                    thumbnail: Some(remote.into()),
+                    tracks: tracks.clone(),
+                    playlist_id: None,
+                    has_more: true,
+                },
+                PageRow::Track {
+                    track: Box::new(tracks[0].clone()),
+                    context: tracks.clone(),
+                },
+                PageRow::More(crate::pages::MoreRow::Available),
+            ],
+        );
+        settle();
+        capture(&shell.window, "collection-more-wide");
+
         // Capture Mini Player window
         shell.open_mini_player();
         settle();

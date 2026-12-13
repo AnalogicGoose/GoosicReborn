@@ -705,26 +705,7 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             }
             padded(&header, 12, 10)
         }
-        PageRow::CollectionHeader {
-            title,
-            subtitle,
-            kind,
-            thumbnail,
-            tracks,
-            playlist_id,
-        } => padded(
-            &collection_header(
-                title,
-                subtitle,
-                kind,
-                thumbnail.as_deref(),
-                tracks,
-                playlist_id.as_deref(),
-                actions,
-            ),
-            8,
-            18,
-        ),
+        PageRow::CollectionHeader { .. } => padded(&collection_header(page_row, actions), 8, 18),
         PageRow::ArtistHero {
             artist_id,
             name,
@@ -872,15 +853,21 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
 
 /// macOS `NativeMacCollectionHeader`: rounded artwork beside title, pink byline, metadata,
 /// circular Shuffle button, and frosted glass Play capsule.
-fn collection_header(
-    title: &str,
-    subtitle: &str,
-    kind: &str,
-    thumbnail: Option<&str>,
-    tracks: &Rc<[Track]>,
-    playlist_id: Option<&str>,
-    actions: &Rc<Actions>,
-) -> gtk::Box {
+fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
+    let PageRow::CollectionHeader {
+        title,
+        subtitle,
+        kind,
+        thumbnail,
+        tracks,
+        playlist_id,
+        has_more,
+    } = header_row
+    else {
+        unreachable!("collection_header draws only a collection header");
+    };
+    let (thumbnail, playlist_id, has_more) =
+        (thumbnail.as_deref(), playlist_id.as_deref(), *has_more);
     let cover = artwork_picture(
         &actions.artwork,
         thumbnail,
@@ -903,10 +890,7 @@ fn collection_header(
         meta.append(&sub);
     }
     if !tracks.is_empty() {
-        let count = dim(&match tracks.len() {
-            1 => "1 song".to_owned(),
-            n => format!("{n} songs"),
-        });
+        let count = dim(&crate::pages::collection_count(tracks, has_more));
         count.add_css_class("goosic-collection-meta");
         meta.append(&count);
     }

@@ -685,7 +685,9 @@ save shuffle and repeat, or show a sentence. A song chosen on an album, a playli
 an artist plays that list in order; a search result or a shelf card starts a station of its own,
 which keeps a few recommendations ahead so Next never waits. Previous more than three seconds into
 a song starts it again. The queue panel's heading is the shared Up Next line, such as "From Liked
-Music · 99 songs". The GTK shell reads recommendations from the anonymous catalog only, since it
+Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
+total length, as "12 songs, 41 min"; while more of the list is still to come it reads "12+ songs",
+so a partial list never presents itself as whole. The GTK shell reads recommendations from the anonymous catalog only, since it
 has no reader inside an account's profile.
 
 Song menus offer Play next and Add to queue for guests as well as signed-in listeners. Queue
