@@ -13,6 +13,7 @@
 //! `RefCell` borrow is open. Hosts report back synchronously, and a report that finds the state
 //! already borrowed is a panic rather than a bug report.
 
+use goosic_shell_support::updates::UpdateChannel;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -228,6 +229,7 @@ impl Shell {
                 }),
                 open_url: Box::new(forward(weak, Shell::open_url)),
                 sort_tracks: Box::new(forward(weak, Shell::sort_tracks)),
+                set_update_channel: Box::new(forward(weak, Shell::set_update_channel)),
                 toggle_pause: Box::new(forward_unit(weak, Shell::toggle_pause)),
                 artwork: artwork.clone(),
             });
@@ -667,6 +669,7 @@ impl Shell {
             facts.legacy_available = settings.legacy_available;
             facts.hide_explicit = settings.hide_explicit;
             facts.start_page = settings.start_page.clone();
+            facts.update_channel = UpdateChannel::parse(&settings.update_channel);
             facts.reduce_motion = settings.reduce_motion;
             facts.artwork_background = settings.artwork_background;
             facts.autoplay = settings.autoplay;
@@ -789,6 +792,32 @@ impl Shell {
         self.render_soon();
     }
 
+    /// Switches between tested releases and pre-releases too. Switching back to stable never
+    /// downgrades: this copy stays as it is until a stable release passes it.
+    fn set_update_channel(self: &Rc<Self>, channel: UpdateChannel) {
+        if self.facts.borrow().update_channel == channel {
+            return;
+        }
+        {
+            let mut facts = self.facts.borrow_mut();
+            facts.update_channel = channel;
+            if !matches!(facts.update_status, crate::updater::UpdateStatus::Checking) {
+                facts.update_status = crate::updater::UpdateStatus::Idle;
+            }
+        }
+        self.save_preferences(PreferencesPatch {
+            update_channel: Some(
+                match channel {
+                    UpdateChannel::Stable => "stable",
+                    UpdateChannel::Experimental => "experimental",
+                }
+                .to_owned(),
+            ),
+            ..Default::default()
+        });
+        self.render_soon();
+    }
+
     fn set_debug_mode(self: &Rc<Self>, enabled: bool) {
         self.facts.borrow_mut().debug_mode = enabled;
         self.render_soon();
@@ -806,7 +835,8 @@ impl Shell {
             self.render_soon();
         }
         let weak = Rc::downgrade(self);
-        crate::updater::check(move |status| {
+        let channel = self.facts.borrow().update_channel;
+        crate::updater::check(channel, move |status| {
             let Some(shell) = weak.upgrade() else {
                 return;
             };
@@ -3887,6 +3917,18 @@ mod presentation_tests {
         shell.navigate(Route::Settings);
         settle();
         capture(&shell.window, "settings-narrow");
+        shell.set_update_channel(UpdateChannel::Experimental);
+        settle();
+        for _ in 0..4 {
+            let adjustment = shell.scroller.vadjustment();
+            // The Updates section sits above Keyboard shortcuts and the account sections.
+            adjustment.set_value(adjustment.upper() - adjustment.page_size() - 620.0);
+            settle();
+        }
+        capture(&shell.window, "settings-updates-narrow");
+        shell.set_update_channel(UpdateChannel::Stable);
+        shell.scroller.vadjustment().set_value(0.0);
+        settle();
         assert!(
             shell.window.width() <= 500,
             "settings must fit narrow windows"
