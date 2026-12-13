@@ -1098,6 +1098,15 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
         PageRow::TrackShelf(tracks) => padded(&track_shelf(tracks, actions), 0, 12),
         PageRow::CardShelf { title, cards } => padded(&card_shelf(title, cards, actions), 14, 14),
         PageRow::Cards(cards) => padded(&card_strip(cards, actions).0, 0, 14),
+        PageRow::ShowAll(id) => {
+            let button = gtk::Button::with_label("Show all");
+            button.add_css_class("goosic-glass-pill-action");
+            button.set_halign(gtk::Align::Start);
+            button.set_tooltip_text(Some("Every song, as a playlist"));
+            let (actions, id) = (actions.clone(), id.clone());
+            button.connect_clicked(move |_| (actions.open)(EntityReference::Playlist(id.clone())));
+            padded(&button, 6, 12)
+        }
         PageRow::Truncated => padded(
             &dim("This page was long, so only the first part is shown."),
             4,

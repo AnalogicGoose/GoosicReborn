@@ -286,6 +286,13 @@ with the same tags, so the two can be compared line by line. Both lists are kept
 cleaned on reading: unknown names, Home, duplicates, pins with no id or an unknown kind are dropped.
 A pin keeps ids, a title and a cover address, never anything an account keeps private.
 
+## An artist's top songs
+
+An artist page lists its top songs once, through the shared `listed_tracks` and `listed_shelves`
+rule, even when YouTube Music sends them both as tracks and as a list shelf. Under them, Show all
+opens the playlist that holds every one of the artist's songs whenever the page names it, as the
+Mac and Windows apps do.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and

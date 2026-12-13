@@ -177,6 +177,8 @@ pub enum PageRow {
     Cards(Vec<Card>),
     /// The service clamped the page to fit one protocol frame, and the screen has to say so.
     Truncated,
+    /// An artist's top songs show a few of them; this opens the playlist that holds every one.
+    ShowAll(String),
     /// The settings screen's sections.
     Settings(ShellFacts),
     /// The end of a page that continues upstream.
@@ -1007,6 +1009,9 @@ fn body_rows(state: &LoadState, subject: &str) -> Vec<PageRow> {
         }],
         LoadState::Loaded(page) => {
             let mut rows = track_rows(&page.listed_tracks().into());
+            if let Some(all) = &page.all_tracks_id {
+                rows.push(PageRow::ShowAll(all.clone()));
+            }
             for shelf in page.listed_shelves() {
                 match shelf.track_list() {
                     Some(tracks) => {
@@ -2032,5 +2037,32 @@ mod tests {
             PageRow::ArtistHero { name, tracks, .. } if name == "Daft Punk" && tracks.len() == 1
         ));
         assert_eq!(rows[2], PageRow::ShelfTitle("Top Songs".into()));
+    }
+
+    #[test]
+    fn an_artists_top_songs_offer_every_song_once() {
+        let mut browser = Browser::new();
+        browser.open(EntityReference::Artist("UC123".into()));
+        let key = browser.current_key().unwrap();
+        browser.begin(&key, false);
+        browser.finish(
+            key,
+            answer(CatalogPage {
+                id: "UC123".into(),
+                title: "Daft Punk".into(),
+                tracks: vec![item(CatalogItemKind::Song, "a", Some("a"))],
+                all_tracks_id: Some("VLOLAK5uy_every_song".into()),
+                ..Default::default()
+            }),
+        );
+        let rows = rows(&browser);
+        let at = rows
+            .iter()
+            .position(|row| *row == PageRow::ShowAll("VLOLAK5uy_every_song".into()))
+            .expect("Show all is offered");
+        assert!(
+            matches!(rows[at - 1], PageRow::Track { .. }),
+            "it sits under the songs it continues"
+        );
     }
 }

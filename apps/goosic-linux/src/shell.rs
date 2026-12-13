@@ -4058,6 +4058,7 @@ mod presentation_tests {
                     context: tracks.clone(),
                     album_column: false,
                 },
+                PageRow::ShowAll("VLOLAK5uy_every_song".into()),
             ],
         );
         shell.search_bar.set_visible(false);
