@@ -168,7 +168,7 @@ way. The layout follows the macOS shell's composition: a grouped adaptive sideba
 Playing Next or Lyrics panel sit over the content, and a compact transport capsule floats at the
 bottom. Home presents song shelves as horizontally scrolling columns of four compact rows. GTK
 uses neutral light and dark palettes with native controls, and the floating surfaces are frosted
-glass, described [below](#frosted-glass-and-the-mesh-backdrop). Like macOS and Windows since 0.4.4,
+glass, described [below](#frosted-glass-and-the-artwork-backdrop). Like macOS and Windows since 0.4.4,
 it has no colour accent: icons, active controls, the playing queue row and a page's Play button
 are drawn in the neutral primary colour, white in dark mode and near-black in light mode, and the
 full player stays white on its dark surface in both. The playing cover takes the shape of its
@@ -177,7 +177,7 @@ picture in the player bar, the full player and the Mini Player, through `cover_a
 wide rather than cropped, while pausing still steps the cover back inside the same footprint. The adaptive
 and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
-## Frosted glass and the mesh backdrop
+## Frosted glass and the artwork backdrop
 
 GTK 4's CSS has no `backdrop-filter`, so a translucent fill over the page can only tint it, never
 blur it. `glass.rs` gets the frosted look the other way round: a glass container snapshots the
@@ -186,19 +186,26 @@ it there, and then draws a frosted veil, a highlight along the top edge and a th
 snapshotting its own controls on top. The blur therefore happens in the renderer, on whatever GSK
 backend the desktop gives GTK, and no pixel is read back on the main loop. The sidebar, the side
 panel, the transport capsule in both its one-row and two-row forms, the search pill, the category
-selector and the Full Player's and Mini Player's chrome are all glass. A guard stops a glass
+selector and the Full Player's and Mini Player's chrome are all glass. The Full Player's top
+capsules and its Like and More circles are clear glass, as Music draws its full-screen chrome: a
+light wash and rim over the blurred backdrop with no dark base of their own, and the volume fills
+white rather than tinting the artwork. A guard stops a glass
 surface from snapshotting another one inside it, which would recurse. High contrast skips the blur
 and the transparency entirely and draws solid surfaces with crisp borders, as UI_DESIGN.md asks.
 
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
-`artwork_background` setting. The Full Player and the Mini Player use something richer: `mesh.rs`
-samples the cover at 48 by 48, keeps its five most common colours, and lays them out as a seeded
-six-by-six grid of soft blobs that drift and breathe. The layout is seeded from that palette, so
-the same cover always produces the same arrangement, and the module also asks YouTube's image
-servers for a larger cover than the row was given. It is ported from the previous Goosic's
-now-playing background through the macOS `NowPlayingMesh`, and carries the GPL notice. Reduced
-motion stops the animation and high contrast replaces the mesh with a solid black surface.
+`artwork_background` setting. The Full Player and the Mini Player draw the cover's own colours at
+full depth, as macOS and Windows do: `field.rs` follows the macOS `NowPlayingArtworkTexture` recipe
+step for step. It fills the cover into a 128-pixel square, twists it most strongly at the centre,
+blurs it with a 37-pixel tent made of two box passes each way, raises saturation 1.9 times and
+grades it with a curve that caps the brightest channel at 204 of 255, so white text stays legible
+without a grey veil. Over black, one copy of that texture fills the window upside down and a
+second, larger copy at 64 percent sways 0.29 radians either way about an off-centre pivot over 22
+seconds, sized so its edges never enter the window. The sway runs on the window's frame clock, so
+it stops whenever the window is hidden or minimised, and reduced motion holds it still. High
+contrast replaces the backdrop with solid black. `cover.rs` asks YouTube's image servers for a
+larger cover than the row was given and samples an artist banner for its page tint.
 
 ## Word-timed lyrics
 
@@ -211,7 +218,11 @@ line-timed song lights the whole active line. No word schedule is ever estimated
 away from the active one are blurred by their distance from it, and come sharp under the pointer,
 under keyboard focus, while the listener scrolls by hand, and always in high contrast. Following is
 a spring anchored at 36% of the panel's height, and a manual scroll suspends it until Resume
-lyrics is chosen. The position between the page's half-second reports is interpolated so a word
+lyrics is chosen. Lyrics are 48 pixels in the Full Player and 25 in the side panel, the sizes
+UI_DESIGN.md gives every platform. Beside the cover the Full Player's lyrics take the window's full
+height, passing under the top capsules, which float on their own so the gap between them still
+scrolls the lyrics, and fading out gradually toward the bottom edge; they draw no scrollbar over
+the artwork. The position between the page's half-second reports is interpolated so a word
 does not jump.
 
 Import Timed Lyrics opens the desktop's file chooser for a JSON timing file, validates it, and
@@ -221,7 +232,7 @@ changes the audio.
 ## The Mini Player
 
 `mini_player.rs` is the compact window the Mac calls its mini player: 320 by 470 logical pixels,
-with the Full Player's mesh backdrop and glass capsules, a cover that steps back when playback
+with the Full Player's artwork backdrop and glass capsules, a cover that steps back when playback
 pauses, and the same audio-taper volume curve as the main transport. It drives the existing leased
 host and holds no playback of its own. Closing it hides it and never interrupts the music.
 
@@ -517,7 +528,8 @@ apps/goosic-linux/
         full_player.rs     expanded cover, lyrics and queue presentation
         mini_player.rs     the compact Mini Player window
         glass.rs           frosted-glass containers blurred in GSK's render graph
-        mesh.rs            the cover palette and seeded 6x6 mesh behind the Full and Mini Player
+        field.rs           the twisted, blurred cover backdrop behind the Full and Mini Player
+        cover.rs           larger cover renders and artist banner tint sampling
         backdrop.rs        cropped artwork blur through GTK's render graph
         layout.rs          tested window breakpoints and transport placement
         shell_presentation.rs window layout, shortcuts and sleep-timer orchestration
@@ -640,7 +652,7 @@ browser theme. Opening, closing and resizing never unmount the WebKitGTK playbac
 playing cover can also form a cropped, blurred browsing backdrop; GTK's render graph performs
 the blur, and the saved `artwork_background` setting now has an Appearance control and affects
 the browser. The floating surfaces are frosted glass blurred in the same render graph, described
-[above](#frosted-glass-and-the-mesh-backdrop); that is GTK's own rendering, not a claim that the
+[above](#frosted-glass-and-the-artwork-backdrop); that is GTK's own rendering, not a claim that the
 compositor blurs what lies behind the window.
 
 The queue is `goosic_shell_support::queue_engine`, the same state machine the macOS and Windows
@@ -669,7 +681,7 @@ browsing, search, light/dark settings, volume, queue, expanded cover and lyrics 
 geometry assertions keep the transport in the window and preserve its bounds when volume opens. Pure tests cover the engine-drawn queue, duplicate entries, clear/undo expiry
 and window breakpoints. These checks establish rendering and offline behavior, not real account,
 audio, screen-reader or compositor acceptance. The Mini Player, word-timed lyrics, Discord status
-and update checks are now in the shell. The mesh, lyrics, Discord and update rules have unit tests;
+and update checks are now in the shell. The artwork backdrop, lyrics, Discord and update rules have unit tests;
 the Mini Player window and the glass containers have none of their own, and none of the four has
 had a live desktop check yet. The offline Flatpak build and its service exchange tests pass on GNOME 50. Plasma's native GTK scrollbar sliders emit minimum-size warnings
 during desktop capture; a debugger trace places them in scrolled-window scrollbar measurement,
@@ -686,7 +698,7 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | NVIDIA hardware, and GNOME, Xfce and COSMIC sessions | a person | Every live check ran on Plasma with Intel graphics |
 | Account-scoped mutations with a real account | a person | Read-only Home, playlists, liked songs and the owned-playlist list passed a live native test; mutations are built but have not been exercised against that account |
 | Exact owned-playlist item edits | `platform/linux` | Rename, privacy and delete are present; removing or moving one entry needs its per-entry `setVideoId`, which the current catalog projection drops |
-| Frosted glass and the mesh backdrop on a real compositor | a person | Compiled, with unit tests for the mesh palette and layout only; smoothness, GPU cost and appearance on Plasma, GNOME and NVIDIA are unobserved |
+| Frosted glass and the artwork backdrop on a real compositor | a person | Compiled, with unit tests for the backdrop texture, sway and coverage only; smoothness, GPU cost and appearance on Plasma, GNOME and NVIDIA are unobserved |
 | Word-timed highlight against a real song with word timing | a person | The sweep follows `lyrics_motion` and the imported-file path is wired; no live song with word timestamps has been watched on Linux |
 | The Mini Player during real playback | a person | The window drives the leased host; opening, closing and controlling it while a song plays has not been observed |
 | Discord status with a running Discord desktop app | a person | The IPC framing and coalescing are built; no presence has been seen on a real profile, natively or through the Flatpak's socket permissions |

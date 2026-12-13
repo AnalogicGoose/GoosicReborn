@@ -3642,6 +3642,12 @@ mod presentation_tests {
         shell.sync_side_panels();
         settle();
         shell.refresh_panels();
+        // The followed line's spring scroll moves on each position update, as playback ticks
+        // would drive it; let it finish before the picture.
+        for _ in 0..12 {
+            settle();
+            shell.refresh_panels();
+        }
         settle();
         capture(&shell.window, "full-lyrics-wide");
         shell.window.set_default_size(480, 640);

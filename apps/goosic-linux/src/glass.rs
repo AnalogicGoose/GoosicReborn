@@ -40,6 +40,11 @@ pub enum GlassKind {
     Capsule,
     /// Circular frosted icon button (Like, More, Artist Hero About/Subscribe).
     Circle,
+    /// The Full Player's clear glass capsule, as Music draws its full-screen chrome: a light
+    /// wash and rim over the backdrop, never a dark plate.
+    ClearCapsule,
+    /// The Full Player's clear glass circle (Like, More), to match its capsules.
+    ClearCircle,
     /// Rounded glass card (Find bar, inline notices, settings card).
     Card,
 }
@@ -52,8 +57,8 @@ impl GlassKind {
             Self::PlayerPill | Self::PlayerStacked => 32.0,
             Self::SearchPill => 28.0,
             Self::SegmentedPill => 24.0,
-            Self::Capsule => 26.0,
-            Self::Circle => 22.0,
+            Self::Capsule | Self::ClearCapsule => 26.0,
+            Self::Circle | Self::ClearCircle => 22.0,
             Self::Card => 24.0,
         }
     }
@@ -65,7 +70,9 @@ impl GlassKind {
             | Self::SearchPill
             | Self::SegmentedPill
             | Self::Capsule
-            | Self::Circle => height / 2.0,
+            | Self::Circle
+            | Self::ClearCapsule
+            | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
         }
@@ -89,6 +96,7 @@ impl GlassKind {
             (Self::SegmentedPill, true) => gdk::RGBA::new(0.94, 0.94, 0.97, 0.68),
             (Self::Capsule, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.34),
             (Self::Circle, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.30),
+            (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
             (Self::Card, false) => gdk::RGBA::new(0.12, 0.11, 0.18, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
         }
@@ -100,6 +108,7 @@ impl GlassKind {
                 gdk::RGBA::new(1.0, 1.0, 1.0, 0.04)
             }
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.14),
+            (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.16),
             (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.11),
             (_, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.36),
         }
@@ -108,6 +117,7 @@ impl GlassKind {
     fn border(self, light: bool) -> ([f32; 4], gdk::RGBA) {
         let color = match (self, light) {
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.24),
+            (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.30),
             (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.20),
             (_, true) => gdk::RGBA::new(0.0, 0.0, 0.0, 0.11),
         };
@@ -132,7 +142,7 @@ impl GlassKind {
                 Some((0.0, 5.0, 16.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.72)))
             }
             Self::SidebarOverlay => Some((8.0, 0.0, 28.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
-            Self::Sidebar | Self::SidePanel => None,
+            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle => None,
         }
     }
 }
@@ -200,7 +210,10 @@ mod imp {
                     snapshot.push_rounded_clip(&rounded);
 
                     // Opaque base prevents sharp underlying pixels from bleeding through the blur.
-                    let base = if matches!(kind, GlassKind::Capsule | GlassKind::Circle) {
+                    // Clear glass has no base of its own: only the blurred backdrop shows.
+                    let base = if matches!(kind, GlassKind::ClearCapsule | GlassKind::ClearCircle) {
+                        gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+                    } else if matches!(kind, GlassKind::Capsule | GlassKind::Circle) {
                         gdk::RGBA::new(0.06, 0.05, 0.09, 1.0)
                     } else if light {
                         gdk::RGBA::new(0.96, 0.96, 0.98, 1.0)

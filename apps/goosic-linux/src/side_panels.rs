@@ -391,8 +391,10 @@ impl LyricLineWidget {
         } else {
             pango::Weight::Semibold
         });
-        let size_pt = if imp.immersive.get() { 20 } else { 14 };
-        desc.set_size(size_pt * pango::SCALE);
+        // 48 and 25 logical pixels, as UI_DESIGN.md sets for the full player and the side panel
+        // on every platform; Pango sizes are points at 96 dpi, three quarters of a pixel.
+        let size_px = if imp.immersive.get() { 48 } else { 25 };
+        desc.set_size(size_px * 3 / 4 * pango::SCALE);
         layout.set_font_description(Some(&desc));
         layout
     }
@@ -593,6 +595,9 @@ mod fade_mask_imp {
     pub struct FadeMask {
         pub child: RefCell<Option<gtk::Widget>>,
         pub enabled: Cell<bool>,
+        /// The full player's full-height lyrics: a longer fade under the top capsules and a
+        /// gradual one toward the bottom edge.
+        pub full_height: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -627,8 +632,14 @@ mod fade_mask_imp {
                 return;
             }
             let bounds = graphene::Rect::new(0.0, 0.0, w, h);
-            let top = (44.0 / h).clamp(0.04, 0.16);
-            let bottom = (1.0 - 60.0 / h).clamp(0.80, 0.96);
+            let (top, bottom) = if self.full_height.get() {
+                ((110.0 / h).clamp(0.08, 0.24), 0.62)
+            } else {
+                (
+                    (44.0 / h).clamp(0.04, 0.16),
+                    (1.0 - 60.0 / h).clamp(0.80, 0.96),
+                )
+            };
             let clear = gdk::RGBA::new(1.0, 1.0, 1.0, 0.0);
             let solid = gdk::RGBA::new(1.0, 1.0, 1.0, 1.0);
 
@@ -671,6 +682,12 @@ impl FadeMask {
 
     fn set_enabled(&self, enabled: bool) {
         if self.imp().enabled.replace(enabled) != enabled {
+            self.queue_draw();
+        }
+    }
+
+    fn set_full_height(&self, full_height: bool) {
+        if self.imp().full_height.replace(full_height) != full_height {
             self.queue_draw();
         }
     }
@@ -836,8 +853,19 @@ impl LyricsPanel {
 
     pub fn set_immersive(&self, immersive: bool) {
         self.immersive.set(immersive);
+        // The full player's lyrics still scroll, but draw no scrollbar over the artwork.
+        self.scroller.set_vscrollbar_policy(if immersive {
+            gtk::PolicyType::External
+        } else {
+            gtk::PolicyType::Automatic
+        });
         self.header.set_visible(!immersive);
         self.status.set_visible(!immersive);
+    }
+
+    /// Whether the lyrics run the full player's full height beside the cover.
+    pub fn set_full_height(&self, full_height: bool) {
+        self.fade_mask.set_full_height(full_height);
     }
 
     pub fn set_appearance(&self, light: bool, high_contrast: bool, reduce_motion: bool) {
@@ -922,9 +950,17 @@ impl LyricsPanel {
                     let viewport = adj.page_size();
                     if viewport > 0.0 {
                         let (pad_top, pad_bottom) = padding(viewport, self.immersive.get());
-                        self.top_spacer.set_height_request(pad_top.round() as i32);
-                        self.bottom_spacer
-                            .set_height_request(pad_bottom.round() as i32);
+                        let (pad_top, pad_bottom) =
+                            (pad_top.round() as i32, pad_bottom.round() as i32);
+                        // New padding only reaches the scroll range after the next layout, which
+                        // can hold the first scroll short of the anchor; follow again next time.
+                        if self.top_spacer.height_request() != pad_top
+                            || self.bottom_spacer.height_request() != pad_bottom
+                        {
+                            self.top_spacer.set_height_request(pad_top);
+                            self.bottom_spacer.set_height_request(pad_bottom);
+                            self.needs_scroll.set(true);
+                        }
                         if let Some(bounds) = target_widget.compute_bounds(&self.lines) {
                             let scrollable = (adj.upper() - viewport).max(0.0);
                             let dest = target(
