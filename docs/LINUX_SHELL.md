@@ -261,6 +261,24 @@ uses the notification portal and needs no extra permission, and clicking it acti
 brings the window back. Unlike Windows, GNotification cannot ask for silence; whether the
 notification makes a sound is the desktop's choice.
 
+## Editing the sidebar
+
+Edit Sidebar, in Settings under Appearance and on a right-click in the sidebar, chooses which
+destinations the sidebar shows and orders what is pinned to it, as the Windows app's Edit Sidebar
+does. Search, Home and Settings are never offered for hiding, so the way back to the setting that
+brings an item back cannot be hidden, and a heading leaves with the last item under it. A playlist,
+album, artist or song is pinned from its page or its menu: the pin button beside a playlist's or
+album's Play, the artist page's About menu, or Pin Song in a song's menu. Pins sit at the top of
+the sidebar, at most thirty of them, in the order they were pinned; a right-click on one opens it,
+moves it up or down, or unpins it, and the Edit Sidebar window does the same with buttons. A pinned
+song plays; anything else opens its page.
+
+`sidebar_prefs.rs` holds the rule without GTK, the same rule as Windows' `SidebarCustomization`,
+with the same tags, so the two can be compared line by line. Both lists are kept in
+`$XDG_CONFIG_HOME/goosic/sidebar.json`, a shell preference like Discord status, and a stored list is
+cleaned on reading: unknown names, Home, duplicates, pins with no id or an unknown kind are dropped.
+A pin keeps ids, a title and a cover address, never anything an account keeps private.
+
 ## Launch at login
 
 When Launch at login is turned on in Settings, Goosic starts when the listener signs in, as Launch
@@ -457,6 +475,7 @@ variables rather than spelling out a path.
 | Web engine cache, one per profile | `$XDG_CACHE_HOME/goosic/web/<uuid>` | the shell |
 | Catalog artwork | `$XDG_CACHE_HOME/goosic/artwork` | the shell |
 | Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
+| Sidebar choices and pins | `$XDG_CONFIG_HOME/goosic/sidebar.json` | the shell |
 | Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
@@ -590,6 +609,7 @@ apps/goosic-linux/
         playback.rs        queue, lease and transport state, decided without GTK
         lyrics.rs          the lyrics panel's lookups and highlight, decided without GTK
         ui.rs              page rows, sidebar, search bar, settings screen
+        sidebar_prefs.rs   hidden sidebar destinations and pins, decided without GTK
         ui.css             the stylesheet, compiled in and loaded by theme.rs
         player_bar.rs      compact/full transport and the fixed-size volume layer
         full_player.rs     expanded cover, lyrics and queue presentation

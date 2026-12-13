@@ -124,6 +124,8 @@ pub enum PageRow {
         sort: Option<TrackSort>,
         /// `Some(paused)` while this page's own list is playing.
         playing_here: Option<bool>,
+        /// What pinning this album or playlist to the sidebar keeps.
+        pin: Option<crate::sidebar_prefs::Pin>,
     },
     /// macOS-style artist page hero with edge-to-edge banner/portrait, audience and round actions.
     ArtistHero {
@@ -872,6 +874,18 @@ impl Browser {
                         (EntityReference::Playlist(id), Some(_)) => Some(id.clone()),
                         _ => None,
                     };
+                    let pin = match entity {
+                        EntityReference::Album(id) => Some(("album", id)),
+                        EntityReference::Playlist(id) => Some(("playlist", id)),
+                        _ => None,
+                    }
+                    .map(|(pin_kind, id)| crate::sidebar_prefs::Pin {
+                        kind: pin_kind.to_owned(),
+                        id: id.clone(),
+                        title: page.title.clone(),
+                        subtitle: page.subtitle.clone(),
+                        thumbnail: cover.clone(),
+                    });
                     rows.push(PageRow::CollectionHeader {
                         title: page.title.clone(),
                         subtitle: detail_subtitle(kind, &page.subtitle),
@@ -882,6 +896,7 @@ impl Browser {
                         has_more: false,
                         sort: None,
                         playing_here,
+                        pin,
                     });
                 } else {
                     rows.push(PageRow::Header {
@@ -1080,6 +1095,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             has_more,
             sort,
             playing_here,
+            pin,
         } => {
             let tracks: Rc<[Track]> = tracks
                 .iter()
@@ -1097,6 +1113,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 has_more,
                 sort,
                 playing_here,
+                pin,
             })
         }
         PageRow::ArtistHero {
@@ -1236,6 +1253,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
                 playlist_id,
                 has_more,
                 playing_here,
+                pin,
                 ..
             } => out.push(PageRow::CollectionHeader {
                 title,
@@ -1247,6 +1265,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
                 has_more,
                 sort: Some(order),
                 playing_here,
+                pin,
             }),
             other => out.push(other),
         }

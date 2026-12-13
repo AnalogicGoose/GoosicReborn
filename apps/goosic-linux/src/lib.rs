@@ -29,6 +29,7 @@ mod player_bar;
 pub mod service;
 pub mod shell;
 mod side_panels;
+pub mod sidebar_prefs;
 mod status_icon;
 mod system_sleep;
 pub mod theme;

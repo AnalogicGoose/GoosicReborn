@@ -61,6 +61,7 @@ use crate::personal_host::PersonalHost;
 use crate::playback::{queue_track, Player};
 use crate::player_bar::{BarActions, PlayerBar};
 use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
+use crate::sidebar_prefs::{Pin, SidebarPrefs};
 use crate::status_icon::{StatusIcon, TrayHandlers};
 use crate::system_sleep::SystemSleep;
 use crate::web_profile;
@@ -98,6 +99,8 @@ pub struct Shell {
     mini_player: MiniPlayer,
     discord: DiscordPresence,
     now_playing: crate::now_playing::NowPlayingNotifier,
+    /// Destinations hidden from the sidebar, and what is pinned to it.
+    sidebar_prefs: RefCell<SidebarPrefs>,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
     /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
@@ -170,6 +173,15 @@ impl Shell {
                     weak,
                     Shell::set_now_playing_notifications,
                 )),
+                toggle_pin: Box::new(forward(weak, Shell::toggle_pin)),
+                is_pinned: Box::new({
+                    let weak = weak.clone();
+                    move |kind, id| {
+                        weak.upgrade()
+                            .is_some_and(|shell| shell.sidebar_prefs.borrow().is_pinned(kind, id))
+                    }
+                }),
+                edit_sidebar: Box::new(forward_unit(weak, Shell::edit_sidebar)),
                 set_launch_at_login: Box::new(forward(weak, Shell::set_launch_at_login)),
                 set_debug_mode: Box::new(forward(weak, Shell::set_debug_mode)),
                 toggle_autoplay: Box::new(forward_unit(weak, Shell::toggle_autoplay)),
@@ -259,6 +271,17 @@ impl Shell {
                 sign_in: Box::new(forward_unit(weak, Shell::sign_in)),
                 switch_account: Box::new(forward(weak, Shell::switch_account)),
                 sign_out: Box::new(forward_unit(weak, Shell::sign_out)),
+                open_pin: Box::new(forward(weak, Shell::open_pin)),
+                move_pin: Box::new({
+                    let weak = weak.clone();
+                    move |index, offset| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.move_pin(index, offset);
+                        }
+                    }
+                }),
+                unpin: Box::new(forward(weak, Shell::unpin)),
+                edit_sidebar: Box::new(forward_unit(weak, Shell::edit_sidebar)),
                 artwork: artwork.clone(),
             });
             let official = OfficialHost::new(official_host::Handlers {
@@ -500,6 +523,7 @@ impl Shell {
                 mini_player,
                 discord,
                 now_playing,
+                sidebar_prefs: RefCell::new(SidebarPrefs::load()),
                 official,
                 personal,
                 saved_pages: PageCache::new(),
@@ -537,6 +561,7 @@ impl Shell {
                 shell.refresh_player();
             }
         });
+        shell.sidebar.apply_prefs(&shell.sidebar_prefs.borrow());
         shell.wire_keyboard();
         shell.wire_layout();
         shell.wire_sleep_timer();
@@ -844,6 +869,89 @@ impl Shell {
             facts.launch_at_login_error = result.err();
         }
         self.render_soon();
+    }
+
+    /// Saves a change to the sidebar, then redraws it and any page that offers Pin or Unpin.
+    fn change_sidebar(self: &Rc<Self>, change: impl FnOnce(&mut SidebarPrefs)) {
+        let prefs = {
+            let mut prefs = self.sidebar_prefs.borrow_mut();
+            change(&mut prefs);
+            prefs.save();
+            prefs.clone()
+        };
+        self.sidebar.apply_prefs(&prefs);
+        self.render_soon();
+    }
+
+    fn toggle_pin(self: &Rc<Self>, pin: Pin) {
+        if self.sidebar_prefs.borrow().is_pinned(&pin.kind, &pin.id) {
+            self.change_sidebar(|prefs| prefs.unpin(&pin.kind, &pin.id));
+            return;
+        }
+        if self.sidebar_prefs.borrow().pins.len() >= crate::sidebar_prefs::MAXIMUM_PINS {
+            self.set_status(&format!(
+                "The sidebar holds {} pins. Unpin one to make room.",
+                crate::sidebar_prefs::MAXIMUM_PINS
+            ));
+            return;
+        }
+        self.change_sidebar(|prefs| {
+            prefs.pin(pin);
+        });
+    }
+
+    fn unpin(self: &Rc<Self>, pin: Pin) {
+        self.change_sidebar(|prefs| prefs.unpin(&pin.kind, &pin.id));
+    }
+
+    fn move_pin(self: &Rc<Self>, index: usize, offset: isize) {
+        self.change_sidebar(|prefs| prefs.move_pin(index, offset));
+    }
+
+    fn open_pin(self: &Rc<Self>, pin: Pin) {
+        match pin.entity() {
+            Some(entity) => self.open(entity),
+            None => {
+                let track = pin.track();
+                let context: Rc<[Track]> = Rc::from(vec![track.clone()]);
+                self.play(track, context);
+            }
+        }
+    }
+
+    fn edit_sidebar(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let window = ui::edit_sidebar_window(
+            self.window.upcast_ref(),
+            ui::EditSidebarActions {
+                current: Box::new({
+                    let weak = weak.clone();
+                    move || {
+                        weak.upgrade()
+                            .map(|shell| shell.sidebar_prefs.borrow().clone())
+                            .unwrap_or_default()
+                    }
+                }),
+                set_shown: Box::new({
+                    let weak = weak.clone();
+                    move |tag, shown| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.change_sidebar(|prefs| prefs.set_shown(tag, shown));
+                        }
+                    }
+                }),
+                move_pin: Box::new({
+                    let weak = weak.clone();
+                    move |index, offset| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.move_pin(index, offset);
+                        }
+                    }
+                }),
+                unpin: Box::new(forward(&weak, Shell::unpin)),
+            },
+        );
+        window.present();
     }
 
     fn set_debug_mode(self: &Rc<Self>, enabled: bool) {
@@ -3714,6 +3822,51 @@ mod presentation_tests {
         capture(&shell.window, "queue-wide");
         shell.toggle_queue();
 
+        // Capture a customised sidebar: Charts and Moods & genres hidden, three pins, and the
+        // Edit Sidebar window over it.
+        shell.change_sidebar(|prefs| {
+            prefs.set_shown("charts", false);
+            prefs.set_shown("moodsAndGenres", false);
+        });
+        shell.toggle_pin(Pin::song(&tracks[0]));
+        shell.toggle_pin(crate::sidebar_prefs::Pin {
+            thumbnail: cards[1].thumbnail.clone(),
+            ..crate::sidebar_prefs::Pin::new("album", "MPfixture", "Saturdays = Youth")
+        });
+        shell.toggle_pin(crate::sidebar_prefs::Pin::new("artist", "UCfixture", "M83"));
+        shell.move_pin(2, -2);
+        let names: Vec<_> = shell
+            .sidebar_prefs
+            .borrow()
+            .pins
+            .iter()
+            .map(|pin| pin.title.clone())
+            .collect();
+        assert_eq!(names[0], "M83", "Move Up stops at the top");
+        assert!(shell.sidebar.pins.is_visible());
+        assert_eq!(
+            crate::sidebar_prefs::SidebarPrefs::load(),
+            *shell.sidebar_prefs.borrow(),
+            "the sidebar is saved as it changes"
+        );
+        settle();
+        capture(&shell.window, "sidebar-pins-wide");
+        shell.edit_sidebar();
+        settle();
+        let editor = shell
+            .window
+            .application()
+            .expect("the window belongs to the application")
+            .windows()
+            .into_iter()
+            .find(|window| window.title().as_deref() == Some("Edit Sidebar"))
+            .expect("Edit Sidebar opens a window");
+        capture(&editor, "edit-sidebar");
+        editor.close();
+        shell.change_sidebar(|prefs| *prefs = crate::sidebar_prefs::SidebarPrefs::default());
+        settle();
+        assert!(!shell.sidebar.pins.is_visible());
+
         // Capture Search landing page (frosted pill + segmented picker + recent searches + colored Browse cards)
         shell
             .browser
@@ -3771,6 +3924,11 @@ mod presentation_tests {
                     has_more: true,
                     sort: Some(crate::pages::TrackSort::Album),
                     playing_here: Some(false),
+                    pin: Some(crate::sidebar_prefs::Pin::new(
+                        "playlist",
+                        "PLfixture",
+                        "Late Night Drive",
+                    )),
                 },
                 PageRow::Track {
                     track: Box::new(tracks[0].clone()),
