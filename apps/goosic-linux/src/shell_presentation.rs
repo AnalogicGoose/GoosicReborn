@@ -77,6 +77,25 @@ impl Shell {
     }
 
     pub(super) fn pause_for_sleep(&self) {
+        self.pause_as_listener();
+        self.set_status("Sleep timer finished. Pause requested.");
+    }
+
+    /// The computer is about to sleep. The pause is the listener's own, so WebKit has nothing to
+    /// resume on waking and a late playing report cannot undo it.
+    pub(super) fn pause_for_system_sleep(&self) {
+        let playing = {
+            let player = self.player.borrow();
+            player.confirmed && !player.paused
+        };
+        eprintln!("goosic: system sleep: paused={playing}");
+        self.pause_as_listener();
+        if playing {
+            self.set_status("Paused because the computer went to sleep.");
+        }
+    }
+
+    fn pause_as_listener(&self) {
         let (owner, generation) = {
             let mut player = self.player.borrow_mut();
             player.listener_paused = true;
@@ -86,7 +105,6 @@ impl Shell {
         if owner == Owner::OfficialWebView && self.official.is_loaded_for(generation) {
             self.official.pause();
         }
-        self.set_status("Sleep timer finished. Pause requested.");
     }
 
     pub(super) fn apply_layout(&self) {

@@ -338,6 +338,13 @@ inhibits suspend through GTK, which goes through the Inhibit portal or the sessi
 and releases the inhibition as soon as nothing is audible. It does not stop the screen from locking;
 music is not a video.
 
+That inhibition stops an idle suspend, not a lid close or a suspend the listener chose. For those,
+the shell listens for logind's `PrepareForSleep` on the system bus and pauses as the listener, as
+macOS and Windows do when the system announces sleep, so WebKit has nothing to resume and waking is
+silent until somebody presses Play. The Flatpak may talk to `org.freedesktop.login1` on the system
+bus for this alone. Without a system bus the shell plays as before and the machine resumes where it
+left off.
+
 One of the two behaviours this section said had to be heard rather than argued has been: closing
 the window during playback left the page playing, with its stream uncorked. The other is still an
 expectation. WebKitGTK may throttle timers in a page whose view is hidden, which would slow the
@@ -525,6 +532,7 @@ apps/goosic-linux/
         discord.rs         Discord status over the desktop app's local IPC socket
         updater.rs         the anonymous GitHub Releases update check
         status_icon.rs     StatusNotifierItem and its dbusmenu, where a watcher exists
+        system_sleep.rs    pauses when logind announces that the computer is about to sleep
         background.rs      hiding on close, holding the app, Ctrl+Q, inhibit, the Background portal
     data/                  desktop file, metainfo and scalable icon
     packaging/flatpak/     manifest and locked vendored crate source lists
