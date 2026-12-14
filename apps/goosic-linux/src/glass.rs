@@ -36,6 +36,21 @@ const LIQUID_MARGIN: f32 = 8.0;
 /// ring wherever it differs from what the window really draws there, such as under a scrim.
 const LIQUID_RIM_PX: f32 = 1.0;
 
+/// On a HiDPI screen, the share of its pixels SparkGlass draws at. Glass is mostly blurred
+/// backdrop, so drawing it a little below the screen's density and letting GSK scale it up costs
+/// far less (about half the pixels at 2x) and only softens its rim a touch.
+const HIDPI_LIQUID_SHARE: f32 = 0.75;
+
+/// The scale SparkGlass draws at for a surface of `display` device pixels per logical pixel: the
+/// screen's own below 2x, and from 2x up the HiDPI share of it.
+fn liquid_render_scale(display: f32) -> f32 {
+    if display >= 2.0 {
+        display * HIDPI_LIQUID_SHARE
+    } else {
+        display
+    }
+}
+
 /// At the clear end of the Liquid Glass slider, the share of its blur and veil frosted glass keeps.
 const CLEAR_BLUR: f32 = 0.5;
 const CLEAR_VEIL: f32 = 0.35;
@@ -315,11 +330,13 @@ mod imp {
             let Some(renderer) = native.renderer() else {
                 return false;
             };
-            let scale = native
+            let display_scale = native
                 .surface()
                 .map(|surface| surface.scale() as f32)
                 .unwrap_or_else(|| obj.scale_factor() as f32)
                 .max(1.0);
+            // SparkGlass draws at this scale; the clip below still follows the screen's pixels.
+            let scale = liquid_render_scale(display_scale);
             let kind = self.kind.get();
             let light = self.light.get();
             let margin = LIQUID_MARGIN;
@@ -384,7 +401,7 @@ mod imp {
                 let rounded = gsk::RoundedRect::from_rect(bounds, radius);
                 snapshot.append_outset_shadow(&rounded, &color, dx, dy, 0.0, blur);
             }
-            let rim_width = LIQUID_RIM_PX / scale;
+            let rim_width = LIQUID_RIM_PX / display_scale;
             let rim = graphene::Rect::new(
                 -rim_width,
                 -rim_width,
@@ -660,6 +677,14 @@ impl GlassGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidpi_glass_draws_a_little_below_the_screen() {
+        assert_eq!(liquid_render_scale(1.0), 1.0);
+        assert_eq!(liquid_render_scale(1.25), 1.25);
+        assert_eq!(liquid_render_scale(2.0), 1.5);
+        assert_eq!(liquid_render_scale(3.0), 2.25);
+    }
 
     #[test]
     fn only_the_software_renderer_gives_up_live_blur() {

@@ -262,6 +262,12 @@ glass. It is on unless turned off, kept in `$XDG_CONFIG_HOME/goosic/glass_bendin
 GL 3.2 or GLES 3 context can be had, glass is the frosted GSK glass described above. The Cairo
 renderer and high contrast never use SparkGlass.
 
+On a screen of 2x or more, SparkGlass draws at three quarters of the screen's density
+(`HIDPI_LIQUID_SHARE`, so 1.5x on a 2x screen) and GSK scales the result up. Glass is mostly
+blurred backdrop, so this barely shows beyond a slightly softer rim, and it cuts the SparkGlass
+share of a 2x frame by about a third. The clip around each surface still follows the screen's
+own pixels.
+
 How clear or tinted glass looks is a second setting, the Liquid Glass slider in Settings, General,
 as on the Mac. It runs from 0 (clear) to 1 (tinted, the default) and is kept in
 `$XDG_CONFIG_HOME/goosic/glass_tint`. Clear keeps 40% of the frost and 15% of the fill on
@@ -278,8 +284,9 @@ display with the renderer to measure:
 
 On Mesa's software GL (llvmpipe) at 1x, a frame takes about 10 ms without glass and 105 ms with
 Liquid Glass, three quarters of it in SparkGlass's shader; bending off brings it to 78 ms tinted and
-50 ms clear. At 2x SparkGlass costs about three times as much, and the frosted glass with bending off
-costs more still (460 ms tinted). Cairo draws flat glass whatever the settings, adding about 6 ms.
+50 ms clear. At 2x, with SparkGlass drawn at 1.5x, a frame takes about 250 ms with bending on (332 ms when
+it drew at the full 2x), and the frosted glass with bending off costs more still (460 ms
+tinted). Cairo draws flat glass whatever the settings, adding about 6 ms.
 Software GL exaggerates every figure, so compare rows from the same machine.
 
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
