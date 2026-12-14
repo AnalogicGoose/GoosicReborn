@@ -262,6 +262,12 @@ glass. It is on unless turned off, kept in `$XDG_CONFIG_HOME/goosic/glass_bendin
 GL 3.2 or GLES 3 context can be had, glass is the frosted GSK glass described above. The Cairo
 renderer and high contrast never use SparkGlass.
 
+How clear or tinted glass looks is a second setting, the Liquid Glass slider in Settings, General,
+as on the Mac. It runs from 0 (clear) to 1 (tinted, the default) and is kept in
+`$XDG_CONFIG_HOME/goosic/glass_tint`. Clear keeps 40% of the frost and 15% of the fill on
+SparkGlass, and half the blur and 35% of the veil on the frosted GSK glass, so it works with bending
+on or off.
+
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
 `artwork_background` setting. The Full Player and the Mini Player draw the cover's own colours at
@@ -426,7 +432,12 @@ Settings is split into the Mac's four tabs, chosen from a segmented switcher at 
 Discord status, notifications and Launch at login, then a note on the player controls), Accounts
 (accounts and the previous install) and Advanced (motion and diagnostics, keyboard shortcuts and the
 connection). The pane is at most 560 wide, the width of the Mac's Settings window, and sits centred
-on a wider page; a narrower window gives it all the room there is. GTK 4 without libadwaita has no
+on a wider page; a narrower window gives it all the room there is.
+
+General opens with the Mac's form, built in `appearance_settings.rs`: Appearance picks Light, Dark
+or Auto (follow the desktop) from window thumbnails drawn with Cairo, and Liquid Glass shows a scene
+with live glass buttons and a search pill over it and the clear-to-tinted slider under it. Each row
+puts its label beside the control, or above it when the window is too narrow. GTK 4 without libadwaita has no
 `AdwClamp`, so `max_width.rs` does that one job. Settings… in the account menu opens the Accounts
 tab, since that menu is about accounts. The open tab is kept while the shell runs, so a re-render
 after a change does not jump back to General.
@@ -694,6 +705,7 @@ variables rather than spelling out a path.
 | The queue between launches | `$XDG_DATA_HOME/goosic/queue.json` | the shell |
 | Sidebar choices and pins | `$XDG_CONFIG_HOME/goosic/sidebar.json` | the shell |
 | Whether glass bends light | `$XDG_CONFIG_HOME/goosic/glass_bending` | the shell |
+| How clear or tinted glass is | `$XDG_CONFIG_HOME/goosic/glass_tint` | the shell |
 | Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
@@ -827,6 +839,7 @@ apps/goosic-linux/
         playback.rs        queue, lease and transport state, decided without GTK
         lyrics.rs          the lyrics panel's lookups and highlight, decided without GTK
         ui.rs              page rows, sidebar, search bar, settings screen
+        appearance_settings.rs  the Appearance thumbnails and the Liquid Glass preview and slider
         sidebar_prefs.rs   hidden sidebar destinations and pins, decided without GTK
         ui.css             the stylesheet, compiled in and loaded by theme.rs
         player_bar.rs      compact/full transport and the fixed-size volume layer
