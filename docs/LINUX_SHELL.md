@@ -908,8 +908,8 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | --- | --- | --- |
 | The Background portal request while windowless in the installed Flatpak | `platform/linux` | The sandbox smoke run connected to the service, but did not hide a playing window |
 | The absence of brief volume bursts in the installed Flatpak | a person | The earlier report-based correction still allowed audible bursts; the new page-world guard needs live playback checks with the window open and in the tray |
-| WebKit network-process stability in the installed Flatpak | `platform/linux` | One real session produced a network-process crash and socket warnings; its effect on playback and the trigger are not established |
-| An end-to-end test proving neither host can sound without Rust's lease | `platform/linux` | The exact owner/generation guard has a unit test and runs before host calls; the renderer-level refusal still needs a harness |
+| WebKit network-process stability in the installed Flatpak | `platform/linux` | One real session produced a network-process crash and socket warnings; the shell now reloads a lost player page once, but the crash's trigger is not established |
+| Proof that a refused page stays silent | `platform/linux` | The official host cannot load or play without an `OfficialGrant`, and `tests/lease_gate.rs` checks against the real service that a grant exists exactly when the lease does; whether a page WebKitGTK already holds then stays silent is a property no test here reaches |
 | Account persistence and authenticated reads after a fresh Flatpak sign-in | a person | A user completed sign-in with writable sandbox storage; restart and account-page checks are still open |
 | A whole track ending with the window hidden | a person | WebKitGTK may throttle timers in a hidden view; end of track is expected to survive, unobserved |
 | NVIDIA hardware, and GNOME, Xfce and COSMIC sessions | a person | Every live check ran on Plasma with Intel graphics |
@@ -921,6 +921,7 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | Discord status with a running Discord desktop app | a person | The IPC framing and coalescing are built; no presence has been seen on a real profile, natively or through the Flatpak's socket permissions |
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
+| Recovering the official player after its web process crashes or hangs, on macOS and Windows | `development` | Linux reloads the song once under the same lease and then stops and says so; neither other shell watches the process behind its official player |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
 | Right-click menus driven by a real pointer | a person | The song, card, sidebar and window menus are built and the window menu and a card menu are captured offline; none has been opened with a mouse or the Menu key on a real desktop |
 | Playback past YouTube's attestation when signed in, and on a desktop other than WSL | a person | The Linux user agent cured guest playback under WSL; a signed-in session and a real desktop have not played a whole song with it |
