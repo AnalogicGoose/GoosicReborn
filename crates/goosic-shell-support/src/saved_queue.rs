@@ -28,7 +28,7 @@ use crate::queue_engine::{Command, QueueTrack};
 pub const SAVED_QUEUE_LIMIT: usize = 500;
 
 /// The format's version. A file with another version is ignored, never guessed at.
-const VERSION: u64 = 1;
+pub const FORMAT_VERSION: u64 = 1;
 
 /// The queue as it is written between launches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl SavedQueue {
     pub fn to_json(&self) -> String {
         let tracks: Vec<Value> = self.tracks.iter().map(track_to_json).collect();
         json!({
-            "version": VERSION,
+            "version": FORMAT_VERSION,
             "accountId": self.account_id,
             "index": self.index,
             "sourceTitle": self.source_title,
@@ -84,7 +84,7 @@ impl SavedQueue {
     /// row, is `None`.
     pub fn from_json(text: &str) -> Option<SavedQueue> {
         let value: Value = serde_json::from_str(text).ok()?;
-        if value.get("version")?.as_u64()? != VERSION {
+        if value.get("version")?.as_u64()? != FORMAT_VERSION {
             return None;
         }
         let account_id = optional_text(&value, "accountId")?;

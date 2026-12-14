@@ -238,6 +238,8 @@ final class NativeMacModelStore: Combine.ObservableObject {
     let model: GoosicAppModel
     @Combine.Published var searchFocusRequest = 0
     private var observation: AnyCancellable?
+    /// Writes the queue as Goosic quits, so the last few seconds of changes are kept too.
+    private var termination: NSObjectProtocol?
     /// Tells Discord what is playing while the listener has that turned on.
     private let discord = DiscordPresenceBridge()
 
@@ -247,6 +249,11 @@ final class NativeMacModelStore: Combine.ObservableObject {
         )
         observation = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        termination = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.saveQueueNow() }
         }
     }
 }

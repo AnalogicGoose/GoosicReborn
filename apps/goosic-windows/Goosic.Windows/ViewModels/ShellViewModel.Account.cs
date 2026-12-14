@@ -306,6 +306,7 @@ public sealed partial class ShellViewModel
         Personal?.Bind(active?.WebProfileId);
         Playback?.BindProfile(active?.WebProfileId);
         AccountChanged();
+        _accountsKnown = true;
         if (changed)
         {
             UserPlaylists.Clear();
