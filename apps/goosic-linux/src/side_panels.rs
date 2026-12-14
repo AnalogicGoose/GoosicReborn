@@ -1329,11 +1329,12 @@ fn panel_root() -> gtk::Box {
     root
 }
 
-/// The side panel's own spacing above and below a panel, restored when the full player hands Up
-/// Next back.
+/// The side panel's own spacing above and below a panel, and its own width, restored when the
+/// full player hands Up Next back.
 pub fn set_panel_margins(root: &gtk::Box) {
     root.set_margin_top(8);
     root.set_margin_bottom(12);
+    root.set_width_request(-1);
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {

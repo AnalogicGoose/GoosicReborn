@@ -45,6 +45,42 @@ pub fn cover_size(width: i32, height: i32) -> i32 {
     (height - 300).min(width - 80).clamp(0, 440)
 }
 
+/// The narrowest the controls under the full player's cover stay usable at.
+const PLAYER_COLUMN_MIN: i32 = 300;
+/// Beyond this a line of lyrics is too long to read at a glance.
+const LYRICS_MAX_WIDTH: i32 = 768;
+
+/// The full player's side-by-side widths: the margin at either side, the gap between the
+/// columns, and the cover's and the lyrics' columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullSplit {
+    pub inset: i32,
+    pub gutter: i32,
+    pub player: i32,
+    pub lyrics: i32,
+}
+
+/// The Mac's proportions, as Windows' `FullPlayerLayout.Split` states them. The two columns are
+/// sized for what they hold and centred as one group, so a wide window gains margin on both sides
+/// and the lyrics get room for whole phrases instead of two or three words a line. Lives here
+/// until the next shared change carries it to `goosic-shell-support`.
+pub fn full_split(width: i32, cover: i32) -> FullSplit {
+    let gutter = (width * 7 / 100).clamp(32, 128);
+    let inset = (width * 9 / 100).clamp(40, 176);
+    let room = (width - 2 * inset - gutter).max(0);
+    // The cover's column never takes more than its share from the lyrics on a narrow window.
+    let player = cover
+        .max(PLAYER_COLUMN_MIN)
+        .min(PLAYER_COLUMN_MIN.max(room * 44 / 100))
+        .min(room);
+    FullSplit {
+        inset,
+        gutter,
+        player,
+        lyrics: (room - player).min(LYRICS_MAX_WIDTH),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +108,26 @@ mod tests {
         assert!(window(480, false, false).stacked_player);
         assert_eq!(cover_size(1100, 560), 260);
         assert_eq!(cover_size(1100, 900), 440);
+    }
+
+    #[test]
+    fn the_full_player_gives_the_lyrics_the_room_the_cover_leaves() {
+        // As Windows' FullPlayerLayout.Split: at 1180 wide the lyrics get 497px of 886.
+        let split = full_split(1180, 440);
+        assert_eq!((split.inset, split.gutter), (106, 82));
+        assert_eq!(split.player, 389);
+        assert_eq!(split.lyrics, 497);
+        // A very wide window caps the line length and keeps the cover's column at its size.
+        let wide = full_split(2400, 440);
+        assert_eq!(wide.lyrics, 768);
+        assert_eq!(wide.player, 440);
+        for width in [880, 1000, 1400, 1920] {
+            let split = full_split(width, cover_size(width, 900));
+            assert!(split.player >= 300);
+            assert!(
+                2 * split.inset + split.gutter + split.player + split.lyrics <= width,
+                "the group fits at {width}"
+            );
+        }
     }
 }

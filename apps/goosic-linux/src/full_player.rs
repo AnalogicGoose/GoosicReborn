@@ -496,12 +496,33 @@ impl FullPlayer {
         } else {
             gtk::Orientation::Vertical
         });
-        self.body.set_spacing(if split { 48 } else { 14 });
         let h_margin = if width >= 900 { 44 } else { 20 };
-        self.container.set_margin_start(h_margin);
-        self.container.set_margin_end(h_margin);
         self.leading_glass.set_margin_start(h_margin);
         self.volume_glass.set_margin_end(h_margin);
+        // Side by side, the cover's and the lyrics' columns take the Mac's widths and sit in the
+        // middle as one group; stacked, each takes the full width.
+        let cover = layout::cover_size(width, height);
+        let columns = split.then(|| layout::full_split(width, cover));
+        let inset = columns.map_or(h_margin, |columns| columns.inset);
+        self.container.set_margin_start(inset);
+        self.container.set_margin_end(inset);
+        self.body
+            .set_spacing(columns.map_or(14, |columns| columns.gutter));
+        self.body.set_halign(if split {
+            gtk::Align::Center
+        } else {
+            gtk::Align::Fill
+        });
+        self.cover_column
+            .set_width_request(columns.map_or(-1, |columns| columns.player));
+        self.cover_column.set_hexpand(!split);
+        // Lyrics take the whole column; Up Next stops at the Mac's 520.
+        let trailing_width = |limit: i32| columns.map_or(-1, |columns| columns.lyrics.min(limit));
+        self.lyrics.root.set_width_request(trailing_width(i32::MAX));
+        self.lyrics.root.set_hexpand(!split);
+        if let Some(panel) = self.queue.borrow().as_ref() {
+            panel.set_width_request(trailing_width(520));
+        }
         // Beside the cover the lyrics take the window's full height, passing under the top
         // capsules and fading out toward the bottom edge, as Music's do. The cover column keeps
         // clear of the chrome itself.
@@ -517,7 +538,7 @@ impl FullPlayer {
         self.lyrics.set_full_height(split);
         self.lyrics.root.set_visible(lyrics);
 
-        let size = layout::cover_size(if split { width / 2 } else { width }, height);
+        let size = columns.map_or(cover, |columns| cover.min(columns.player));
         self.base_cover_size.set(size);
         self.cover_button.set_visible(!auxiliary || split);
         self.apply_cover_size();

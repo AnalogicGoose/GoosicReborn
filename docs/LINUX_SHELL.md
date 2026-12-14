@@ -255,7 +255,11 @@ lyrics is chosen. Lyrics are 48 pixels in the Full Player and 25 in the side pan
 UI_DESIGN.md gives every platform. Beside the cover the Full Player's lyrics take the window's full
 height, passing under the top capsules, which float on their own so the gap between them still
 scrolls the lyrics, and fading out gradually toward the bottom edge; they draw no scrollbar over
-the artwork. The position between the page's half-second reports is interpolated so a word
+the artwork. The two columns take the Mac's proportions, through `layout::full_split`, a port of
+Windows' `FullPlayerLayout.Split`: margins and the gap grow with the window, the cover's column
+gets at most 44% of what is left (never under 300 pixels), the lyrics get the rest up to 768, and
+the group is centred. A line of lyrics now holds a phrase rather than two or three words. Up Next
+in that column stops at 520 pixels, as the Mac's does. The position between the page's half-second reports is interpolated so a word
 does not jump.
 
 Import Timed Lyrics opens the desktop's file chooser for a JSON timing file, validates it, and
