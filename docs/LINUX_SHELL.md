@@ -342,6 +342,14 @@ for the hero's height before deepening toward black, in the dark appearance what
 The Mac's blur and dissolve as the hero scrolls away are not drawn on Linux yet: the hero scrolls
 with the page.
 
+## Song rows
+
+A song row is drawn the way the Mac draws it. A hairline runs under each row, starting after the
+artwork or number so it never cuts through them. Hovering shows a play glyph over the artwork, and
+the song playing now carries a speaker there instead; `ui::set_now_playing` marks and unmarks the
+rows on screen as the song changes, without redrawing the list. An album numbers its songs in place
+of artwork, and its rows name only the artist, since the page already names the album.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and

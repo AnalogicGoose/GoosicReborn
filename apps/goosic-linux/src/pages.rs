@@ -165,6 +165,8 @@ pub enum PageRow {
         context: Rc<[Track]>,
         /// A playlist gathers songs from many albums, so its rows name the album in a column.
         album_column: bool,
+        /// An album's song shows its place on the album in place of its artwork, as on the Mac.
+        numbered: bool,
     },
     ShelfTitle(String),
     /// Four compact song rows per horizontal column, matching macOS Quick picks.
@@ -922,7 +924,22 @@ impl Browser {
                 }
             }
         }
-        rows.extend(body_rows(state, &format!("this {}", kind.to_lowercase())));
+        let body = body_rows(state, &format!("this {}", kind.to_lowercase()));
+        let album = matches!(entity, EntityReference::Album(_));
+        rows.extend(body.into_iter().map(|row| match row {
+            PageRow::Track {
+                track,
+                context,
+                album_column,
+                ..
+            } if album => PageRow::Track {
+                track,
+                context,
+                album_column,
+                numbered: true,
+            },
+            row => row,
+        }));
         rows
     }
 }
@@ -1043,6 +1060,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             track,
             context,
             album_column,
+            numbered,
         } => {
             if track.explicit {
                 return None;
@@ -1057,6 +1075,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 track,
                 context,
                 album_column,
+                numbered,
             })
         }
         PageRow::PlayAll(tracks) => {
@@ -1163,6 +1182,7 @@ fn track_rows(list: &Rc<[Track]>) -> Vec<PageRow> {
             track: Box::new(track.clone()),
             context: list.clone(),
             album_column: false,
+            numbered: false,
         })
         .collect()
 }
@@ -1289,6 +1309,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
             track,
             context,
             album_column: true,
+            numbered: false,
         };
     }
     out
@@ -1529,6 +1550,7 @@ mod tests {
                         track,
                         context,
                         album_column,
+                        ..
                     } => {
                         assert!(album_column, "a playlist shows its albums");
                         assert_eq!(

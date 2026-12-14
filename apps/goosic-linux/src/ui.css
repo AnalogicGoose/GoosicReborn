@@ -276,9 +276,34 @@ scale.goosic-volume slider {
 
 .goosic-page .goosic-track-row {
   border-radius: 8px;
-  padding: 5px 8px;
+  padding: 6px 8px;
 }
-.goosic-page .goosic-track-row:hover { background: alpha(white, 0.08); }
+.goosic-page .goosic-track-row:hover { background: alpha(white, 0.05); }
+.goosic-page .goosic-track-row.goosic-track-row-numbered { padding: 8px 8px; }
+.goosic-page .goosic-track-row:active { background: alpha(white, 0.10); }
+/* Song rows, as the Mac draws them: a hairline that starts after the artwork, a play glyph over
+   the artwork on hover, and a speaker on the song playing now. */
+separator.goosic-track-hairline {
+  min-height: 1px;
+  background: alpha(white, 0.09);
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.goosic-track-hover-play, .goosic-track-playing {
+  color: #ffffff;
+  background: alpha(black, 0.45);
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.goosic-track-glyph-bare { background: transparent; color: inherit; }
+.goosic-page .goosic-track-row:hover .goosic-track-hover-play { opacity: 1; }
+.goosic-page .goosic-track-row.goosic-now-playing .goosic-track-playing { opacity: 1; }
+.goosic-page .goosic-track-row.goosic-now-playing:hover .goosic-track-hover-play { opacity: 0; }
+.goosic-page .goosic-track-row:hover .goosic-track-number,
+.goosic-page .goosic-track-row.goosic-now-playing .goosic-track-number { opacity: 0; }
+.goosic-track-row frame.goosic-artwork { border-radius: 5px; }
+.goosic-track-duration { font-size: 12.5px; }
 .goosic-page .goosic-track-row.goosic-track-refused { opacity: 0.42; }
 .goosic-card-badge {
   min-width: 30px;
@@ -696,6 +721,9 @@ window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
 .goosic-light .goosic-account-avatar { background: #1d1d24; }
 .goosic-light .goosic-sidebar label.goosic-account-avatar { color: #f6f6f9; }
 .goosic-light button.goosic-sidebar-toggle { color: #1d1d24; }
+.goosic-light separator.goosic-track-hairline { background: alpha(black, 0.08); }
+.goosic-light .goosic-page .goosic-track-row:hover { background: alpha(black, 0.05); }
+.goosic-light .goosic-track-glyph-bare { color: #1d1d24; }
 .goosic-light button.goosic-toolbar-button,
 .goosic-light menubutton.goosic-toolbar-menu > button { color: #1d1d24; }
 .goosic-light button.goosic-toolbar-button:hover,

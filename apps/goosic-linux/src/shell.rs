@@ -3697,6 +3697,7 @@ impl Shell {
         {
             let player = self.player.borrow();
             self.bar.update(&player, loaded);
+            ui::set_now_playing(player.current.as_ref().map(|t| t.video_id.as_str()));
             let cancel_end_timer = self.sleep_end_track.borrow().as_ref().is_some_and(|id| {
                 player
                     .current
@@ -4177,6 +4178,7 @@ mod presentation_tests {
                 track: Box::new(tracks[2].clone()),
                 context: tracks.clone(),
                 album_column: false,
+                numbered: false,
             },
             PageRow::ShowAll("VLOLAK5uy_every_song".into()),
         ];
@@ -4216,16 +4218,19 @@ mod presentation_tests {
                 track: Box::new(tracks[0].clone()),
                 context: tracks.clone(),
                 album_column: true,
+                numbered: false,
             },
             PageRow::Track {
                 track: Box::new(tracks[1].clone()),
                 context: tracks.clone(),
                 album_column: true,
+                numbered: false,
             },
             PageRow::Track {
                 track: Box::new(tracks[2].clone()),
                 context: tracks.clone(),
                 album_column: true,
+                numbered: false,
             },
             PageRow::More(crate::pages::MoreRow::Available),
         ];
@@ -4255,6 +4260,39 @@ mod presentation_tests {
         settle();
         capture(&page_window, "page-more-menu");
         page_window.close();
+
+        // An album numbers its songs, marks the one playing and draws hairlines between them.
+        let album_rows: Vec<PageRow> = std::iter::once(PageRow::Back)
+            .chain(std::iter::once(PageRow::CollectionHeader {
+                title: "Hurry Up, We're Dreaming".into(),
+                subtitle: "Album · M83 · 2011".into(),
+                kind: "Album".into(),
+                thumbnail: Some(remote.into()),
+                tracks: tracks.clone(),
+                playlist_id: None,
+                has_more: false,
+                sort: None,
+                playing_here: None,
+                pin: None,
+            }))
+            .chain(tracks.iter().map(|track| PageRow::Track {
+                track: Box::new(track.clone()),
+                context: tracks.clone(),
+                album_column: false,
+                numbered: true,
+            }))
+            .collect();
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Album("MPREfixture".into()),
+            &album_rows,
+            true,
+        )));
+        ui::set_now_playing(Some(&tracks[1].video_id));
+        ui::set_rows(&shell.rows, album_rows);
+        shell.apply_layout();
+        settle();
+        capture(&shell.window, "album-wide");
+        ui::set_now_playing(None);
         shell.page_toolbar.update(None);
         shell.apply_layout();
         settle();

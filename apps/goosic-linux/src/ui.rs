@@ -198,15 +198,18 @@ fn same_row(old: &PageRow, new: &PageRow) -> bool {
                 track: old_track,
                 context: old_context,
                 album_column: old_column,
+                numbered: old_numbered,
             },
             PageRow::Track {
                 track: new_track,
                 context: new_context,
                 album_column: new_column,
+                numbered: new_numbered,
             },
         ) => {
             old_track == new_track
                 && old_column == new_column
+                && old_numbered == new_numbered
                 && (Rc::ptr_eq(old_context, new_context)
                     || (old_context.len() == new_context.len()
                         && old_context
@@ -1082,7 +1085,12 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             track,
             context,
             album_column,
-        } => padded(&track_row(track, context, *album_column, actions), 2, 2),
+            numbered,
+        } => padded(
+            &track_row(track, context, *album_column, *numbered, actions),
+            0,
+            0,
+        ),
         PageRow::ShelfTitle(title) => {
             let heading = plain(title);
             heading.add_css_class("goosic-shelf-title");
@@ -1636,17 +1644,53 @@ fn track_row(
     track: &Track,
     context: &Rc<[Track]>,
     album_column: bool,
+    numbered: bool,
     actions: &Rc<Actions>,
 ) -> gtk::Box {
     let line = row(12);
-    line.append(&artwork_picture(
-        &actions.artwork,
-        track.thumbnail.as_deref(),
-        42,
-        42,
-        false,
-        "audio-x-generic-symbolic",
-    ));
+    // The leading slot: the artwork, or the song's place on an album, with a play glyph on hover
+    // and a speaker while the song is the one playing, as the Mac's rows have.
+    let lead = gtk::Overlay::new();
+    lead.set_valign(gtk::Align::Center);
+    let lead_size = if numbered {
+        let number = context
+            .iter()
+            .position(|t| t.id == track.id)
+            .map(|at| (at + 1).to_string())
+            .unwrap_or_default();
+        let label = dim(&number);
+        label.add_css_class("goosic-track-number");
+        label.add_css_class("numeric");
+        label.set_width_request(28);
+        label.set_height_request(34);
+        label.set_xalign(0.5);
+        lead.set_child(Some(&label));
+        28
+    } else {
+        lead.set_child(Some(&artwork_picture(
+            &actions.artwork,
+            track.thumbnail.as_deref(),
+            40,
+            40,
+            false,
+            "audio-x-generic-symbolic",
+        )));
+        40
+    };
+    for (icon, class) in [
+        ("media-playback-start-symbolic", "goosic-track-hover-play"),
+        ("audio-volume-high-symbolic", "goosic-track-playing"),
+    ] {
+        let glyph = gtk::Image::from_icon_name(icon);
+        glyph.add_css_class(class);
+        if numbered {
+            glyph.add_css_class("goosic-track-glyph-bare");
+        }
+        glyph.set_can_target(false);
+        glyph.set_size_request(lead_size, lead_size.min(40));
+        lead.add_overlay(&glyph);
+    }
+    line.append(&lead);
 
     let text = column(2);
     text.set_hexpand(true);
@@ -1662,7 +1706,8 @@ fn track_row(
     }
     text.append(&title_line);
     // With an album column the line under the title names only the artist, as on the Mac.
-    let byline = if album_column && !track.artist.is_empty() {
+    // On an album the page already names the album, so the line names only the artist.
+    let byline = if (album_column || numbered) && !track.artist.is_empty() {
         track.artist.clone()
     } else {
         track.secondary_text()
@@ -1688,6 +1733,8 @@ fn track_row(
 
     let duration = dim(&track.duration);
     duration.set_valign(gtk::Align::Center);
+    duration.add_css_class("numeric");
+    duration.add_css_class("goosic-track-duration");
     line.append(&duration);
     let refused = (actions.is_refused)(&track.video_id);
     let button = gtk::Button::builder()
@@ -1700,9 +1747,13 @@ fn track_row(
         .build();
     button.add_css_class("flat");
     button.add_css_class("goosic-track-row");
+    if numbered {
+        button.add_css_class("goosic-track-row-numbered");
+    }
     if refused {
         button.add_css_class("goosic-track-refused");
     }
+    track_marker(&track.video_id, button.upcast_ref());
     let (selected, context_for_play, play_actions) =
         (track.clone(), context.clone(), actions.clone());
     button
@@ -1713,7 +1764,57 @@ fn track_row(
     outer.append(&track_menu(track, context, actions));
     let (track, context, actions) = (track.clone(), context.clone(), actions.clone());
     context_click(&button, move || track_popover(&track, &context, &actions));
-    outer
+    // A hairline under the row that starts after the artwork or number, never cutting through it.
+    let hairline = gtk::Separator::new(gtk::Orientation::Horizontal);
+    hairline.add_css_class("goosic-track-hairline");
+    hairline.set_margin_start(8 + lead_size + 12);
+    let stack = column(0);
+    stack.append(&outer);
+    stack.append(&hairline);
+    stack
+}
+
+/// The song playing now, and the song rows on screen with the song each one plays.
+type NowPlaying = (Option<String>, Vec<(String, glib::WeakRef<gtk::Widget>)>);
+
+thread_local! {
+    static NOW_PLAYING: std::cell::RefCell<NowPlaying> = Default::default();
+}
+
+/// Marks the rows of the song playing now, and unmarks the others. Rows drawn later mark
+/// themselves as they are bound.
+pub fn set_now_playing(video_id: Option<&str>) {
+    NOW_PLAYING.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if state.0.as_deref() == video_id {
+            return;
+        }
+        state.0 = video_id.map(str::to_owned);
+        state.1.retain(|(id, weak)| match weak.upgrade() {
+            Some(row) => {
+                set_playing_class(&row, video_id == Some(id.as_str()));
+                true
+            }
+            None => false,
+        });
+    });
+}
+
+fn track_marker(video_id: &str, row: &gtk::Widget) {
+    NOW_PLAYING.with(|cell| {
+        let mut state = cell.borrow_mut();
+        set_playing_class(row, state.0.as_deref() == Some(video_id));
+        state.1.retain(|(_, weak)| weak.upgrade().is_some());
+        state.1.push((video_id.to_owned(), row.downgrade()));
+    });
+}
+
+fn set_playing_class(row: &gtk::Widget, playing: bool) {
+    if playing {
+        row.add_css_class("goosic-now-playing");
+    } else {
+        row.remove_css_class("goosic-now-playing");
+    }
 }
 
 fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::MenuButton {
