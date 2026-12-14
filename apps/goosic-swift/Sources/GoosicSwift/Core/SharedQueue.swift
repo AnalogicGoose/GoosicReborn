@@ -83,6 +83,23 @@ enum SharedRules {
         return call("sleepTimer", arguments) ?? "Sleep timer"
     }
 
+    /// The text to keep for a queue of `tracks` on `index`, or `nil` when there is nothing to
+    /// keep. The shared rules check each row and keep at most a window of a long queue.
+    static func savedQueueText(accountID: String?, tracks: [GoosicTrack], index: Int,
+                               sourceTitle: String?, sourceKey: String?) -> String? {
+        call("savedQueueText", [
+            "accountId": accountID ?? NSNull(), "index": index,
+            "sourceTitle": sourceTitle ?? NSNull(), "sourceKey": sourceKey ?? NSNull(),
+            "tracks": tracks.map(SavedQueueRow.json),
+        ])
+    }
+
+    /// What a saved file puts back for `accountID` (`nil` for the guest), or `nil` when it is
+    /// damaged, empty or another account's.
+    static func savedQueueRestore(text: String, accountID: String?) -> SavedQueueRestore? {
+        call("savedQueueRestore", ["text": text, "accountId": accountID ?? NSNull()])
+    }
+
     /// The Sparkle channels, beyond the default one, a copy on `channel` may install from.
     static func updateChannels(_ channel: String) -> [String] {
         call("updateChannels", ["channel": channel]) ?? []
@@ -122,6 +139,8 @@ enum QueueCommand {
     case setRadioAccount(String?)
     case launch(tracks: [GoosicTrack], start: Int?, kind: LaunchKind, sourceTitle: String?,
                 sourceKey: String?, shuffle: Bool?)
+    /// A queue saved by an earlier run, put back on `current` without playing it.
+    case restore(tracks: [GoosicTrack], current: Int, sourceTitle: String?, sourceKey: String?)
     case startRadio(GoosicTrack)
     case next
     case previous(position: Double)
@@ -148,6 +167,7 @@ enum QueueCommand {
     var carriedTracks: [GoosicTrack] {
         switch self {
         case .launch(let tracks, _, _, _, _, _): return tracks
+        case .restore(let tracks, _, _, _): return tracks
         case .startRadio(let track), .playNext(let track), .addToQueue(let track): return [track]
         case .radioLoaded(_, let tracks, _): return tracks
         default: return []
@@ -167,6 +187,10 @@ enum QueueCommand {
                       "start": start ?? NSNull(), "kind": kind.rawValue,
                       "sourceTitle": title ?? NSNull(), "sourceKey": key ?? NSNull(),
                       "shuffle": shuffle ?? NSNull()]
+        case .restore(let tracks, let current, let title, let key):
+            object = ["type": "restore", "tracks": tracks.map { QueueTrackRef($0).json },
+                      "current": current, "sourceTitle": title ?? NSNull(),
+                      "sourceKey": key ?? NSNull()]
         case .startRadio(let track):
             object = ["type": "startRadio", "track": QueueTrackRef(track).json]
         case .next: object = ["type": "next"]

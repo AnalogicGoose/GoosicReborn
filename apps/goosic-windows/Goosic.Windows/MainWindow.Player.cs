@@ -327,6 +327,13 @@ public sealed partial class MainWindow : Window
     {
         if (!Model.HasPlayback)
         {
+            // A queue restored at launch is on a song nothing has loaded yet; Play starts it, as
+            // choosing its row would.
+            if (Model.NowPlayingEntry is { } waiting)
+            {
+                await PlayEntryAsync(Model.JumpTo(waiting));
+            }
+
             return;
         }
 

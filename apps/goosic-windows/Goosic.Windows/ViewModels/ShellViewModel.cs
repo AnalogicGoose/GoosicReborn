@@ -182,6 +182,39 @@ public sealed class TrackViewModel : INotifyPropertyChanged, ISortableTrack
     /// <summary>This occurrence in an account's playlist, when the personal reader supplied one.</summary>
     internal string? EntryId { get; }
 
+    /// <summary>A row of a saved queue, which the shared rules have already checked.</summary>
+    internal TrackViewModel(JsonObject saved)
+    {
+        string? Text(string key) => saved[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        Title = Text("title") ?? "";
+        Artist = Text("artist");
+        Album = Text("album");
+        var subtitle = Text("subtitle");
+        Subtitle = string.IsNullOrWhiteSpace(subtitle) ? Artist ?? "" : subtitle;
+        Duration = Text("duration") ?? "";
+        VideoId = Text("videoId");
+        Thumbnail = Text("thumbnail");
+        Explicit = saved["explicit"] is JsonValue flag && flag.TryGetValue<bool>(out var isExplicit) && isExplicit;
+        ArtistId = Text("artistId");
+        AlbumId = Text("albumId");
+    }
+
+    /// <summary>This row as a saved queue keeps it: catalog metadata only.</summary>
+    internal JsonObject SavedJson() => new()
+    {
+        ["id"] = VideoId,
+        ["title"] = Title,
+        ["subtitle"] = Subtitle,
+        ["artist"] = Artist ?? "",
+        ["artistId"] = ArtistId,
+        ["album"] = Album ?? "",
+        ["albumId"] = AlbumId,
+        ["duration"] = Duration,
+        ["videoId"] = VideoId,
+        ["explicit"] = Explicit,
+        ["thumbnail"] = Thumbnail,
+    };
+
     /// <summary>Promotes a playable shelf card without inventing metadata it did not carry.</summary>
     internal TrackViewModel(CardViewModel card)
     {
@@ -1371,6 +1404,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         BridgeLog.Write("startup: reading accounts");
         await RefreshAccountsAsync().ConfigureAwait(true);
         BridgeLog.Write($"startup: {Accounts.Count} account(s), active {_activeAccount?.DisplayName ?? "none"}");
+        RestoreSavedQueue();
         var opening = StartRoute.For(StartPage, LastRoute);
         OpeningRouteChosen?.Invoke(opening);
         await LoadRouteAsync(opening).ConfigureAwait(true);
