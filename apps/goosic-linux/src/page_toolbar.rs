@@ -35,6 +35,8 @@ pub struct PageMenu {
     pub sort: Option<TrackSort>,
     /// Whether Find in Playlist has songs to look through.
     pub findable: bool,
+    /// An artist page, whose hero runs edge to edge under the toolbar.
+    pub artist_hero: bool,
 }
 
 impl PageMenu {
@@ -48,6 +50,7 @@ impl PageMenu {
             playlist_id: None,
             sort: None,
             findable,
+            artist_hero: false,
         };
         for row in rows {
             match row {
@@ -75,6 +78,7 @@ impl PageMenu {
                 } => {
                     menu.title = name.clone();
                     menu.tracks = tracks.clone();
+                    menu.artist_hero = true;
                     menu.pin = Some(Pin {
                         kind: "artist".to_owned(),
                         id: artist_id.clone(),
@@ -193,6 +197,14 @@ impl PageToolbar {
 
     pub fn has_page(&self) -> bool {
         self.menu.borrow().is_some()
+    }
+
+    /// Whether the page on screen starts with an artist hero that runs under the toolbar.
+    pub fn has_artist_hero(&self) -> bool {
+        self.menu
+            .borrow()
+            .as_ref()
+            .is_some_and(|menu| menu.artist_hero)
     }
 
     /// Places the toolbar inside the page's own edges; `lead` clears the sidebar button when it

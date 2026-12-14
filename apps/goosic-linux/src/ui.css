@@ -32,6 +32,9 @@ window.goosic-shell { background: #181620; color: #f6f6f9; }
 
 .goosic-sidebar list, .goosic-side-panel list, .goosic-page list,
 .goosic-page listview, .goosic-page row { background: transparent; }
+/* Rows carry their own spacing, so an empty row takes no room and the artist hero can meet the
+   window's top edge. */
+.goosic-page listview > row { padding: 0; min-height: 0; }
 .goosic-sidebar row {
   border-radius: 7px;
   margin: 1px 4px;
@@ -366,11 +369,18 @@ frame.goosic-collection-cover {
 
 /* Artist Hero (macOS NativeMacArtistHero). */
 .goosic-artist-hero-frame {
-  border-radius: 14px;
   background: #1c1a28;
 }
+/* An artist page takes the artist's colour, sampled from the hero's foot, and is drawn in the dark
+   appearance over it whatever the app's theme. This deep colour stands in until a picture gives one. */
+scrolledwindow.goosic-page.goosic-artist-page {
+  background: linear-gradient(to bottom, #1c1a28 0px, #1c1a28 620px, #0b0a10 100%);
+}
+.goosic-light scrolledwindow.goosic-artist-page label { color: #f6f6f9; }
+.goosic-light scrolledwindow.goosic-artist-page label.dim-label { color: alpha(#f6f6f9, 0.62); }
+.goosic-light scrolledwindow.goosic-artist-page button { color: #f6f6f9; }
 .goosic-artist-scrim {
-  background: linear-gradient(to bottom, alpha(black, 0.05) 0%, alpha(#12101a, 0.45) 55%, alpha(#12101a, 0.92) 100%);
+  background: linear-gradient(to bottom, alpha(#1c1a28, 0.0) 0%, alpha(#1c1a28, 0.12) 35%, alpha(#1c1a28, 0.72) 72%, #1c1a28 100%);
 }
 .goosic-artist-hero-name {
   font-size: 46px;

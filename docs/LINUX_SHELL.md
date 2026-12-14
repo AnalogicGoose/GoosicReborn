@@ -335,6 +335,13 @@ Library and Edit Playlist for a playlist or Subscribe and Unsubscribe for an art
 The header keeps only Shuffle and Play. `page_toolbar::PageMenu` reads the menu from the rows the
 page drew, so it never knows more than the page does.
 
+An artist page's hero runs edge to edge under that toolbar, from the window's top to the page's
+sides, at the height `goosic_shell_support::hero::height` gives for the page's width. Its scrim
+ends in the colour sampled from the picture's foot, and the page behind the rows takes that colour
+for the hero's height before deepening toward black, in the dark appearance whatever the theme.
+The Mac's blur and dissolve as the hero scrolls away are not drawn on Linux yet: the hero scrolls
+with the page.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and

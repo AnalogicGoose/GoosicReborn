@@ -212,6 +212,8 @@ impl Shell {
         );
         let top = if search_showing {
             search_height + 24
+        } else if self.page_toolbar.has_artist_hero() {
+            0
         } else if self.page_toolbar.has_page() {
             // The page's artwork starts just under the floating toolbar, as on the Mac.
             crate::page_toolbar::TOP_MARGIN + crate::page_toolbar::BUTTON_SIZE + 14
@@ -220,6 +222,11 @@ impl Shell {
         } else {
             12
         };
+        if self.page_toolbar.has_artist_hero() {
+            self.scroller.add_css_class("goosic-artist-page");
+        } else {
+            self.scroller.remove_css_class("goosic-artist-page");
+        }
         let bar_height = self.bar_glass.measure(gtk::Orientation::Vertical, -1).1;
         ui::set_clearance(&self.rows, top, bar_height + 28);
         self.full_player.layout(

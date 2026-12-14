@@ -977,11 +977,12 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             header,
             tracks,
             playing_here,
-        } => padded(
-            &artist_hero(artist_id, name, header, tracks, *playing_here, actions),
-            4,
-            18,
-        ),
+        } => {
+            // The hero fills the page edge to edge, under the floating toolbar, as on the Mac.
+            let hero = artist_hero(artist_id, name, header, tracks, *playing_here, actions);
+            hero.set_margin_bottom(18);
+            hero.upcast()
+        }
         PageRow::RecentSearches(queries) => padded(&recent_searches(queries, actions), 8, 12),
         PageRow::SearchBrowse => padded(&search_browse(actions), 8, 20),
         PageRow::LibrarySections(active) => {
@@ -1260,6 +1261,24 @@ fn artist_hero(
     let hero_height = goosic_shell_support::hero::MIN_HEIGHT as i32;
     let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
     backdrop.set_height_request(hero_height);
+    // The hero's height follows the page's width between a floor and a ceiling, as the shared
+    // rule says; a zero-height probe reports the width the row was given.
+    let probe = gtk::DrawingArea::builder().hexpand(true).build();
+    probe.set_can_target(false);
+    {
+        let backdrop = backdrop.downgrade();
+        probe.connect_resize(move |_, width, _| {
+            let height = goosic_shell_support::hero::height(f64::from(width)).round() as i32;
+            let backdrop = backdrop.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(backdrop) = backdrop.upgrade() {
+                    if backdrop.height_request() != height {
+                        backdrop.set_height_request(height);
+                    }
+                }
+            });
+        });
+    }
     backdrop.set_hexpand(true);
     backdrop.set_overflow(gtk::Overflow::Hidden);
     backdrop.add_css_class("goosic-artist-hero");
@@ -1287,8 +1306,9 @@ fn artist_hero(
                     (b * 255.0).round() as u8,
                 );
                 let css = format!(
-                    ".goosic-artist-scrim {{ background: linear-gradient(to bottom, rgba({ri},{gi},{bi},0.06) 0%, rgba({ri},{gi},{bi},0.52) 55%, rgba({ri},{gi},{bi},0.94) 100%); }}"
+                    ".goosic-artist-scrim {{ background: linear-gradient(to bottom, rgba({ri},{gi},{bi},0.0) 0%, rgba({ri},{gi},{bi},0.12) 35%, rgba({ri},{gi},{bi},0.72) 72%, rgb({ri},{gi},{bi}) 100%); }}"
                 );
+                set_artist_page_tint(ri, gi, bi);
                 let provider = gtk::CssProvider::new();
                 provider.load_from_string(&css);
                 #[allow(deprecated)]
@@ -1400,8 +1420,8 @@ fn artist_hero(
     about_box.append(&pin_artist);
     about_popover.set_child(Some(&about_box));
     let about_btn = gtk::MenuButton::builder()
-        .icon_name("dialog-information-symbolic")
-        .tooltip_text("About and pin")
+        .icon_name("help-about-symbolic")
+        .tooltip_text("About")
         .valign(gtk::Align::Center)
         .popover(&about_popover)
         .build();
@@ -1465,9 +1485,40 @@ fn artist_hero(
     overlay.set_overflow(gtk::Overflow::Hidden);
     overlay.add_css_class("goosic-artist-hero-frame");
     overlay.set_child(Some(&backdrop));
+    overlay.add_overlay(&probe);
     overlay.add_overlay(&scrim);
     overlay.add_overlay(&content);
+    probe.set_valign(gtk::Align::Start);
     overlay
+}
+
+thread_local! {
+    static ARTIST_PAGE_TINT: gtk::CssProvider = {
+        let provider = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_USER,
+            );
+        }
+        provider
+    };
+}
+
+/// Gives the artist page the colour sampled from the foot of its picture. The colour runs
+/// unchanged for the hero's height and then deepens toward black down the page, so the hero's foot
+/// meets it wherever it has scrolled to.
+fn set_artist_page_tint(r: u8, g: u8, b: u8) {
+    let hero = goosic_shell_support::hero::MAX_HEIGHT as i32;
+    let deep = |c: u8| (f32::from(c) * 0.35).round() as u8;
+    let css = format!(
+        "scrolledwindow.goosic-page.goosic-artist-page {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
+        deep(r),
+        deep(g),
+        deep(b)
+    );
+    ARTIST_PAGE_TINT.with(|provider| provider.load_from_string(&css));
 }
 
 /// Recently searched horizontal pill strip with a Clear button, shown above Browse categories.
