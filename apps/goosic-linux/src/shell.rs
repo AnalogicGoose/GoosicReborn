@@ -36,6 +36,7 @@ use goosic_shell_support::playback::{
     WatchSample, PREFERENCE_SAVE_DELAY,
 };
 use goosic_shell_support::queue_engine::{launch_kind_for, Command, Effect, LaunchKind};
+use goosic_shell_support::saved_queue::SavedQueue;
 use goosic_shell_support::{ServiceClient, TransportError};
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -119,6 +120,10 @@ pub struct Shell {
     account_epoch: Cell<u64>,
     catalog_epoch: Cell<u64>,
     accounts_read: Cell<bool>,
+    /// What the queue file last said, as [`Player::saved_queue_version`] counts it, so an
+    /// unchanged queue is not written again. `None` until last run's queue has been restored,
+    /// because writing before then would replace it with this run's empty one.
+    saved_queue_version: Cell<Option<(u64, Option<u64>)>>,
     rows: gio::ListStore,
     scroller: gtk::ScrolledWindow,
     search_bar: gtk::Box,
@@ -551,6 +556,7 @@ impl Shell {
                 account_epoch: Cell::new(0),
                 catalog_epoch: Cell::new(0),
                 accounts_read: Cell::new(false),
+                saved_queue_version: Cell::new(None),
                 rows,
                 scroller,
                 search_bar,
@@ -2986,6 +2992,7 @@ impl Shell {
         }
         if initial {
             self.personal.bind(profile);
+            self.restore_saved_queue();
             self.load_current(false);
             self.warm_library();
         }
@@ -2999,6 +3006,69 @@ impl Shell {
             .collect();
         for removed in previous_accounts.difference(&present) {
             self.saved_pages.forget(removed);
+        }
+    }
+
+    /// Puts last run's queue back, once, when the accounts are first known, since a queue is
+    /// restored only into the account it was built under. Nothing plays: the queue is shown, and
+    /// the first sound still waits for the listener and Rust's lease.
+    fn restore_saved_queue(self: &Rc<Self>) {
+        let account = self.facts.borrow().active_account_id.clone();
+        let restored = web_profile::read_saved_queue()
+            .as_deref()
+            .and_then(SavedQueue::from_json)
+            .is_some_and(|saved| {
+                self.player
+                    .borrow_mut()
+                    .restore_queue(saved, account.as_deref())
+            });
+        // Whatever was read, this run's queue is now the one to keep. A file that was refused,
+        // for another account or past repair, is replaced the next time the queue changes.
+        self.saved_queue_version
+            .set(Some(self.player.borrow().saved_queue_version()));
+        if restored {
+            self.refresh_player();
+            self.render_soon();
+        }
+        self.wire_queue_saving();
+    }
+
+    /// Writes the queue a few seconds after it changes, and again on quit. A burst of edits, such
+    /// as dragging a row along the queue, is one write.
+    fn wire_queue_saving(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(3, move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            shell.save_queue();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Writes the queue if it changed since the last write. It is saved under the active account:
+    /// every account change resets the queue before the new account becomes the active one, so a
+    /// queue built under one account is never written as another's.
+    fn save_queue(&self) {
+        let Some(written) = self.saved_queue_version.get() else {
+            return;
+        };
+        let (version, text) = {
+            let player = self.player.borrow();
+            let account = self.facts.borrow().active_account_id.clone();
+            (
+                player.saved_queue_version(),
+                player
+                    .saved_queue(account.as_deref())
+                    .map(|saved| saved.to_json()),
+            )
+        };
+        if version == written {
+            return;
+        }
+        match web_profile::write_saved_queue(text.as_deref()) {
+            Ok(()) => self.saved_queue_version.set(Some(version)),
+            Err(error) => eprintln!("goosic: could not save the queue: {error}"),
         }
     }
 
@@ -3444,6 +3514,7 @@ impl Shell {
 
     /// Ends Goosic. Quitting is explicit; closing the window is not quitting.
     pub fn quit(self: &Rc<Self>) {
+        self.save_queue();
         self.discord.clear();
         self.mini_player.window.set_visible(false);
         if let Some(app) = self.window.application() {

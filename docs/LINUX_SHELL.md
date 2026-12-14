@@ -379,6 +379,37 @@ does, so the Library opens filled. A section whose copy is still fresh is skippe
 deleting a playlist, or any other change to the library, marks the account's copies for refreshing
 on their next showing. Removing an account deletes its folder.
 
+## The queue between launches
+
+Quitting Goosic does not cost the listener what they had lined up. The shell writes the queue to
+`queue.json` a few seconds after it changes and again on quit, and puts it back at the next launch,
+positioned on the song the listener was on. Moving through the queue counts as a change: the
+engine's revision counts only what is in the queue and in what order, so the shell watches the
+entry it is on as well, or a restart after a few skips would start several songs back.
+
+Putting it back never plays. A launch would ask the engine to play the song it starts on, and with
+shuffle on it would reorder the list, so the file goes back through `Command::Restore` instead,
+which places the entries and the position and asks for nothing. The bar's Play button then starts
+the song the queue is on, through the same lease as any other play. A queue is restored only into
+the account it was built under, with the guest counted as an account of its own, so one person's
+private rows never appear in another's queue. Every account change resets the queue before the
+new account becomes the active one, which is what makes saving under the active account safe.
+
+Nothing is written before last run's queue has been read back, once, when the accounts are first
+known; writing earlier would replace it with this run's empty queue. A queue chosen in this run
+before then wins, and a file that is refused, for another account or because it is damaged, is
+replaced the next time the queue changes. The text is written beside the old file and renamed over
+it, so a crash mid-write leaves the previous queue rather than half of one.
+
+The rules for the file itself are shared, in `goosic_shell_support::saved_queue`, so the Mac and
+Windows apps will write the same thing when they keep their queues too. Each saved row is data
+from disk and meets the rules a catalog row does: a real video id, and artwork only from the hosts
+the shell fetches from. A damaged row is dropped without moving the listener off their song, and a
+file from another version is ignored rather than guessed at. At most 500 rows are kept, a quarter
+of them before the song the listener is on and the rest after it, since a queue grown by radio can
+run long. Songs the official player refused this session are left out by the engine, as they are
+from any new queue. The file holds catalog metadata only, never a cookie, a token or a media URL.
+
 ## Update checks
 
 `updater.rs` checks GitHub Releases for a newer Linux build: once, quietly, a few seconds after
@@ -544,6 +575,7 @@ variables rather than spelling out a path.
 | Web engine cache, one per profile | `$XDG_CACHE_HOME/goosic/web/<uuid>` | the shell |
 | Catalog artwork | `$XDG_CACHE_HOME/goosic/artwork` | the shell |
 | Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
+| The queue between launches | `$XDG_DATA_HOME/goosic/queue.json` | the shell |
 | Sidebar choices and pins | `$XDG_CONFIG_HOME/goosic/sidebar.json` | the shell |
 | Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
@@ -895,8 +927,8 @@ end of the chosen song, without advancing the queue or quitting.
 The native desktop fixture exercises the actual shell at 1100 and 480 pixels with synthetic
 artwork and text in isolated XDG directories. It never signs in or produces sound. Captures cover
 browsing, search, light/dark settings, volume, queue, expanded cover and lyrics presentations;
-geometry assertions keep the transport in the window and preserve its bounds when volume opens. Pure tests cover the engine-drawn queue, duplicate entries, clear/undo expiry
-and window breakpoints. These checks establish rendering and offline behavior, not real account,
+geometry assertions keep the transport in the window and preserve its bounds when volume opens. Pure tests cover the engine-drawn queue, duplicate entries, clear/undo expiry,
+the saved queue and window breakpoints. These checks establish rendering and offline behavior, not real account,
 audio, screen-reader or compositor acceptance. The Mini Player, word-timed lyrics, Discord status
 and update checks are now in the shell. The artwork backdrop, lyrics, Discord and update rules have unit tests;
 the Mini Player window and the glass containers have none of their own, and none of the four has
@@ -922,7 +954,8 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
 | Recovering the official player after its web process crashes or hangs, on macOS and Windows | `development` | Linux reloads the song once under the same lease and then stops and says so; neither other shell watches the process behind its official player |
-| Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
+| Saved queues on macOS and Windows | `development` | Linux keeps the queue between launches through the shared `saved_queue` rules and `Command::Restore`; neither other shell saves its queue yet (#307 for macOS, #308 for Windows) |
+| A saved queue coming back after a real restart | a person | Unit tests cover the file, the account rule, the cursor and restoring without a play; no real session has been quit and reopened to watch it, as a guest or signed in |
 | Right-click menus driven by a real pointer | a person | The song, card, sidebar and window menus are built and the window menu and a card menu are captured offline; none has been opened with a mouse or the Menu key on a real desktop |
 | Playback past YouTube's attestation when signed in, and on a desktop other than WSL | a person | The Linux user agent cured guest playback under WSL; a signed-in session and a real desktop have not played a whole song with it |
 | The `goosic-paths` crate from `rescue/native-mac-shell-and-paths` | `development` | Never merged, so path rules are still duplicated per crate |

@@ -46,6 +46,36 @@ fn staging_directory(profile: Uuid) -> PathBuf {
         .join(directory_name(profile))
 }
 
+/// Where the queue is kept between launches. It is catalog metadata, not account storage, so it
+/// sits beside the profiles rather than inside one; the file itself says whose queue it is.
+fn saved_queue_file() -> PathBuf {
+    glib::user_data_dir().join("goosic").join("queue.json")
+}
+
+/// The saved queue's text, if there is one.
+pub fn read_saved_queue() -> Option<String> {
+    std::fs::read_to_string(saved_queue_file()).ok()
+}
+
+/// Replaces the saved queue, or removes it when `text` is `None`. The new text is written beside
+/// the old file and renamed over it, so a crash mid-write leaves the previous queue, not half of
+/// one.
+pub fn write_saved_queue(text: Option<&str>) -> std::io::Result<()> {
+    let file = saved_queue_file();
+    let Some(text) = text else {
+        return match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    };
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let staged = file.with_extension("json.partial");
+    std::fs::write(&staged, text)?;
+    std::fs::rename(&staged, &file)
+}
+
 /// A renderer over the storage of a profile playback uses.
 pub fn profile_view(profile: Uuid) -> WebView {
     let session = PROFILE_SESSIONS.with(|sessions| {

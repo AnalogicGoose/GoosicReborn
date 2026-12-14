@@ -1,0 +1,388 @@
+//! The listening queue as it is kept between launches.
+//!
+//! A shell writes the queue a few seconds after it changes and again when it quits, and puts it
+//! back at the next launch, so quitting does not cost the listener what they had lined up. Where
+//! the file lives is the shell's business, because each platform keeps application data in its
+//! own place. Everything else about the file is here, so that every shell reads and writes the
+//! same thing: its format, what a row read back from disk must satisfy before it is trusted, how
+//! much of a long queue is kept, and whose queue it is.
+//!
+//! The file holds catalog metadata only, never a cookie, a token or a media URL. Restoring it
+//! never plays: it becomes [`Command::Restore`], which positions the engine on the saved song
+//! without asking for it, so the first sound still waits for the listener and Rust's lease.
+//!
+//! A queue is restored only into the account it was built under, with the guest as an account
+//! of its own, so one person's private rows never appear in another's queue. A file that is
+//! damaged, from another version, or holds no row worth keeping costs the listener their old
+//! queue, never a crash or a bad row.
+
+use serde_json::{json, Value};
+
+use crate::artwork;
+use crate::bridge::is_valid_video_id;
+use crate::catalog::Track;
+use crate::queue_engine::{Command, QueueTrack};
+
+/// The most a saved queue keeps. A queue grown by radio can run long, and restoring hundreds of
+/// rows at launch would cost more than it gives back.
+pub const SAVED_QUEUE_LIMIT: usize = 500;
+
+/// The format's version. A file with another version is ignored, never guessed at.
+const VERSION: u64 = 1;
+
+/// The queue as it is written between launches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedQueue {
+    /// The account the queue was built under, or `None` for the guest.
+    pub account_id: Option<String>,
+    /// Every row, the ones already heard included, in play order.
+    pub tracks: Vec<Track>,
+    /// The row the listener was on.
+    pub index: usize,
+    /// Where the queue came from, for "From Liked Music · 99 songs".
+    pub source_title: Option<String>,
+    /// The launch key of the list the queue came from, so its page knows it is the one playing.
+    pub source_key: Option<String>,
+}
+
+impl SavedQueue {
+    /// What to keep of a queue whose rows are `tracks` with the listener on `index`, or `None`
+    /// when there is nothing to keep. A queue longer than [`SAVED_QUEUE_LIMIT`] keeps a window
+    /// around the listener, mostly what is still to come.
+    pub fn around(
+        account_id: Option<&str>,
+        tracks: &[Track],
+        index: usize,
+        source_title: Option<&str>,
+        source_key: Option<&str>,
+    ) -> Option<SavedQueue> {
+        let (tracks, index) = window(tracks.to_vec(), index)?;
+        Some(SavedQueue {
+            account_id: account_id.map(str::to_owned),
+            tracks,
+            index,
+            source_title: source_title.map(str::to_owned),
+            source_key: source_key.map(str::to_owned),
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        let tracks: Vec<Value> = self.tracks.iter().map(track_to_json).collect();
+        json!({
+            "version": VERSION,
+            "accountId": self.account_id,
+            "index": self.index,
+            "sourceTitle": self.source_title,
+            "sourceKey": self.source_key,
+            "tracks": tracks,
+        })
+        .to_string()
+    }
+
+    /// Reads a saved queue. A row that fails the rules is dropped on its own and the listener's
+    /// place stays on their song; anything wrong with the file as a whole, or a file left with no
+    /// row, is `None`.
+    pub fn from_json(text: &str) -> Option<SavedQueue> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        if value.get("version")?.as_u64()? != VERSION {
+            return None;
+        }
+        let account_id = optional_text(&value, "accountId")?;
+        let source_title = optional_text(&value, "sourceTitle")?;
+        let source_key = optional_text(&value, "sourceKey")?;
+        let saved_index = value
+            .get("index")
+            .and_then(Value::as_u64)
+            .map_or(0, |index| usize::try_from(index).unwrap_or(usize::MAX));
+        let mut index = None;
+        let mut tracks = Vec::new();
+        for (row, track) in value.get("tracks")?.as_array()?.iter().enumerate() {
+            let Some(track) = track_from_json(track) else {
+                continue;
+            };
+            if index.is_none() && row >= saved_index {
+                index = Some(tracks.len());
+            }
+            tracks.push(track);
+        }
+        let index = index.unwrap_or(tracks.len().saturating_sub(1));
+        let (tracks, index) = window(tracks, index)?;
+        Some(SavedQueue {
+            account_id,
+            tracks,
+            index,
+            source_title,
+            source_key,
+        })
+    }
+
+    /// The engine command that puts this queue back, or `None` when it was saved under another
+    /// account than `account_id`.
+    pub fn restore_command(&self, account_id: Option<&str>) -> Option<Command> {
+        if self.account_id.as_deref() != account_id {
+            return None;
+        }
+        Some(Command::Restore {
+            tracks: self
+                .tracks
+                .iter()
+                .map(|track| QueueTrack::new(track.video_id.clone(), track.title.clone()))
+                .collect(),
+            current: self.index,
+            source_title: self.source_title.clone(),
+            source_key: self.source_key.clone(),
+        })
+    }
+}
+
+/// At most [`SAVED_QUEUE_LIMIT`] rows around `index`: a quarter of the limit before it and the
+/// rest after, shifted when either end runs out. `None` for no rows.
+fn window(mut tracks: Vec<Track>, index: usize) -> Option<(Vec<Track>, usize)> {
+    if tracks.is_empty() {
+        return None;
+    }
+    let index = index.min(tracks.len() - 1);
+    let end = (index.saturating_sub(SAVED_QUEUE_LIMIT / 4) + SAVED_QUEUE_LIMIT).min(tracks.len());
+    let start = end.saturating_sub(SAVED_QUEUE_LIMIT);
+    tracks.truncate(end);
+    tracks.drain(..start);
+    Some((tracks, index - start))
+}
+
+/// A text field that may be missing or null, but is never another type: a number where a name
+/// belongs means the file is not one this version wrote.
+fn optional_text(value: &Value, key: &str) -> Option<Option<String>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        Some(_) => None,
+    }
+}
+
+fn track_to_json(track: &Track) -> Value {
+    json!({
+        "id": track.id,
+        "title": track.title,
+        "subtitle": track.subtitle,
+        "artist": track.artist,
+        "artistId": track.artist_id,
+        "album": track.album,
+        "albumId": track.album_id,
+        "duration": track.duration,
+        "videoId": track.video_id,
+        "explicit": track.explicit,
+        "thumbnail": track.thumbnail,
+    })
+}
+
+/// A saved row is data from disk, so it is held to the rules a catalog row meets: a real video id,
+/// and artwork only from the hosts a shell fetches from.
+fn track_from_json(value: &Value) -> Option<Track> {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let video_id = text("videoId").filter(|id| is_valid_video_id(id))?;
+    Some(Track {
+        id: text("id").filter(|id| !id.is_empty())?,
+        title: text("title")?,
+        subtitle: text("subtitle").unwrap_or_default(),
+        artist: text("artist").unwrap_or_default(),
+        artist_id: text("artistId"),
+        album: text("album").unwrap_or_default(),
+        album_id: text("albumId"),
+        duration: text("duration").unwrap_or_default(),
+        video_id,
+        explicit: value
+            .get("explicit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        thumbnail: text("thumbnail").filter(|url| artwork::is_allowed(url)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue_engine::{Effect, QueueEngine};
+
+    /// An eleven-character video id, as the official player and a saved queue require.
+    fn vid(id: &str) -> String {
+        format!("{id:_>11}")
+    }
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: format!("Song {id}"),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            video_id: vid(id),
+            explicit: false,
+            thumbnail: None,
+        }
+    }
+
+    fn tracks(ids: &[&str]) -> Vec<Track> {
+        ids.iter().map(|id| track(id)).collect()
+    }
+
+    #[test]
+    fn a_saved_queue_round_trips_through_its_text() {
+        let mut rich = track("b");
+        rich.artist = "Artist".into();
+        rich.artist_id = Some("UC1".into());
+        rich.album_id = Some("MPRE1".into());
+        rich.explicit = true;
+        rich.thumbnail = Some("https://lh3.googleusercontent.com/cover".into());
+        let saved = SavedQueue::around(
+            Some("acct"),
+            &[track("a"), rich, track("c")],
+            1,
+            Some("Album"),
+            Some("album:1"),
+        )
+        .unwrap();
+        assert_eq!(SavedQueue::from_json(&saved.to_json()), Some(saved.clone()));
+
+        let guest = SavedQueue::around(None, &tracks(&["a"]), 0, None, None).unwrap();
+        assert_eq!(SavedQueue::from_json(&guest.to_json()), Some(guest));
+        assert_eq!(SavedQueue::around(None, &[], 0, None, None), None);
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_saved_queue_is_ignored_row_by_row_or_whole() {
+        assert_eq!(SavedQueue::from_json("not json"), None);
+        assert_eq!(
+            SavedQueue::from_json(
+                r#"{"version":2,"tracks":[{"id":"a","title":"A","videoId":"aaaaaaaaaaa"}]}"#
+            ),
+            None,
+            "another version"
+        );
+        assert_eq!(SavedQueue::from_json(r#"{"version":1,"tracks":[]}"#), None);
+        assert_eq!(
+            SavedQueue::from_json(
+                r#"{"version":1,"accountId":7,"tracks":[{"id":"a","title":"A","videoId":"aaaaaaaaaaa"}]}"#
+            ),
+            None,
+            "an account that is not a name"
+        );
+        let text = r#"{"version":1,"index":9,"tracks":[
+            {"id":"a","title":"A","videoId":"aaaaaaaaaaa","thumbnail":"http://evil.example/x.png"},
+            {"id":"b","title":"B","videoId":"not a video id"},
+            {"title":"no id","videoId":"ccccccccccc"}
+        ]}"#;
+        let saved = SavedQueue::from_json(text).unwrap();
+        assert_eq!(saved.tracks.len(), 1);
+        assert_eq!(
+            saved.tracks[0].thumbnail, None,
+            "artwork from elsewhere is dropped"
+        );
+        assert_eq!(saved.index, 0, "an index past the end is clamped");
+    }
+
+    #[test]
+    fn a_dropped_row_does_not_move_the_listener_off_their_song() {
+        let text = r#"{"version":1,"index":2,"tracks":[
+            {"id":"x","title":"X","videoId":"bad"},
+            {"id":"a","title":"A","videoId":"aaaaaaaaaaa"},
+            {"id":"b","title":"B","videoId":"bbbbbbbbbbb"},
+            {"id":"c","title":"C","videoId":"ccccccccccc"}
+        ]}"#;
+        let saved = SavedQueue::from_json(text).unwrap();
+        assert_eq!(saved.tracks[saved.index].id, "b");
+
+        let text = r#"{"version":1,"index":1,"tracks":[
+            {"id":"a","title":"A","videoId":"aaaaaaaaaaa"},
+            {"id":"x","title":"X","videoId":"bad"},
+            {"id":"c","title":"C","videoId":"ccccccccccc"}
+        ]}"#;
+        let saved = SavedQueue::from_json(text).unwrap();
+        assert_eq!(
+            saved.tracks[saved.index].id, "c",
+            "the song that would have followed"
+        );
+    }
+
+    #[test]
+    fn a_long_queue_saves_a_window_around_the_cursor() {
+        let queue: Vec<Track> = (0..SAVED_QUEUE_LIMIT * 2)
+            .map(|n| track(&format!("{n:011}")))
+            .collect();
+        let saved = SavedQueue::around(None, &queue, SAVED_QUEUE_LIMIT, None, None).unwrap();
+        assert_eq!(saved.tracks.len(), SAVED_QUEUE_LIMIT);
+        assert_eq!(saved.tracks[saved.index], queue[SAVED_QUEUE_LIMIT]);
+        assert_eq!(
+            saved.index,
+            SAVED_QUEUE_LIMIT / 4,
+            "mostly what is still to come"
+        );
+
+        let near_end = SavedQueue::around(None, &queue, queue.len() - 1, None, None).unwrap();
+        assert_eq!(near_end.tracks.len(), SAVED_QUEUE_LIMIT);
+        assert_eq!(near_end.tracks.last(), queue.last());
+        assert_eq!(near_end.index, SAVED_QUEUE_LIMIT - 1);
+
+        let near_start = SavedQueue::around(None, &queue, 3, None, None).unwrap();
+        assert_eq!(near_start.tracks[0], queue[0]);
+        assert_eq!(near_start.index, 3);
+
+        // A file written by hand, or by a build with a larger limit, is held to the same window.
+        let read = SavedQueue::from_json(
+            &SavedQueue {
+                account_id: None,
+                tracks: queue.clone(),
+                index: SAVED_QUEUE_LIMIT,
+                source_title: None,
+                source_key: None,
+            }
+            .to_json(),
+        )
+        .unwrap();
+        assert_eq!(read, saved);
+    }
+
+    #[test]
+    fn a_saved_queue_is_restored_only_into_its_own_account_and_never_plays() {
+        let saved = SavedQueue::around(
+            Some("acct"),
+            &tracks(&["a", "b", "c"]),
+            1,
+            Some("Album"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            saved.restore_command(None),
+            None,
+            "the guest is not the account"
+        );
+        assert_eq!(saved.restore_command(Some("other")), None);
+        let guest = SavedQueue {
+            account_id: None,
+            ..saved.clone()
+        };
+        assert_eq!(
+            guest.restore_command(Some("acct")),
+            None,
+            "nor is an account the guest"
+        );
+
+        let mut engine = QueueEngine::with_seed(1);
+        let outcome = engine.handle(saved.restore_command(Some("acct")).unwrap());
+        assert!(
+            !outcome
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Play { .. })),
+            "restoring is not playing"
+        );
+        assert_eq!(outcome.added.len(), 3);
+        let current = outcome.snapshot.current.unwrap();
+        let entry = outcome.snapshot.entries[current];
+        assert_eq!(engine.track(entry).unwrap().video_id, vid("b"));
+        assert_eq!(outcome.snapshot.up_next_text, "From Album · 1 song");
+    }
+}
