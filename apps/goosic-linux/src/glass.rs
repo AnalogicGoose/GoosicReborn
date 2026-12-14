@@ -36,6 +36,10 @@ const LIQUID_MARGIN: f32 = 8.0;
 /// ring wherever it differs from what the window really draws there, such as under a scrim.
 const LIQUID_RIM_PX: f32 = 1.0;
 
+/// At the clear end of the Liquid Glass slider, the share of its blur and veil frosted glass keeps.
+const CLEAR_BLUR: f32 = 0.5;
+const CLEAR_VEIL: f32 = 0.35;
+
 /// Redraws every glass frame, for when the glass material itself changed.
 pub fn redraw_all() {
     FRAMES.with(|frames| {
@@ -257,6 +261,9 @@ mod imp {
         pub kind: Cell<GlassKind>,
         pub light: Cell<bool>,
         pub high_contrast: Cell<bool>,
+        /// Take light and high contrast from the window's classes at each draw, for glass that no
+        /// `GlassGroup` keeps up to date (the Settings preview).
+        pub follow_window: Cell<bool>,
         /// This frame's SparkGlass renderer, made on its first Liquid Glass draw.
         pub liquid: RefCell<Option<FrameGlass>>,
     }
@@ -358,6 +365,7 @@ mod imp {
                 radius: radius * scale,
                 smoothing: kind.liquid_smoothing(),
                 scale,
+                tint: crate::liquid_glass::glass_tint(),
             };
             let shape = graphene::Rect::new(
                 margin * scale,
@@ -399,6 +407,13 @@ mod imp {
             let width = obj.width() as f32;
             let height = obj.height() as f32;
             if width > 0.0 && height > 0.0 {
+                if self.follow_window.get() {
+                    if let Some(root) = obj.root() {
+                        self.light.set(root.has_css_class("goosic-light"));
+                        self.high_contrast
+                            .set(root.has_css_class("goosic-high-contrast"));
+                    }
+                }
                 let kind = self.kind.get();
                 let light = self.light.get();
                 let high_contrast = self.high_contrast.get();
@@ -435,7 +450,12 @@ mod imp {
                         if let Some(underlay) = self.underlay.upgrade() {
                             if let Some(underlay_parent) = underlay.parent() {
                                 if let Some(rel) = obj.compute_bounds(&underlay) {
-                                    let blur_r = kind.blur_radius();
+                                    let blur_r = kind.blur_radius()
+                                        * crate::liquid_glass::toward_tinted(
+                                            crate::liquid_glass::glass_tint(),
+                                            CLEAR_BLUR,
+                                            1.0,
+                                        );
                                     // Clip tightly around this frame (+blur margin) so GSK only
                                     // blurs the slice behind the glass instead of the full window.
                                     let sample_rect = graphene::Rect::new(
@@ -460,8 +480,17 @@ mod imp {
                         }
                     }
 
-                    // Translucent frosted veil.
-                    snapshot.append_color(&kind.tint(light), &bounds);
+                    // Translucent frosted veil, as tinted as the Liquid Glass setting asks.
+                    let mut veil = kind.tint(light);
+                    veil.set_alpha(
+                        veil.alpha()
+                            * crate::liquid_glass::toward_tinted(
+                                crate::liquid_glass::glass_tint(),
+                                CLEAR_VEIL,
+                                1.0,
+                            ),
+                    );
+                    snapshot.append_color(&veil, &bounds);
 
                     // Subtle top-edge luminous sheen for depth without Liquid Glass distortion.
                     let top = kind.specular_top(light);
@@ -527,6 +556,12 @@ impl GlassFrame {
         if self.imp().kind.replace(kind) != kind {
             self.queue_draw();
         }
+    }
+
+    /// Takes light and high contrast from the window at each draw instead of from a group.
+    pub fn follow_window_appearance(&self) {
+        self.imp().follow_window.set(true);
+        self.queue_draw();
     }
 
     pub fn set_appearance(&self, light: bool, high_contrast: bool) {

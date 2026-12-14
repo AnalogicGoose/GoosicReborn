@@ -600,6 +600,86 @@ stackswitcher.goosic-settings-tabs > button:checked {
   padding: 18px;
 }
 
+/* The Mac's Appearance and Liquid Glass rows: name on the left, control on the right. */
+.goosic-form-row { padding: 4px 0 14px 0; }
+.goosic-form-hairline + .goosic-form-row { padding-top: 14px; }
+.goosic-form-label { font-size: 1.05em; }
+separator.goosic-form-hairline { background: alpha(white, 0.10); min-height: 1px; margin: 0; }
+.goosic-light separator.goosic-form-hairline { background: alpha(black, 0.10); }
+
+button.goosic-appearance-choice,
+button.goosic-appearance-choice:hover,
+button.goosic-appearance-choice:checked,
+.goosic-page button.goosic-appearance-choice,
+.goosic-page button.goosic-appearance-choice:hover,
+.goosic-page button.goosic-appearance-choice:checked,
+.goosic-light .goosic-page button.goosic-appearance-choice,
+.goosic-light .goosic-page button.goosic-appearance-choice:hover,
+.goosic-light .goosic-page button.goosic-appearance-choice:checked {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  outline: none;
+}
+.goosic-appearance-thumb {
+  border-radius: 9px;
+  border: 0;
+  padding: 0;
+  box-shadow: 0 0 0 1px alpha(white, 0.16), 0 1px 3px alpha(black, 0.3);
+}
+.goosic-light .goosic-appearance-thumb { box-shadow: 0 0 0 1px alpha(black, 0.12), 0 1px 3px alpha(black, 0.16); }
+button.goosic-appearance-choice:checked .goosic-appearance-thumb {
+  box-shadow: 0 0 0 1px alpha(black, 0.3), 0 0 0 4px #0a84ff;
+}
+.goosic-light button.goosic-appearance-choice:checked .goosic-appearance-thumb {
+  box-shadow: 0 0 0 1px alpha(white, 0.9), 0 0 0 4px #007aff;
+}
+button.goosic-appearance-choice:focus-visible .goosic-appearance-thumb {
+  box-shadow: 0 0 0 4px alpha(#0a84ff, 0.5);
+}
+.goosic-appearance-name { color: @goosic_secondary; }
+.goosic-light .goosic-appearance-name { color: @goosic_light_secondary; }
+button.goosic-appearance-choice:checked .goosic-appearance-name { font-weight: bold; color: inherit; }
+
+.goosic-glass-preview { border-radius: 16px; border: 0; padding: 0; }
+.goosic-glass-preview-capsule { padding: 2px 8px; }
+.goosic-glass-preview-search { padding: 0 14px; min-height: 36px; }
+.goosic-glass-preview-capsule image,
+.goosic-glass-preview-circle image,
+.goosic-glass-preview-search image { color: #f6f6f9; }
+.goosic-glass-preview-search label { color: alpha(#f6f6f9, 0.7); opacity: 1; }
+.goosic-light .goosic-glass-preview-capsule image,
+.goosic-light .goosic-glass-preview-circle image,
+.goosic-light .goosic-glass-preview-search image { color: #1d1d24; }
+.goosic-light .goosic-glass-preview-search label { color: alpha(#1d1d24, 0.6); }
+scale.goosic-glass-tint-slider trough { min-height: 6px; border-radius: 3px; }
+scale.goosic-glass-tint-slider slider,
+scale.goosic-glass-tint-slider.marks-after slider,
+scale.goosic-glass-tint-slider slider:hover,
+scale.goosic-glass-tint-slider slider:active {
+  min-width: 24px;
+  min-height: 24px;
+  margin: -9px;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  background-image: none;
+  box-shadow: 0 1px 3px alpha(black, 0.35), 0 0 0 0.5px alpha(black, 0.12);
+  -gtk-icon-source: none;
+}
+scale.goosic-glass-tint-slider marks indicator {
+  min-height: 3px;
+  min-width: 3px;
+  border-radius: 999px;
+  background: alpha(currentColor, 0.35);
+}
+scale.goosic-glass-tint-slider highlight { background: #0a84ff; }
+.goosic-light scale.goosic-glass-tint-slider highlight { background: #007aff; }
+.goosic-glass-tint-end { color: @goosic_secondary; }
+.goosic-light .goosic-glass-tint-end { color: @goosic_light_secondary; }
+
 /* Immersive Full Player (always dark over vivid blurred artwork). */
 window.goosic-shell.goosic-immersive { background: #0c0b10; }
 .goosic-full-player, .goosic-full-player label { color: #f6f6f9; }

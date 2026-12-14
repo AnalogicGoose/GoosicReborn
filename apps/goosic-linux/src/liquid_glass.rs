@@ -29,6 +29,8 @@ use crate::spark_glass::glass::{
 thread_local! {
     /// The listener's choice; `None` until first read from disk.
     static BENDING: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The listener's Liquid Glass tint, 0 clear to 1 tinted; `None` until first read from disk.
+    static TINT: Cell<Option<f32>> = const { Cell::new(None) };
     static ENGINE: RefCell<EngineState> = const { RefCell::new(EngineState::Untried) };
     /// Renderers of frames that went away, kept for the next frame so pages that rebuild their
     /// toolbars do not compile SparkGlass's shaders again each time.
@@ -37,6 +39,14 @@ thread_local! {
 
 /// How many spare renderers to keep; past this a dropped frame frees its GL objects.
 const SPARE_LIMIT: usize = 8;
+
+/// At the clear end of the Liquid Glass slider, the share of the Figma frost and fill glass keeps:
+/// enough frost that text on it stays readable, little enough fill that the backdrop's colour shows.
+const CLEAR_FROST: f32 = 0.4;
+const CLEAR_FILL: f32 = 0.15;
+
+const BENDING_FILE: &str = "glass_bending";
+const TINT_FILE: &str = "glass_tint";
 
 /// GL objects GTK let go of, waiting for the next draw to delete them in the engine's context.
 /// A release callback may not hold the engine, which is not `Send`, so it leaves the ids here.
@@ -64,6 +74,8 @@ pub struct Material {
     pub smoothing: f32,
     /// Device pixels per logical pixel; the Figma lengths scale by it.
     pub scale: f32,
+    /// The Liquid Glass slider: 0 clear, 1 tinted (the Figma material). See [`glass_tint`].
+    pub tint: f32,
 }
 
 /// Whether the listener wants glass to bend light. On unless they turned it off.
@@ -83,6 +95,35 @@ pub fn set_bending_enabled(enabled: bool) {
     write_bending_preference(enabled);
 }
 
+/// How tinted the listener wants glass, from 0 (clear: little frost or fill, the most of what is
+/// behind showing through) to 1 (tinted: the Figma material, frosted and filled). Tinted unless
+/// they moved the Liquid Glass slider in Settings.
+pub fn glass_tint() -> f32 {
+    TINT.with(|tint| {
+        tint.get().unwrap_or_else(|| {
+            let value = parse_tint(
+                std::fs::read_to_string(preference_path(TINT_FILE))
+                    .ok()
+                    .as_deref(),
+            );
+            tint.set(Some(value));
+            value
+        })
+    })
+}
+
+/// Sets and remembers the Liquid Glass tint; the caller redraws the glass.
+pub fn set_glass_tint(value: f32) {
+    let value = value.clamp(0.0, 1.0);
+    TINT.with(|tint| tint.set(Some(value)));
+    write_preference(TINT_FILE, &format!("{value:.2}\n"));
+}
+
+/// How far `tint` takes a value from its clear end to the designed (tinted) value.
+pub fn toward_tinted(tint: f32, clear: f32, tinted: f32) -> f32 {
+    clear + (tinted - clear) * tint.clamp(0.0, 1.0)
+}
+
 /// False once this machine turned out not to give Goosic a GL context SparkGlass can draw in.
 pub fn available() -> bool {
     ENGINE.with(|engine| !matches!(*engine.borrow(), EngineState::Failed))
@@ -93,7 +134,8 @@ pub fn available() -> bool {
 pub fn surface(material: Material, center: (f32, f32), size: (f32, f32)) -> GlassSurface {
     let (mut glass, mut optics, mut lighting) = preset(material.style, material.dark);
     let scale = material.scale.max(1.0);
-    glass.frost_radius *= scale;
+    glass.frost_radius *= scale * toward_tinted(material.tint, CLEAR_FROST, 1.0);
+    glass.tint_opacity *= toward_tinted(material.tint, CLEAR_FILL, 1.0);
     optics.depth *= scale;
     // The drop shadow is drawn by GSK under the glass: SparkGlass's would be clipped with the
     // rest of what it draws outside the shape.
@@ -450,14 +492,16 @@ fn bottom_up(bytes: &[u8], stride: usize, width: usize, height: usize) -> Vec<u8
     out
 }
 
-fn preference_path() -> PathBuf {
-    gtk::glib::user_config_dir()
-        .join("goosic")
-        .join("glass_bending")
+fn preference_path(name: &str) -> PathBuf {
+    gtk::glib::user_config_dir().join("goosic").join(name)
 }
 
 fn read_bending_preference() -> bool {
-    parse_bending(std::fs::read_to_string(preference_path()).ok().as_deref())
+    parse_bending(
+        std::fs::read_to_string(preference_path(BENDING_FILE))
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// On unless the file says `0`: a missing or unreadable file keeps the designed look.
@@ -465,12 +509,23 @@ fn parse_bending(text: Option<&str>) -> bool {
     text.is_none_or(|text| text.trim() != "0")
 }
 
+/// Tinted (1) unless the file holds a number; out-of-range numbers are brought into range.
+fn parse_tint(text: Option<&str>) -> f32 {
+    text.and_then(|text| text.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .map_or(1.0, |value| value.clamp(0.0, 1.0))
+}
+
 fn write_bending_preference(enabled: bool) {
-    let path = preference_path();
+    write_preference(BENDING_FILE, if enabled { "1\n" } else { "0\n" });
+}
+
+fn write_preference(name: &str, text: &str) {
+    let path = preference_path(name);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, if enabled { "1\n" } else { "0\n" });
+    let _ = std::fs::write(path, text);
 }
 
 #[cfg(test)]
@@ -484,7 +539,30 @@ mod tests {
             radius: 20.0,
             smoothing: 0.6,
             scale: 2.0,
+            tint: 1.0,
         }
+    }
+
+    #[test]
+    fn clear_glass_keeps_less_frost_and_fill() {
+        let tinted = surface(material(GlassStyle::Regular, false), (0.0, 0.0), (1.0, 1.0));
+        let clear = surface(
+            Material {
+                tint: 0.0,
+                ..material(GlassStyle::Regular, false)
+            },
+            (0.0, 0.0),
+            (1.0, 1.0),
+        );
+        assert_eq!(tinted.material.tint_opacity, 1.0);
+        assert_eq!(clear.material.tint_opacity, CLEAR_FILL);
+        assert_eq!(clear.material.frost_radius, 32.0 * CLEAR_FROST);
+        // Clear glass still bends light the same way.
+        assert_eq!(
+            clear.optics.refraction_strength,
+            tinted.optics.refraction_strength
+        );
+        assert_eq!(clear.optics.depth, tinted.optics.depth);
     }
 
     #[test]
@@ -517,6 +595,19 @@ mod tests {
         assert!(parse_bending(Some("1\n")));
         assert!(parse_bending(Some("")));
         assert!(!parse_bending(Some("0\n")));
+    }
+
+    #[test]
+    fn tint_is_tinted_unless_set() {
+        assert_eq!(parse_tint(None), 1.0);
+        assert_eq!(parse_tint(Some("junk")), 1.0);
+        assert_eq!(parse_tint(Some("NaN")), 1.0);
+        assert_eq!(parse_tint(Some("0.25\n")), 0.25);
+        assert_eq!(parse_tint(Some("4")), 1.0);
+        assert_eq!(parse_tint(Some("-1")), 0.0);
+        assert_eq!(toward_tinted(0.0, CLEAR_FILL, 1.0), CLEAR_FILL);
+        assert_eq!(toward_tinted(1.0, CLEAR_FILL, 1.0), 1.0);
+        assert_eq!(toward_tinted(0.5, 0.0, 1.0), 0.5);
     }
 
     #[test]

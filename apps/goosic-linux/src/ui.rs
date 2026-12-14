@@ -17,7 +17,6 @@ use crate::artwork::ArtworkCache;
 use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::pages::{route_title, LibrarySection, MoreRow, PageRow, ShellFacts, TrackSort};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
-use crate::theme;
 
 /// What a row can ask the shell to do, and the artwork cache rows draw from.
 pub struct Actions {
@@ -2404,29 +2403,18 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     let accounts_tab = column(14);
     let advanced = column(14);
 
-    let appearance = settings_group("Appearance");
-    appearance.append(&dim("Choose how Goosic follows your desktop."));
-    let themes = row(4);
-    themes.add_css_class("goosic-search-segments");
-    themes.set_halign(gtk::Align::Start);
-    let mut first: Option<gtk::ToggleButton> = None;
-    for option in Theme::ALL {
-        let toggle = gtk::ToggleButton::with_label(theme::label(option));
-        toggle.add_css_class("goosic-segment-button");
-        match &first {
-            Some(first) => toggle.set_group(Some(first)),
-            None => first = Some(toggle.clone()),
-        }
-        toggle.set_active(option == facts.theme);
+    let appearance = column(10);
+    appearance.add_css_class("goosic-settings-group");
+    {
         let actions = actions.clone();
-        toggle.connect_toggled(move |toggle| {
-            if toggle.is_active() {
-                (actions.set_theme)(option);
-            }
-        });
-        themes.append(&toggle);
+        appearance.append(&crate::appearance_settings::rows(
+            facts.theme,
+            move |theme| (actions.set_theme)(theme),
+        ));
     }
-    appearance.append(&themes);
+    let more = gtk::Separator::new(gtk::Orientation::Horizontal);
+    more.add_css_class("goosic-form-hairline");
+    appearance.append(&more);
     let backdrop = gtk::CheckButton::with_label("Use the playing cover as the background");
     backdrop.set_active(facts.artwork_background);
     {

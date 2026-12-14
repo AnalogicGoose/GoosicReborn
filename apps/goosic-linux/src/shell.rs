@@ -4564,6 +4564,32 @@ mod presentation_tests {
         shell.apply_layout();
         settle();
         capture(&shell.window, "settings-light-narrow");
+        // The Mac's Appearance and Liquid Glass rows sit beside their names on a wide window.
+        shell.window.set_default_size(1180, 780);
+        shell.navigate(Route::Settings);
+        settle();
+        shell.scroller.vadjustment().set_value(90.0);
+        settle();
+        capture(&shell.window, "settings-appearance-light-wide");
+        {
+            let content = shell.window.child().unwrap();
+            let name = labelled_descendant(&content, "Liquid Glass").expect("the Liquid Glass row");
+            let slider = descendant_with_class(&content, "goosic-glass-tint-slider")
+                .expect("the Liquid Glass slider");
+            let name_box = name.compute_bounds(&content).unwrap();
+            let slider_box = slider.compute_bounds(&content).unwrap();
+            assert!(
+                slider_box.x() > name_box.x() + name_box.width(),
+                "the slider sits right of its name on a wide window"
+            );
+            assert!(
+                slider_box.x() + slider_box.width() <= shell.window.width() as f32,
+                "the slider stays inside the window"
+            );
+        }
+        shell.window.set_default_size(480, 640);
+        shell.scroller.vadjustment().set_value(0.0);
+        settle();
         shell.toggle_full_player();
         settle();
         capture(&shell.window, "full-from-light-narrow");
@@ -4574,6 +4600,22 @@ mod presentation_tests {
         capture(&shell.window, "full-high-contrast-narrow");
         assert!(!shell.backdrop.widget.is_visible());
         shell.window.destroy();
+    }
+
+    /// The first widget under `root` with the CSS class `class`.
+    fn descendant_with_class(root: &impl IsA<gtk::Widget>, class: &str) -> Option<gtk::Widget> {
+        let mut pending = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = pending.pop() {
+            if widget.has_css_class(class) {
+                return Some(widget);
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        None
     }
 
     /// The first widget under `root` holding a label that starts with `text`.

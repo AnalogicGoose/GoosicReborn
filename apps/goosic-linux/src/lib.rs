@@ -4,6 +4,7 @@
 //! no machine in it comes from `goosic-shell-support`, and everything it knows about GTK stays
 //! here. See `docs/LINUX_SHELL.md` for why it is built this way.
 
+mod appearance_settings;
 mod artwork;
 pub mod autostart;
 mod backdrop;
