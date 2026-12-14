@@ -399,6 +399,13 @@ history and playback. Undo remains available for ten seconds and expires on a qu
 or listening-context change. Clearing invalidates pending radio replies so they cannot refill
 the queue. Progress reports do not reorder visible rows.
 
+The queue survives a restart. It comes back positioned on the song the listener was on and
+paused: restoring never plays, and the first sound still waits for the listener and the lease. A
+queue returns only into the account it was built under, with the guest counted as an account of
+its own. The file's format and rules are shared in `goosic_shell_support::saved_queue`, and the
+engine restores through `Command::Restore`. The GTK shell does this; macOS (#307) and Windows
+(#308) do not save the queue yet.
+
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
 remain usable. Unsynced text is readable as text. Missing lyrics and failed lookup are distinct
