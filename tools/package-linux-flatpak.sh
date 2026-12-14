@@ -31,6 +31,17 @@ if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z
     echo "Expected a semantic version such as v0.4.3-linux-alpha.1" >&2
     exit 2
 fi
+# The app compares the version it reports with release tags, so a bundle named for one version
+# that reports another would be offered itself again, or never offered the next one. A release
+# reports the root workspace's version; a Linux-only test build names its own in the updater.
+reports=$(sed -n 's/^const LINUX_TEST_BUILD: Option<&str> = Some("\([^"]*\)");$/\1/p' \
+    apps/goosic-linux/src/updater.rs)
+reports=${reports:-$default_version}
+if [ "$version" != "$reports" ]; then
+    echo "The Linux app reports $reports, not $version. Set the workspace version for a release," >&2
+    echo "or LINUX_TEST_BUILD in apps/goosic-linux/src/updater.rs for a Linux-only test build." >&2
+    exit 2
+fi
 arch=${GOOSIC_FLATPAK_ARCH:-$(flatpak --default-arch)}
 
 app_id=io.github.analogicgoose.Goosic

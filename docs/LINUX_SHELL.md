@@ -432,6 +432,13 @@ they are offered only to a copy that is itself an alpha, whatever the channel. A
 offered only when it carries a `.flatpak` asset. Switching back to Stable never downgrades: the copy
 stays as it is until a stable release passes it.
 
+The version the shell reports is the release's own. `build.rs` reads the root workspace's version,
+which `tools/bump-version.sh` moves for every release, so a Linux build of 0.4.8 beta 2 calls
+itself `0.4.8-beta.2`, exactly as the Mac and Windows apps do, and is never offered its own release
+again. A Linux-only test build names itself instead, through `LINUX_TEST_BUILD` in `updater.rs`,
+such as `Some("0.4.8-linux-alpha.1")`; a release leaves it `None`. A copy of a Linux alpha that
+installs a beta or a release stops being an alpha and follows its channel from then on.
+
 ## How it talks to Rust
 
 Exactly as every shell does. The shell starts its own `goosic-service` as a private child process
@@ -678,8 +685,16 @@ It installs the GNOME runtime, SDK and Rust extension for the user from Flathub 
 missing, and keeps flatpak-builder's download cache under `$XDG_CACHE_HOME/goosic-flatpak-builder`
 so a second run does not fetch every crate again. The bundle records Flathub as its runtime
 source, so installing it on a machine without the GNOME runtime fetches the runtime from there.
-The asset name is the one the update checker looks for: a `.flatpak` attached to a
-`-linux-alpha.N` release.
+The asset name is the one the update checker looks for: a `.flatpak` attached to a release, a
+beta or a `-linux-alpha.N` test build. The script refuses a version other than the one the app
+reports, because a bundle named for one version that reports another would be offered itself
+again or never be offered the next.
+
+Releases and betas need none of this by hand. `tools/release.sh` merges each frozen release into
+`platform/linux`, and the release workflow on `main` builds this Flatpak from that branch into
+the same GitHub release, under the same tag, as the Mac and Windows downloads; see
+[RELEASING.md](RELEASING.md). A Linux-only test build still goes out on its own from a
+`v<version>-linux-alpha.N` tag through `release-linux-alpha.yml`, after setting `LINUX_TEST_BUILD`.
 
 ## Workspace and layout
 
