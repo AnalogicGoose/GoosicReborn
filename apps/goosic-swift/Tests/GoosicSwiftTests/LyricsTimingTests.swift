@@ -121,6 +121,18 @@ final class LyricsTimingTests: XCTestCase {
             lines: [GoosicLyricsLine(atMs: 1000, text: "Soon")], synced: true, index: nil))
     }
 
+    func testUpcomingChangesRespectDisplayRate() {
+        let lines = [GoosicLyricsLine(atMs: 1900, text: "First"), GoosicLyricsLine(atMs: 2100, text: "Second")]
+        func changes(_ rate: Double) -> [Int64] {
+            LyricsTiming.upcomingChanges(lines: lines, synced: true, afterMs: 1000, rate: rate)
+        }
+        XCTAssertEqual(changes(0.85), [])
+        XCTAssertEqual(changes(1), [1900])
+        XCTAssertEqual(changes(1.15), [1900, 2100])
+        XCTAssertEqual(changes(.nan), [])
+        XCTAssertEqual(changes(0), [])
+    }
+
     func testALineRestsOnlyAtItsSuppliedEnd() {
         let lines = [
             GoosicLyricsLine(atMs: 1000, endMs: 3000, text: "One"),
@@ -255,3 +267,76 @@ final class LyricsTimingTests: XCTestCase {
         }
     }
 }
+
+#if os(macOS)
+final class NativeMacLyricMotionTests: XCTestCase {
+    func testLyricsFitShortAndTallFullPlayerWindows() {
+        XCTAssertEqual(NativeMacLyricMotion.fullPlayerSize(height: 680), 36)
+        XCTAssertEqual(NativeMacLyricMotion.fullPlayerSize(height: 800), 38)
+        XCTAssertEqual(NativeMacLyricMotion.fullPlayerSize(height: 1200), 48)
+    }
+
+    func testVisibleLinesCoverBothSidesOfAnchorWithBoundedOverscan() {
+        func lines(_ center: Int, count: Int = 900) -> Range<Int> {
+            NativeMacLyricMotion.visibleLines(center: center, viewport: 800, rowHeight: 90, count: count)
+        }
+        XCTAssertEqual(lines(50), 44..<59)
+        XCTAssertEqual(lines(0), 0..<9)
+        XCTAssertEqual(lines(899), 893..<900)
+        XCTAssertEqual(lines(2, count: 3), 0..<3)
+        XCTAssertTrue(lines(0, count: 0).isEmpty)
+    }
+
+    func testWrappedRowsScrollBetweenAnchorsInBothDirections() {
+        let short = NativeMacLyricMotion.position(in: CGRect(x: 0, y: 20, width: 300, height: 50))
+        let tall = NativeMacLyricMotion.position(in: CGRect(x: 0, y: 110, width: 300, height: 150))
+        XCTAssertEqual(tall - short, 126, accuracy: 0.001)
+        XCTAssertEqual(short - tall, -126, accuracy: 0.001)
+    }
+
+    func testOutgoingLineLeadsAndNextLineCatchesUp() {
+        let step = NativeMacLyricMotion.Step(from: 3, to: 4, start: 10)
+        XCTAssertEqual(step.remaining(at: 10, rowsBelow: 0), 1)
+        XCTAssertEqual(step.remaining(at: 10.04, rowsBelow: 1), 1)
+        XCTAssertLessThan(step.remaining(at: 10.04, rowsBelow: 0), 0.9)
+        XCTAssertEqual(step.remaining(at: 10.15, rowsBelow: 1), 0.5344, accuracy: 0.001)
+        XCTAssertLessThan(step.remaining(at: 10.45, rowsBelow: 1), 0.02)
+        XCTAssertEqual(step.remaining(at: 11.2, rowsBelow: 10), 0)
+    }
+
+    func testWrappedLineAndInterludeMoveContinuouslyAcrossOverlappingChanges() {
+        let frames = [
+            CGRect(x: 0, y: 0, width: 320, height: 110),
+            CGRect(x: 0, y: 150, width: 320, height: 48),
+            CGRect(x: 0, y: 238, width: 320, height: 56)
+        ]
+        let toDots = NativeMacLyricMotion.Step(from: 7, to: -9, start: 0)
+        let toLine = NativeMacLyricMotion.Step(from: -9, to: 8, start: 0.2)
+        func tops(_ target: Int, _ time: Double, _ steps: [NativeMacLyricMotion.Step]) -> [CGFloat] {
+            NativeMacLyricMotion.rowTops(
+                frames: frames, indices: [7: 0, -9: 1, 8: 2], target: target,
+                viewport: CGRect(x: 0, y: 0, width: 320, height: 800), steps: steps, time: time)
+        }
+        let before = tops(7, 0, [])
+        let first = tops(-9, 0, [toDots])
+        let moving = tops(-9, 0.2, [toDots])
+        let interrupted = tops(8, 0.2, [toDots, toLine])
+        let settled = tops(8, 1.4, [toDots, toLine])
+        for i in frames.indices {
+            XCTAssertEqual(first[i], before[i], accuracy: 0.001)
+            XCTAssertLessThan(moving[i], first[i])
+            XCTAssertGreaterThan(moving[i], settled[i])
+            XCTAssertEqual(interrupted[i], moving[i], accuracy: 0.001)
+            XCTAssertEqual(settled[i], tops(8, 1.4, [])[i], accuracy: 0.001)
+        }
+        XCTAssertEqual(settled[2] + 56 * 0.36, 800 * 0.36, accuracy: 0.001)
+    }
+
+    func testStaggerStartsImmediatelyAndIsBounded() {
+        XCTAssertEqual(NativeMacLyricMotion.delay(rowsBelow: -1), 0)
+        XCTAssertEqual(NativeMacLyricMotion.delay(rowsBelow: 0), 0)
+        XCTAssertEqual(NativeMacLyricMotion.delay(rowsBelow: 1), 0.05)
+        XCTAssertEqual(NativeMacLyricMotion.delay(rowsBelow: 30), 0.5, accuracy: 0.001)
+    }
+}
+#endif

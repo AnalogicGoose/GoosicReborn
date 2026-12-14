@@ -50,7 +50,7 @@ public sealed partial class MainWindow
         Model.LyricsLoaded += () =>
         {
             FollowLyricsAgain();
-            DispatcherQueue.TryEnqueue(() => FollowLyricOnScreen(Model.CurrentLyricIndex));
+            DispatcherQueue.TryEnqueue(() => FollowLyricOnScreen(Model.CurrentLyricIndex, animate: false));
         };
         if (PlainEffects)
         {
@@ -171,18 +171,20 @@ public sealed partial class MainWindow
     /// A view the listener has scrolled is left where they put it. Pulling it back on every line
     /// would make reading ahead impossible, which is what scrolling it was for.
     /// </remarks>
-    private void FollowLyricOnScreen(int index)
+    private void FollowLyricOnScreen(int index) => FollowLyricOnScreen(index, animate: true);
+
+    private void FollowLyricOnScreen(int index, bool animate)
     {
         _fullLyrics?.Refresh();
         _panelLyrics?.Refresh();
         if (FullPlayer.Visibility == Visibility.Visible)
         {
-            _fullLyrics?.Follow(true);
+            _fullLyrics?.Follow(animate);
         }
 
         if (LyricsPanel.Visibility == Visibility.Visible)
         {
-            _panelLyrics?.Follow(true);
+            _panelLyrics?.Follow(animate);
         }
     }
 

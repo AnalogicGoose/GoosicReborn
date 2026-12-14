@@ -159,10 +159,12 @@ public sealed partial class ShellViewModel
         OnPropertyChanged(nameof(QueueSummary));
         OnPropertyChanged(nameof(NowPlayingEntry));
         OnPropertyChanged(nameof(HasNowPlayingEntry));
+        OnPropertyChanged(nameof(CanPlayOrResume));
         OnPropertyChanged(nameof(HasUpNext));
         OnPropertyChanged(nameof(HasNoUpNext));
         OnPropertyChanged(nameof(UpNextSummary));
         SyncUpNext();
+        SaveQueueSoon();
     }
 
     /// <summary>The entry the queue is on, shown above Up Next.</summary>
@@ -336,10 +338,13 @@ public sealed partial class ShellViewModel
     private MoveResult Dispatch(JsonObject command, IReadOnlyList<TrackViewModel>? carried = null)
     {
         SyncRadioAccount();
+        var wasEmpty = _snapshot is null || _snapshot.Entries.Count == 0;
         if (Send(command) is not { } outcome)
         {
             return default;
         }
+
+        NoteQueueOwner(command, wasEmpty, outcome);
 
         foreach (var added in outcome.Added)
         {
@@ -532,6 +537,7 @@ public sealed partial class ShellViewModel
 
         _pendingTrack = entry;
         OnPropertyChanged(nameof(HasPlayback));
+        OnPropertyChanged(nameof(CanPlayOrResume));
         OnPropertyChanged(nameof(CanSkip));
         // A new play has to be heard playing before its end counts; see MarkNaturalEnd.
         PlaybackRules.EndGuardBegin(ref _endGuard);

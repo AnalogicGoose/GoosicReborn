@@ -312,7 +312,8 @@ struct NativeMacFullPlayer: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.goosicReduceMotion) private var reduceMotion
-    @SwiftUI.State private var surfaceSettled = false
+    /// The mini player has no slide. The main player starts backdrop motion after arrival.
+    var surfaceSettled = true
     /// What the right-hand column shows: lyrics, the queue, or nothing, switched by the glass
     /// capsule at the bottom right as in Music.
     @SwiftUI.State private var rightPane: RightPane = .lyrics
@@ -339,8 +340,11 @@ struct NativeMacFullPlayer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let gutter = min(max(proxy.size.width * 0.07, 32), 128)
-            let inset = compact ? 22 : min(max(proxy.size.width * 0.09, 40), 176)
+            // Make room for wrapping lyrics while keeping the cover fixed between
+            // the lyrics and queue panes.
+            let hasPane = !compact && visibleRightPane != .none
+            let gutter = min(max(proxy.size.width * (hasPane ? 0.035 : 0.07), 32), 128)
+            let inset = compact ? 22 : min(max(proxy.size.width * (hasPane ? 0.065 : 0.09), 40), 176)
             let cover = compact
                 ? max(min(proxy.size.width - 44, proxy.size.height - 280), 60)
                 : min(proxy.size.height * 0.48, 576)
@@ -351,7 +355,9 @@ struct NativeMacFullPlayer: View {
                     // The full height of the window, as Music's lyrics are: lines pass under the
                     // top controls and fade out toward the bottom edge instead of stopping in a
                     // box above it. The negative padding undoes the row's own top and bottom.
-                    lyricsColumn
+                    NativeMacLyricsView(
+                        store: store, immersive: true,
+                        fontSize: NativeMacLyricMotion.fullPlayerSize(height: proxy.size.height))
                         .frame(maxWidth: 768, maxHeight: .infinity)
                         .padding(.top, -32)
                         .padding(.bottom, -80)
@@ -418,12 +424,7 @@ struct NativeMacFullPlayer: View {
                     }
             }
         }
-        .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
-        .task {
-            try? await Task.sleep(for: .seconds(0.45))
-            if !Task.isCancelled { surfaceSettled = true }
-        }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: rightPane)
         .onChange(of: model.currentTrack?.id) { _, _ in isScrubbing = false }
         .onChange(of: model.lyricsStatus) { _, _ in
@@ -479,7 +480,6 @@ struct NativeMacFullPlayer: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .ignoresSafeArea()
     }
 
     // MARK: - Player column
@@ -540,36 +540,40 @@ struct NativeMacFullPlayer: View {
                         .accessibilityLabel(model.isCurrentTrackLiked ? "Remove from Liked Music" : "Like")
 
                         if let track = model.currentTrack {
-                            Menu {
-                                Button("Import Timed Lyrics…", systemImage: "text.badge.plus") {
-                                    NativeMacLyricsImport.open(model: model)
+                            NativeMacPlaybackMenu(model: model) {
+                                Menu {
+                                    Button("Import Timed Lyrics…", systemImage: "text.badge.plus") {
+                                        NativeMacLyricsImport.open(model: model)
+                                    }
+                                    NativeMacTrackMenuItems(
+                                        track: track, model: model, includePlay: false,
+                                        onNavigate: compact ? {
+                                            openWindow(id: "main")
+                                            dismissWindow(id: NativeMacMiniPlayer.windowID)
+                                        } : nil
+                                    )
+                                    if compact {
+                                        Divider()
+                                        Button(model.shuffle ? "Turn shuffle off" : "Turn shuffle on", action: model.toggleShuffle)
+                                        Button(model.repeatMode.label, action: model.cycleRepeatMode)
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                        .frame(width: 30, height: 30)
+                                        .contentShape(Circle())
                                 }
-                                NativeMacTrackMenuItems(
-                                    track: track, model: model, includePlay: false,
-                                    onNavigate: compact ? {
-                                        openWindow(id: "main")
-                                        dismissWindow(id: NativeMacMiniPlayer.windowID)
-                                    } : nil
-                                )
-                                if compact {
-                                    Divider()
-                                    Button(model.shuffle ? "Turn shuffle off" : "Turn shuffle on", action: model.toggleShuffle)
-                                    Button(model.repeatMode.label, action: model.cycleRepeatMode)
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(Color.white)
-                                    .frame(width: 30, height: 30)
-                                    .contentShape(Circle())
+                                .menuStyle(.button)
+                                .buttonStyle(NativeMacPlayerButtonStyle())
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .modifier(NativeMacGlassCircle())
+                                .help("More")
+                                .accessibilityLabel("More playback actions")
+                                .accessibilityIdentifier("fullPlayer.more")
                             }
-                            .menuStyle(.button)
-                            .buttonStyle(NativeMacPlayerButtonStyle())
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                            .modifier(NativeMacGlassCircle())
-                            .help("More")
-                            .accessibilityLabel("More playback actions")
+                            .equatable()
                         }
                     }
                 }
@@ -721,13 +725,6 @@ struct NativeMacFullPlayer: View {
         .accessibilityAddTraits(active ? .isSelected : [])
         .help(title)
     }
-
-    // MARK: - Lyrics
-
-    private var lyricsColumn: some View {
-        NativeMacLyricsView(store: store, clock: store.model.lyricsClock, immersive: true)
-    }
-
 }
 
 /// The full-screen player's volume control, placed in the window toolbar while that player is
