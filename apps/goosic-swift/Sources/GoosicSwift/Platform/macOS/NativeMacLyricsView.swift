@@ -330,7 +330,7 @@ struct NativeMacLyricsView: View {
         }
         guard !clockFrozen else { return }
         for moment in LyricsTiming.upcomingChanges(
-            lines: lines, synced: lyrics.synced, afterMs: positionMs) {
+            lines: lines, synced: lyrics.synced, afterMs: positionMs, rate: anchor.rate) {
             let wait = (Double(moment) / 1_000 - confirmed) / anchor.rate - Date().timeIntervalSince(sample)
             if wait > 0 {
                 try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(8))

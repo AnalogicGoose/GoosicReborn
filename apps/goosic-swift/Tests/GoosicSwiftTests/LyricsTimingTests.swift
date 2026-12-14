@@ -121,6 +121,18 @@ final class LyricsTimingTests: XCTestCase {
             lines: [GoosicLyricsLine(atMs: 1000, text: "Soon")], synced: true, index: nil))
     }
 
+    func testUpcomingChangesRespectDisplayRate() {
+        let lines = [GoosicLyricsLine(atMs: 1900, text: "First"), GoosicLyricsLine(atMs: 2100, text: "Second")]
+        func changes(_ rate: Double) -> [Int64] {
+            LyricsTiming.upcomingChanges(lines: lines, synced: true, afterMs: 1000, rate: rate)
+        }
+        XCTAssertEqual(changes(0.85), [])
+        XCTAssertEqual(changes(1), [1900])
+        XCTAssertEqual(changes(1.15), [1900, 2100])
+        XCTAssertEqual(changes(.nan), [])
+        XCTAssertEqual(changes(0), [])
+    }
+
     func testALineRestsOnlyAtItsSuppliedEnd() {
         let lines = [
             GoosicLyricsLine(atMs: 1000, endMs: 3000, text: "One"),
