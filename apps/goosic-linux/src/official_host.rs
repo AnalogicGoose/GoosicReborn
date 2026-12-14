@@ -38,7 +38,30 @@ const QUIESCE_TIMEOUT: Duration = Duration::from_secs(2);
 /// full volume or be reset by the page; correcting a later bridge report is already too late to
 /// prevent a loud burst. The setter and play guards cap output synchronously, while the observer
 /// still reports the real media state to Rust.
+///
+/// Two things keep the guard from fighting. First, a clamp needs a real overshoot, more than
+/// `TOLERANCE`. WebKitGTK plays through GStreamer and PulseAudio, and Pulse keeps a stream's
+/// volume as an integer, so 0.323 comes back as 0.3230000138 and WebKit fires `volumechange`
+/// with it. Clamping that hair re-sets 0.323, which comes back high again: the guard used to loop
+/// with the audio sink about 400 times a second from the first second of every song, which
+/// flooded the page until it stopped reading the stream (segments arrived as zero bytes and
+/// playback died once the buffer ran out) and, through the observer's report on every event,
+/// froze the window. Second, as the Windows shell does, YouTube's own saved volume is primed to
+/// the chosen one before the player starts and its player is told every change, so it never
+/// tries to put its own louder level back.
 const VOLUME_GUARD_SCRIPT: &str = r#"function(initialToken, initialVolume, initialMuted) {
+  // Above any rounding the audio sink adds on the way back, far below anything audible.
+  const TOLERANCE = 0.001;
+  const prime = (level, mute) => {
+    try {
+      const now = Date.now();
+      const data = JSON.stringify({ volume: Math.round(level * 100), muted: Boolean(mute) });
+      localStorage.setItem('yt-player-volume',
+        JSON.stringify({ data, expiration: now + 2592000000, creation: now }));
+      sessionStorage.setItem('yt-player-volume', JSON.stringify({ data, creation: now }));
+    } catch (_) { /* Storage can be unavailable; the guards below still hold the level. */ }
+  };
+  prime(initialVolume, initialMuted);
   const find = name => {
     for (let owner = HTMLMediaElement.prototype; owner; owner = Object.getPrototypeOf(owner)) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
@@ -53,7 +76,7 @@ const VOLUME_GUARD_SCRIPT: &str = r#"function(initialToken, initialVolume, initi
   let chosenVolume = initialVolume;
   let chosenMuted = initialMuted;
   const apply = media => {
-    if (volume.descriptor.get.call(media) > chosenVolume)
+    if (volume.descriptor.get.call(media) > chosenVolume + TOLERANCE)
       volume.descriptor.set.call(media, chosenVolume);
     if (chosenMuted && !muted.descriptor.get.call(media))
       muted.descriptor.set.call(media, true);
@@ -104,9 +127,23 @@ const VOLUME_GUARD_SCRIPT: &str = r#"function(initialToken, initialVolume, initi
         if (!Number.isFinite(nextVolume) || nextVolume < 0 || nextVolume > 1) return 'invalid';
         chosenVolume = nextVolume;
         chosenMuted = Boolean(nextMuted);
+        prime(chosenVolume, chosenMuted);
+        // Only what differs is written: a write that changes nothing still makes the sink
+        // report back, and every report is an event the page and the observer handle.
         for (const media of document.querySelectorAll('audio,video')) {
-          volume.descriptor.set.call(media, chosenVolume);
-          muted.descriptor.set.call(media, chosenMuted);
+          if (Math.abs(volume.descriptor.get.call(media) - chosenVolume) > TOLERANCE)
+            volume.descriptor.set.call(media, chosenVolume);
+          if (muted.descriptor.get.call(media) !== chosenMuted)
+            muted.descriptor.set.call(media, chosenMuted);
+        }
+        // The player's own idea of the volume follows, as on Windows, so it never sets back a
+        // level of its own.
+        const player = document.getElementById('movie_player');
+        if (player && typeof player.setVolume === 'function') {
+          try {
+            player.setVolume(Math.round(chosenVolume * 100));
+            if (chosenMuted) player.mute(); else player.unMute();
+          } catch (_) { /* The element guards above already hold the level. */ }
         }
         return this.synchronous ? 'guarded' : 'fallback';
       }
@@ -848,5 +885,48 @@ mod tests {
         assert!(!is_official_page(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         ));
+    }
+
+    /// PulseAudio keeps a stream's volume as an integer, so after 0.323 is set the sink reports
+    /// back a value a few millionths away and WebKit fires `volumechange` with it. The guard
+    /// clamped that hair about 400 times a second, which starved the page until playback died
+    /// and froze the window. This pins the tolerance that ends the loop.
+    #[test]
+    fn the_guard_ignores_the_audio_sinks_rounding_and_writes_only_what_differs() {
+        let tolerance = VOLUME_GUARD_SCRIPT
+            .split("const TOLERANCE = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .expect("the guard declares its tolerance");
+        // Pulse's integer volume, mapped back from its cubic scale, misses a linear 0.323 by at
+        // most three of its 65536 steps scaled by the curve's slope there: about 2e-5.
+        let pulse_error = 3.0 * 0.323_f64.powf(2.0 / 3.0) / 65536.0;
+        assert!(
+            tolerance > pulse_error * 10.0,
+            "{tolerance} must swallow the sink's rounding"
+        );
+        assert!(tolerance <= 0.005, "{tolerance} must stay inaudible");
+        // A clamp after an event needs a real overshoot; no bare comparison is left.
+        assert!(VOLUME_GUARD_SCRIPT.contains("> chosenVolume + TOLERANCE)"));
+        assert!(!VOLUME_GUARD_SCRIPT.contains("> chosenVolume)"));
+        // An explicit new level writes only what differs, so an unchanged one causes no event.
+        assert!(VOLUME_GUARD_SCRIPT
+            .contains("Math.abs(volume.descriptor.get.call(media) - chosenVolume) > TOLERANCE"));
+        assert!(VOLUME_GUARD_SCRIPT.contains("muted.descriptor.get.call(media) !== chosenMuted"));
+    }
+
+    #[test]
+    fn youtubes_own_volume_follows_the_chosen_one_as_on_windows() {
+        // Primed before the player starts, so its first choice is already the chosen level.
+        assert!(VOLUME_GUARD_SCRIPT.contains("localStorage.setItem('yt-player-volume',"));
+        assert!(VOLUME_GUARD_SCRIPT.contains("prime(initialVolume, initialMuted);"));
+        let set = VOLUME_GUARD_SCRIPT
+            .find("set(nextVolume, nextMuted)")
+            .expect("the guard can be told a new level");
+        let body = &VOLUME_GUARD_SCRIPT[set..];
+        assert!(body.contains("prime(chosenVolume, chosenMuted);"));
+        assert!(body.contains("player.setVolume(Math.round(chosenVolume * 100))"));
+        assert!(body.contains("if (chosenMuted) player.mute(); else player.unMute();"));
     }
 }

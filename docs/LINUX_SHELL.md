@@ -721,6 +721,25 @@ install it. The Rust report reconciliation still checks the reported state. A li
 check in both window states is still needed. Compilation and a simulated page-element test do not
 establish that the installed YouTube Music page uses only those guarded elements.
 
+That guard first shipped with an exact comparison, and on 27 November 2026 a probe in the page
+showed what it did. WebKitGTK plays through GStreamer and PulseAudio, and Pulse keeps a stream's
+volume as an integer, so a 0.323 set on the element comes back a few millionths higher and WebKit
+fires `volumechange` with it. The guard clamped that hair, the sink rounded it again, and the two
+ran about 400 times a second from the first second of every song, advertisements included. The
+observer reports on every `volumechange`, so the shell refreshed its player around 900 times a
+second and the window froze; the page was busy enough that its own reads of the media stream
+stalled, segment responses arrived as `200 OK` with no bytes and were abandoned, and the song died
+once the 30 to 50 seconds already buffered ran out. That is the zero-byte stall the September
+diagnosis recorded beside YouTube's attestation status, and in these runs the stream protection
+status stayed `0801`, OK, throughout. The guard now clamps only a real overshoot, more than 0.001,
+and writes the element only where it differs; as the Windows shell does, it also primes YouTube's
+saved volume before the player starts and tells the player every change, so YouTube never puts a
+louder level of its own back. With the same song in the same session, `volumechange` went from
+about 2,000 every five seconds to none, the shell's refreshes from about 4,500 to about 55, and the
+stream buffered more than three minutes ahead instead of stopping at 30 seconds. The flapping
+between two levels hundreds of times a second may also be what was heard as brief bursts; that
+still needs a person's ears on the installed Flatpak.
+
 An installed Flatpak session on 27 September 2026 also logged WebKit's
 `WebLoaderStrategy::internallyFailedLoadTimerFired` error and GLib socket warnings. The system
 recorded a `SIGSEGV` from `WebKitNetworkProcess` in that Flatpak's control group. The installed
