@@ -15,6 +15,7 @@ mod field;
 mod full_player;
 mod glass;
 pub mod layout;
+mod liquid_glass;
 mod login_host;
 pub mod lyrics;
 mod max_width;
@@ -32,6 +33,8 @@ pub mod service;
 pub mod shell;
 mod side_panels;
 pub mod sidebar_prefs;
+#[rustfmt::skip]
+mod spark_glass;
 mod status_icon;
 mod system_sleep;
 pub mod theme;

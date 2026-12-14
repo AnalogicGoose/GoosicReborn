@@ -2550,6 +2550,21 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         reduce.connect_toggled(move |button| (actions.set_reduce_motion)(button.is_active()));
     }
     motion.append(&reduce);
+    let bending = wrapped_check("Bend light through glass");
+    let can_bend = crate::glass::blur_enabled() && crate::liquid_glass::available();
+    bending.set_active(can_bend && crate::liquid_glass::bending_enabled());
+    bending.set_sensitive(can_bend);
+    bending.connect_toggled(|button| {
+        crate::liquid_glass::set_bending_enabled(button.is_active());
+        crate::glass::redraw_all();
+    });
+    motion.append(&bending);
+    motion.append(&dim(if can_bend {
+        "Liquid Glass refracts what is behind it. Turn this off for smoother scrolling on slower \
+         graphics; glass stays frosted."
+    } else {
+        "This graphics setup cannot bend light, so glass stays frosted."
+    }));
     let debug = wrapped_check("Debug mode — show technical status details");
     debug.set_active(facts.debug_mode);
     {

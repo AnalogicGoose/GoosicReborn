@@ -232,6 +232,36 @@ white rather than tinting the artwork. A guard stops a glass
 surface from snapshotting another one inside it, which would recurse. High contrast skips the blur
 and the transparency entirely and draws solid surfaces with crisp borders, as UI_DESIGN.md asks.
 
+### Liquid Glass
+
+On a GPU, glass is drawn by SparkGlass, Analogic Goose's Liquid Glass material, rather than by
+GSK's blur. SparkGlass is a set of GLSL shaders that bend the scene through a curved bezel, split
+its colours slightly at the rim, frost it, lay the tint fills and the light band over it and draw
+the outline, matching the Figma "Liquid Glass - Regular" component: light at 0° and 25%,
+refraction 70, depth 30, dispersion 20, frost 16 and splay 20. Its files are vendored in
+`spark_glass/`, unchanged apart from the module paths and two marked additions, at the commit that
+module's header names; `#[rustfmt::skip]` keeps them byte-comparable with upstream. They are copied
+rather than taken as a crate because the crate also builds SparkGlass's Macroquad reference app.
+
+`liquid_glass.rs` is the host SparkGlass's architecture asks for. It makes one GDK GL context that
+shares with GTK's, finds GL's entry points through the libepoxy GTK already loaded, and restates
+the GLSL ES shaders as GLSL 1.50 when GDK hands out a desktop core context, as it does on most
+desktops. For each frame, `glass.rs` renders the slice of window behind the glass, 8 px wider than
+it on every side so refraction near the rim bends real content in, with the window's own renderer,
+uploads it as SparkGlass's backdrop, and gets the result back as a GL texture GSK composites
+without copying. The result is kept to the shape and its 1.5 px outline; the Figma drop shadow, 0 8
+48 at 25% on light glass and 0 18 48 at 45% on dark, is a GSK shadow under it, because anything
+SparkGlass drew further out would cover neighbouring glass with a copy of the page. Panels and the
+player use the large frost at full tint, the Full Player's clear chrome SparkGlass's clear style.
+Each frame keeps its own renderer, and up to eight renderers of frames that went away are kept for
+the next ones, so rebuilding a page's toolbar does not compile the shaders again.
+
+The upload is the one copy in the path, because GTK has no public way to give another GL context
+the texture it rendered, and it is why bending is a setting: Settings, Advanced, Bend light through
+glass. It is on unless turned off, kept in `$XDG_CONFIG_HOME/goosic/glass_bending`; off, or where no
+GL 3.2 or GLES 3 context can be had, glass is the frosted GSK glass described above. The Cairo
+renderer and high contrast never use SparkGlass.
+
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
 `artwork_background` setting. The Full Player and the Mini Player draw the cover's own colours at
@@ -663,6 +693,7 @@ variables rather than spelling out a path.
 | Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
 | The queue between launches | `$XDG_DATA_HOME/goosic/queue.json` | the shell |
 | Sidebar choices and pins | `$XDG_CONFIG_HOME/goosic/sidebar.json` | the shell |
+| Whether glass bends light | `$XDG_CONFIG_HOME/goosic/glass_bending` | the shell |
 | Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
@@ -801,7 +832,9 @@ apps/goosic-linux/
         player_bar.rs      compact/full transport and the fixed-size volume layer
         full_player.rs     expanded cover, lyrics and queue presentation
         mini_player.rs     the compact Mini Player window
-        glass.rs           frosted-glass containers blurred in GSK's render graph
+        glass.rs           glass containers: SparkGlass on a GPU, or blurred in GSK's render graph
+        liquid_glass.rs    hosts SparkGlass: its GL context, the backdrop upload and the hand-back to GSK
+        spark_glass/       SparkGlass's material and GL renderer, vendored at a pinned commit
         field.rs           the twisted, blurred cover backdrop behind the Full and Mini Player
         cover.rs           larger cover renders and artist banner tint sampling
         backdrop.rs        cropped artwork blur through GTK's render graph
