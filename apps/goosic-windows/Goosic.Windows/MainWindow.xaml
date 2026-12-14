@@ -2315,7 +2315,7 @@
                                 <ItemsControl x:Name="FullPlayerLyricsItems" ItemsSource="{x:Bind Model.Lyrics, Mode=OneWay}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:LyricLineViewModel">
-                                            <Button Style="{StaticResource LyricLineButtonStyle}" Click="OnLyricLineClicked" AutomationProperties.Name="{x:Bind PlayFromName}">
+                                            <Button Style="{StaticResource LyricLineButtonStyle}" Padding="0,0,0,40" Click="OnLyricLineClicked" AutomationProperties.Name="{x:Bind PlayFromName}">
                                                 <!-- How strongly each line shows is for LyricsEffects to decide. -->
                                                 <Grid Background="Transparent">
                                                     <Grid.RowDefinitions>
