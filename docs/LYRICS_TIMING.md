@@ -55,7 +55,7 @@ budget, reserving space for the protocol envelope; any removed lines set `trunca
 The listening presentation keeps Music-like bold active text, contextual blur and edge fading.
 Context depth now depends on distance from the active line; nearby text remains clearer. On macOS, active words can glow and lift; an advancing highlight follows the current
 segment on macOS and Windows.
-Only the active line redraws, at up to 60 frames per second. Its presentation position may
+Only the active line redraws at display cadence on macOS. Its presentation position may
 interpolate at most one second beyond the last displayed playback position, then freezes until
 another update arrives. The current line follows that same interpolated position. The page
 confirms the position several times a second, and the lyrics take every confirmation, even
@@ -164,12 +164,12 @@ artwork surface; the inspector emphasizes its active line with the app accent.
 
 | Effect | macOS reference |
 | --- | --- |
-| Typography | Bold 30-point immersive text; bold 25-point rounded inspector text |
-| Vertical spacing | 26 points immersive; 22 points inspector |
-| Active-line position | Scroll anchor at 36% of the viewport height, with enough padding above the first row and below the last for either to reach it |
-| Following transition | Each row moves on its own critically damped spring, response 0.4 seconds; the column never travels as one block |
-| Line emphasis transition | Opacity and blur only: SwiftUI's smooth spring over 0.55 seconds, no overshoot |
-| Line change cascade | Rows at or above the new line start together; each row below starts 50 ms after the one above, up to ten rows |
+| Typography | Bold 36–48 point immersive text, scaled to the window height; bold 25-point rounded inspector text |
+| Vertical spacing | Immersive spacing keeps a single-line step near 96 points. The inspector uses 22 points of spacing. |
+| Active-line position | The point 36% down the active row sits 36% down the viewport |
+| Following transition | Adjacent forward steps use staggered critically damped springs with a 0.4-second response |
+| Line emphasis transition | Opacity and blur only: SwiftUI's smooth spring over 0.4 seconds, no overshoot |
+| Line change cascade | On macOS, rows at or above the outgoing line start together on a single forward step; each row below starts 50 ms after the one above, up to ten rows |
 | Line change timing | At the line's own start, scheduled from the interpolated position; a confirmed position up to 250 ms short of a line already shown does not step back |
 | Upcoming lines | Opacity `max(0.3, 0.6 - (distance - 1) * 0.07)`, blur `min(3, distance * 0.5)` |
 | Past lines | Opacity `max(0.16, 0.34 - (distance - 1) * 0.06)`, blur `min(3, 0.8 + distance * 0.6)` |
@@ -184,7 +184,7 @@ artwork surface; the inspector emphasizes its active line with the app accent.
 | Last word of a line | With no supplied end, swept over a fixed 450 ms |
 | Interlude | Three dots, 0.3 of the font size, fill in turn across the stretch, breathe by 8%, and shrink away over its last 600 ms |
 | Pointer highlight | The line under the pointer gets a rounded backing at 8% of the text color and stays swept |
-| Drawing cadence | Only the line being swept, or one row of dots, updates, capped at 60 frames per second |
+| Drawing cadence | Only the line being swept, or one row of dots, updates at the system animation cadence on macOS |
 
 ### Word motion on macOS
 
@@ -232,32 +232,33 @@ or not it is current, so nothing is swapped or wrapped differently at that momen
 drop to the unsung brightness animates with the rest of the line's emphasis instead of
 landing at once under an opacity that is still rising. A context line revealed by the pointer
 eases over 0.2 seconds, since lines pass under a resting pointer on every line change. The
-immersive column keeps 16 points of room at each side inside its scroll view, which clips,
+immersive column keeps 16 points of room at each side inside its clipped viewport
 so the dots' swell, a glow and the pointer highlight are not cut off. The widening is applied
 after the viewport's fade mask; a mask applied to the narrowed view trims the sides again.
 
-The following motion was measured, not chosen. A recording of Music taken on November 16,
-2026 was read frame by frame, at about 55 frames a second, and each row of lyrics tracked
-through five line changes. Rows at or above the new line begin to move together, and every
-lyric line below begins 50 ms after the one above it. From its own start a row covers a quarter
-of the distance in 50 ms, half in 100 ms, three quarters in 170 ms, 90% in 240 ms and 98% in
-340 ms, without overshoot. That is a critically damped spring with a response of about 0.4
-seconds, and it is what `rowSpring` and `rowDelay` are. Scrolling the column as one block, on
-any curve, cannot produce this, and it read as the lyrics stopping and starting.
+In the December 14 recording of Music, the outgoing row starts moving at about 13.35
+seconds. The incoming row starts about 50 ms later, followed by the next row another
+50 ms later. Each row travels about half the distance in its first 100 ms and settles
+without overshooting.
 
-The macOS shell gets there without giving up its scroll view. On a line change the column
-scrolls to the new row at once, and in the same update every row is drawn lower by exactly the
-distance scrolled, so nothing has moved. Each row then gives that offset back on its own
-spring after its own delay. The distance is the difference between where the two rows are laid
-out, which is why the column is padded so that no row's scroll is ever clamped. When either
-row has not been laid out, or following resumes on the row already followed, the column moves
-as one on the same spring. With reduced motion it does not animate at all.
+On macOS the automatic column lays out a window of nearby rows. It measures the distance
+between the 36% points inside the old and new rows, including any wrapped text. Each
+display tick places the rows from the remaining distance on their individual springs.
+When changes overlap, the new step starts with the previous step's remaining motion.
+Reduced Motion positions the target immediately. A distant seek outside the measured
+window also goes directly to its target.
 
-The other curves follow Apple's own guidance from "Animate with springs" (WWDC 2023): a spring
-without bounce for anything that must not overshoot, such as opacity and blur, and a small
-bounce where a settle reads as physical, such as position and scale. Thirty frames a second
-was visibly stepped for a sweep that moves a few points per frame, which is why the one live
-line draws at sixty.
+Only automatic following uses this layout. Browsing opens a native scroll view at the
+same anchor, and unsynced documents always use native scrolling. The word renderer and
+interlude dots follow the system animation cadence. The playback clock updates a small
+observer, and only line and rest changes update the full column. The inspector stops
+following while the full player covers it.
+
+Lines without usable word timings use plain text. On macOS 15 and later, the timed
+renderer reserves the width of both horizontal display insets before wrapping. Otherwise
+SwiftUI can draw a word into the area reserved for glow and clip its final letters at the
+viewport edge. Text layout inputs and word timing are prepared outside the display tick.
+Completed words draw once. Only the advancing edge needs a gradient mask.
 
 A line that reaches its supplied end, with the next line a second or more away, is at rest
 until that line starts. A shorter wait is not drawn: the line stays lit until the next begins,

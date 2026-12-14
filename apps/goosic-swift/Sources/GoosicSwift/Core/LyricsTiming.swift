@@ -162,10 +162,11 @@ enum LyricsTiming {
     /// The moments inside the interpolation limit after `positionMs` at which the presentation
     /// changes: a line starting, or a line reaching its supplied end. In order, without repeats.
     static func upcomingChanges(
-        lines: [GoosicLyricsLine], synced: Bool, afterMs positionMs: Int64
+        lines: [GoosicLyricsLine], synced: Bool, afterMs positionMs: Int64, rate: Double = 1
     ) -> [Int64] {
-        guard synced else { return [] }
-        let limit = positionMs + Int64(interpolationLimit * 1_000)
+        guard synced, rate.isFinite, rate > 0 else { return [] }
+        let horizon = Int64(exactly: (interpolationLimit * rate * 1_000).rounded()) ?? Int64.max
+        let limit = positionMs > Int64.max - horizon ? Int64.max : positionMs + horizon
         var moments = Set<Int64>()
         for (index, line) in lines.enumerated() {
             if line.atMs > positionMs, line.atMs <= limit { moments.insert(line.atMs) }

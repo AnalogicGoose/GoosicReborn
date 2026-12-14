@@ -9,8 +9,16 @@ use gtk::glib;
 use serde_json::Value;
 use soup::prelude::*;
 
-/// The version of this Linux build, matching the alpha release tag without its leading `v`.
-pub const CURRENT_VERSION: &str = "0.4.7-linux-alpha.2";
+/// A Linux-only test build, published from `platform/linux` under its own tag, names itself
+/// here, such as `Some("0.4.8-linux-alpha.1")`. Leave it `None` for a release: the Linux app
+/// then ships in the same release as the Mac and Windows apps and reports the same version.
+const LINUX_TEST_BUILD: Option<&str> = None;
+
+/// The version of this Linux build: the release tag without its leading `v`.
+pub const CURRENT_VERSION: &str = match LINUX_TEST_BUILD {
+    Some(version) => version,
+    None => env!("GOOSIC_RELEASE_VERSION"),
+};
 
 const RELEASES_URL: &str =
     "https://api.github.com/repos/AnalogicGoose/GoosicReborn/releases?per_page=15";
@@ -225,6 +233,51 @@ pub fn check(channel: UpdateChannel, on_done: impl FnOnce(UpdateStatus) + 'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_a_version_the_updater_can_compare() {
+        let current = ParsedVersion::parse(CURRENT_VERSION).expect("CURRENT_VERSION parses");
+        if LINUX_TEST_BUILD.is_none() {
+            assert!(
+                !matches!(current.stage, Stage::LinuxAlpha(_)),
+                "a release reports the shared version, not a Linux alpha"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alpha_moves_onto_a_shared_beta_on_the_experimental_channel() {
+        let feed = br#"[
+            {
+                "tag_name": "v0.4.8-beta.2",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2",
+                "assets": [
+                    {"name": "Goosic-0.4.8-beta.2-windows-x64-setup.exe", "browser_download_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.2/Goosic-0.4.8-beta.2-windows-x64-setup.exe"},
+                    {"name": "Goosic-0.4.8-beta.2-linux-x86_64.flatpak", "browser_download_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.2/Goosic-0.4.8-beta.2-linux-x86_64.flatpak"}
+                ]
+            }
+        ]"#;
+        let alpha = "0.4.7-linux-alpha.2";
+        assert_eq!(
+            evaluate_releases(feed, alpha, UpdateChannel::Experimental).unwrap(),
+            UpdateStatus::Available {
+                version: "0.4.8-beta.2".into(),
+                download_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.2/Goosic-0.4.8-beta.2-linux-x86_64.flatpak".into(),
+                release_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2".into(),
+            }
+        );
+        assert_eq!(
+            evaluate_releases(feed, alpha, UpdateChannel::Stable).unwrap(),
+            UpdateStatus::UpToDate
+        );
+        // The beta reports itself as such and is not offered itself again.
+        assert_eq!(
+            evaluate_releases(feed, "0.4.8-beta.2", UpdateChannel::Experimental).unwrap(),
+            UpdateStatus::UpToDate
+        );
+    }
 
     #[test]
     fn parses_linux_alpha_and_stable_ordering() {

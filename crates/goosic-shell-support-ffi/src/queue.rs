@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use goosic_shell_support::navigation::RepeatMode;
 use goosic_shell_support::player_text;
 use goosic_shell_support::queue_engine::{self, Command, LaunchSurface, QueueEngine};
+use goosic_shell_support::saved_queue::{self, SavedQueue};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -151,6 +152,50 @@ struct Metadata {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SavedQueueRestore {
+    text: String,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+/// The text a shell writes for its queue, or `null` when there is nothing to keep.
+///
+/// The arguments are the file's own shape without its version: `accountId`, `index`,
+/// `sourceTitle`, `sourceKey` and `tracks`, each track in the file's row shape. Going through
+/// the reader means a row is held to the same rules on the way out as on the way back in.
+fn saved_queue_text(input: &str) -> Result<Value, String> {
+    let mut value: Value = parse(input)?;
+    let Some(object) = value.as_object_mut() else {
+        return Err("the arguments are not an object".to_owned());
+    };
+    object.insert("version".to_owned(), json!(saved_queue::FORMAT_VERSION));
+    Ok(SavedQueue::from_json(&value.to_string())
+        .map(|saved| json!(saved.to_json()))
+        .unwrap_or(Value::Null))
+}
+
+/// What a saved file puts back for `accountId`, or `null` when it is damaged, empty or another
+/// account's: the rows, the row the queue is on and its source. The shell sends them to its queue
+/// as a `restore` command, carrying the rows so each new entry keeps its full track.
+fn saved_queue_restore(input: &str) -> Result<Value, String> {
+    let SavedQueueRestore { text, account_id } = parse(input)?;
+    let Some(saved) = SavedQueue::from_json(&text) else {
+        return Ok(Value::Null);
+    };
+    if saved.restore_command(account_id.as_deref()).is_none() {
+        return Ok(Value::Null);
+    }
+    let file: Value = serde_json::from_str(&saved.to_json()).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "tracks": file["tracks"],
+        "current": saved.index,
+        "sourceTitle": saved.source_title,
+        "sourceKey": saved.source_key,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Repeat {
     repeat: RepeatMode,
 }
@@ -229,6 +274,8 @@ pub fn call_rule(name: &str, input: &str) -> Result<Value, String> {
                 metadata.as_bytes()
             )))
         }
+        "savedQueueText" => saved_queue_text(input),
+        "savedQueueRestore" => saved_queue_restore(input),
         other => Err(format!("no rule named {other}")),
     }
 }
@@ -358,5 +405,60 @@ mod tests {
             "experimental"
         );
         assert!(call("nope", "{}")["error"].as_str().is_some());
+    }
+    #[test]
+    fn a_saved_queue_round_trips_through_the_rules_and_only_into_its_account() {
+        let row = |id: &str| json!({"id": id, "title": id, "videoId": format!("{id:_>11}")});
+        let arguments = json!({
+            "accountId": "acct",
+            "index": 1,
+            "sourceTitle": "Album",
+            "tracks": [row("a"), {"id": "bad", "title": "x", "videoId": "short"}, row("b")],
+        });
+        let text = call_rule("savedQueueText", &arguments.to_string()).unwrap();
+        let text = text.as_str().expect("a queue with rows is kept").to_owned();
+
+        let restore = |account: Value| {
+            call_rule(
+                "savedQueueRestore",
+                &json!({"text": text, "accountId": account}).to_string(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            restore(Value::Null),
+            Value::Null,
+            "the guest is not the account"
+        );
+        assert_eq!(restore(json!("other")), Value::Null);
+        let restored = restore(json!("acct"));
+        assert_eq!(
+            restored["current"], 1,
+            "the cursor stays on b after the bad row"
+        );
+        assert_eq!(restored["tracks"][1]["videoId"], "__________b");
+        assert_eq!(restored["sourceTitle"], "Album");
+
+        // The answer is what a restore command carries.
+        let command: Command = serde_json::from_value(json!({
+            "type": "restore",
+            "tracks": restored["tracks"],
+            "current": restored["current"],
+            "sourceTitle": restored["sourceTitle"],
+        }))
+        .unwrap();
+        let outcome = QueueEngine::with_seed(1).handle(command);
+        assert!(outcome.effects.is_empty(), "restoring never plays");
+        assert_eq!(outcome.snapshot.current, Some(1));
+
+        let empty = json!({"accountId": null, "index": 0, "tracks": []});
+        assert_eq!(
+            call_rule("savedQueueText", &empty.to_string()).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            call_rule("savedQueueRestore", r#"{"text":"not json"}"#).unwrap(),
+            Value::Null
+        );
     }
 }

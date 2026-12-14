@@ -86,6 +86,29 @@ internal sealed class SharedQueue
         Rule("songCount", new JsonObject { ["count"] = count, ["hasMore"] = hasMore })?.GetValue<string>()
         ?? $"{count} songs";
 
+    /// <summary>
+    /// The text to keep for a queue whose rows are <paramref name="tracks"/> (each in the saved
+    /// file's row shape) with the queue on <paramref name="index"/>, or null when there is
+    /// nothing to keep. The shared rules check each row and keep at most a window of the queue.
+    /// </summary>
+    internal static string? SavedQueueText(string? accountId, JsonArray tracks, int index, string? sourceTitle, string? sourceKey) =>
+        Rule("savedQueueText", new JsonObject
+        {
+            ["accountId"] = accountId,
+            ["index"] = index,
+            ["sourceTitle"] = sourceTitle,
+            ["sourceKey"] = sourceKey,
+            ["tracks"] = tracks,
+        })?.GetValue<string>();
+
+    /// <summary>
+    /// What a saved file puts back for <paramref name="accountId"/> (null for the guest): an object
+    /// with <c>tracks</c>, <c>current</c>, <c>sourceTitle</c> and <c>sourceKey</c>, or null when
+    /// the file is damaged, empty or another account's.
+    /// </summary>
+    internal static JsonObject? SavedQueueRestore(string text, string? accountId) =>
+        Rule("savedQueueRestore", new JsonObject { ["text"] = text, ["accountId"] = accountId }) as JsonObject;
+
     /// <summary>Whether a song chosen on <paramref name="surface"/> starts its list in order or a station.</summary>
     internal static string LaunchKind(string surface) =>
         Rule("launchKind", new JsonObject { ["surface"] = surface })?.GetValue<string>() ?? "station";
