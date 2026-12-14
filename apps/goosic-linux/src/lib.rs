@@ -17,6 +17,7 @@ mod glass;
 pub mod layout;
 mod login_host;
 pub mod lyrics;
+mod max_width;
 mod mini_player;
 mod mpris;
 mod now_playing;

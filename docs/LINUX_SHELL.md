@@ -383,6 +383,22 @@ the shared category gradient that Windows' palette gives: Explore #326CB3 to #00
 #BD722F to #FF922A, Moods & genres #A92FB3 to #D929EE and New releases #B82E52 to #FF2D61. GTK has
 no SF Symbols, so the glyphs are the nearest symbolic icons in the theme.
 
+## Settings
+
+Settings is split into the Mac's four tabs, chosen from a segmented switcher at the top: General
+(Appearance, Content and Updates), Playback (Playback & Integrations, which holds autoplay, shuffle,
+Discord status, notifications and Launch at login, then a note on the player controls), Accounts
+(accounts and the previous install) and Advanced (motion and diagnostics, keyboard shortcuts and the
+connection). The pane is at most 560 wide, the width of the Mac's Settings window, and sits centred
+on a wider page; a narrower window gives it all the room there is. GTK 4 without libadwaita has no
+`AdwClamp`, so `max_width.rs` does that one job. Settings… in the account menu opens the Accounts
+tab, since that menu is about accounts. The open tab is kept while the shell runs, so a re-render
+after a change does not jump back to General.
+
+Settings stays a page in the main window rather than a window of its own, because the shell's
+routing, the sidebar's way back and the layout checks all treat it as a page. The groups keep the
+card style of the rest of the shell rather than the Mac's right-aligned form columns.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and
@@ -786,6 +802,7 @@ apps/goosic-linux/
         layout.rs          tested window breakpoints and transport placement
         shell_presentation.rs window layout, shortcuts, the window menu and sleep-timer orchestration
         side_panels.rs     the queue and lyrics panels
+        max_width.rs       centres a child up to a width limit, as the Settings pane needs
         artwork.rs         anonymous libsoup fetches into the XDG cache, under the shared rules
         theme.rs           gtk-interface-color-scheme, which GTK 4.20 made the way to choose
         official_host.rs   WebKitGTK player: script world, bridge handler, per-account session

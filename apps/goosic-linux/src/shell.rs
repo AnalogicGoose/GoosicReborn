@@ -4512,6 +4512,7 @@ mod presentation_tests {
             facts.launch_at_login = Some(true);
             facts.launch_at_login_error = Some("Goosic couldn’t change its login item.".into());
         }
+        ui::set_settings_tab("playback");
         shell.render();
         settle();
         let login = labelled_descendant(&shell.scroller, "Launch at login")
@@ -4532,6 +4533,13 @@ mod presentation_tests {
         }
         shell.set_update_channel(UpdateChannel::Stable);
         shell.scroller.vadjustment().set_value(0.0);
+        ui::set_settings_tab("accounts");
+        settle();
+        capture(&shell.window, "settings-accounts-narrow");
+        ui::set_settings_tab("advanced");
+        settle();
+        capture(&shell.window, "settings-advanced-narrow");
+        ui::set_settings_tab("general");
         settle();
         assert!(
             shell.window.width() <= 500,

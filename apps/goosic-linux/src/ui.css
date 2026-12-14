@@ -550,6 +550,38 @@ button.goosic-search-submit:hover { background: alpha(white, 0.08); border-radiu
 .goosic-browse-glyph { color: alpha(white, 0.30); }
 .goosic-browse-title { font-size: 20px; font-weight: 700; color: #ffffff; }
 
+/* Settings tabs: the Mac's toolbar tabs and Windows' tab strip, as one segmented control. */
+stackswitcher.goosic-settings-tabs {
+  background: alpha(white, 0.08);
+  border-radius: 9px;
+  padding: 3px;
+}
+stackswitcher.goosic-settings-tabs > button {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  /* GTK's own theme asks 100 pixels of every switcher button; four of those overflow a narrow window. */
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: alpha(#f6f6f9, 0.78);
+}
+stackswitcher.goosic-settings-tabs > button:hover { color: #ffffff; }
+stackswitcher.goosic-settings-tabs > button:checked {
+  background: alpha(white, 0.20);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px alpha(black, 0.22);
+}
+.goosic-light stackswitcher.goosic-settings-tabs { background: alpha(black, 0.06); }
+.goosic-light stackswitcher.goosic-settings-tabs > button { background: transparent; box-shadow: none; color: alpha(#1d1d24, 0.72); }
+.goosic-light stackswitcher.goosic-settings-tabs > button:checked { background: #ffffff; color: #1d1d24; box-shadow: 0 1px 2px alpha(black, 0.14); }
+.goosic-high-contrast stackswitcher.goosic-settings-tabs > button:checked { background: #ffffff; color: #000000; }
+
 /* Settings groups. */
 .goosic-settings-group {
   border-radius: 12px;

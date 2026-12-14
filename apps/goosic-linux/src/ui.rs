@@ -473,6 +473,8 @@ impl Sidebar {
             let (actions, close) = (self.actions.clone(), self.account_popover.clone());
             settings.connect_clicked(move |_| {
                 close.popdown();
+                // The account menu opens Settings on Accounts, as the Mac's does.
+                set_settings_tab("accounts");
                 (actions.navigate)(Route::Settings);
             });
         }
@@ -2393,8 +2395,14 @@ fn card_widget(card: &Card, actions: &Rc<Actions>) -> gtk::Button {
     button
 }
 
+/// Settings in the Mac's four tabs: General, Playback, Accounts and Advanced, switched at the top
+/// as the Mac's toolbar and Windows' tab strip do, one tab's groups at a time in a 560-pixel
+/// column. The chosen tab outlives the redraws a change of setting causes.
 fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
-    let page = column(14);
+    let general = column(14);
+    let playback_tab = column(14);
+    let accounts_tab = column(14);
+    let advanced = column(14);
 
     let appearance = settings_group("Appearance");
     appearance.append(&dim("Choose how Goosic follows your desktop."));
@@ -2442,7 +2450,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     sidebar_row.append(&sidebar_text);
     sidebar_row.append(&edit_sidebar);
     appearance.append(&sidebar_row);
-    page.append(&appearance);
+    general.append(&appearance);
 
     let content = settings_group("Content");
     let explicit = gtk::CheckButton::with_label("Hide explicit songs");
@@ -2481,7 +2489,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     }
     start.append(&start_row);
     content.append(&start);
-    page.append(&content);
+    general.append(&content);
 
     let playback_group = settings_group("Playback & Integrations");
     let autoplay = wrapped_check("Autoplay — keep the music going with related recommendations");
@@ -2532,7 +2540,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
             playback_group.append(&reason);
         }
     }
-    page.append(&playback_group);
+    playback_tab.append(&playback_group);
 
     let motion = settings_group("Motion & Diagnostics");
     let reduce = wrapped_check("Reduce decorative motion");
@@ -2549,7 +2557,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         debug.connect_toggled(move |button| (actions.set_debug_mode)(button.is_active()));
     }
     motion.append(&debug);
-    page.append(&motion);
+    advanced.append(&motion);
 
     let updates = settings_group("Updates");
     updates.append(&dim(&format!(
@@ -2629,7 +2637,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         crate::updater::UpdateStatus::Failed(reason) => reason.clone(),
     };
     updates.append(&dim(&update_note));
-    page.append(&updates);
+    general.append(&updates);
     let shortcuts = gtk::Expander::builder().label("Keyboard shortcuts").build();
     let keys = column(6);
     for (key, action) in [
@@ -2655,7 +2663,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         keys.append(&dim(&format!("{key}  ·  {action}")));
     }
     shortcuts.set_child(Some(&keys));
-    page.append(&shortcuts);
+    advanced.append(&shortcuts);
 
     let accounts = settings_group("Accounts");
     accounts.append(&dim(if facts.accounts.is_empty() {
@@ -2713,13 +2721,13 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     accounts.append(&dim(
         "Sign-in data stays in each account's local web profile.",
     ));
-    page.append(&accounts);
+    accounts_tab.append(&accounts);
 
     let playback = settings_group("Playback");
     playback.append(&plain(
         "Volume, shuffle, repeat and autoplay are available in the player controls.",
     ));
-    page.append(&playback);
+    playback_tab.append(&playback);
 
     let migration = settings_group("Previous Goosic install");
     if facts.legacy_imported {
@@ -2739,7 +2747,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } else {
         migration.append(&dim("No previous install was found."));
     }
-    page.append(&migration);
+    accounts_tab.append(&migration);
 
     let connection = settings_group("Connection");
     connection.append(&plain(if facts.connected {
@@ -2747,8 +2755,70 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } else {
         "Unavailable. Restart Goosic to reconnect."
     }));
-    page.append(&connection);
-    page
+    advanced.append(&connection);
+    settings_tabs([
+        ("general", "General", general),
+        ("playback", "Playback", playback_tab),
+        ("accounts", "Accounts", accounts_tab),
+        ("advanced", "Advanced", advanced),
+    ])
+}
+
+thread_local! {
+    /// The Settings tab on show, kept across redraws, and the stack showing it.
+    static SETTINGS_TAB: std::cell::RefCell<(String, glib::WeakRef<gtk::Stack>)> =
+        std::cell::RefCell::new(("general".to_owned(), glib::WeakRef::new()));
+}
+
+/// Shows the Settings tab called `name` (general, playback, accounts or advanced) now and after
+/// the next redraw.
+pub fn set_settings_tab(name: &str) {
+    let stack = SETTINGS_TAB.with(|tab| {
+        let mut tab = tab.borrow_mut();
+        tab.0 = name.to_owned();
+        tab.1.upgrade()
+    });
+    // Outside the borrow: the stack's own notify handler records the tab too.
+    if let Some(stack) = stack {
+        stack.set_visible_child_name(name);
+    }
+}
+
+fn settings_tabs(tabs: [(&str, &str, gtk::Box); 4]) -> gtk::Box {
+    let stack = gtk::Stack::builder()
+        .vhomogeneous(false)
+        // Each tab is as wide as its own groups need, so no hidden tab widens a narrow window.
+        .hhomogeneous(false)
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(120)
+        .build();
+    for (name, title, content) in tabs {
+        stack.add_titled(&content, Some(name), title);
+    }
+    let name = SETTINGS_TAB.with(|tab| {
+        let tab = tab.borrow_mut();
+        tab.1.set(Some(&stack));
+        tab.0.clone()
+    });
+    stack.set_visible_child_name(&name);
+    stack.connect_visible_child_name_notify(|stack| {
+        if let Some(name) = stack.visible_child_name() {
+            SETTINGS_TAB.with(|tab| tab.borrow_mut().0 = name.to_string());
+        }
+    });
+    let switcher = gtk::StackSwitcher::builder()
+        .stack(&stack)
+        .halign(gtk::Align::Center)
+        .build();
+    switcher.add_css_class("goosic-settings-tabs");
+    let page = column(18);
+    page.add_css_class("goosic-settings");
+    page.append(&switcher);
+    page.append(&stack);
+    // The Mac's pane is 560 wide; a wider page centres it, a narrower one gives it all there is.
+    let outer = column(0);
+    outer.append(&crate::max_width::MaxWidth::new(&page, 560));
+    outer
 }
 
 fn settings_group(title: &str) -> gtk::Box {
