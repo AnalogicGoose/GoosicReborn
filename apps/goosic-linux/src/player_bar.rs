@@ -48,6 +48,36 @@ pub struct BarActions {
     pub sleep: Box<dyn Fn(i32)>,
 }
 
+/// Changes a button's icon only when it differs. GTK 4 clears and re-measures an image on every
+/// `set_icon_name`, even to the icon it already shows, so calling it on each playback refresh
+/// re-laid out the bar many times a second for nothing.
+pub(crate) fn set_icon(button: &gtk::Button, icon: &str) {
+    if button.icon_name().as_deref() != Some(icon) {
+        button.set_icon_name(icon);
+    }
+}
+
+/// The same for an image that is a button's child.
+pub(crate) fn set_image_icon(image: &gtk::Image, icon: &str) {
+    if image.icon_name().as_deref() != Some(icon) {
+        image.set_icon_name(Some(icon));
+    }
+}
+
+/// Changes a tooltip only when it differs.
+pub(crate) fn set_tip(widget: &impl IsA<gtk::Widget>, tip: &str) {
+    if widget.tooltip_text().as_deref() != Some(tip) {
+        widget.set_tooltip_text(Some(tip));
+    }
+}
+
+/// Changes a label's text only when it differs.
+pub(crate) fn set_text(label: &gtk::Label, text: &str) {
+    if label.label() != text {
+        label.set_label(text);
+    }
+}
+
 pub struct PlayerBar {
     pub root: gtk::Box,
     main_row: gtk::Box,
@@ -379,16 +409,19 @@ impl PlayerBar {
     pub fn update(&self, player: &Player, official_loaded: bool) {
         self.updating.set(true);
         let track = player.current.as_ref();
-        self.title.set_markup(&format!(
+        let title = format!(
             "<b>{}</b>",
             glib::markup_escape_text(if player.advertisement {
                 "Advertisement"
             } else {
                 track.map_or("Nothing playing", |t| t.title.as_str())
             })
-        ));
-        self.subtitle.set_label(&now_playing_subtitle(track));
-        self.status.set_label(&player.status);
+        );
+        if self.title.label() != title {
+            self.title.set_markup(&title);
+        }
+        set_text(&self.subtitle, &now_playing_subtitle(track));
+        set_text(&self.status, &player.status);
         self.status.set_visible(
             player.advertisement
                 || player.watch.interruption().is_some()
@@ -396,7 +429,7 @@ impl PlayerBar {
                     .iter()
                     .any(|word| player.status.contains(word)),
         );
-        self.root.set_tooltip_text(Some(&player.status));
+        set_tip(&self.root, &player.status);
         self.show_artwork(track.and_then(|track| track.thumbnail.clone()));
 
         let idle = player.transition() == PlaybackTransition::Idle;
@@ -420,12 +453,15 @@ impl PlayerBar {
             let adjustment = self.position.adjustment();
             adjustment.set_upper(total_secs);
             adjustment.set_value(shown);
-            self.elapsed.set_label(&time_text(shown));
-            self.total.set_label(&if player.duration > 0.0 {
-                format!("-{}", time_text((player.duration - shown).max(0.0)))
-            } else {
-                "--:--".to_owned()
-            });
+            set_text(&self.elapsed, &time_text(shown));
+            set_text(
+                &self.total,
+                &if player.duration > 0.0 {
+                    format!("-{}", time_text((player.duration - shown).max(0.0)))
+                } else {
+                    "--:--".to_owned()
+                },
+            );
         }
 
         let pos = if player.muted {
@@ -440,10 +476,10 @@ impl PlayerBar {
         } else {
             "audio-volume-high-symbolic"
         };
-        self.mute.set_icon_name(speaker_icon);
+        set_icon(&self.mute, speaker_icon);
         self.mute.set_sensitive(!player.advertisement);
-        self.volume_button.set_icon_name(speaker_icon);
-        self.volume_close.set_icon_name(speaker_icon);
+        set_icon(&self.volume_button, speaker_icon);
+        set_icon(&self.volume_close, speaker_icon);
 
         self.shuffle.set_active(player.shuffle);
         let (icon, tip) = match player.repeat {
@@ -451,8 +487,8 @@ impl PlayerBar {
             RepeatMode::All => ("media-playlist-repeat-symbolic", "Repeat all"),
             RepeatMode::One => ("media-playlist-repeat-song-symbolic", "Repeat one"),
         };
-        self.repeat.set_icon_name(icon);
-        self.repeat.set_tooltip_text(Some(tip));
+        set_icon(&self.repeat, icon);
+        set_tip(&self.repeat, tip);
         if player.repeat == RepeatMode::Off {
             self.repeat.remove_css_class("goosic-control-active");
             self.repeat.add_css_class("goosic-subtle-control");
@@ -655,27 +691,40 @@ pub fn show_play_state(button: &gtk::Button, loading: bool, playing: bool) {
             stack
         }
     };
+    // Called on every refresh, so only what differs is written: GTK 4 clears and re-measures an
+    // image even when it is given the icon it already shows.
     if let Some(image) = stack.child_by_name("icon").and_downcast::<gtk::Image>() {
-        image.set_icon_name(Some(if playing {
-            "media-playback-pause-symbolic"
-        } else {
-            "media-playback-start-symbolic"
-        }));
+        set_image_icon(
+            &image,
+            if playing {
+                "media-playback-pause-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            },
+        );
     }
     if let Some(spinner) = stack
         .child_by_name("loading")
         .and_downcast::<gtk::Spinner>()
     {
-        spinner.set_spinning(loading);
+        if spinner.is_spinning() != loading {
+            spinner.set_spinning(loading);
+        }
     }
-    stack.set_visible_child_name(if loading { "loading" } else { "icon" });
-    button.set_tooltip_text(Some(if loading {
-        "Loading"
-    } else if playing {
-        "Pause"
-    } else {
-        "Play"
-    }));
+    let page = if loading { "loading" } else { "icon" };
+    if stack.visible_child_name().as_deref() != Some(page) {
+        stack.set_visible_child_name(page);
+    }
+    set_tip(
+        button,
+        if loading {
+            "Loading"
+        } else if playing {
+            "Pause"
+        } else {
+            "Play"
+        },
+    );
 }
 
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {

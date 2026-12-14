@@ -10,10 +10,14 @@
 //! build run from a Cargo target directory is not offered the choice: it moves, and an entry
 //! pointing at a build that is gone is the kind of leftover nobody can find.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+
+use crate::background::{read_response, request_path, Permission};
 
 /// The argument a launch at sign-in carries.
 pub const BACKGROUND_ARGUMENT: &str = "background";
@@ -39,7 +43,9 @@ pub fn state() -> Option<bool> {
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     if in_flatpak() {
         write_flatpak_preference(enabled);
-        request_background(enabled);
+        // The window's close behaviour keeps the answer from launch; this request only moves the
+        // login item.
+        request_background(enabled, |_| {});
         return Ok(());
     }
     let exe = installed_executable()
@@ -59,16 +65,50 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
 }
 
 /// Asks the Background portal to let Goosic keep running with no window, and whether it starts at
-/// sign-in. Outside a Flatpak there is nothing to ask: a native process is not ended for having
-/// closed its window, and its autostart entry is its own to write.
-pub fn request_background(autostart: bool) {
+/// sign-in, and tells `on_answer` what the portal said: `Pending` once asked, then its answer, or
+/// `Unavailable` when there is no portal to ask. Outside a Flatpak there is nothing to ask, and
+/// `on_answer` is not called: a native process is not ended for having closed its window, and its
+/// autostart entry is its own to write.
+pub fn request_background(autostart: bool, on_answer: impl Fn(Permission) + 'static) {
     if !in_flatpak() {
         return;
     }
     let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>) else {
+        on_answer(Permission::Unavailable);
         return;
     };
+    let Some(sender) = connection.unique_name() else {
+        on_answer(Permission::Unavailable);
+        return;
+    };
+    let on_answer = Rc::new(on_answer);
+    on_answer(Permission::Pending);
+    // The answer arrives on a path named by this token, so it is subscribed to before asking.
+    let token = format!("goosic{}", std::process::id());
+    let path = request_path(&sender, &token);
+    let subscription: Rc<RefCell<Option<gio::SignalSubscription>>> = Rc::default();
+    {
+        let on_answer = Rc::clone(&on_answer);
+        let held = Rc::clone(&subscription);
+        let id = connection.subscribe_to_signal(
+            Some("org.freedesktop.portal.Desktop"),
+            Some("org.freedesktop.portal.Request"),
+            Some("Response"),
+            Some(&path),
+            None,
+            gio::DBusSignalFlags::NO_MATCH_RULE,
+            move |signal| {
+                let answer = read_response(signal.parameters);
+                eprintln!("goosic: the Background portal answered {answer:?}");
+                on_answer(answer);
+                // One answer per request; dropping the subscription unsubscribes.
+                held.borrow_mut().take();
+            },
+        );
+        *subscription.borrow_mut() = Some(id);
+    }
     let options = glib::VariantDict::new(None);
+    options.insert_value("handle_token", &token.to_variant());
     options.insert_value(
         "reason",
         &"Goosic keeps playing when its window is closed, and can start when you sign in."
@@ -94,7 +134,13 @@ pub fn request_background(autostart: bool) {
         gio::DBusCallFlags::NONE,
         -1,
         None::<&gio::Cancellable>,
-        |_| {},
+        move |result| {
+            if let Err(error) = result {
+                eprintln!("goosic: the Background portal is unavailable: {error}");
+                on_answer(Permission::Unavailable);
+                subscription.borrow_mut().take();
+            }
+        },
     );
 }
 

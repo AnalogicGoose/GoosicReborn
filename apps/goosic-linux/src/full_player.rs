@@ -20,7 +20,7 @@ use crate::field::ArtworkField;
 use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::layout;
 use crate::playback::Player;
-use crate::player_bar::BarActions;
+use crate::player_bar::{set_icon, set_text, set_tip, BarActions};
 use crate::side_panels::LyricsPanel;
 
 const SEEK_SETTLE: Duration = Duration::from_millis(200);
@@ -561,18 +561,21 @@ impl FullPlayer {
     pub fn update(&self, player: &Player, loaded: bool) {
         self.updating.set(true);
         let track = player.current.as_ref();
-        self.title.set_label(if player.advertisement {
-            "Advertisement"
-        } else {
-            track.map_or("Nothing playing", |t| t.title.as_str())
-        });
+        set_text(
+            &self.title,
+            if player.advertisement {
+                "Advertisement"
+            } else {
+                track.map_or("Nothing playing", |t| t.title.as_str())
+            },
+        );
         let full_sub = match track {
             Some(track) if !track.artist.is_empty() && !track.album.is_empty() => {
                 format!("{} — {}", track.artist, track.album)
             }
             _ => now_playing_subtitle(track),
         };
-        self.subtitle.set_label(&full_sub);
+        set_text(&self.subtitle, &full_sub);
         self.like_button.set_sensitive(track.is_some());
 
         let idle = player.transition() == PlaybackTransition::Idle;
@@ -600,12 +603,15 @@ impl FullPlayer {
             let adj = self.position.adjustment();
             adj.set_upper(total);
             adj.set_value(shown);
-            self.elapsed.set_label(&time_text(shown));
-            self.remaining.set_label(&if player.duration > 0.0 {
-                format!("-{}", time_text((player.duration - shown).max(0.0)))
-            } else {
-                "--:--".to_owned()
-            });
+            set_text(&self.elapsed, &time_text(shown));
+            set_text(
+                &self.remaining,
+                &if player.duration > 0.0 {
+                    format!("-{}", time_text((player.duration - shown).max(0.0)))
+                } else {
+                    "--:--".to_owned()
+                },
+            );
         }
 
         let pos = if player.muted {
@@ -615,12 +621,14 @@ impl FullPlayer {
         };
         self.volume.set_value(pos);
         self.volume.set_sensitive(!player.advertisement);
-        self.mute
-            .set_icon_name(if player.muted || player.volume <= 0.001 {
+        set_icon(
+            &self.mute,
+            if player.muted || player.volume <= 0.001 {
                 "audio-volume-muted-symbolic"
             } else {
                 "audio-volume-high-symbolic"
-            });
+            },
+        );
         self.mute.set_sensitive(!player.advertisement);
 
         self.shuffle.set_active(player.shuffle);
@@ -629,8 +637,8 @@ impl FullPlayer {
             RepeatMode::All => ("media-playlist-repeat-symbolic", "Repeat all"),
             RepeatMode::One => ("media-playlist-repeat-song-symbolic", "Repeat one"),
         };
-        self.repeat.set_icon_name(icon);
-        self.repeat.set_tooltip_text(Some(tip));
+        set_icon(&self.repeat, icon);
+        set_tip(&self.repeat, tip);
         if player.repeat == RepeatMode::Off {
             self.repeat.remove_css_class("goosic-control-active");
         } else {

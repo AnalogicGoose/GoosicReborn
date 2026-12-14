@@ -16,6 +16,72 @@ use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrac
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+/// Proof that Rust held the `officialWebView` lease for one generation when it was taken.
+///
+/// The official host will not load a page or start its media without one, and the only way to get
+/// one is [`Player::official_grant`], which refuses unless the lease the service last reported
+/// matches. It is neither `Clone` nor `Copy`, and the host takes it by value: a grant is spent by
+/// the call it authorises, so it cannot be kept back and replayed after the lease has moved on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OfficialGrant {
+    generation: u64,
+}
+
+impl OfficialGrant {
+    /// The generation the grant was taken under. Every report and command of the load carries it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// Why the shell may not drive the official renderer right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseRefusal {
+    /// Rust reports another owner, or none.
+    NotGranted { owner: Owner },
+    /// The lease is held, but under a different generation than the one asked for.
+    StaleGeneration { held: u64, asked: u64 },
+    /// A release is in flight, so the lease is about to stop being ours.
+    Releasing,
+}
+
+impl LeaseRefusal {
+    /// What the shell tells the listener.
+    pub fn describe(&self) -> &'static str {
+        match self {
+            LeaseRefusal::NotGranted { .. } => "Rust has not granted the official player.",
+            LeaseRefusal::StaleGeneration { .. } => {
+                "The official player's lease has moved on; that request belonged to an older one."
+            }
+            LeaseRefusal::Releasing => "The official player is being released.",
+        }
+    }
+}
+
+/// How the official renderer stopped being able to play, as WebKitGTK reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendererLoss {
+    /// The web process crashed. WebKit starts a new one on the next load.
+    Crashed,
+    /// The web process was ended for using too much memory.
+    OutOfMemory,
+    /// The player page itself failed to load, as it does when the network process dies under it
+    /// (`WebLoaderStrategy::internallyFailedLoadTimerFired`).
+    LoadFailed,
+    /// The web process stopped answering: a page load never finished. The shell ends the process
+    /// and a new one starts on the reload.
+    Hung,
+}
+
+/// What the shell does about a lost renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// Load the same track again under the same lease, once.
+    Reload,
+    /// Stop and say so; the listener's next play starts over.
+    GiveUp,
+}
+
 /// The shell's playback state.
 #[derive(Debug)]
 pub struct Player {
@@ -74,6 +140,9 @@ pub struct Player {
     /// Notices when the official page stops delivering a song the listener wanted, so the status
     /// says so instead of "Paused".
     pub watch: PlaybackWatch,
+    /// The (generation, video) an automatic reload was already spent on, so a page that keeps
+    /// failing cannot reload in a loop.
+    recovered: Option<(u64, String)>,
     sample_base: u64,
     last_sample_sent: u64,
     /// The queue itself: what plays next, shuffle, repeat, radio and Undo are decided once, in
@@ -132,6 +201,7 @@ impl Player {
             pause_next_load: false,
             last_sample_at: None,
             watch: PlaybackWatch::default(),
+            recovered: None,
             sample_base: 0,
             last_sample_sent: 0,
             engine: QueueEngine::new(),
@@ -148,6 +218,57 @@ impl Player {
     /// A renderer may start only under the exact owner and generation Rust last granted.
     pub fn holds(&self, owner: Owner, generation: u64) -> bool {
         owner != Owner::None && self.lease.owner == owner && self.lease.generation == generation
+    }
+
+    /// The grant the official host needs before it may load or play, for the generation Rust last
+    /// reported. See [`OfficialGrant`].
+    pub fn official_grant(&self) -> Result<OfficialGrant, LeaseRefusal> {
+        self.official_grant_for(self.lease.generation)
+    }
+
+    /// The grant for a specific generation, refused unless it is still the one Rust holds for the
+    /// official player.
+    pub fn official_grant_for(&self, generation: u64) -> Result<OfficialGrant, LeaseRefusal> {
+        if self.lease.owner != Owner::OfficialWebView {
+            return Err(LeaseRefusal::NotGranted {
+                owner: self.lease.owner,
+            });
+        }
+        if self.lease.generation != generation {
+            return Err(LeaseRefusal::StaleGeneration {
+                held: self.lease.generation,
+                asked: generation,
+            });
+        }
+        if self.transition == PlaybackTransition::Releasing {
+            return Err(LeaseRefusal::Releasing);
+        }
+        Ok(OfficialGrant { generation })
+    }
+
+    /// Records that the renderer was lost and decides what to do. Nothing it confirmed still holds,
+    /// so the shell shows the track paused and unconfirmed either way. One automatic reload is
+    /// allowed per track and lease: a crash in the middle of a song is worth one retry, and a page
+    /// that fails every time must not reload forever. A listener's pause is kept across the reload.
+    pub fn renderer_lost(&mut self, _loss: RendererLoss) -> Recovery {
+        self.paused = true;
+        self.confirmed = false;
+        self.pending_seek = None;
+        self.last_sample_at = None;
+        let Some(track) = self.current.as_ref() else {
+            return Recovery::GiveUp;
+        };
+        if self.lease.owner != Owner::OfficialWebView || self.transition != PlaybackTransition::Idle
+        {
+            return Recovery::GiveUp;
+        }
+        let key = (self.lease.generation, track.video_id.clone());
+        if self.recovered.as_ref() == Some(&key) {
+            return Recovery::GiveUp;
+        }
+        self.recovered = Some(key);
+        self.pause_next_load = self.listener_paused;
+        Recovery::Reload
     }
 
     /// Starts a lease transition and returns the token its answer must present.
@@ -229,7 +350,9 @@ impl Player {
 
     /// Records the lease the service reported. A new owner, generation or account means nothing the
     /// renderer confirmed before still applies, and Rust has started counting samples from zero.
-    pub fn apply_lease(&mut self, lease: PlaybackState) {
+    /// Returns whether the lease is a different one; a sample's acknowledgement repeats the same
+    /// lease, and there is then nothing new to show.
+    pub fn apply_lease(&mut self, lease: PlaybackState) -> bool {
         let changed = lease.owner != self.lease.owner
             || lease.generation != self.lease.generation
             || lease.account_id != self.lease.account_id;
@@ -241,6 +364,7 @@ impl Player {
             self.confirmed = false;
         }
         self.lease = lease;
+        changed
     }
 
     /// Called when a new page starts loading under the lease already held.
@@ -558,9 +682,12 @@ mod tests {
     #[test]
     fn a_new_generation_clears_confirmation_but_an_acknowledgement_does_not() {
         let mut player = Player::new();
-        player.apply_lease(lease(Owner::OfficialWebView, 1));
+        assert!(player.apply_lease(lease(Owner::OfficialWebView, 1)));
         player.confirmed = true;
-        player.apply_lease(lease(Owner::OfficialWebView, 1));
+        assert!(
+            !player.apply_lease(lease(Owner::OfficialWebView, 1)),
+            "an acknowledgement is not a new lease"
+        );
         assert!(
             player.confirmed,
             "a sample acknowledgement repeats the lease"
@@ -654,5 +781,83 @@ mod tests {
         player.paused = true;
         let frozen = player.interpolated_position(t0 + std::time::Duration::from_millis(500));
         assert!((frozen - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_official_grant_requires_the_exact_lease_and_no_release_in_flight() {
+        let mut player = Player::new();
+        assert_eq!(
+            player.official_grant(),
+            Err(LeaseRefusal::NotGranted { owner: Owner::None })
+        );
+        player.apply_lease(lease(Owner::OfficialWebView, 4));
+        assert_eq!(player.official_grant().map(|g| g.generation()), Ok(4));
+        assert_eq!(
+            player.official_grant_for(3),
+            Err(LeaseRefusal::StaleGeneration { held: 4, asked: 3 })
+        );
+        let token = player.begin_transition(PlaybackTransition::Releasing);
+        assert_eq!(player.official_grant(), Err(LeaseRefusal::Releasing));
+        player.finish_transition(token);
+        player.apply_lease(lease(Owner::None, 5));
+        assert!(player.official_grant_for(5).is_err());
+        assert!(player.official_grant_for(4).is_err());
+    }
+
+    #[test]
+    fn a_lost_renderer_reloads_once_per_track_and_lease_then_gives_up() {
+        let mut player = Player::new();
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Crashed),
+            Recovery::GiveUp
+        );
+        player.apply_lease(lease(Owner::OfficialWebView, 3));
+        player.current = Some(track("a"));
+        player.confirmed = true;
+        player.paused = false;
+        assert_eq!(
+            player.renderer_lost(RendererLoss::LoadFailed),
+            Recovery::Reload
+        );
+        assert!(!player.confirmed && player.paused);
+        assert!(!player.pause_next_load, "the listener had not paused");
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Crashed),
+            Recovery::GiveUp,
+            "the same track under the same lease fails twice"
+        );
+        player.current = Some(track("b"));
+        player.listener_paused = true;
+        assert_eq!(
+            player.renderer_lost(RendererLoss::OutOfMemory),
+            Recovery::Reload
+        );
+        assert!(
+            player.pause_next_load,
+            "a listener's pause survives the reload"
+        );
+        player.apply_lease(lease(Owner::OfficialWebView, 4));
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Crashed),
+            Recovery::Reload
+        );
+        player.current = Some(track("d"));
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Hung),
+            Recovery::Reload,
+            "a hung page is reloaded like a crashed one"
+        );
+        assert_eq!(player.renderer_lost(RendererLoss::Hung), Recovery::GiveUp);
+        player.begin_transition(PlaybackTransition::Releasing);
+        player.current = Some(track("c"));
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Crashed),
+            Recovery::GiveUp
+        );
+        player.apply_lease(lease(Owner::None, 5));
+        assert_eq!(
+            player.renderer_lost(RendererLoss::Crashed),
+            Recovery::GiveUp
+        );
     }
 }

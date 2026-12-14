@@ -330,10 +330,12 @@ impl FieldWidget {
     }
 
     /// Runs the sway on the frame clock, so it stops by itself whenever the window isn't being
-    /// drawn (hidden or minimised), and not at all under reduced motion.
+    /// drawn (hidden or minimised), and not at all under reduced motion or on a renderer without
+    /// a GPU, where every frame of it would be drawn on the main thread.
     fn sync_motion(&self) {
         let imp = self.imp();
         let run = self.is_mapped()
+            && crate::glass::blur_enabled()
             && !imp.reduce_motion.get()
             && !imp.high_contrast.get()
             && imp.texture.borrow().is_some();

@@ -186,6 +186,32 @@ and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Frosted glass and the artwork backdrop
 
+Live blur needs a GPU. Each glass surface draws the page behind it again before blurring it, so
+one frame draws the page several times, and the artwork backdrop blurs a cover larger than the
+window. On GTK's Cairo renderer, which a machine without working GL falls back to, that ran on the
+main thread at well over one core and starved the official player's audio until PulseAudio
+reported underflows. When the window is realised the shell reads which renderer GTK picked; under
+`GskCairoRenderer` the glass is drawn as solid neutral tints in the same palette, the backdrop is
+left out and the cover behind the full player and Mini Player holds still, which took the idle
+window from about 120% of a core to nothing in a Fedora WSL session. A GPU renderer keeps all three.
+
+Playback itself still cost the CPU renderer about 40 ms a frame, and a probe in that session showed
+why: the shell's own update work was a few milliseconds every five seconds, and nearly all of the
+rest was GTK repainting what the updates had needlessly invalidated. Every playback refresh forced
+a redraw of every glass surface, though without live blur nothing behind the glass can have
+changed; re-set the same icons, which GTK 4 clears and re-measures even when the icon does not
+change; refreshed the full player and the Mini Player while neither was open; and ran twice per
+sample, once for the report and once for the service's acknowledgement, which repeats the lease
+unchanged. Glass invalidation is now a no-op without live blur, icons, tooltips and labels are
+written only when they differ, the hidden presentations catch up when they open, and an unchanged
+lease no longer refreshes. On the same song, a frame went from about 40 ms to under 4 ms, the main
+thread from about 89% to about 49%, and the shell from about 150% to about 80% of a core. What
+remains is the hidden official page itself: its own animations make WebKit hand GTK some 40 frames
+a second, each tiny but each waking the window. Asking WebKit to draw on the CPU with
+`WEBKIT_SKIA_ENABLE_CPU_RENDERING` instead of through software GL made it worse, about 4.9 s of
+painting in every five, so it is not used; hiding the page would stop the frames but changes how
+YouTube treats a page nobody can see, which needs its own care.
+
 GTK 4's CSS has no `backdrop-filter`, so a translucent fill over the page can only tint it, never
 blur it. `glass.rs` gets the frosted look the other way round: a glass container snapshots the
 sibling content behind its own bounds into GSK's render graph, clips it to its rounded shape, blurs
@@ -404,6 +430,13 @@ that it isn't available to play, and skipped, and a pause the listener pressed d
 kept. The macOS and Windows shells hold the same cases. A refused song is then left out of new
 queues and radio for the rest of the session, by the shared queue engine every shell uses.
 
+The shell cannot start the official player on its own say-so. The official host's `load` and `play`
+take an `OfficialGrant` by value, which only `Player::official_grant` makes, and only while Rust
+reports the `officialWebView` lease under that generation with no release in flight; a play for a
+page loaded under an older lease is refused, and so is the start watch's one nudge to a page that
+loaded and stayed paused. `tests/lease_gate.rs` drives the real service through claim, release,
+reclaim and refused claims, and shows a grant exists exactly when the service says it should.
+
 A requested song that the page loads and never starts is watched with `playback::start_watch`, the
 deadline macOS and Windows keep: the page is asked once to play, and a song still silent after
 twenty seconds is skipped the same way as a refusal, with a note that it didn't start. Until the
@@ -446,6 +479,9 @@ does not without an extension, so the icon is a convenience and never the only w
 registers whenever a watcher appears, not once at startup, so a panel that starts after Goosic still
 shows it. Inside a Flatpak the shell asks the Background portal to run without a window, and GNOME
 lists it under Background Apps with a way to close it; a native process needs no such permission.
+The portal's answer is read rather than assumed. If the desktop refuses, closing a playing window
+minimises it instead of hiding it, and the notice says why, because a hidden window the desktop may
+end at any moment would cut the music off with nothing on screen to bring it back.
 On every desktop, launching the application again presents the existing window.
 
 The first time the window closes, a notification says the application is still running and how to
@@ -721,26 +757,77 @@ install it. The Rust report reconciliation still checks the reported state. A li
 check in both window states is still needed. Compilation and a simulated page-element test do not
 establish that the installed YouTube Music page uses only those guarded elements.
 
+That guard first shipped with an exact comparison, and on 27 November 2026 a probe in the page
+showed what it did. WebKitGTK plays through GStreamer and PulseAudio, and Pulse keeps a stream's
+volume as an integer, so a 0.323 set on the element comes back a few millionths higher and WebKit
+fires `volumechange` with it. The guard clamped that hair, the sink rounded it again, and the two
+ran about 400 times a second from the first second of every song, advertisements included. The
+observer reports on every `volumechange`, so the shell refreshed its player around 900 times a
+second and the window froze; the page was busy enough that its own reads of the media stream
+stalled, segment responses arrived as `200 OK` with no bytes and were abandoned, and the song died
+once the 30 to 50 seconds already buffered ran out. That is the zero-byte stall the September
+diagnosis recorded beside YouTube's attestation status, and in these runs the stream protection
+status stayed `0801`, OK, throughout. The guard now clamps only a real overshoot, more than 0.001,
+and writes the element only where it differs; as the Windows shell does, it also primes YouTube's
+saved volume before the player starts and tells the player every change, so YouTube never puts a
+louder level of its own back. With the same song in the same session, `volumechange` went from
+about 2,000 every five seconds to none, the shell's refreshes from about 4,500 to about 55, and the
+stream buffered more than three minutes ahead instead of stopping at 30 seconds. The flapping
+between two levels hundreds of times a second may also be what was heard as brief bursts; that
+still needs a person's ears on the installed Flatpak.
+
 An installed Flatpak session on 27 September 2026 also logged WebKit's
 `WebLoaderStrategy::internallyFailedLoadTimerFired` error and GLib socket warnings. The system
 recorded a `SIGSEGV` from `WebKitNetworkProcess` in that Flatpak's control group. The installed
 GNOME 50 runtime matched Flathub's current revision when checked. The available log does not show
 whether this crash interrupted playback or caused the volume reset, so the WebKit failure needs its
 own reproduction and diagnosis.
+The shell no longer leaves the bar on a song that is not playing when it happens: a crashed web
+process, or a player page whose load fails, mutes the view, forgets the load and reloads the track
+once under the same lease, and a second loss for the same track stops and says so. Whether that
+recovers this particular crash still needs the crash to reproduce.
+
+A web process can also stop answering without crashing. On 27 November a listener picked another
+song while one was playing, and the web process locked: its main thread, the media source's
+`appsrc` thread and the audio queue's streaming thread all sat waiting on each other, the classic
+deadlock of a GStreamer pipeline torn down mid-stream. Nothing crashed, so nothing was reported;
+every later load queued behind it and no song would play. Two things now cover it. Before loading
+the next song over a live page, the host pauses that page's media through the same bounded pause a
+release uses, so the old pipeline stops before its document is torn down; in two mid-song switches
+on the same session afterwards, the next page was ready in about a second. And every load has a
+watchdog: a page that has not finished loading 20 seconds after it was asked for counts as hung,
+the renderer is reported lost as for a crash, its web process is ended, and the shell's single
+reload starts the song in a new process. A web process frozen on purpose with `SIGSTOP` was
+replaced that way and the next song played. Reports from the page a load replaced, which arrive
+after almost every track change, are still refused but now go to the log rather than the status
+line.
 
 Songs can stop partway through. On 24 November 2026, in Fedora 45 under WSL with WebKitGTK 2.54 and
 libsoup 3.8.1, guest playback intermittently froze 20 to 60 seconds in. Decoding the page's own
 stream showed why: YouTube's stream carries a protection status, and when it turned to the one
 that requires a check the session had not passed, every later response carried that status and no
 media. The page played what it had buffered, then emptied its player and called itself paused.
-Several suspects were ruled out along the way: the hardware video decoder, page throttling (the
-view reported itself visible throughout), the Safari user agent, and HTTP/2 against HTTP/1.1. The
-token the page sends was present on every request. Whole fifteen-minute runs, one on a fresh profile,
+Several suspects were set aside along the way: the hardware video decoder, page throttling (the
+view reported itself visible throughout), and HTTP/2 against HTTP/1.1. The user agent was set aside
+too, wrongly, as the next paragraph explains. The token the page sends was present on every
+request. Whole fifteen-minute runs, one on a fresh profile,
 played clean, so why the check sometimes fails under WebKitGTK is still open. What changed is that
 the shell no longer shows "Paused" when it happens: the shared `PlaybackWatch` notices the stopped
 clock or the unrequested pause and the player bar says YouTube stopped the song and that choosing it
 again retries. That was checked in the same WSL session by cutting the stream and by pausing the
 page from inside, not against a natural failure, and not yet in the Flatpak.
+
+On 13 and 14 December 2026, on the same machine with WebKitGTK 2.54.2, the stop was no longer
+intermittent: every guest song tried stopped 40 to 48 seconds in, natively and in the installed
+Flatpak, and the page said something had gone wrong. The page does take the check. About thirty
+seconds in it fetches the attestation challenge, mints a full token and sends it with every later
+request, and YouTube refused each one. The cause was the user agent after all. The shell claimed a
+Mac, which the macOS host can say truthfully, while `navigator.platform` and the rest of the engine
+said Linux. With an agent that names Safari on Linux, as GNOME Web's does, the same minted token was
+accepted and three runs out of three played on past ninety seconds; WebKitGTK's own default agent
+played too. Why the November runs did not show this is not known; YouTube's check may have changed
+in between. The runs are few and all were guest sessions in WSL, so a stop that comes back belongs
+here with its date.
 
 ## What is left
 
@@ -821,8 +908,8 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | --- | --- | --- |
 | The Background portal request while windowless in the installed Flatpak | `platform/linux` | The sandbox smoke run connected to the service, but did not hide a playing window |
 | The absence of brief volume bursts in the installed Flatpak | a person | The earlier report-based correction still allowed audible bursts; the new page-world guard needs live playback checks with the window open and in the tray |
-| WebKit network-process stability in the installed Flatpak | `platform/linux` | One real session produced a network-process crash and socket warnings; its effect on playback and the trigger are not established |
-| An end-to-end test proving neither host can sound without Rust's lease | `platform/linux` | The exact owner/generation guard has a unit test and runs before host calls; the renderer-level refusal still needs a harness |
+| WebKit network-process stability in the installed Flatpak | `platform/linux` | One real session produced a network-process crash and socket warnings; the shell now reloads a lost player page once, but the crash's trigger is not established |
+| Proof that a refused page stays silent | `platform/linux` | The official host cannot load or play without an `OfficialGrant`, and `tests/lease_gate.rs` checks against the real service that a grant exists exactly when the lease does; whether a page WebKitGTK already holds then stays silent is a property no test here reaches |
 | Account persistence and authenticated reads after a fresh Flatpak sign-in | a person | A user completed sign-in with writable sandbox storage; restart and account-page checks are still open |
 | A whole track ending with the window hidden | a person | WebKitGTK may throttle timers in a hidden view; end of track is expected to survive, unobserved |
 | NVIDIA hardware, and GNOME, Xfce and COSMIC sessions | a person | Every live check ran on Plasma with Intel graphics |
@@ -834,8 +921,10 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | Discord status with a running Discord desktop app | a person | The IPC framing and coalescing are built; no presence has been seen on a real profile, natively or through the Flatpak's socket permissions |
 | An update offered from a published Linux release | a person | The feed parsing and version ordering have unit tests; no `-linux-alpha` release existed to be offered when this was written |
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
+| Recovering the official player after its web process crashes or hangs, on macOS and Windows | `development` | Linux reloads the song once under the same lease and then stops and says so; neither other shell watches the process behind its official player |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
 | Right-click menus driven by a real pointer | a person | The song, card, sidebar and window menus are built and the window menu and a card menu are captured offline; none has been opened with a mouse or the Menu key on a real desktop |
+| Playback past YouTube's attestation when signed in, and on a desktop other than WSL | a person | The Linux user agent cured guest playback under WSL; a signed-in session and a real desktop have not played a whole song with it |
 | The `goosic-paths` crate from `rescue/native-mac-shell-and-paths` | `development` | Never merged, so path rules are still duplicated per crate |
 
 The credentialed Flatpak mutation/playback and renderer-level lease checks still gate the first

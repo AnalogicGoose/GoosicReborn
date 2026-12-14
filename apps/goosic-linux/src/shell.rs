@@ -58,7 +58,7 @@ use crate::page_cache::{self, PageCache, Verdict};
 use crate::pages::LibrarySection;
 use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
-use crate::playback::{queue_track, Player};
+use crate::playback::{queue_track, Player, Recovery, RendererLoss};
 use crate::player_bar::{BarActions, PlayerBar};
 use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
@@ -303,6 +303,7 @@ impl Shell {
                 on_page_advanced: Box::new(forward(weak, Shell::official_moved_on)),
                 on_page_swapped: Box::new(forward(weak, Shell::official_swapped_early)),
                 on_diagnostics: Box::new(forward(weak, Shell::host_diagnostics)),
+                on_renderer_lost: Box::new(forward(weak, Shell::official_renderer_lost)),
             });
             let personal = PersonalHost::new();
             let mpris = Mpris::start(MprisHandlers {
@@ -1047,8 +1048,9 @@ impl Shell {
     }
 
     pub(super) fn open_mini_player(self: &Rc<Self>) {
-        self.refresh_player();
+        // Shown first, so the refresh below counts it as visible and fills it in.
         self.mini_player.present();
+        self.refresh_player();
     }
 
     /// Opens a native file picker (XDG FileChooser portal in Flatpak) to load session-only
@@ -2261,16 +2263,11 @@ impl Shell {
 
     /// Loads `track` into the official renderer under the lease already held.
     fn load_official(self: &Rc<Self>, track: Track) {
-        let generation = self.player.borrow().lease.generation;
-        if !self
-            .player
-            .borrow()
-            .holds(Owner::OfficialWebView, generation)
-        {
-            self.set_status("Rust has not granted the official player.");
-            return;
-        }
-        let (generation, changed, volume, muted, start_paused) = {
+        let grant = match self.player.borrow().official_grant() {
+            Ok(grant) => grant,
+            Err(refusal) => return self.set_status(refusal.describe()),
+        };
+        let (changed, volume, muted, start_paused) = {
             let mut player = self.player.borrow_mut();
             let changed =
                 player.current.as_ref().map(|current| &current.video_id) != Some(&track.video_id);
@@ -2278,16 +2275,9 @@ impl Shell {
             player.begin_track();
             player.begin_load();
             let start_paused = player.take_pause_next_load();
-            (
-                player.lease.generation,
-                changed,
-                player.volume,
-                player.muted,
-                start_paused,
-            )
+            (changed, player.volume, player.muted, start_paused)
         };
-        self.official
-            .load(&track.video_id, generation, volume, muted, 0);
+        self.official.load(&track.video_id, grant, volume, muted, 0);
         if start_paused {
             self.official.pause();
         }
@@ -2297,6 +2287,31 @@ impl Shell {
             self.load_lyrics();
         }
         self.refresh_player();
+    }
+
+    /// The official renderer crashed or its page failed to load. The track is reloaded once under
+    /// the lease already held, after a moment for WebKit to bring up a new process; a second loss
+    /// for the same track stops and says so, and the listener's next play starts over.
+    fn official_renderer_lost(self: &Rc<Self>, loss: RendererLoss) {
+        let recovery = self.player.borrow_mut().renderer_lost(loss);
+        self.refresh_player();
+        match recovery {
+            Recovery::Reload => {
+                self.set_status("The official player stopped unexpectedly; reloading it.");
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                    let Some(shell) = weak.upgrade() else {
+                        return;
+                    };
+                    let track = shell.player.borrow().current.clone();
+                    if let Some(track) = track {
+                        shell.load_official(track);
+                    }
+                });
+            }
+            Recovery::GiveUp => self
+                .set_status("The official player stopped unexpectedly. Press play to try again."),
+        }
     }
 
     /// Handles YouTube Music replacing a video before the requested song was heard playing.
@@ -2335,9 +2350,13 @@ impl Shell {
         ) {
             EarlySwitchDecision::Ignore => {}
             EarlySwitchDecision::Adopt { video_id } => {
+                let grant = match self.player.borrow().official_grant_for(generation) {
+                    Ok(grant) => grant,
+                    Err(refusal) => return self.set_status(refusal.describe()),
+                };
                 self.player.borrow_mut().begin_load();
                 self.official
-                    .load(&video_id, generation, volume, muted, swap.adoptions + 1);
+                    .load(&video_id, grant, volume, muted, swap.adoptions + 1);
                 if listener_paused {
                     self.official.pause();
                 }
@@ -2409,7 +2428,15 @@ impl Shell {
                 StartWatchAction::Wait => glib::ControlFlow::Continue,
                 StartWatchAction::Nudge => {
                     shell.player.borrow_mut().start_nudged = true;
-                    shell.official.play();
+                    // The nudge is a play like any other: it needs the lease Rust still holds.
+                    let grant = shell.player.borrow().official_grant();
+                    match grant {
+                        Ok(grant) => shell.official.play(grant),
+                        Err(refusal) => {
+                            shell.set_status(refusal.describe());
+                            return glib::ControlFlow::Break;
+                        }
+                    }
                     glib::ControlFlow::Continue
                 }
                 StartWatchAction::GiveUp => {
@@ -2570,7 +2597,9 @@ impl Shell {
             self.official.set_muted(muted);
         }
         if nudge {
-            self.official.play();
+            if let Ok(grant) = self.player.borrow().official_grant_for(event.generation) {
+                self.official.play(grant);
+            }
         }
         self.refresh_player();
         self.recheck_lyrics_length();
@@ -2656,20 +2685,15 @@ impl Shell {
         if !idle {
             return self.set_status(PENDING);
         }
-        let generation = self.player.borrow().lease.generation;
-        if self
-            .player
-            .borrow()
-            .holds(Owner::OfficialWebView, generation)
-            && self.official.is_loaded_for(generation)
-        {
+        let grant = self.player.borrow().official_grant().ok();
+        if let Some(grant) = grant.filter(|grant| self.official.is_loaded_for(grant.generation())) {
             {
                 let mut player = self.player.borrow_mut();
                 player.listener_paused = !paused;
                 player.listener_took_over = true;
             }
             if paused {
-                self.official.play();
+                self.official.play(grant);
                 self.set_status("Play requested; waiting for the player to confirm.");
             } else {
                 self.official.pause();
@@ -2892,8 +2916,12 @@ impl Shell {
             .as_ref()
             .and_then(|payload| payload.state.clone());
         if let Some(state) = state {
-            self.player.borrow_mut().apply_lease(state);
-            self.refresh_player();
+            // Every sample's acknowledgement carries the lease again; only a different one has
+            // anything new to show.
+            let changed = self.player.borrow_mut().apply_lease(state);
+            if changed {
+                self.refresh_player();
+            }
         }
     }
 
@@ -3590,8 +3618,14 @@ impl Shell {
             if cancel_end_timer {
                 self.sleep_end_track.borrow_mut().take();
             }
-            self.full_player.update(&player, loaded);
-            self.mini_player.update(&player, loaded);
+            // The full player and the Mini Player catch up when they open; updating them while
+            // nobody can see them cost a full pass over their widgets on every playback sample.
+            if self.full_open.get() {
+                self.full_player.update(&player, loaded);
+            }
+            if self.mini_player.window.is_visible() {
+                self.mini_player.update(&player, loaded);
+            }
             self.sync_appearance();
             self.backdrop.update(
                 player.current.as_ref().and_then(|t| t.thumbnail.as_deref()),
