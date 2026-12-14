@@ -1,4 +1,4 @@
-.PHONY: build-service build-ffi test-rust test-rust-live build-swift test-swift build-linux test-linux run-linux test-ui-macos debug-bundle-macos package-macos run-service run-swift test
+.PHONY: build-service build-ffi test-rust test-rust-live test-performance coverage build-swift test-swift build-linux test-linux run-linux test-ui-macos debug-bundle-macos package-macos run-service run-swift test
 
 build-service:
 	cargo build -p goosic-service
@@ -12,8 +12,19 @@ test-rust:
 	cargo test --workspace
 
 # Hits music.youtube.com. Kept out of `test` so the default run stays offline and deterministic.
+# The performance checks are ignored too, and are skipped here: they time optimised code.
 test-rust-live:
-	cargo test --workspace -- --ignored --nocapture --test-threads=1
+	cargo test --workspace -- --ignored --nocapture --test-threads=1 --skip performance_
+
+# Times the hot paths (queue, framing, bridge events, catalog and lyrics parsing, the service
+# pipe) against budgets with wide headroom. Optimised, because a debug build times the wrong thing.
+test-performance:
+	cargo test --release --workspace --test performance -- --ignored --nocapture
+
+# Line coverage of the Rust workspace. Needs `cargo install cargo-llvm-cov` and the
+# `llvm-tools-preview` component. CI fails below the floor in .github/workflows/ci.yml.
+coverage:
+	cargo llvm-cov --workspace --summary-only
 
 UNAME_S := $(shell uname -s)
 

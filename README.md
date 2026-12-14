@@ -115,6 +115,8 @@ contribution, and the project’s development workflow.
 make test           # Run Rust tests and native Swift tests on macOS
 make test-rust      # Run Rust tests across crates
 make test-swift     # Run Swift tests only
+make test-performance  # Time the Rust hot paths, optimised (CI runs this too)
+make coverage       # Rust line coverage (needs cargo-llvm-cov)
 make build-swift    # Build native macOS shell
 make run-swift      # Build service and launch macOS shell
 make build-linux    # Build service and native GTK 4 shell on Linux

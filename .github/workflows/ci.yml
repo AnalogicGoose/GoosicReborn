@@ -153,6 +153,53 @@ jobs:
             # Not `make test-rust`: nmake on Windows is not GNU make.
             - run: cargo test --workspace
 
+    # The hot paths, timed. Every check carries wide headroom and most also compare a run with
+    # one ten times larger, so a slow runner passes and an accidental quadratic does not. They
+    # are `#[ignore]`d in the ordinary suite because a debug build times the wrong thing.
+    performance:
+        name: Rust performance
+        needs: guard
+        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.rust == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: release
+                  save-if: ${{ env.IS_CACHE_WRITER == 'true' }}
+            - run: cargo test --release --workspace --test performance -- --ignored --nocapture
+
+    # Line coverage of the workspace, with a floor. The floor sits a little under today's figure
+    # so ordinary changes pass; it exists to stop a large untested addition landing quietly. The
+    # per-file table goes to the run's summary page.
+    coverage:
+        name: Rust coverage
+        needs: guard
+        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.rust == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: llvm-tools-preview
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-llvm-cov
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: coverage
+                  save-if: ${{ env.IS_CACHE_WRITER == 'true' }}
+            -   name: Measure coverage
+                run: |
+                    cargo llvm-cov --workspace --summary-only --fail-under-lines 90 | tee coverage.txt
+                    {
+                        echo '### Rust line coverage'
+                        echo '```'
+                        cat coverage.txt
+                        echo '```'
+                    } >> "$GITHUB_STEP_SUMMARY"
+
     # The Rust GTK 4 shell in `apps/goosic-linux`, which replaces the Swift build on Linux. Its
     # floor is GTK 4.20 and the hosted Ubuntu image carries an older GTK, so it builds in a Fedora
     # container whose GTK, WebKitGTK, GStreamer and Rust are all current. The service is built first because
@@ -280,7 +327,7 @@ jobs:
     # because just documentation moved is never claimed to have been built.
     seal:
         name: Stamp this tree as passing
-        needs: [guard, rust, shell-gtk, shell-flatpak, shell-macos, shell-windows]
+        needs: [guard, rust, performance, coverage, shell-gtk, shell-flatpak, shell-macos, shell-windows]
         if: >-
             always()
             && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
