@@ -664,11 +664,63 @@ scale.goosic-full-progress slider {
   background: alpha(white, 0.16);
 }
 
-/* Queue & Lyrics panels. */
-.goosic-queue-row { padding: 6px 6px; border-radius: 8px; }
+/* Queue & Lyrics panels. The Lyrics and Up Next switch is the Mac inspector's segmented control:
+   a quiet track with the chosen side lifted. */
+.goosic-panel-switch {
+  background: alpha(white, 0.08);
+  border-radius: 8px;
+  padding: 2px;
+  margin: 0 4px 6px 4px;
+}
+.goosic-panel-switch button {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: alpha(#f6f6f9, 0.78);
+}
+.goosic-panel-switch button:hover { color: #ffffff; }
+.goosic-panel-switch button:checked {
+  background: alpha(white, 0.20);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px alpha(black, 0.22);
+}
+/* Up Next, as on the Mac: a secondary "From …" line, one quiet Clear Up Next button, then rows
+   that run to the panel's edges with an 18px inset, the cover, the title and the artist. */
+.goosic-queue-summary { font-size: 13px; margin: 0 4px; }
+.goosic-queue-tools { margin: 2px 4px 6px 4px; }
+.goosic-queue-tools button {
+  background: alpha(white, 0.08);
+  background-image: none;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.goosic-queue-tools button:hover { background: alpha(white, 0.14); }
+.goosic-queue-tools button:disabled { opacity: 0.45; }
+.goosic-queue-list > row { padding: 0; border-radius: 8px; }
+.goosic-queue-list > row:hover { background: alpha(white, 0.05); }
+.goosic-queue-list > row.goosic-queue-drop { box-shadow: inset 0 2px alpha(white, 0.55); }
+.goosic-queue-row { padding: 8px 4px; border-radius: 8px; }
 .goosic-queue-current { background: alpha(white, 0.08); }
 .goosic-queue-current label { color: #f6f6f9; }
-.goosic-queue-row button { padding: 3px; min-width: 24px; background: transparent; border: 0; box-shadow: none; }
+.goosic-queue-current .goosic-queue-title { font-weight: 600; }
+.goosic-queue-art { border-radius: 7px; background: alpha(white, 0.08); }
+.goosic-queue-title { font-size: 13px; }
+.goosic-queue-artist { font-size: 11px; }
+.goosic-queue-length { font-size: 11px; opacity: 0.8; }
+.goosic-queue-speaker { color: #f6f6f9; -gtk-icon-size: 12px; }
+.goosic-queue-empty-title { font-size: 15px; font-weight: 700; }
 
 .goosic-lyrics-lines label { font-size: 18px; font-weight: 600; padding: 8px 0; color: alpha(#f6f6f9, 0.42); }
 .goosic-lyrics-lines label.goosic-lyric-active { color: #ffffff; }
@@ -821,6 +873,7 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
   color: #000000;
 }
 .goosic-high-contrast .goosic-queue-current { border: 2px solid #ffffff; }
+.goosic-high-contrast .goosic-panel-switch button:checked { background: #ffffff; color: #000000; }
 .goosic-high-contrast .goosic-lyric-active { text-decoration: underline; }
 .goosic-high-contrast scale highlight { background: #ffffff; }
 
@@ -831,6 +884,14 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 .goosic-light button.goosic-search-submit,
 .goosic-light .goosic-side-panel .goosic-queue-current label { color: #1d1d24; }
 .goosic-light .goosic-side-panel .goosic-queue-current { background: alpha(black, 0.08); }
+.goosic-light .goosic-side-panel .goosic-panel-switch,
+.goosic-light .goosic-side-panel .goosic-queue-tools button { background: alpha(black, 0.06); }
+.goosic-light .goosic-side-panel .goosic-queue-tools button:hover { background: alpha(black, 0.10); }
+.goosic-light .goosic-side-panel .goosic-panel-switch button { color: alpha(#1d1d24, 0.72); }
+.goosic-light .goosic-side-panel .goosic-panel-switch button:checked { background: #ffffff; color: #1d1d24; }
+.goosic-light .goosic-side-panel .goosic-queue-list > row:hover { background: alpha(black, 0.04); }
+.goosic-light .goosic-side-panel .goosic-queue-speaker { color: #1d1d24; }
+.goosic-light .goosic-side-panel .goosic-queue-art { background: alpha(black, 0.06); }
 .goosic-light frame.goosic-artwork,
 .goosic-light frame.goosic-artwork-round { background: alpha(black, 0.06); }
 .goosic-light .goosic-page button.goosic-collection-play,

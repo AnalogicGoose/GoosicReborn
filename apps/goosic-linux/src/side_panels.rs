@@ -28,15 +28,21 @@ pub enum QueueEdit {
     Remove(usize),
     Move(usize, usize),
     ClearUpcoming,
-    ClearPlayed,
     UndoClear,
 }
 
+/// Up Next, as the Mac and Windows draw it: where the queue came from, one Clear Up Next button
+/// with Undo beside it while Undo is still offered, then the songs. A row is the cover, the title
+/// and the artist, with a speaker on the one that plays and the length on the rest. Moving and
+/// removing live in the row's right-click menu, on Alt+Up and Alt+Down, and on drag and drop, not
+/// in buttons on every row.
 pub struct QueuePanel {
     pub root: gtk::Box,
     count: gtk::Label,
+    clear: gtk::Button,
     undo: gtk::Button,
     cache: Rc<ArtworkCache>,
+    play: Rc<dyn Fn(usize)>,
     edit: Rc<dyn Fn(QueueEdit)>,
     list: gtk::ListBox,
     drawn: RefCell<Option<(Vec<Track>, Option<usize>)>>,
@@ -49,46 +55,55 @@ impl QueuePanel {
         on_edit: impl Fn(QueueEdit) + 'static,
         cache: Rc<ArtworkCache>,
     ) -> QueuePanel {
+        let play: Rc<dyn Fn(usize)> = Rc::new(on_play);
         let edit: Rc<dyn Fn(QueueEdit)> = Rc::new(on_edit);
-        let count = dim("");
+        let count = single_line("");
+        count.add_css_class("dim-label");
+        count.add_css_class("goosic-queue-summary");
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
-        list.set_placeholder(Some(&dim(
-            "Empty. Play something from the catalog to build a queue.",
-        )));
-        list.connect_row_activated(move |_, row| {
-            if let Ok(index) = usize::try_from(row.index()) {
-                on_play(index);
-            }
-        });
-        let root = panel("Playing Next", &count);
-        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for (label, operation) in [
-            ("Clear played", QueueEdit::ClearPlayed),
-            ("Clear upcoming", QueueEdit::ClearUpcoming),
-        ] {
-            let button = gtk::Button::with_label(label);
-            let edit = edit.clone();
-            button.connect_clicked(move |_| edit(operation));
-            tools.append(&button);
+        list.add_css_class("goosic-queue-list");
+        list.set_placeholder(Some(&empty_queue()));
+        {
+            let play = play.clone();
+            list.connect_row_activated(move |_, row| {
+                if let Ok(index) = usize::try_from(row.index()) {
+                    play(index);
+                }
+            });
         }
-        root.append(&tools);
+        let root = panel_root();
+        root.set_hexpand(true);
+        root.add_css_class("goosic-queue-panel");
+        root.append(&count);
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tools.add_css_class("goosic-queue-tools");
+        let clear = gtk::Button::with_label("Clear Up Next");
+        {
+            let edit = edit.clone();
+            clear.connect_clicked(move |_| edit(QueueEdit::ClearUpcoming));
+        }
+        tools.append(&clear);
         let undo = gtk::Button::builder()
-            .label("Undo clear")
+            .label("Undo")
+            .tooltip_text("Undo clearing Up Next")
             .visible(false)
             .build();
         {
             let edit = edit.clone();
             undo.connect_clicked(move |_| edit(QueueEdit::UndoClear));
         }
-        root.append(&undo);
+        tools.append(&undo);
+        root.append(&tools);
         root.append(&scrolled(&list));
         QueuePanel {
             root,
             count,
+            clear,
             undo,
             cache,
+            play,
             edit,
             list,
             drawn: RefCell::new(None),
@@ -99,86 +114,283 @@ impl QueuePanel {
         self.undo.set_visible(available);
     }
 
-    /// Draws `queue`, marking `current` — the queue position of the track that is playing.
-    /// Draws the queue. `summary` is the shared Up Next line, such as "From Liked Music · 99
-    /// songs".
+    /// Draws the queue, marking `current`, the queue position of the track that is playing.
+    /// `summary` is the shared Up Next line, such as "From Liked Music · 99 songs".
     pub fn update(&self, queue: &[Track], current: Option<usize>, summary: &str) {
         self.count.set_label(summary);
+        self.count.set_visible(!summary.is_empty());
+        // Clear Up Next takes the songs after the one playing, so it waits until there are some.
+        let upcoming = current.map_or(!queue.is_empty(), |index| index + 1 < queue.len());
+        self.clear.set_sensitive(upcoming);
         let key = (queue.to_vec(), current);
         if self.drawn.borrow().as_ref() == Some(&key) {
             return;
         }
         self.list.remove_all();
         for (index, track) in queue.iter().enumerate() {
-            let playing = current == Some(index);
-            let title = single_line(&track.title);
-            if playing {
-                title.set_markup(&format!(
-                    "<b>{}</b>",
-                    glib::markup_escape_text(&track.title)
-                ));
-            }
-            let detail = if playing {
-                format!("Now playing · {}", track.artist)
-            } else {
-                track.artist.clone()
-            };
-            let artist = single_line(&detail);
-            artist.add_css_class("dim-label");
-            let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            entry.set_margin_top(4);
-            entry.set_margin_bottom(4);
-            entry.set_tooltip_text(Some("Play from here"));
-            entry.append(&title);
-            entry.append(&artist);
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.add_css_class("goosic-queue-row");
-            if playing {
-                line.add_css_class("goosic-queue-current");
-            }
-            let image = gtk::Image::builder()
-                .icon_name("audio-x-generic-symbolic")
-                .pixel_size(40)
-                .build();
-            self.cache.show(track.thumbnail.as_deref(), &image);
-            line.append(&image);
-            entry.set_hexpand(true);
-            line.append(&entry);
-            let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            for (icon, tip, operation, enabled) in [
-                (
-                    "go-up-symbolic",
-                    "Move up",
-                    QueueEdit::Move(index, index.saturating_sub(1)),
-                    index > 0,
-                ),
-                (
-                    "go-down-symbolic",
-                    "Move down",
-                    QueueEdit::Move(index, index + 1),
-                    index + 1 < queue.len(),
-                ),
-                (
-                    "list-remove-symbolic",
-                    "Remove from queue",
-                    QueueEdit::Remove(index),
-                    !playing,
-                ),
-            ] {
-                let button = gtk::Button::builder()
-                    .icon_name(icon)
-                    .tooltip_text(tip)
-                    .sensitive(enabled)
-                    .build();
-                button.add_css_class("flat");
-                let edit = self.edit.clone();
-                button.connect_clicked(move |_| edit(operation));
-                controls.append(&button);
-            }
-            line.append(&controls);
-            self.list.append(&line);
+            let row = self.row(track, index, queue.len(), current == Some(index));
+            self.list.append(&row);
         }
         *self.drawn.borrow_mut() = Some(key);
+    }
+
+    fn row(&self, track: &Track, index: usize, length: usize, playing: bool) -> gtk::ListBoxRow {
+        let image = gtk::Image::builder()
+            .icon_name("audio-x-generic-symbolic")
+            .pixel_size(40)
+            .valign(gtk::Align::Center)
+            .build();
+        image.set_size_request(40, 40);
+        image.set_overflow(gtk::Overflow::Hidden);
+        image.add_css_class("goosic-queue-art");
+        self.cache.show(track.thumbnail.as_deref(), &image);
+
+        let title = single_line(&track.title);
+        title.add_css_class("goosic-queue-title");
+        let artist = single_line(&track.artist);
+        artist.add_css_class("dim-label");
+        artist.add_css_class("goosic-queue-artist");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        text.append(&title);
+        text.append(&artist);
+
+        let trailing: gtk::Widget = if playing {
+            let speaker = gtk::Image::from_icon_name("audio-volume-high-symbolic");
+            speaker.add_css_class("goosic-queue-speaker");
+            speaker.set_tooltip_text(Some("Playing"));
+            speaker.upcast()
+        } else {
+            let length = single_line(&track.duration);
+            length.add_css_class("dim-label");
+            length.add_css_class("numeric");
+            length.add_css_class("goosic-queue-length");
+            length.upcast()
+        };
+        trailing.set_valign(gtk::Align::Center);
+
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.add_css_class("goosic-queue-row");
+        if playing {
+            line.add_css_class("goosic-queue-current");
+        }
+        line.append(&image);
+        line.append(&text);
+        line.append(&trailing);
+
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        row.set_tooltip_text(Some(&format!("{} · {}", track.title, track.artist)));
+        row.update_property(&[gtk::accessible::Property::Label(&if playing {
+            format!("{}, {}, playing", track.title, track.artist)
+        } else {
+            format!("{}, {}", track.title, track.artist)
+        })]);
+        self.reorder_keys(&row, index, length);
+        self.drag_to_move(&row, index);
+        let play = self.play.clone();
+        let edit = self.edit.clone();
+        crate::ui::context_click(&row, move || {
+            queue_menu(index, length, playing, play.clone(), edit.clone())
+        });
+        row
+    }
+
+    /// Alt+Up and Alt+Down move the focused row, as on Windows, so reordering needs no mouse.
+    fn reorder_keys(&self, row: &gtk::ListBoxRow, index: usize, length: usize) {
+        let keys = gtk::EventControllerKey::new();
+        let edit = self.edit.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if !modifiers.contains(gdk::ModifierType::ALT_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            let to = match key {
+                gdk::Key::Up if index > 0 => index - 1,
+                gdk::Key::Down if index + 1 < length => index + 1,
+                _ => return glib::Propagation::Proceed,
+            };
+            edit(QueueEdit::Move(index, to));
+            glib::Propagation::Stop
+        });
+        row.add_controller(keys);
+    }
+
+    /// A row dragged onto another takes that row's place, as rows do in the Mac's list.
+    fn drag_to_move(&self, row: &gtk::ListBoxRow, index: usize) {
+        let Ok(position) = u32::try_from(index) else {
+            return;
+        };
+        let source = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .build();
+        source.connect_prepare(move |_, _, _| {
+            Some(gdk::ContentProvider::for_value(&position.to_value()))
+        });
+        {
+            let row = row.downgrade();
+            source.connect_drag_begin(move |source, _| {
+                if let Some(row) = row.upgrade() {
+                    let icon = gtk::WidgetPaintable::new(Some(&row));
+                    source.set_icon(Some(&icon), 24, 24);
+                }
+            });
+        }
+        row.add_controller(source);
+
+        let target = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
+        {
+            let row = row.downgrade();
+            target.connect_enter(move |_, _, _| {
+                if let Some(row) = row.upgrade() {
+                    row.add_css_class("goosic-queue-drop");
+                }
+                gdk::DragAction::MOVE
+            });
+        }
+        {
+            let row = row.downgrade();
+            target.connect_leave(move |_| {
+                if let Some(row) = row.upgrade() {
+                    row.remove_css_class("goosic-queue-drop");
+                }
+            });
+        }
+        let edit = self.edit.clone();
+        target.connect_drop(move |target, value, _, _| {
+            if let Some(row) = target.widget() {
+                row.remove_css_class("goosic-queue-drop");
+            }
+            let Ok(from) = value.get::<u32>() else {
+                return false;
+            };
+            let Ok(from) = usize::try_from(from) else {
+                return false;
+            };
+            if from != index {
+                edit(QueueEdit::Move(from, index));
+            }
+            true
+        });
+        row.add_controller(target);
+    }
+
+    #[cfg(test)]
+    pub fn clear_sensitive(&self) -> bool {
+        self.clear.is_sensitive()
+    }
+
+    #[cfg(test)]
+    pub fn row_count(&self) -> i32 {
+        let mut count = 0;
+        while self.list.row_at_index(count).is_some() {
+            count += 1;
+        }
+        count
+    }
+}
+
+/// A queued song's menu: play it, move it a place, or take it out of Up Next. The one playing
+/// stays, as on the Mac, since removing it would stop the music.
+fn queue_menu(
+    index: usize,
+    length: usize,
+    playing: bool,
+    play: Rc<dyn Fn(usize)>,
+    edit: Rc<dyn Fn(QueueEdit)>,
+) -> gtk::Popover {
+    let (popover, menu) = crate::ui::menu_popover();
+    if !playing {
+        crate::ui::menu_item(&menu, &popover, "Play", move || play(index));
+    }
+    if index > 0 {
+        let edit = edit.clone();
+        crate::ui::menu_item(&menu, &popover, "Move Up", move || {
+            edit(QueueEdit::Move(index, index - 1));
+        });
+    }
+    if index + 1 < length {
+        let edit = edit.clone();
+        crate::ui::menu_item(&menu, &popover, "Move Down", move || {
+            edit(QueueEdit::Move(index, index + 1));
+        });
+    }
+    if !playing {
+        crate::ui::menu_item(&menu, &popover, "Remove from Up Next", move || {
+            edit(QueueEdit::Remove(index));
+        });
+    }
+    popover
+}
+
+/// What an empty Up Next shows, in the Mac's words.
+fn empty_queue() -> gtk::Box {
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    empty.add_css_class("goosic-queue-empty");
+    empty.set_valign(gtk::Align::Center);
+    empty.set_margin_top(48);
+    let icon = gtk::Image::from_icon_name("view-list-symbolic");
+    icon.set_pixel_size(32);
+    icon.add_css_class("dim-label");
+    let title = gtk::Label::new(Some("Queue is empty"));
+    title.add_css_class("goosic-queue-empty-title");
+    let detail = gtk::Label::new(Some("Choose a song or video to start a queue."));
+    detail.add_css_class("dim-label");
+    detail.set_wrap(true);
+    detail.set_justify(gtk::Justification::Center);
+    empty.append(&icon);
+    empty.append(&title);
+    empty.append(&detail);
+    empty
+}
+
+/// The Lyrics and Up Next switch at the top of the side panel, as the Mac's inspector has. It
+/// only reports a choice; the shell decides what shows and calls `set` back.
+pub struct PanelSwitch {
+    pub root: gtk::Box,
+    lyrics: gtk::ToggleButton,
+    queue: gtk::ToggleButton,
+    updating: Rc<Cell<bool>>,
+}
+
+impl PanelSwitch {
+    pub fn new(on_lyrics: impl Fn() + 'static, on_queue: impl Fn() + 'static) -> PanelSwitch {
+        let lyrics = gtk::ToggleButton::with_label("Lyrics");
+        let queue = gtk::ToggleButton::with_label("Up Next");
+        queue.set_group(Some(&lyrics));
+        let updating = Rc::new(Cell::new(false));
+        for (button, choose) in [
+            (&lyrics, Rc::new(on_lyrics) as Rc<dyn Fn()>),
+            (&queue, Rc::new(on_queue) as Rc<dyn Fn()>),
+        ] {
+            button.set_hexpand(true);
+            let updating = updating.clone();
+            button.connect_toggled(move |button| {
+                if button.is_active() && !updating.get() {
+                    choose();
+                }
+            });
+        }
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        root.add_css_class("linked");
+        root.add_css_class("goosic-panel-switch");
+        root.append(&lyrics);
+        root.append(&queue);
+        PanelSwitch {
+            root,
+            lyrics,
+            queue,
+            updating,
+        }
+    }
+
+    pub fn set(&self, lyrics: bool, queue: bool) {
+        self.updating.set(true);
+        if lyrics {
+            self.lyrics.set_active(true);
+        } else if queue {
+            self.queue.set_active(true);
+        }
+        self.updating.set(false);
     }
 }
 
@@ -716,7 +928,6 @@ struct SpringScroll {
 
 pub struct LyricsPanel {
     pub root: gtk::Box,
-    header: gtk::Box,
     status: gtk::Label,
     lines: gtk::Box,
     top_spacer: gtk::Box,
@@ -816,7 +1027,9 @@ impl LyricsPanel {
         let viewport = gtk::Overlay::new();
         viewport.set_child(Some(&fade_mask));
         viewport.add_overlay(&resume);
-        let (root, header) = panel_with_header("Lyrics", &gtk::Label::new(None));
+        let root = panel_root();
+        root.set_margin_start(12);
+        root.set_margin_end(12);
         {
             let needs_scroll = needs_scroll.clone();
             root.connect_map(move |_| needs_scroll.set(true));
@@ -828,7 +1041,6 @@ impl LyricsPanel {
         root.append(&viewport);
         LyricsPanel {
             root,
-            header,
             status,
             lines,
             top_spacer,
@@ -859,7 +1071,6 @@ impl LyricsPanel {
         } else {
             gtk::PolicyType::Automatic
         });
-        self.header.set_visible(!immersive);
         self.status.set_visible(!immersive);
     }
 
@@ -1109,29 +1320,20 @@ impl LyricsPanel {
     }
 }
 
-/// A panel: a heading with a detail on its right, and room below for the body.
-fn panel(title: &str, detail: &gtk::Label) -> gtk::Box {
-    panel_with_header(title, detail).0
-}
-
-fn panel_with_header(title: &str, detail: &gtk::Label) -> (gtk::Box, gtk::Box) {
-    let heading = gtk::Label::builder()
-        .label(format!("<b>{}</b>", glib::markup_escape_text(title)))
-        .use_markup(true)
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    header.append(&heading);
-    header.append(detail);
+/// A side panel's column. The Lyrics and Up Next switch above it names what it holds, so it
+/// carries no heading of its own; the queue's rows run to its edges and the lyrics sit inset.
+fn panel_root() -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
     root.set_vexpand(true);
-    root.set_margin_top(12);
+    set_panel_margins(&root);
+    root
+}
+
+/// The side panel's own spacing above and below a panel, restored when the full player hands Up
+/// Next back.
+pub fn set_panel_margins(root: &gtk::Box) {
+    root.set_margin_top(8);
     root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
-    root.append(&header);
-    (root, header)
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {

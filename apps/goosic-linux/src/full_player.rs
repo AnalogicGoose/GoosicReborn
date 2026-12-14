@@ -527,6 +527,12 @@ impl FullPlayer {
         } else {
             gtk::Align::Center
         });
+        // Up Next keeps clear of the top and bottom capsules beside the cover, as the Mac's sits
+        // in the middle three quarters of the window; the lyrics may pass under them.
+        if let Some(panel) = self.queue.borrow().as_ref() {
+            panel.set_margin_top(if split { TOP_CHROME } else { 0 });
+            panel.set_margin_bottom(if split { BOTTOM_CHROME } else { 0 });
+        }
         let trailing = if queue {
             self.queue.borrow().clone()
         } else {

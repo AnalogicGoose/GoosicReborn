@@ -62,7 +62,7 @@ use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
 use crate::playback::{queue_track, Player, Recovery, RendererLoss};
 use crate::player_bar::{BarActions, PlayerBar};
-use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
+use crate::side_panels::{LyricsPanel, PanelSwitch, QueueEdit, QueuePanel};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
 use crate::status_icon::{StatusIcon, TrayHandlers};
 use crate::system_sleep::SystemSleep;
@@ -138,6 +138,7 @@ pub struct Shell {
     side_glass: GlassFrame,
     queue_panel: QueuePanel,
     lyrics_panel: LyricsPanel,
+    panel_switch: PanelSwitch,
     diagnostics: RefCell<String>,
     pending_preferences: RefCell<Option<PreferencesPatch>>,
     preference_token: Cell<u64>,
@@ -375,6 +376,10 @@ impl Shell {
                 artwork.clone(),
             );
             let lyrics_panel = LyricsPanel::new(forward(weak, Shell::seek));
+            let panel_switch = PanelSwitch::new(
+                forward_unit(weak, Shell::show_lyrics),
+                forward_unit(weak, Shell::show_queue),
+            );
 
             let client = match launched {
                 Ok(client) => Some(client),
@@ -390,6 +395,7 @@ impl Shell {
             };
 
             let panels = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            panels.append(&panel_switch.root);
             panels.append(&queue_panel.root);
             panels.append(&lyrics_panel.root);
             let side = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -580,6 +586,7 @@ impl Shell {
                 side_glass,
                 queue_panel,
                 lyrics_panel,
+                panel_switch,
                 diagnostics: RefCell::new(String::new()),
                 pending_preferences: RefCell::new(None),
                 preference_token: Cell::new(0),
@@ -2118,11 +2125,6 @@ impl Shell {
                     }
                 }
                 QueueEdit::ClearUpcoming => vec![Command::ClearUpcoming { now }],
-                // Songs already played, before the one playing; Previous no longer reaches them.
-                QueueEdit::ClearPlayed => (0..player.index)
-                    .filter_map(|row| player.entry_at(row))
-                    .map(|entry| Command::Remove { entry })
-                    .collect(),
                 QueueEdit::UndoClear => vec![Command::UndoClear { now }],
             }
         };
@@ -3554,6 +3556,20 @@ impl Shell {
         self.sync_side_panels();
     }
 
+    /// The side panel's switch chose Lyrics; it shows them in place of Up Next.
+    fn show_lyrics(self: &Rc<Self>) {
+        if !self.lyrics.borrow().visible {
+            self.toggle_lyrics();
+        }
+    }
+
+    /// The side panel's switch chose Up Next; it shows the queue in place of the lyrics.
+    fn show_queue(self: &Rc<Self>) {
+        if !self.queue_visible.get() {
+            self.toggle_queue();
+        }
+    }
+
     pub fn toggle_lyrics(self: &Rc<Self>) {
         let visible = {
             let mut lyrics = self.lyrics.borrow_mut();
@@ -3631,7 +3647,9 @@ impl Shell {
                 if let Some(parent) = self.queue_panel.root.parent().and_downcast::<gtk::Box>() {
                     parent.remove(&self.queue_panel.root);
                 }
-                panels.prepend(&self.queue_panel.root);
+                // Under the Lyrics and Up Next switch, which is always the first child.
+                panels.insert_child_after(&self.queue_panel.root, Some(&self.panel_switch.root));
+                crate::side_panels::set_panel_margins(&self.queue_panel.root);
             }
         }
         self.queue_panel.root.set_visible(queue);
@@ -3639,6 +3657,7 @@ impl Shell {
         self.side_glass
             .set_visible((queue || lyrics) && !self.full_open.get());
         self.bar.set_panels(lyrics, queue);
+        self.panel_switch.set(lyrics, queue);
         self.full_player.set_panels(lyrics, queue);
         self.apply_layout();
         self.refresh_panels();
@@ -4063,6 +4082,22 @@ mod presentation_tests {
         shell.toggle_queue();
         settle();
         capture(&shell.window, "queue-wide");
+        assert_eq!(
+            usize::try_from(shell.queue_panel.row_count()).unwrap(),
+            shell.player.borrow().queue.len(),
+            "Up Next draws one row per queued song"
+        );
+        assert!(
+            shell.queue_panel.clear_sensitive(),
+            "Clear Up Next is offered while songs wait after the one playing"
+        );
+        assert!(shell.panel_switch.root.is_mapped());
+        shell.show_lyrics();
+        settle();
+        assert!(!shell.queue_visible.get() && shell.lyrics.borrow().visible);
+        shell.show_queue();
+        settle();
+        assert!(shell.queue_visible.get() && !shell.lyrics.borrow().visible);
         shell.toggle_queue();
 
         // Capture a customised sidebar: Charts and Moods & genres hidden, three pins, and the

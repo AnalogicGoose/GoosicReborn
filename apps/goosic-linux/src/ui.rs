@@ -307,7 +307,10 @@ fn pin_icon(pin: &Pin) -> &'static str {
 
 /// Opens the menu `build` makes at the point a secondary click landed on `widget`. The popover is
 /// made for each click and unparented when it closes, so a redrawn sidebar leaves nothing behind.
-fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popover + 'static) {
+pub(crate) fn context_click(
+    widget: &impl IsA<gtk::Widget>,
+    build: impl Fn() -> gtk::Popover + 'static,
+) {
     let build = Rc::new(build);
     let show = move |target: &gtk::Widget, x: f64, y: f64| {
         let popover = build();

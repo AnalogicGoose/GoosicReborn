@@ -172,7 +172,7 @@ of its widgets without taking its look.
 Two design rules follow. The window keeps the system's own titlebar rather than a GNOME-style
 header bar — drawn by the window manager on X11 and by GTK on Wayland, styled by the theme either
 way. The layout follows the macOS shell's composition: a grouped adaptive sidebar and the
-Playing Next or Lyrics panel sit over the content, and a compact transport capsule floats at the
+Up Next or Lyrics panel sit over the content, and a compact transport capsule floats at the
 bottom. Home presents song shelves as horizontally scrolling columns of four compact rows. GTK
 uses neutral light and dark palettes with native controls, and the floating surfaces are frosted
 glass, described [below](#frosted-glass-and-the-artwork-backdrop). Like macOS and Windows since 0.4.4,
@@ -355,6 +355,19 @@ artwork or number so it never cuts through them. Hovering shows a play glyph ove
 the song playing now carries a speaker there instead; `ui::set_now_playing` marks and unmarks the
 rows on screen as the song changes, without redrawing the list. An album numbers its songs in place
 of artwork, and its rows name only the artist, since the page already names the album.
+
+## Up Next
+
+The side panel holds Lyrics or Up Next, with a two-part switch at its top as the Mac's inspector
+has; the player bar's two buttons open the same panel on either side. Up Next is the Mac's: the
+"From …" line, one Clear Up Next button with Undo beside it while the shared engine still offers
+Undo, then the songs. Each row is the cover, the title and the artist, with a speaker on the song
+playing (its title in semibold) and the length on the rest. There are no buttons on every row:
+right-click, the Menu key or Shift+F10 opens Play, Move Up, Move Down and Remove from Up Next;
+Alt+Up and Alt+Down move the focused row, as on Windows; and a row dragged onto another takes its
+place. The song playing has no Remove, since removing it would stop the music. Clear Played is
+gone, as neither the Mac nor Windows has it. In the full player, Up Next keeps clear of the top
+and bottom capsules beside the cover rather than passing under them.
 
 ## Right-click menus
 
@@ -914,7 +927,7 @@ sign-in in the sandbox. That has not yet been followed by a restart and authenti
 The parity work on `feature/linux/windows-parity` synchronizes the shared 0.2.7 backend and adds
 an adaptive GTK presentation following [UI_DESIGN.md](UI_DESIGN.md). Navigation becomes an overlay
 below 820 logical pixels; the transport stays within a 740-pixel capsule and wraps into two rows
-when needed, retaining Lyrics and Playing Next. Search floats above its results, with its native
+when needed, retaining Lyrics and Up Next. Search floats above its results, with its native
 single-selection category group wrapping at narrow widths. Clearance is represented inside the
 virtualized scroll content, so both the first result and last actionable row remain reachable.
 The volume slider replaces the utility controls in a homogeneous native stack: opening it does
@@ -938,8 +951,8 @@ of recommendations) and carries out its answer: load an entry, seek to the start
 save shuffle and repeat, or show a sentence. A song chosen on an album, a playlist, Liked Music or
 an artist plays that list in order; a search result or a shelf card starts a station of its own,
 which keeps a few recommendations ahead so Next never waits. Previous more than three seconds into
-a song starts it again. The queue panel's heading is the shared Up Next line, such as "From Liked
-Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
+a song starts it again. Up Next opens with the shared line naming where the queue came from, such as
+"From Liked Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
 total length, as "12 songs, 41 min"; while more of the list is still to come it reads "12+ songs",
 so a partial list never presents itself as whole. A playlist shows each song's album in a column of its
 own and has a Sort menu with the Mac and Windows orders: custom (the playlist's own), title, artist,
@@ -1018,7 +1031,7 @@ cargo test --manifest-path apps/goosic-linux/Cargo.toml \
 
 `Ctrl+Shift+F` opens or closes the full player, `F11` changes full-screen presentation, and
 `Escape` dismisses it or the current temporary layer. Search is `Ctrl+F`, Lyrics is `Ctrl+L`,
-Playing Next is `Ctrl+Shift+Q`, and the sidebar is `Ctrl+B`; `Ctrl+Q` retains its Linux meaning of
+Up Next is `Ctrl+Shift+Q`, and the sidebar is `Ctrl+B`; `Ctrl+Q` retains its Linux meaning of
 Quit. Previous/Next are `Ctrl+Left/Right`, volume is `Ctrl+Up/Down`, seek is `Shift+Left/Right`,
 Mute is `Ctrl+M`, Shuffle is `Ctrl+S`, and Repeat is `Ctrl+R`. Space leaves text entry, buttons
 and scales to GTK. Settings contains the complete shortcut list.
