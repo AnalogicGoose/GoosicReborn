@@ -7,9 +7,10 @@ with the owner. [LYRICS_TIMING.md](LYRICS_TIMING.md) records behavior and native
 
 The owner previously confirmed the macOS sweep, interlude dots, paused cover, backdrop and
 emphasis behavior; macOS per-row following still needs their acceptance. No live Windows
-visual check has occurred. On both ports, inspect line changes for a one-frame flash if the
-scroll jump and compensating row translations land in different frames. If reproduced,
-replace following with offset-only column positioning. Interlude rows retain their height.
+visual check has occurred. The December 14 macOS recording showed the whole column
+jumping in one frame. Automatic following now positions rows directly. Check the Windows
+port for a similar jump when the scroll and row translations land in different frames.
+Interlude rows retain their height.
 
 The shared Rust lyrics_motion module now owns sweep spans, supplied-end rest boundaries,
 interludes and row-motion values. Swift and C# retain tested copies while bridge adoption
