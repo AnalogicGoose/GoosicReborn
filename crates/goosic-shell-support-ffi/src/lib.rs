@@ -427,3 +427,207 @@ mod header_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bridge_tests {
+    //! The bridge exports both shells call on every message from the page. The rules behind them
+    //! are tested in `goosic-shell-support`; these check that each answer survives the C
+    //! boundary unchanged and that a null or broken argument is refused, never trusted.
+
+    use super::*;
+
+    fn owned(value: &str) -> CString {
+        CString::new(value).unwrap()
+    }
+
+    /// Takes ownership of a returned string, the way a shell does.
+    unsafe fn take(value: *mut c_char) -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        let text = unsafe { CStr::from_ptr(value) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { goosic_string_free(value) };
+        Some(text)
+    }
+
+    fn event(sequence: u64) -> String {
+        serde_json::json!({
+            "version": bridge::EVENT_VERSION,
+            "token": "tok",
+            "generation": 4,
+            "videoId": "abcdefghijk",
+            "sequence": sequence,
+            "state": "playing",
+            "currentTime": 12.5,
+            "duration": 200.0,
+            "isAdvertisement": false,
+            "volume": 0.5,
+            "muted": false
+        })
+        .to_string()
+    }
+
+    unsafe fn validate(body: &str, last_sequence: u64) -> serde_json::Value {
+        let body = owned(body);
+        let token = owned("tok");
+        let video = owned("abcdefghijk");
+        let answer = unsafe {
+            take(goosic_bridge_validate_event(
+                body.as_ptr(),
+                token.as_ptr(),
+                4,
+                video.as_ptr(),
+                last_sequence,
+            ))
+        }
+        .expect("validation always answers");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    #[test]
+    fn the_bridge_constants_match_the_rules() {
+        unsafe {
+            assert_eq!(
+                take(goosic_bridge_allowed_host()).as_deref(),
+                Some(bridge::ALLOWED_HOST)
+            );
+            assert_eq!(
+                take(goosic_bridge_handler_name()).as_deref(),
+                Some(bridge::HANDLER_NAME)
+            );
+            assert_eq!(
+                take(goosic_bridge_media_session_guard_script()).as_deref(),
+                Some(bridge::MEDIA_SESSION_GUARD_SCRIPT)
+            );
+        }
+        assert_eq!(goosic_bridge_event_version(), bridge::EVENT_VERSION);
+        assert_eq!(goosic_bridge_max_body_bytes(), bridge::MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn a_current_event_is_accepted_and_handed_back() {
+        let verdict = unsafe { validate(&event(9), 8) };
+        assert_eq!(verdict["accepted"], true, "{verdict}");
+        assert_eq!(verdict["event"]["sequence"], 9);
+        assert!(verdict.get("reason").is_none_or(|reason| reason.is_null()));
+    }
+
+    #[test]
+    fn a_replayed_event_is_refused_with_a_reason() {
+        let verdict = unsafe { validate(&event(8), 8) };
+        assert_eq!(verdict["accepted"], false);
+        assert!(verdict["reason"].as_str().is_some_and(|r| !r.is_empty()));
+        assert!(verdict.get("event").is_none_or(|event| event.is_null()));
+    }
+
+    #[test]
+    fn a_body_that_is_not_an_event_is_refused() {
+        let verdict = unsafe { validate("{\"hello\":1}", 0) };
+        assert_eq!(verdict["accepted"], false);
+        assert_eq!(verdict["reason"], "the message was not a bridge event");
+    }
+
+    #[test]
+    fn a_null_body_is_refused_rather_than_read() {
+        let token = owned("tok");
+        let video = owned("abcdefghijk");
+        let answer = unsafe {
+            take(goosic_bridge_validate_event(
+                std::ptr::null(),
+                token.as_ptr(),
+                4,
+                video.as_ptr(),
+                0,
+            ))
+        }
+        .unwrap();
+        let verdict: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(verdict["accepted"], false);
+    }
+
+    #[test]
+    fn a_missing_token_never_matches_an_event() {
+        let body = owned(&event(1));
+        let video = owned("abcdefghijk");
+        let answer = unsafe {
+            take(goosic_bridge_validate_event(
+                body.as_ptr(),
+                std::ptr::null(),
+                4,
+                video.as_ptr(),
+                0,
+            ))
+        }
+        .unwrap();
+        let verdict: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            verdict["accepted"], false,
+            "no expected token means no trust"
+        );
+    }
+
+    #[test]
+    fn video_ids_are_checked_and_null_is_not_one() {
+        let good = owned("abcdefghijk");
+        let bad = owned("not a video id");
+        unsafe {
+            assert!(goosic_bridge_is_valid_video_id(good.as_ptr()));
+            assert!(!goosic_bridge_is_valid_video_id(bad.as_ptr()));
+            assert!(!goosic_bridge_is_valid_video_id(std::ptr::null()));
+        }
+    }
+
+    #[test]
+    fn the_observer_script_is_the_rules_script_and_needs_both_strings() {
+        let token = owned("tok");
+        let video = owned("abcdefghijk");
+        unsafe {
+            assert_eq!(
+                take(goosic_bridge_observer_script(
+                    token.as_ptr(),
+                    4,
+                    video.as_ptr()
+                )),
+                Some(bridge::observer_script("tok", 4, "abcdefghijk"))
+            );
+            assert!(goosic_bridge_observer_script(std::ptr::null(), 4, video.as_ptr()).is_null());
+            assert!(goosic_bridge_observer_script(token.as_ptr(), 4, std::ptr::null()).is_null());
+        }
+    }
+
+    #[test]
+    fn a_hostile_string_comes_back_as_one_inert_literal() {
+        let hostile = owned("'); alert(1); ('\u{2028}");
+        unsafe {
+            let literal = take(goosic_bridge_js_string_literal(hostile.as_ptr())).unwrap();
+            assert_eq!(
+                literal,
+                bridge::js_string_literal("'); alert(1); ('\u{2028}")
+            );
+            // A JSON string is one JavaScript string literal (ES2019 made U+2028 legal in one),
+            // so reading it back as JSON yields exactly the input: nothing escaped the quotes.
+            let read_back: String = serde_json::from_str(&literal).unwrap();
+            assert_eq!(read_back, "'); alert(1); ('\u{2028}");
+            assert!(goosic_bridge_js_string_literal(std::ptr::null()).is_null());
+        }
+    }
+
+    #[test]
+    fn only_the_exact_completion_origin_completes_a_sign_in() {
+        let home = owned("https://music.youtube.com/");
+        let lookalike = owned("https://music.youtube.com.example.com/");
+        unsafe {
+            assert!(goosic_login_is_completion_origin(home.as_ptr()));
+            assert!(!goosic_login_is_completion_origin(lookalike.as_ptr()));
+            assert!(!goosic_login_is_completion_origin(std::ptr::null()));
+        }
+    }
+
+    #[test]
+    fn freeing_null_is_harmless() {
+        unsafe { goosic_string_free(std::ptr::null_mut()) };
+    }
+}

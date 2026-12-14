@@ -249,4 +249,119 @@ mod tests {
         assert_eq!(response.error.unwrap().code, "legacyNotFound");
         let _ = std::fs::remove_dir_all(&directory);
     }
+
+    fn error_code(response: &ResponseEnvelope) -> Option<String> {
+        response.error.as_ref().map(|error| error.code.clone())
+    }
+
+    fn volume_patch(volume: f64) -> RequestPayload {
+        RequestPayload {
+            preferences: Some(PreferencesPatch {
+                volume: Some(volume),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_malformed_store_is_reported_on_every_command_instead_of_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, b"{ this is not json").unwrap();
+        let mut store = Settings::at(path.clone(), None);
+        for (command, payload) in [
+            ("settings.get", RequestPayload::default()),
+            ("settings.set", volume_patch(0.2)),
+        ] {
+            let response = handle(&mut store, command, "1", &payload).unwrap();
+            assert_eq!(
+                error_code(&response).as_deref(),
+                Some("settingsMalformed"),
+                "{command} must not answer with defaults over a broken file"
+            );
+            assert!(response
+                .payload
+                .is_none_or(|payload| payload.settings.is_none()));
+        }
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"{ this is not json",
+            "a broken store is left for the person to recover, never overwritten"
+        );
+    }
+
+    #[test]
+    fn importing_into_an_unavailable_store_reports_the_store_not_the_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, b"[]").unwrap();
+        let legacy = directory.path().join("legacy.sqlite");
+        let mut store = Settings::at(path, Some(legacy));
+        let response = handle(
+            &mut store,
+            "settings.importLegacy",
+            "1",
+            &RequestPayload::default(),
+        )
+        .unwrap();
+        assert_eq!(error_code(&response).as_deref(), Some("settingsMalformed"));
+    }
+
+    #[test]
+    fn a_missing_legacy_file_is_an_error_and_not_an_empty_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Settings::at(
+            directory.path().join("settings.json"),
+            Some(directory.path().join("missing.sqlite")),
+        );
+        let snapshot = handle(&mut store, "settings.get", "1", &RequestPayload::default())
+            .unwrap()
+            .payload
+            .unwrap()
+            .settings
+            .unwrap();
+        assert!(!snapshot.legacy_available);
+        let response = handle(
+            &mut store,
+            "settings.importLegacy",
+            "2",
+            &RequestPayload::default(),
+        )
+        .unwrap();
+        assert!(response.error.is_some(), "{response:?}");
+        assert!(response
+            .payload
+            .is_none_or(|payload| payload.message.is_none()));
+    }
+
+    #[test]
+    fn the_response_echoes_the_request_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = settings(directory.path());
+        let response = handle(
+            &mut store,
+            "settings.get",
+            "req-42",
+            &RequestPayload::default(),
+        )
+        .unwrap();
+        assert_eq!(response.request_id, "req-42");
+    }
+
+    #[test]
+    fn a_saved_value_survives_reopening_the_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut first = settings(directory.path());
+        handle(&mut first, "settings.set", "1", &volume_patch(0.42)).unwrap();
+        drop(first);
+        let mut second = settings(directory.path());
+        let snapshot = handle(&mut second, "settings.get", "2", &RequestPayload::default())
+            .unwrap()
+            .payload
+            .unwrap()
+            .settings
+            .unwrap();
+        assert_eq!(snapshot.volume, 0.42);
+    }
 }
