@@ -713,6 +713,16 @@ private struct NativeMacShelf: SwiftUI.View {
     }
 }
 
+/// AppKit can keep a tooltip registered even after SwiftUI stops hit testing.
+private struct CatalogTitleHelp: SwiftUI.ViewModifier {
+    @SwiftUI.Environment(\.catalogCoveredByPlayer) private var covered
+    let title: String
+
+    func body(content: Content) -> some SwiftUI.View {
+        content.help(covered ? "" : title)
+    }
+}
+
 /// Quick picks and the like: song rows in columns of four that scroll sideways.
 private struct NativeMacTrackColumns: SwiftUI.View {
     @SwiftUI.Environment(\.nativeMacLeadingInset) private var leadingInset
@@ -767,7 +777,7 @@ private struct NativeMacTrackColumns: SwiftUI.View {
         .contextMenu { NativeMacTrackMenuItems(track: track, model: model, context: tracks, source: source) }
         // Inside the title's tooltip, so a refused song's reason is the one shown.
         .modifier(NativeMacRefusedRow(refused: model.isRefused(track)))
-        .help(track.title)
+        .modifier(CatalogTitleHelp(title: track.title))
     }
 }
 
@@ -823,7 +833,7 @@ private struct NativeMacCategoryGrid: SwiftUI.View {
                 }
                 .buttonStyle(.plain)
                 .disabled(card.action == nil)
-                .help(card.title)
+                .modifier(CatalogTitleHelp(title: card.title))
             }
         }
     }
@@ -1119,6 +1129,8 @@ private struct NativeMacScrollingKey: SwiftUI.EnvironmentKey {
 }
 
 extension SwiftUI.EnvironmentValues {
+    @Entry var catalogCoveredByPlayer = false
+
     /// The page around this view is being scrolled, by the listener or by its momentum.
     var nativeMacScrolling: Bool {
         get { self[NativeMacScrollingKey.self] }
@@ -1193,7 +1205,7 @@ private struct NativeMacCatalogCard: SwiftUI.View {
         .onHover { inside in if !scrolling, hovering != inside { hovering = inside } }
         .onChange(of: scrolling) { _, now in if now, hovering { hovering = false } }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovering)
-        .help(card.title)
+        .modifier(CatalogTitleHelp(title: card.title))
         .accessibilityElement(children: .combine)
     }
 

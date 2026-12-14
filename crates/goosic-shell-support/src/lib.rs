@@ -22,6 +22,7 @@
 //! | [`playback`] | `Models.swift`, `VolumeTaper.swift`, `TrackEnd.swift` (with `AdPlaybackRecovery`), C# `VolumeTaper`, `SeekSettle` and `PlaybackOrder` | clamps, the volume taper, time text, seek settling, when a track has finished, preference saves, a page that stops delivering |
 //! | [`queue`] | `QueueEditing.swift` | clear boundaries and revision-bound undo |
 //! | [`queue_engine`] | `Models.swift`, C# `ShellViewModel.Queue` and `PlaybackOrder` | the whole listening queue: launch, Next/Previous, natural ends, shuffle, repeat, radio, editing, Clear and Undo |
+//! | [`saved_queue`] | (new; the GTK shell's `playback.rs`) | the queue kept between launches: its format, which saved rows are trusted, how much is kept, whose it is |
 //! | [`player_text`] | `ListRules.swift`, C# `ListRules` | Up Next, song-count and sleep-timer copy |
 //! | [`lyrics`] | `Models.swift` | which line is current |
 //! | [`lyrics_motion`] | `LyricsTiming.swift`, C# lyrics rules | drawing spans, rests, interludes and row motion |
@@ -50,6 +51,7 @@ pub mod player_text;
 pub mod queue;
 pub mod queue_engine;
 pub mod response;
+pub mod saved_queue;
 mod text;
 pub mod updates;
 
