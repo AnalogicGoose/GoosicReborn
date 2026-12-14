@@ -626,6 +626,7 @@ final class GoosicAppModel: Combine.ObservableObject {
             detail = .playlist("ui-quality")
             adoptFixtureQueue(Array(tracks.prefix(4)), current: 1)
             currentTrack = tracks[1]
+            lyricsVideoID = tracks[1].videoID
             lyrics = GoosicLyrics(source: "fixture", synced: true,
                 lines: (0..<20).map { GoosicLyricsLine(atMs: Int64($0 * 5000), text: "Fixture lyric line \($0 + 1)") })
             lyricsStatus = "Synced lyrics"

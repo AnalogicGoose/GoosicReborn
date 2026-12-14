@@ -433,8 +433,8 @@ and Lyrics/Queue in a bottom trailing capsule. Top and bottom chrome share mater
 appearance. The top capsules are clear glass, as Music's are: a light wash and rim over the
 background, never a dark plate, and the volume fill is white rather than the system accent.
 Like and More are clear glass circles to match. Windows, which has no Liquid Glass, draws
-the same capsule and circles as a translucent white fill and rim. Full-player lyrics are 48
-points on both platforms, the size of Music's full-screen lyrics; the side panel stays at 25.
+the same capsule and circles as a translucent white fill and rim. Full-player lyrics on macOS scale
+from 36 to 48 points with window height. Windows uses 48 points. The side panel stays at 25.
 Beside the cover the lyrics take the window's full height, passing under the top controls and
 fading out gradually toward the bottom edge, with the followed line about a third of the way
 down, as Music's do. Native toolbar backing must not create an extra light plate behind dark capsules.
@@ -551,9 +551,11 @@ state transition on other systems. Other player controls share press/state feedb
 current macOS control transitions are about 180–280 ms; native timing can adapt. Apply the most
 restrictive request from system Reduce Motion and the app preference. Efficiency modes may
 suppress decorative motion too. Do not animate layout on playback ticks or resize the whole
-page for a small glyph transition. The full player slides up from the bottom edge as one
-surface, artwork included, as Music's does, rather than fading or scaling, which exposed clipped
-window edges; with reduced motion it appears without the slide.
+page for a small glyph transition. The macOS full player slides up from the bottom edge
+as one surface, artwork included, over 300 ms with an ease-in-out curve. The stationary
+viewport extends under the title bar so that crossing its edge never resizes the moving
+artwork or rewraps the text. The native toolbar switches on animation completion. Reduced
+Motion skips the slide.
 
 Fetch, artwork decoding, palette sampling and blur must not block the UI thread. Use bounded
 work queues, cached/downsampled artwork and targeted view invalidation. Avoid a whole-shell
