@@ -15,6 +15,8 @@ pub mod discord;
 mod field;
 mod full_player;
 mod glass;
+#[cfg(test)]
+mod glass_bench;
 pub mod layout;
 mod liquid_glass;
 mod login_host;

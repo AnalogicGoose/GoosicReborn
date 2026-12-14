@@ -349,7 +349,9 @@ mod imp {
                 (region.width() * scale).ceil(),
                 (region.height() * scale).ceil(),
             );
+            let started = std::time::Instant::now();
             let backdrop = renderer.render_texture(&node, Some(&viewport));
+            crate::liquid_glass::phase!(0, started);
 
             let mut liquid = self.liquid.borrow_mut();
             if liquid.is_none() {

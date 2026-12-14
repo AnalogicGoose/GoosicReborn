@@ -37,6 +37,43 @@ thread_local! {
     static SPARE: RefCell<Vec<(GlGlassRenderer, glow::NativeTexture)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Where Liquid Glass spends a frame, for the glass speed check in `glass_bench.rs`. Only test
+/// builds keep the tally; it measures time on the main thread, so a GPU that runs ahead shows
+/// less here than it really spends.
+#[cfg(test)]
+pub(crate) mod profile {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    /// Rendering the page behind the glass, reading it back, uploading and drawing it with
+    /// SparkGlass, and copying the result into a texture GTK can keep.
+    pub const PHASES: [&str; 4] = ["render behind", "read back", "SparkGlass", "copy out"];
+
+    thread_local! {
+        static SPENT: RefCell<[Duration; 4]> = const { RefCell::new([Duration::ZERO; 4]) };
+    }
+
+    pub fn add(phase: usize, since: Instant) {
+        SPENT.with(|spent| spent.borrow_mut()[phase] += since.elapsed());
+    }
+
+    /// The tally since the last take, which it clears.
+    pub fn take() -> [Duration; 4] {
+        SPENT.with(|spent| std::mem::take(&mut *spent.borrow_mut()))
+    }
+}
+
+/// Marks the end of a Liquid Glass phase in test builds; nothing in the app.
+macro_rules! phase {
+    ($index:expr, $since:expr) => {
+        #[cfg(test)]
+        $crate::liquid_glass::profile::add($index, $since);
+        #[cfg(not(test))]
+        let _ = &$since;
+    };
+}
+pub(crate) use phase;
+
 /// How many spare renderers to keep; past this a dropped frame frees its GL objects.
 const SPARE_LIMIT: usize = 8;
 
@@ -212,10 +249,13 @@ impl FrameGlass {
         delete_released(gl);
         let renderer = self.renderer.as_mut()?;
 
+        let started = std::time::Instant::now();
         let mut downloader = gdk::TextureDownloader::new(backdrop);
         downloader.set_format(gdk::MemoryFormat::R8g8b8a8Premultiplied);
         let (bytes, stride) = downloader.download_bytes();
         let pixels = bottom_up(&bytes, stride, width as usize, height as usize);
+        phase!(1, started);
+        let started = std::time::Instant::now();
 
         let output = unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.backdrop));
@@ -270,7 +310,11 @@ impl FrameGlass {
             scene.quality = GlassQuality::High;
             renderer.render(gl, &scene);
             let output = renderer.output_texture();
-            self.copy_out(gl, output, width, height)
+            phase!(2, started);
+            let started = std::time::Instant::now();
+            let copied = self.copy_out(gl, output, width, height);
+            phase!(3, started);
+            copied
         };
         gdk::GLContext::clear_current();
         output

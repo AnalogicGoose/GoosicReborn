@@ -268,6 +268,20 @@ as on the Mac. It runs from 0 (clear) to 1 (tinted, the default) and is kept in
 SparkGlass, and half the blur and 35% of the veil on the frosted GSK glass, so it works with bending
 on or off.
 
+`glass_bench.rs` measures what glass costs: an ignored test, `glass_draw_cost`, draws a window
+with the Home page's eight glass surfaces over a busy backdrop and times forty fresh frames with no
+glass, then with bending on and off at both ends of the slider, and splits Liquid Glass's share into
+rendering what is behind, reading it back, SparkGlass's shader and the copy out. Run it under a
+display with the renderer to measure:
+
+    GSK_RENDERER=gl xvfb-run -a cargo test --release glass_draw_cost -- --ignored --nocapture
+
+On Mesa's software GL (llvmpipe) at 1x, a frame takes about 10 ms without glass and 105 ms with
+Liquid Glass, three quarters of it in SparkGlass's shader; bending off brings it to 78 ms tinted and
+50 ms clear. At 2x SparkGlass costs about three times as much, and the frosted glass with bending off
+costs more still (460 ms tinted). Cairo draws flat glass whatever the settings, adding about 6 ms.
+Software GL exaggerates every figure, so compare rows from the same machine.
+
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
 `artwork_background` setting. The Full Player and the Mini Player draw the cover's own colours at
@@ -845,6 +859,7 @@ apps/goosic-linux/
         player_bar.rs      compact/full transport and the fixed-size volume layer
         full_player.rs     expanded cover, lyrics and queue presentation
         mini_player.rs     the compact Mini Player window
+        glass_bench.rs     the glass speed check (tests only)
         glass.rs           glass containers: SparkGlass on a GPU, or blurred in GSK's render graph
         liquid_glass.rs    hosts SparkGlass: its GL context, the backdrop upload and the hand-back to GSK
         spark_glass/       SparkGlass's material and GL renderer, vendored at a pinned commit
