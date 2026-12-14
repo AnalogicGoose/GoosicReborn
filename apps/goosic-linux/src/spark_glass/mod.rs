@@ -5,14 +5,16 @@
 //! <https://github.com/AnalogicGoose/SparkGlass> at commit
 //! `cf5a54fb4f5fd5a45871bbcdbc36198dc4d91edf`, under the MIT license in `LICENSE` beside them.
 //! Only the module paths and the shaders' `include_str!` paths were adjusted to this location,
-//! and two things marked "Goosic addition" were added: `GlGlassRenderer::destroy`, because
-//! upstream has no teardown yet, and a restatement of the GLSL ES shaders for the desktop GL core
-//! contexts GDK usually hands out (`gl/shader.rs`).
+//! and three things marked "Goosic addition" were added: `GlGlassRenderer::destroy`, because
+//! upstream has no teardown yet, a restatement of the GLSL ES shaders for the desktop GL core
+//! contexts GDK usually hands out (`gl/shader.rs`), and an outline in `glass.frag` whose three
+//! rings burn once where they overlap, so a capsule's sides are no darker than its top.
 //!
 //! They are copied rather than depended on because the SparkGlass crate also builds its
 //! Macroquad reference app, which would pull Macroquad and its windowing stack into a Flatpak
 //! that never runs it. Update by copying the same files from a newer SparkGlass commit and
-//! changing the commit above; do not edit the material here, so the two stay comparable.
+//! changing the commit above, then re-apply the additions; do not edit the material here
+//! otherwise, so the two stay comparable.
 //!
 //! The shell's side of the contract (the GL context, the backdrop texture and handing the result
 //! back to GTK) is in `liquid_glass.rs`.

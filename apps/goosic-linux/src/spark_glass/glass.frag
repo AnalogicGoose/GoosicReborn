@@ -201,9 +201,10 @@ vec3 layer_outline(vec3 backdrop, vec2 p, vec2 half_size, float coverage) {
 
     vec3 burn = mix(LIGHT_OUTLINE_COLOR, DARK_OUTLINE_COLOR, u_tint_mode) - 1.0;
     vec3 col = backdrop;
-    col = mix(col, max(col + burn, 0.0), max(ring_all - coverage, 0.0));
-    col = mix(col, max(col + burn, 0.0), max(ring_left - coverage, 0.0));
-    col = mix(col, max(col + burn, 0.0), max(ring_right - coverage, 0.0));
+    // Goosic addition: the three rings burn once where they overlap instead of stacking. Stacked,
+    // the sides of a capsule came out twice as dark as its top and read as a cut edge on screen.
+    float ring = max(max(ring_all, ring_left), ring_right);
+    col = mix(col, max(col + burn, 0.0), max(ring - coverage, 0.0));
     return col;
 }
 

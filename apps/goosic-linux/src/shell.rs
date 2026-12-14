@@ -3858,6 +3858,14 @@ mod presentation_tests {
         std::fs::create_dir_all(&directory).unwrap();
         let child = window.child().unwrap();
         let snapshot = gtk::Snapshot::new();
+        // Render at the window's own scale, so a HiDPI capture shows the pixels a HiDPI screen
+        // does rather than a 1x downsample.
+        let scale = window
+            .surface()
+            .map(|surface| surface.scale() as f32)
+            .unwrap_or(1.0)
+            .max(1.0);
+        snapshot.scale(scale, scale);
         let base = if window.has_css_class("goosic-high-contrast") {
             gdk::RGBA::new(0.0, 0.0, 0.0, 1.0)
         } else if window.has_css_class("goosic-immersive") {
@@ -3878,7 +3886,12 @@ mod presentation_tests {
             f64::from(child.height()),
         );
         let node = snapshot.to_node().expect("a visible window renders");
-        let rect = graphene::Rect::new(0.0, 0.0, child.width() as f32, child.height() as f32);
+        let rect = graphene::Rect::new(
+            0.0,
+            0.0,
+            (child.width() as f32 * scale).ceil(),
+            (child.height() as f32 * scale).ceil(),
+        );
         let texture = window
             .renderer()
             .unwrap()

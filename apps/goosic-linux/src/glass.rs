@@ -31,8 +31,10 @@ thread_local! {
 /// so refraction near the rim bends real content in instead of a clamped edge.
 const LIQUID_MARGIN: f32 = 8.0;
 
-/// How far past the shape the Liquid Glass result is kept, so SparkGlass's outline shows.
-const LIQUID_RIM: f32 = 1.5;
+/// How far past the shape the Liquid Glass result is kept, in device pixels, so SparkGlass's
+/// half-pixel outline shows. Any wider and the copy of the window behind the glass shows as a
+/// ring wherever it differs from what the window really draws there, such as under a scrim.
+const LIQUID_RIM_PX: f32 = 1.0;
 
 /// Redraws every glass frame, for when the glass material itself changed.
 pub fn redraw_all() {
@@ -194,10 +196,12 @@ impl GlassKind {
     }
 
     /// Figma corner smoothing: the iOS squircle on rounded shapes, square corners on panels.
+    /// Continuous-corner smoothing for SparkGlass. Only cards get it: on a capsule or a circle it
+    /// flattens the round ends into a squircle, which reads as a cut edge.
     fn liquid_smoothing(self) -> f32 {
         match self {
-            Self::Sidebar | Self::SidebarOverlay | Self::SidePanel => 0.0,
-            _ => 0.6,
+            Self::PlayerStacked | Self::Card => 0.6,
+            _ => 0.0,
         }
     }
 
@@ -370,14 +374,15 @@ mod imp {
                 let rounded = gsk::RoundedRect::from_rect(bounds, radius);
                 snapshot.append_outset_shadow(&rounded, &color, dx, dy, 0.0, blur);
             }
+            let rim_width = LIQUID_RIM_PX / scale;
             let rim = graphene::Rect::new(
-                -LIQUID_RIM,
-                -LIQUID_RIM,
-                width + LIQUID_RIM * 2.0,
-                height + LIQUID_RIM * 2.0,
+                -rim_width,
+                -rim_width,
+                width + rim_width * 2.0,
+                height + rim_width * 2.0,
             );
             let rim_radius = if radius > 0.0 {
-                radius + LIQUID_RIM
+                radius + rim_width
             } else {
                 0.0
             };
