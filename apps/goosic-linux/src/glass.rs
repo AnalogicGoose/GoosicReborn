@@ -103,24 +103,24 @@ impl GlassKind {
 
     fn tint(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar, false) => gdk::RGBA::new(0.08, 0.07, 0.12, 0.50),
-            (Self::Sidebar, true) => gdk::RGBA::new(0.95, 0.95, 0.98, 0.62),
-            (Self::SidebarOverlay, false) => gdk::RGBA::new(0.09, 0.08, 0.13, 0.72),
-            (Self::SidebarOverlay, true) => gdk::RGBA::new(0.96, 0.96, 0.99, 0.80),
-            (Self::SidePanel, false) => gdk::RGBA::new(0.08, 0.07, 0.13, 0.68),
-            (Self::SidePanel, true) => gdk::RGBA::new(0.95, 0.95, 0.98, 0.78),
+            (Self::Sidebar, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::Sidebar, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
+            (Self::SidebarOverlay, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.94),
+            (Self::SidebarOverlay, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.80),
+            (Self::SidePanel, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::SidePanel, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.78),
             (Self::PlayerPill | Self::PlayerStacked, false) => {
-                gdk::RGBA::new(0.13, 0.11, 0.19, 0.56)
+                gdk::RGBA::new(0.17, 0.17, 0.17, 0.86)
             }
             (Self::PlayerPill | Self::PlayerStacked, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.68),
-            (Self::SearchPill, false) => gdk::RGBA::new(0.14, 0.12, 0.20, 0.52),
+            (Self::SearchPill, false) => gdk::RGBA::new(0.20, 0.20, 0.20, 0.52),
             (Self::SearchPill, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.70),
-            (Self::SegmentedPill, false) => gdk::RGBA::new(0.12, 0.10, 0.18, 0.54),
-            (Self::SegmentedPill, true) => gdk::RGBA::new(0.94, 0.94, 0.97, 0.68),
-            (Self::Capsule, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.34),
-            (Self::Circle, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.30),
+            (Self::SegmentedPill, false) => gdk::RGBA::new(0.20, 0.20, 0.20, 0.54),
+            (Self::SegmentedPill, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.68),
+            (Self::Capsule, _) => gdk::RGBA::new(0.13, 0.13, 0.13, 0.34),
+            (Self::Circle, _) => gdk::RGBA::new(0.13, 0.13, 0.13, 0.30),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
-            (Self::Card, false) => gdk::RGBA::new(0.12, 0.11, 0.18, 0.56),
+            (Self::Card, false) => gdk::RGBA::new(0.157, 0.157, 0.157, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
         }
     }
@@ -132,7 +132,7 @@ impl GlassKind {
             }
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.14),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.16),
-            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.11),
+            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.06),
             (_, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.36),
         }
     }
@@ -141,7 +141,7 @@ impl GlassKind {
         let color = match (self, light) {
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.24),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.30),
-            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.20),
+            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.12),
             (_, true) => gdk::RGBA::new(0.0, 0.0, 0.0, 0.11),
         };
         let widths = match self {
@@ -237,11 +237,11 @@ mod imp {
                     let base = if matches!(kind, GlassKind::ClearCapsule | GlassKind::ClearCircle) {
                         gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
                     } else if matches!(kind, GlassKind::Capsule | GlassKind::Circle) {
-                        gdk::RGBA::new(0.06, 0.05, 0.09, 1.0)
+                        gdk::RGBA::new(0.07, 0.07, 0.07, 1.0)
                     } else if light {
-                        gdk::RGBA::new(0.96, 0.96, 0.98, 1.0)
+                        gdk::RGBA::new(0.984, 0.984, 0.992, 1.0)
                     } else {
-                        gdk::RGBA::new(0.09, 0.08, 0.13, 1.0)
+                        gdk::RGBA::new(0.118, 0.118, 0.118, 1.0)
                     };
                     snapshot.append_color(&base, &bounds);
 

@@ -186,6 +186,12 @@ and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Frosted glass and the artwork backdrop
 
+The dark appearance follows the Mac's: a #1E1E1E page beside a near-solid #262526 sidebar, a
+#3F3E40 hairline between them, the selected row a step lighter at about #383838, and a #303030
+player capsule. Secondary text is #9E9EA7 and cards #282828, from the Windows palette; light is
+#FBFBFD with #5C5C66 secondary text. Every glass tint is a neutral grey, so the artwork is the only
+strong colour on screen. The named colours are `@define-color` tokens at the top of `ui.css`.
+
 Live blur needs a GPU. Each glass surface draws the page behind it again before blurring it, so
 one frame draws the page several times, and the artwork backdrop blurs a cover larger than the
 window. On GTK's Cairo renderer, which a machine without working GL falls back to, that ran on the

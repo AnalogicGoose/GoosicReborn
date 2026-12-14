@@ -65,9 +65,9 @@ mod imp {
             let veil = if self.immersive.get() {
                 gdk::RGBA::new(0.0, 0.0, 0.0, 0.34)
             } else if self.light.get() {
-                gdk::RGBA::new(0.97, 0.97, 0.99, 0.78)
+                gdk::RGBA::new(0.984, 0.984, 0.992, 0.78)
             } else {
-                gdk::RGBA::new(0.08, 0.07, 0.12, 0.52)
+                gdk::RGBA::new(0.118, 0.118, 0.118, 0.52)
             };
             snapshot.append_color(&veil, &bounds);
             snapshot.pop();
