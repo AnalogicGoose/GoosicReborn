@@ -19,7 +19,7 @@ test-rust-live:
 # Times the hot paths (queue, framing, bridge events, catalog and lyrics parsing, the service
 # pipe) against budgets with wide headroom. Optimised, because a debug build times the wrong thing.
 test-performance:
-	cargo test --release --workspace --test performance -- --ignored --nocapture
+	cargo test --release --workspace --no-fail-fast --test performance -- --ignored --nocapture --test-threads=1
 
 # Line coverage of the Rust workspace. Needs `cargo install cargo-llvm-cov` and the
 # `llvm-tools-preview` component. CI fails below the floor in .github/workflows/ci.yml.

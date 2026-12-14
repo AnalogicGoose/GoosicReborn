@@ -6,10 +6,12 @@
 //! growth far beyond that fails whatever machine it runs on.
 //!
 //! They are ignored in an ordinary `cargo test`, which builds without optimisation and would
-//! time the wrong thing. CI runs them optimised:
+//! time the wrong thing. CI runs them optimised and one at a time, so they don't compete for
+//! the runner's cores:
 //!
 //! ```sh
-//! cargo test --release --workspace --test performance -- --ignored --nocapture
+//! cargo test --release --workspace --no-fail-fast --test performance -- --ignored \
+//!     --nocapture --test-threads=1
 //! ```
 
 use std::time::{Duration, Instant};

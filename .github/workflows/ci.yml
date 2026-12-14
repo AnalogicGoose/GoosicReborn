@@ -168,7 +168,7 @@ jobs:
               with:
                   key: release
                   save-if: ${{ env.IS_CACHE_WRITER == 'true' }}
-            - run: cargo test --release --workspace --test performance -- --ignored --nocapture
+            - run: cargo test --release --workspace --no-fail-fast --test performance -- --ignored --nocapture --test-threads=1
 
     # Line coverage of the workspace, with a floor. The floor sits a little under today's figure
     # so ordinary changes pass; it exists to stop a large untested addition landing quietly. The
