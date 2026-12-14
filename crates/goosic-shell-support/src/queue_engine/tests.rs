@@ -862,3 +862,129 @@ fn commands_and_outcomes_speak_camel_case_json() {
     assert_eq!(effect["type"], "fetchRadio");
     assert_eq!(effect["seedVideoId"], "s");
 }
+
+fn restore(engine: &mut QueueEngine, ids: &[&str], current: usize) -> Outcome {
+    engine.handle(Command::Restore {
+        tracks: tracks(ids),
+        current,
+        source_title: Some("Album".into()),
+        source_key: Some("album:1".into()),
+    })
+}
+
+#[test]
+fn a_restored_queue_is_positioned_but_nothing_plays_until_asked() {
+    let mut engine = engine();
+    let restored = restore(&mut engine, &["a", "b", "c"], 1);
+    assert!(restored.effects.is_empty(), "no Play, no radio, no notice");
+    assert_eq!(restored.added.len(), 3);
+    assert_eq!(video_ids(&engine), ["a", "b", "c"]);
+    assert_eq!(playing(&engine).as_deref(), Some("b"));
+    assert_eq!(restored.snapshot.up_next_text, "From Album · 1 song");
+    assert_eq!(restored.snapshot.source_key.as_deref(), Some("album:1"));
+    assert!(!restored.snapshot.radio);
+
+    // Play is the shell asking for the entry it is on; Next moves on from it.
+    let entry = restored.snapshot.entries[1];
+    let played = engine.handle(Command::Jump { entry });
+    assert_eq!(played_video(&engine, &played).as_deref(), Some("b"));
+    let next = engine.handle(Command::Next);
+    assert_eq!(played_video(&engine, &next).as_deref(), Some("c"));
+}
+
+#[test]
+fn a_queue_chosen_this_session_wins_over_a_restored_one() {
+    let mut engine = engine();
+    ordered(&mut engine, &["x"], None);
+    let restored = restore(&mut engine, &["a", "b"], 0);
+    assert!(restored.added.is_empty());
+    assert_eq!(video_ids(&engine), ["x"]);
+
+    let mut engine = self::engine();
+    restore(&mut engine, &["a", "b"], 0);
+    let again = restore(&mut engine, &["c"], 0);
+    assert!(again.added.is_empty(), "only one restore takes");
+    assert_eq!(video_ids(&engine), ["a", "b"]);
+
+    let mut engine = self::engine();
+    let empty = restore(&mut engine, &[], 0);
+    assert!(empty.effects.is_empty() && empty.snapshot.entries.is_empty());
+    assert_eq!(empty.snapshot.current, None);
+}
+
+#[test]
+fn restoring_drops_refused_rows_and_keeps_the_cursor_on_its_occurrence() {
+    let mut engine = engine();
+    engine.handle(Command::Refused {
+        video_id: "a".into(),
+    });
+    restore(&mut engine, &["a", "x", "b", "x", "c"], 3);
+    assert_eq!(video_ids(&engine), ["x", "b", "x", "c"]);
+    assert_eq!(
+        engine.snapshot().current,
+        Some(2),
+        "the second x, not the first"
+    );
+
+    let mut engine = self::engine();
+    engine.handle(Command::Refused {
+        video_id: "x".into(),
+    });
+    let restored = restore(&mut engine, &["a", "x", "b", "x", "c"], 3);
+    assert_eq!(video_ids(&engine), ["a", "b", "c"]);
+    assert_eq!(playing(&engine).as_deref(), Some("c"), "the next kept row");
+    let inputs: Vec<usize> = restored.added.iter().map(|added| added.input).collect();
+    assert_eq!(inputs, [0, 2, 4], "each entry names its row in the command");
+
+    let mut engine = self::engine();
+    engine.handle(Command::Refused {
+        video_id: "c".into(),
+    });
+    restore(&mut engine, &["a", "b", "c"], 2);
+    assert_eq!(playing(&engine).as_deref(), Some("b"), "the last kept row");
+}
+
+#[test]
+fn a_restored_queue_keeps_its_order_under_shuffle() {
+    let mut engine = engine();
+    engine.handle(Command::Configure {
+        shuffle: true,
+        repeat: RepeatMode::Off,
+        autoplay: true,
+    });
+    restore(&mut engine, &["a", "b", "c", "d"], 1);
+    assert_eq!(video_ids(&engine), ["a", "b", "c", "d"]);
+    engine.handle(Command::AddToQueue { track: track("e") });
+    engine.handle(Command::ToggleShuffle);
+    assert_eq!(video_ids(&engine), ["a", "b", "c", "d", "e"]);
+}
+
+#[test]
+fn a_restored_queue_that_runs_out_continues_with_radio_only_when_played() {
+    let mut engine = engine();
+    let restored = restore(&mut engine, &["a"], 0);
+    assert!(radio_request(&restored).is_none());
+    let entry = restored.snapshot.entries[0];
+    engine.handle(Command::Jump { entry });
+    let ended = engine.handle(Command::Ended);
+    assert!(
+        radio_request(&ended).is_some(),
+        "autoplay carries on from it"
+    );
+}
+
+#[test]
+fn a_restore_command_speaks_camel_case_json() {
+    let command: Command = serde_json::from_str(
+        r#"{"type":"restore","tracks":[{"videoId":"a","title":"A"}],"current":0,"sourceTitle":"Mix"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        command,
+        Command::Restore {
+            current: 0,
+            source_key: None,
+            ..
+        }
+    ));
+}

@@ -13,6 +13,7 @@ use goosic_shell_support::playback::{
     clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackWatch,
 };
 use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrack, Snapshot};
+use goosic_shell_support::saved_queue::SavedQueue;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -484,6 +485,40 @@ impl Player {
             .is_some_and(|deadline| self.seconds(now) < deadline)
     }
 
+    /// What to write so the queue can come back at the next launch, or `None` when there is
+    /// nothing to keep. The rules for what is kept are the shared ones in
+    /// `goosic_shell_support::saved_queue`.
+    pub fn saved_queue(&self, account_id: Option<&str>) -> Option<SavedQueue> {
+        SavedQueue::around(
+            account_id,
+            &self.queue,
+            self.index,
+            self.view.source_title.as_deref(),
+            self.view.source_key.as_deref(),
+        )
+    }
+
+    /// Changes whenever what [`Self::saved_queue`] would write changes: the queue's contents and
+    /// order, which the engine's revision counts, or the entry it is on, which the revision does
+    /// not, since moving through a queue does not change it.
+    pub fn saved_queue_version(&self) -> (u64, Option<u64>) {
+        (self.view.revision, self.current_entry())
+    }
+
+    /// Puts a saved queue back without playing it, and says whether it did. The engine decides:
+    /// nothing is restored into a session that already has a queue, a queue saved under another
+    /// account is not this one's, and songs refused this session stay out. Nothing is loaded,
+    /// so the first sound still waits for the listener and Rust's lease.
+    pub fn restore_queue(&mut self, saved: SavedQueue, account_id: Option<&str>) -> bool {
+        let Some(command) = saved.restore_command(account_id) else {
+            return false;
+        };
+        let revision = self.view.revision;
+        let effects = self.queue_command(command, &saved.tracks);
+        debug_assert!(effects.is_empty(), "restoring asked for {effects:?}");
+        self.view.revision != revision
+    }
+
     /// Adopts stored preferences. Where the shell opens is navigation's business, not this.
     pub fn apply_settings(&mut self, settings: &SettingsSnapshot) {
         self.volume = clamp_volume(settings.volume).unwrap_or(1.0);
@@ -858,6 +893,106 @@ mod tests {
         assert_eq!(
             player.renderer_lost(RendererLoss::Crashed),
             Recovery::GiveUp
+        );
+    }
+
+    /// A row as a saved queue keeps it: with an eleven-character video id, as the official player
+    /// and a saved queue require.
+    fn stored(id: &str) -> Track {
+        Track {
+            video_id: format!("{id:_>11}"),
+            ..track(id)
+        }
+    }
+
+    #[test]
+    fn a_saved_queue_round_trips_and_restores_without_playing() {
+        let mut player = Player::new();
+        let mut rich = stored("b");
+        rich.artist = "Artist".into();
+        rich.thumbnail = Some("https://lh3.googleusercontent.com/cover".into());
+        let list = [stored("a"), rich.clone(), stored("c")];
+        launch(&mut player, &list, 1);
+        let saved = player.saved_queue(Some("acct")).unwrap();
+        let read = SavedQueue::from_json(&saved.to_json()).unwrap();
+        assert_eq!(read, saved);
+
+        let mut next = Player::new();
+        assert!(
+            !next.restore_queue(read.clone(), None),
+            "another account's queue"
+        );
+        assert!(next.queue.is_empty());
+        assert!(next.restore_queue(read.clone(), Some("acct")));
+        assert_eq!(next.queue, list.to_vec());
+        assert_eq!(next.queued(), Some(&rich));
+        assert_eq!(next.up_next_text(), "From Album · 1 song");
+        assert!(next.current.is_none(), "restoring is not playing");
+        assert!(next.paused);
+        assert!(
+            !next.restore_queue(read, Some("acct")),
+            "an existing queue wins"
+        );
+
+        // Play, with nothing loaded, asks for the entry the queue is on.
+        let entry = next.current_entry().unwrap();
+        let effects = next.queue_command(Command::Jump { entry }, &[]);
+        assert_eq!(effects, vec![Effect::Play { entry }]);
+        assert_eq!(next.entry_track(entry), Some(rich));
+    }
+
+    #[test]
+    fn restoring_drops_refused_rows_and_keeps_the_cursor_on_its_occurrence() {
+        let rows = [
+            stored("a"),
+            stored("x"),
+            stored("b"),
+            stored("x"),
+            stored("c"),
+        ];
+        let saved = SavedQueue::around(None, &rows, 3, None, None).unwrap();
+        let refuse = |player: &mut Player, track: Track| {
+            player.queue_command(
+                Command::Refused {
+                    video_id: track.video_id,
+                },
+                &[],
+            );
+        };
+
+        let mut player = Player::new();
+        refuse(&mut player, stored("a"));
+        assert!(player.restore_queue(saved.clone(), None));
+        assert_eq!(player.index, 2, "the second x, not the first");
+        assert_eq!(player.queued(), Some(&stored("x")));
+
+        let mut player = Player::new();
+        refuse(&mut player, stored("x"));
+        assert!(player.restore_queue(saved, None));
+        assert_eq!(player.queue, vec![stored("a"), stored("b"), stored("c")]);
+        assert_eq!(player.queued(), Some(&stored("c")), "the next kept row");
+    }
+
+    #[test]
+    fn the_saved_queue_follows_the_cursor_as_well_as_the_contents() {
+        let mut player = Player::new();
+        let empty = player.saved_queue_version();
+        assert_eq!(player.saved_queue(None), None);
+        launch(&mut player, &[stored("a"), stored("b")], 0);
+        let launched = player.saved_queue_version();
+        assert_ne!(launched, empty);
+        player.queue_command(Command::Next, &[]);
+        assert_ne!(
+            player.saved_queue_version(),
+            launched,
+            "Next moves the listener without changing the queue"
+        );
+        assert_eq!(player.saved_queue(None).unwrap().index, 1);
+        player.queue_command(Command::Reset, &[]);
+        assert_eq!(
+            player.saved_queue(None),
+            None,
+            "an emptied queue leaves nothing to keep"
         );
     }
 }

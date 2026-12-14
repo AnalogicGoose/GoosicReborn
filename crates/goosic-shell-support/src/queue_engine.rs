@@ -133,6 +133,19 @@ pub enum Command {
         #[serde(default)]
         shuffle: Option<bool>,
     },
+    /// A queue saved by an earlier run, put back positioned on `current` without playing it:
+    /// no `Play`, and no recommendations. Ignored while the engine already holds a queue,
+    /// because a choice made in this session wins over the last one's. Songs the player
+    /// refused this session are left out; the position stays on its song, or moves to the next
+    /// one kept when its own was left out. See [`crate::saved_queue`].
+    Restore {
+        tracks: Vec<QueueTrack>,
+        current: usize,
+        #[serde(default)]
+        source_title: Option<String>,
+        #[serde(default)]
+        source_key: Option<String>,
+    },
     /// Start Radio: the song, then its recommendations.
     StartRadio {
         track: QueueTrack,
@@ -443,6 +456,12 @@ impl QueueEngine {
                 source_key,
                 shuffle,
             ),
+            Command::Restore {
+                tracks,
+                current,
+                source_title,
+                source_key,
+            } => self.restore(&mut out, tracks, current, source_title, source_key),
             Command::StartRadio { track } => self.launch(
                 &mut out,
                 vec![track],
@@ -643,6 +662,60 @@ impl QueueEngine {
             }
         }
         self.point(out, first);
+    }
+
+    /// Puts a saved queue back. Unlike a launch it never reaches [`Self::point`]: nothing is
+    /// asked to play, nothing is remembered as played, and no station is started, so the first
+    /// sound still waits for the listener. The saved order is kept as it is, shuffled or not:
+    /// it is the order the listener was hearing.
+    fn restore(
+        &mut self,
+        out: &mut Output,
+        tracks: Vec<QueueTrack>,
+        current: usize,
+        source_title: Option<String>,
+        source_key: Option<String>,
+    ) {
+        if !self.entries.is_empty() {
+            return;
+        }
+        let mut position = None;
+        for (input, track) in tracks.into_iter().enumerate() {
+            if track.video_id.is_empty() || self.refused.contains(&track.video_id) {
+                continue;
+            }
+            // The first row kept at or after the saved position is where the listener was: the
+            // same song, or the one that would have followed it.
+            if position.is_none() && input >= current {
+                position = Some(self.entries.len());
+            }
+            let id = self.allocate();
+            out.added.push(Added { input, entry: id });
+            self.entries.push(Entry { id, track });
+        }
+        if self.entries.is_empty() {
+            return;
+        }
+        let position = position.unwrap_or(self.entries.len() - 1);
+
+        self.current = Some(position);
+        self.station = None;
+        self.station_revision += 1;
+        self.pending_radio = None;
+        self.awaiting_more = None;
+        self.cleared = None;
+        self.cleared_on_purpose = false;
+        // What follows the position is already in play order. Recording it as the order to
+        // return to keeps songs queued later in their place when shuffle is turned off.
+        self.unshuffled = self.shuffle.then(|| {
+            self.entries[position + 1..]
+                .iter()
+                .map(|entry| entry.id)
+                .collect()
+        });
+        self.source_title = source_title.filter(|title| !title.is_empty());
+        self.source_key = source_key;
+        self.revision += 1;
     }
 
     // ---- Moving ------------------------------------------------------------------------------
