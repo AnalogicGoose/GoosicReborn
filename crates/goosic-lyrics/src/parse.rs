@@ -57,12 +57,14 @@ fn parse_timestamp(body: &str) -> Option<i64> {
                 return None;
             }
             // LRC writes hundredths far more often than milliseconds, so the field is scaled by
-            // its own width rather than assumed.
-            let value: i64 = digits.parse().ok()?;
-            match digits.len() {
+            // its own width rather than assumed. Reading at most three digits keeps long
+            // sub-millisecond fractions from overflowing integer scaling.
+            let prefix = &digits[..digits.len().min(3)];
+            let value: i64 = prefix.parse().ok()?;
+            match prefix.len() {
                 1 => value * 100,
                 2 => value * 10,
-                _ => value / 10_i64.pow(digits.len() as u32 - 3),
+                _ => value,
             }
         }
     };
@@ -103,6 +105,7 @@ fn split_tags(line: &str) -> (Vec<&str>, &str) {
 /// The first `[offset:N]` tag shifts every line. By the LRC convention a positive offset makes
 /// lyrics appear sooner, so it is subtracted from each time, never below zero.
 pub fn parse_lrc(source: &str) -> Vec<LyricsLine> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines: Vec<LyricsLine> = Vec::new();
     let mut offset: Option<i64> = None;
     for raw in source.lines() {
@@ -146,6 +149,8 @@ pub fn parse_lrc(source: &str) -> Vec<LyricsLine> {
 /// Turns unsynced lyrics into lines with no timing.
 pub fn parse_plain(source: &str) -> Vec<LyricsLine> {
     source
+        .strip_prefix('\u{feff}')
+        .unwrap_or(source)
         .lines()
         .map(str::trim)
         .filter(|line| line.chars().count() <= MAX_LINE_CHARS)
@@ -304,5 +309,32 @@ mod tests {
             .map(|index| format!("[00:{:02}.00]line\n", index % 60))
             .collect();
         assert!(parse_lrc(&source).len() <= MAX_LINES);
+    }
+
+    #[test]
+    fn bom_prefixed_lrc_keeps_its_first_tag_and_offset() {
+        let lines = parse_lrc("\u{feff}[offset:+500]\n[00:01.00]First\n");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].at_ms, 500);
+        assert_eq!(lines[0].text, "First");
+
+        let direct = parse_lrc("\u{feff}[00:01.25]Direct\n");
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].at_ms, 1_250);
+
+        let plain = parse_plain("\u{feff}Line one\nLine two\n");
+        assert_eq!(plain[0].text, "Line one");
+    }
+
+    #[test]
+    fn long_submillisecond_fractions_never_overflow() {
+        assert_eq!(
+            parse_timestamp("00:01.00000000000000000000001"),
+            Some(1_000)
+        );
+        assert_eq!(
+            parse_timestamp("00:01.45678901234567890123456"),
+            Some(1_456)
+        );
     }
 }

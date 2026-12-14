@@ -352,6 +352,13 @@ so a loading track can still be paused, and a pause the listener chose always sh
 The indicator ends with the start watch (`playback::shows_loading` and `playback::start_watch`
 in `goosic-shell-support`), so it can never become the permanent spinner forbidden above.
 
+When the computer goes to sleep, Goosic pauses as though the listener had pressed Pause, and
+waking it stays silent until they press Play. Without this the renderer resumes on its own: WebKit
+treats sleep as an interruption and restarts what was playing when the Mac wakes, Power Nap's
+dark wakes included, and nobody expects music from a laptop they just opened. macOS hears it from
+`NSWorkspace.willSleepNotification` and Windows from the App SDK's `PowerManager`. A pause the
+listener already chose is left alone.
+
 The timeline is restrained during listening. Hover or scrubbing can reveal elapsed/remaining
 time and a thicker track without enlarging the whole bar. Drag sends a bounded seek operation;
 keyboard and assistive actions also adjust position. While seeking, live ticks must not pull
@@ -392,6 +399,13 @@ history and playback. Undo remains available for ten seconds and expires on a qu
 or listening-context change. Clearing invalidates pending radio replies so they cannot refill
 the queue. Progress reports do not reorder visible rows.
 
+The queue survives a restart. It comes back positioned on the song the listener was on and
+paused: restoring never plays, and the first sound still waits for the listener and the lease. A
+queue returns only into the account it was built under, with the guest counted as an account of
+its own. The file's format and rules are shared in `goosic_shell_support::saved_queue`, and the
+engine restores through `Command::Restore`. The GTK shell does this; macOS (#307) and Windows
+(#308) do not save the queue yet.
+
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
 remain usable. Unsynced text is readable as text. Missing lyrics and failed lookup are distinct
@@ -426,8 +440,8 @@ and Lyrics/Queue in a bottom trailing capsule. Top and bottom chrome share mater
 appearance. The top capsules are clear glass, as Music's are: a light wash and rim over the
 background, never a dark plate, and the volume fill is white rather than the system accent.
 Like and More are clear glass circles to match. Windows, which has no Liquid Glass, draws
-the same capsule and circles as a translucent white fill and rim. Full-player lyrics are 48
-points on both platforms, the size of Music's full-screen lyrics; the side panel stays at 25.
+the same capsule and circles as a translucent white fill and rim. Full-player lyrics on macOS scale
+from 36 to 48 points with window height. Windows uses 48 points. The side panel stays at 25.
 Beside the cover the lyrics take the window's full height, passing under the top controls and
 fading out gradually toward the bottom edge, with the followed line about a third of the way
 down, as Music's do. Native toolbar backing must not create an extra light plate behind dark capsules.
@@ -544,9 +558,11 @@ state transition on other systems. Other player controls share press/state feedb
 current macOS control transitions are about 180–280 ms; native timing can adapt. Apply the most
 restrictive request from system Reduce Motion and the app preference. Efficiency modes may
 suppress decorative motion too. Do not animate layout on playback ticks or resize the whole
-page for a small glyph transition. The full player slides up from the bottom edge as one
-surface, artwork included, as Music's does, rather than fading or scaling, which exposed clipped
-window edges; with reduced motion it appears without the slide.
+page for a small glyph transition. The macOS full player slides up from the bottom edge
+as one surface, artwork included, over 300 ms with an ease-in-out curve. The stationary
+viewport extends under the title bar so that crossing its edge never resizes the moving
+artwork or rewraps the text. The native toolbar switches on animation completion. Reduced
+Motion skips the slide.
 
 Fetch, artwork decoding, palette sampling and blur must not block the UI thread. Use bounded
 work queues, cached/downsampled artwork and targeted view invalidation. Avoid a whole-shell

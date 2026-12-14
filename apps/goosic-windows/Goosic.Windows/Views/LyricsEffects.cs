@@ -96,6 +96,7 @@ internal sealed class LyricsEffects
     private readonly Dictionary<UIElement, CompositionPropertySet> _shifted = [];
     private readonly Dictionary<UIElement, RowMotion> _motions = [];
     private CompositionPropertySet? _scroll;
+    private double? _targetOffset;
     private int _shiftVersion;
     private Compositor? _compositor;
     private CompositionEffectFactory? _blur;
@@ -188,6 +189,7 @@ internal sealed class LyricsEffects
     /// <summary>A new document: nothing has been followed in it yet.</summary>
     internal void Reset()
     {
+        StopShifts();
         _followed = int.MinValue;
         _introActive = null;
     }
@@ -345,21 +347,28 @@ internal sealed class LyricsEffects
 
         var top = target.TransformToVisual(content).TransformPoint(new Point(0, 0)).Y;
         var offset = LyricsMotion.Target(top, target.ActualHeight, _scroller.ViewportHeight, _scroller.ScrollableHeight);
-        var shift = offset - _scroller.VerticalOffset;
+        var baseOffset = _targetOffset ?? _scroller.VerticalOffset;
+        var shift = offset - baseOffset;
         var from = _followed;
         _followed = index * 2 + (_follower.Resting ? 1 : 0);
         animate &= _animated();
-        if (!animate || Math.Abs(shift) < 0.5)
+        if (!animate)
         {
             StopShifts();
             _scroller.ChangeView(null, offset, null, disableAnimation: true);
             return;
         }
 
+        if (Math.Abs(shift) < 0.5)
+        {
+            return;
+        }
+
         // With no earlier row to come from, back to the row already followed, or from far away,
         // the column moves as one on the same spring, as macOS's withAnimation(rowSpring) does.
         var together = from == int.MinValue || from == _followed || Math.Abs(shift) > _scroller.ViewportHeight * 1.5;
-        var old = (float)_scroller.VerticalOffset;
+        var old = (float)baseOffset;
+        _targetOffset = offset;
         _scroller.ChangeView(null, offset, null, disableAnimation: true);
         var leader = Math.Max(index, 0);
         var version = ++_shiftVersion;
@@ -397,12 +406,11 @@ internal sealed class LyricsEffects
     /// </summary>
     /// <remarks>
     /// The scroll and the rows' offsets must change in the same frame, and a scroller applies a
-    /// view change asynchronously, a frame or so after it is asked. Starting the offsets beside it
-    /// made every line change twitch by the distance between two lines. So the offset is an
-    /// expression of the scroller's own live position on the compositor: until the scroll lands the
-    /// row is moved by its offset alone (<c>-shift·c</c>), and from the frame it lands, by what the
-    /// scroll has not yet covered (<c>shift·(1 − c)</c>). The two agree at every instant, whichever
-    /// frame the scroll lands in.
+    /// view change asynchronously, a frame or so after it is asked. The row translation is an
+    /// exact branchless expression of the scroller's live manipulation offset:
+    /// <c>(-s.Translation.Y - old) - shift·c + residual·(1 − r)</c>. Because <c>s.Translation.Y</c>
+    /// cancels cleanly at every instant — before the scroll lands, midway, at fractional DPI, and
+    /// after it lands — the row moves along the spring continuously with zero twitch.
     /// </remarks>
     private void Shift(UIElement row, float old, float shift, TimeSpan delay)
     {
@@ -431,7 +439,7 @@ internal sealed class LyricsEffects
         spring.DelayTime = TimeSpan.Zero;
         progress.StartAnimation("r", spring);
         var offset = _compositor.CreateExpressionAnimation(
-            "Vector3(0, (Abs(-s.Translation.Y - old) < 0.5 ? -shift * p.c : shift * (1 - p.c)) + residual * (1 - p.r), 0)");
+            "Vector3(0, (-s.Translation.Y - old) - shift * p.c + residual * (1 - p.r), 0)");
         offset.SetReferenceParameter("s", _scroll);
         offset.SetReferenceParameter("p", progress);
         offset.SetScalarParameter("old", old);
@@ -443,8 +451,7 @@ internal sealed class LyricsEffects
 
     /// <summary>
     /// One row's move, kept so a move that interrupts it knows how far the row still had to go: the
-    /// same curves the compositor is drawing, evaluated here, on the assumption that the scroll has
-    /// landed, which it does within a frame or two of being asked.
+    /// same curves the compositor is drawing, evaluated here against the move's target offset.
     /// </summary>
     private readonly record struct RowMotion(DateTimeOffset StartedAt, TimeSpan Delay, float Shift, float Residual)
     {
@@ -461,6 +468,7 @@ internal sealed class LyricsEffects
     private void StopShifts()
     {
         _shiftVersion++;
+        _targetOffset = null;
         foreach (var row in _shifted.Keys)
         {
             var visual = ElementCompositionPreview.GetElementVisual(row);
@@ -720,6 +728,7 @@ internal sealed class LyricsEffects
 
         line.Glyphs = glyphs;
         line.Measured = false;
+        line.RightToLeft = false;
         line.SweptAt = DateTimeOffset.Now;
         line.Color = color;
         _swept = line;
@@ -728,7 +737,8 @@ internal sealed class LyricsEffects
     /// <summary>
     /// Where each character of the swept line sits within its word, from the laid-out text, so the
     /// sweep's soft edge travels at the speed the words are actually drawn. Until layout has run, or
-    /// for a word that wraps, each character is taken to be the same width.
+    /// for a word that wraps, each character is taken to be the same width. Right-to-left lines
+    /// brighten each word as a whole instead of re-measuring on every frame.
     /// </summary>
     private static void Measure(Line line)
     {
@@ -742,8 +752,21 @@ internal sealed class LyricsEffects
         {
             var start = glyphs[i].Run.ContentStart.GetCharacterRect(LogicalDirection.Forward);
             var end = glyphs[i].Run.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-            if (start.Height <= 0 || Math.Abs(start.Y - end.Y) > 0.5 || end.X < start.X)
+            if (start.Height <= 0)
             {
+                return;
+            }
+
+            if (end.X < start.X)
+            {
+                line.RightToLeft = true;
+                line.Measured = true;
+                return;
+            }
+
+            if (Math.Abs(start.Y - end.Y) > 0.5)
+            {
+                line.Measured = true;
                 return;
             }
 
@@ -856,17 +879,27 @@ internal sealed class LyricsEffects
             for (var i = 0; i < glyphs.Count; i++)
             {
                 var glyph = glyphs[i];
-                // The sweep's edge starts a feather before the word and ends a feather after it, so
-                // the word is fully lit exactly at its end; behind the edge it fades over a feather.
-                var edge = glyph.Sweep.Progress(position) * (widths[glyph.Word] + feather);
-                var lit = Math.Clamp((edge - (glyph.Left + glyph.Width / 2)) / feather, 0, 1);
+                double lit;
+                if (swept.RightToLeft)
+                {
+                    lit = glyph.Sweep.Progress(position);
+                }
+                else
+                {
+                    // The sweep's edge starts a feather before the word and ends a feather after it, so
+                    // the word is fully lit exactly at its end; behind the edge it fades over a feather.
+                    var edge = glyph.Sweep.Progress(position) * (widths[glyph.Word] + feather);
+                    lit = Math.Clamp((edge - (glyph.Left + glyph.Width / 2)) / feather, 0, 1);
+                }
+
                 var alpha = unsung + lit * (1 - unsung);
-                if (Math.Abs(alpha - glyph.Alpha) < 0.004)
+                var nextColor = WithAlpha(color, alpha);
+                if (nextColor == glyph.Brush.Color)
                 {
                     continue;
                 }
 
-                glyph.Brush.Color = WithAlpha(color, alpha);
+                glyph.Brush.Color = nextColor;
                 glyphs[i] = glyph with { Alpha = alpha };
             }
         }
@@ -1106,6 +1139,7 @@ internal sealed class LyricsEffects
         internal Storyboard? InkStory { get; set; }
         internal bool Glowing { get; set; }
         internal bool Measured { get; set; }
+        internal bool RightToLeft { get; set; }
         internal DateTimeOffset SweptAt { get; set; }
         internal Border? Hover { get; set; }
         internal Border? GlowHost { get; set; }
