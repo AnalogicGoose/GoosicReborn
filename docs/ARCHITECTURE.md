@@ -135,7 +135,7 @@ One web view renders the official player, in a data store of its own, and is the
 
 Three things about that host are load-bearing and easy to break:
 
-- **User agent.** YouTube Music refuses to run under WKWebView's bare agent and shows "not optimized for your browser" instead. The configuration names a Safari version so the default agent is a complete Safari string, which is what this engine is.
+- **User agent.** YouTube Music refuses to run under WKWebView's bare agent and shows "not optimized for your browser" instead. The configuration names a Safari version so the default agent is a complete Safari string, which is what this engine is. On Linux the agent names Safari on Linux, as GNOME Web's does, and never a Mac: YouTube attests the player before it serves a song past its opening, and an agent that contradicts the rest of the engine has that attestation refused, so the song stops about forty seconds in.
 - **Gesture gating.** The user's click happens in native UI and does not cross into the web view, so `mediaTypesRequiringUserActionForPlayback` is cleared. Without it the host's own play request is blocked and no media element ever starts.
 - **Observer identity.** The bridge nonce, lease generation, and requested video id are injected into each load's user script rather than passed as URL parameters, because the official app rewrites its own location and drops query items it does not recognize. Injected values are encoded as JSON string literals.
 

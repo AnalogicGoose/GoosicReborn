@@ -86,15 +86,26 @@ fn session(data: &Path, cache: &Path) -> NetworkSession {
     session
 }
 
+/// The agent every Goosic web view presents.
+///
+/// YouTube Music refuses to run its player under a bare engine agent, and Google's sign-in is wary
+/// of one, so the agent names a Safari version. It names the system it runs on as well. YouTube
+/// attests the official player before it serves a song past its opening, and an agent that claims
+/// a Mac while everything else the page can measure says Linux has that attestation refused: the
+/// stream stops about forty seconds in and the page reports that something went wrong. GNOME Web
+/// presents the same kind of agent.
+fn user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        std::env::consts::ARCH,
+        bridge::SAFARI_USER_AGENT_SUFFIX
+    )
+}
+
 fn view(session: &NetworkSession) -> WebView {
     let view = WebView::builder().network_session(session).build();
     if let Some(settings) = WebViewExt::settings(&view) {
-        // YouTube Music refuses to run its player under a bare engine agent, and Google's sign-in
-        // is wary of one, so the agent names a Safari version, as the macOS host does.
-        settings.set_user_agent(Some(&format!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
-            bridge::SAFARI_USER_AGENT_SUFFIX
-        )));
+        settings.set_user_agent(Some(&user_agent()));
         // The user pressed play in Goosic, and that gesture does not cross into the web view.
         settings.set_media_playback_requires_user_gesture(false);
     }
@@ -199,6 +210,15 @@ fn describe_destination(uri: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_names_safari_on_the_system_it_really_runs_on() {
+        let agent = user_agent();
+        assert!(agent.starts_with("Mozilla/5.0 (X11; Linux "));
+        assert!(agent.contains(std::env::consts::ARCH));
+        assert!(agent.ends_with(bridge::SAFARI_USER_AGENT_SUFFIX));
+        assert!(!agent.contains("Macintosh") && !agent.contains("Mac OS"));
+    }
 
     #[test]
     fn a_refused_destination_is_logged_as_a_host_and_never_a_url() {

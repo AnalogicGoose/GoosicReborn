@@ -733,14 +733,27 @@ libsoup 3.8.1, guest playback intermittently froze 20 to 60 seconds in. Decoding
 stream showed why: YouTube's stream carries a protection status, and when it turned to the one
 that requires a check the session had not passed, every later response carried that status and no
 media. The page played what it had buffered, then emptied its player and called itself paused.
-Several suspects were ruled out along the way: the hardware video decoder, page throttling (the
-view reported itself visible throughout), the Safari user agent, and HTTP/2 against HTTP/1.1. The
-token the page sends was present on every request. Whole fifteen-minute runs, one on a fresh profile,
+Several suspects were set aside along the way: the hardware video decoder, page throttling (the
+view reported itself visible throughout), and HTTP/2 against HTTP/1.1. The user agent was set aside
+too, wrongly, as the next paragraph explains. The token the page sends was present on every
+request. Whole fifteen-minute runs, one on a fresh profile,
 played clean, so why the check sometimes fails under WebKitGTK is still open. What changed is that
 the shell no longer shows "Paused" when it happens: the shared `PlaybackWatch` notices the stopped
 clock or the unrequested pause and the player bar says YouTube stopped the song and that choosing it
 again retries. That was checked in the same WSL session by cutting the stream and by pausing the
 page from inside, not against a natural failure, and not yet in the Flatpak.
+
+On 13 and 14 December 2026, on the same machine with WebKitGTK 2.54.2, the stop was no longer
+intermittent: every guest song tried stopped 40 to 48 seconds in, natively and in the installed
+Flatpak, and the page said something had gone wrong. The page does take the check. About thirty
+seconds in it fetches the attestation challenge, mints a full token and sends it with every later
+request, and YouTube refused each one. The cause was the user agent after all. The shell claimed a
+Mac, which the macOS host can say truthfully, while `navigator.platform` and the rest of the engine
+said Linux. With an agent that names Safari on Linux, as GNOME Web's does, the same minted token was
+accepted and three runs out of three played on past ninety seconds; WebKitGTK's own default agent
+played too. Why the November runs did not show this is not known; YouTube's check may have changed
+in between. The runs are few and all were guest sessions in WSL, so a stop that comes back belongs
+here with its date.
 
 ## What is left
 
@@ -836,6 +849,7 @@ not the transport slider. They do not fail the fixture or establish compositor a
 | The early page swap with a real swapped or refused song | a person | `page_swap` decides the cases under shared tests; a real swap and a real refusal have not been heard on Linux |
 | Saved queues | `platform/linux` | Queue editing, the full player and the Mini Player are present; queue persistence is not |
 | Right-click menus driven by a real pointer | a person | The song, card, sidebar and window menus are built and the window menu and a card menu are captured offline; none has been opened with a mouse or the Menu key on a real desktop |
+| Playback past YouTube's attestation when signed in, and on a desktop other than WSL | a person | The Linux user agent cured guest playback under WSL; a signed-in session and a real desktop have not played a whole song with it |
 | The `goosic-paths` crate from `rescue/native-mac-shell-and-paths` | `development` | Never merged, so path rules are still duplicated per crate |
 
 The credentialed Flatpak mutation/playback and renderer-level lease checks still gate the first
