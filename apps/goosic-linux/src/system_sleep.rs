@@ -31,7 +31,7 @@ impl SystemSleep {
             let connection = match bus {
                 Ok(connection) => connection,
                 Err(error) => {
-                    eprintln!("goosic: no system bus, so sleep will not pause playback: {error}");
+                    diag!("goosic: no system bus, so sleep will not pause playback: {error}");
                     return;
                 }
             };

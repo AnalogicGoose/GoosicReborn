@@ -218,7 +218,7 @@ impl PersonalHost {
                         .ok_or_else(|| "The account returned no catalog answer.".to_owned())
                         .and_then(|json| decode_result(&json)),
                     Err(error) => {
-                        eprintln!("goosic: personal catalog JavaScript failed: {error}");
+                        diag!("goosic: personal catalog JavaScript failed: {error}");
                         Err("The account could not read its YouTube Music page.".to_owned())
                     }
                 };

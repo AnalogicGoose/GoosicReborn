@@ -998,7 +998,7 @@ pub fn route_title(route: Route) -> &'static str {
 
 fn route_subtitle(route: Route) -> &'static str {
     match route {
-        Route::Settings => "Preferences, accounts, and the service",
+        Route::Settings => "Preferences and accounts",
         Route::Home
         | Route::Explore
         | Route::Search
@@ -1006,6 +1006,34 @@ fn route_subtitle(route: Route) -> &'static str {
         | Route::Charts
         | Route::MoodsAndGenres
         | Route::NewReleases => "",
+    }
+}
+
+/// A failed page in plain words, as on the Mac and in Apple Music. The service's own reason
+/// shows only in Debug mode.
+fn page_failure(code: &str, message: &str, subject: &str) -> (String, String) {
+    let debug = crate::diagnostics::enabled();
+    match code {
+        "catalogEmpty" => {
+            let text = failure_text(code, message, subject);
+            (text.title, text.detail)
+        }
+        "catalogUnavailable" => (
+            "Couldn't connect".to_owned(),
+            "Could not reach YouTube Music. Check your connection and try again.".to_owned(),
+        ),
+        "offline" => (
+            "Not connected".to_owned(),
+            crate::diagnostics::failure_text("The playback service is unavailable", message, debug),
+        ),
+        _ => (
+            format!("Couldn't load {subject}"),
+            if debug && !message.trim().is_empty() {
+                message.trim().to_owned()
+            } else {
+                "Try again in a moment.".to_owned()
+            },
+        ),
     }
 }
 
@@ -1019,11 +1047,8 @@ fn body_rows(state: &LoadState, subject: &str) -> Vec<PageRow> {
             subject: subject.to_owned(),
         }],
         LoadState::Failed { code, message } => {
-            let text = failure_text(code, message, subject);
-            vec![PageRow::Failure {
-                title: text.title,
-                detail: text.detail,
-            }]
+            let (title, detail) = page_failure(code, message, subject);
+            vec![PageRow::Failure { title, detail }]
         }
         LoadState::Loaded(page) if page.is_empty() => vec![PageRow::Empty {
             title: "Nothing to show".to_owned(),
@@ -1695,9 +1720,7 @@ mod tests {
             }),
         );
         let rows = rows(&browser);
-        assert!(
-            matches!(&rows[1], PageRow::Failure { title, .. } if title == "Catalog unreachable")
-        );
+        assert!(matches!(&rows[1], PageRow::Failure { title, .. } if title == "Couldn't connect"));
     }
 
     #[test]
@@ -1706,9 +1729,11 @@ mod tests {
         let key = browser.current_key().unwrap();
         browser.fail_offline(key);
         let rows = rows(&browser);
-        assert!(
-            matches!(&rows[1], PageRow::Failure { title, .. } if title == "Service not connected")
-        );
+        assert!(matches!(
+            &rows[1],
+            PageRow::Failure { title, detail }
+                if title == "Not connected" && !detail.contains("Rust")
+        ));
     }
 
     #[test]

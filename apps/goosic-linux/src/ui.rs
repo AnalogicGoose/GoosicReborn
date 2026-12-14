@@ -1135,7 +1135,10 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
                     line.append(&dim("Loading more…"));
                 }
                 MoreRow::Failed(message) => {
-                    line.append(&dim(&format!("Could not load more: {message}")));
+                    line.append(&dim(&crate::diagnostics::failure(
+                        "Couldn't load more",
+                        message,
+                    )));
                     line.append(&action_button("Try again"));
                 }
             }
@@ -2415,7 +2418,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     let more = gtk::Separator::new(gtk::Orientation::Horizontal);
     more.add_css_class("goosic-form-hairline");
     appearance.append(&more);
-    let backdrop = gtk::CheckButton::with_label("Use the playing cover as the background");
+    let backdrop = gtk::CheckButton::with_label("Album art background");
     backdrop.set_active(facts.artwork_background);
     {
         let actions = actions.clone();
@@ -2423,6 +2426,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
             .connect_toggled(move |button| (actions.set_artwork_background)(button.is_active()));
     }
     appearance.append(&backdrop);
+    appearance.append(&dim("Blur the playing song's artwork behind the window."));
     let sidebar_row = row(12);
     let sidebar_text = dim("Choose which destinations the sidebar shows, and reorder your pins.");
     sidebar_text.set_hexpand(true);
@@ -2448,6 +2452,9 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         explicit.connect_toggled(move |button| (actions.set_hide_explicit)(button.is_active()));
     }
     content.append(&explicit);
+    content.append(&dim(
+        "Leave songs marked explicit out of lists and shelves.",
+    ));
     let start = column(8);
     start.append(&plain("Start page"));
     let start_row = row(4);
@@ -2480,30 +2487,33 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     general.append(&content);
 
     let playback_group = settings_group("Playback & Integrations");
-    let autoplay = wrapped_check("Autoplay — keep the music going with related recommendations");
+    let autoplay = wrapped_check("Autoplay");
     autoplay.set_active(facts.autoplay);
     {
         let actions = actions.clone();
         autoplay.connect_toggled(move |_| (actions.toggle_autoplay)());
     }
     playback_group.append(&autoplay);
-    let shuffle = wrapped_check("Shuffle — play the current queue in a randomized order");
+    playback_group.append(&dim("Keep the music going with related recommendations."));
+    let shuffle = wrapped_check("Shuffle");
     shuffle.set_active(facts.shuffle);
     {
         let actions = actions.clone();
         shuffle.connect_toggled(move |_| (actions.toggle_shuffle)());
     }
     playback_group.append(&shuffle);
-    let discord = wrapped_check("Discord status — show the playing song on your Discord profile");
+    playback_group.append(&dim("Play the current queue in a randomized order."));
+    let discord = wrapped_check("Discord status");
     discord.set_active(facts.discord_status);
     {
         let actions = actions.clone();
         discord.connect_toggled(move |button| (actions.set_discord_status)(button.is_active()));
     }
     playback_group.append(&discord);
-    let notify = wrapped_check(
-        "Now-playing notifications — name the new song when Goosic is in the background",
-    );
+    playback_group.append(&dim(
+        "Show the song playing on your Discord profile while Discord is open.",
+    ));
+    let notify = wrapped_check("Now-playing notifications");
     notify.set_active(facts.now_playing_notifications);
     {
         let actions = actions.clone();
@@ -2512,14 +2522,16 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         });
     }
     playback_group.append(&notify);
+    playback_group.append(&dim("Show the new song when Goosic is in the background."));
     if let Some(enabled) = facts.launch_at_login {
-        let login = wrapped_check("Launch at login — start quietly when you sign in");
+        let login = wrapped_check("Launch at login");
         login.set_active(enabled);
         {
             let actions = actions.clone();
             login.connect_toggled(move |button| (actions.set_launch_at_login)(button.is_active()));
         }
         playback_group.append(&login);
+        playback_group.append(&dim("Start quietly when you sign in to your computer."));
         if let Some(error) = &facts.launch_at_login_error {
             let reason = gtk::Label::new(Some(error));
             reason.set_xalign(0.0);
@@ -2531,13 +2543,16 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     playback_tab.append(&playback_group);
 
     let motion = settings_group("Motion & Diagnostics");
-    let reduce = wrapped_check("Reduce decorative motion");
+    let reduce = wrapped_check("Reduce motion");
     reduce.set_active(facts.reduce_motion);
     {
         let actions = actions.clone();
         reduce.connect_toggled(move |button| (actions.set_reduce_motion)(button.is_active()));
     }
     motion.append(&reduce);
+    motion.append(&dim(
+        "Skip decorative animation, on top of the system setting.",
+    ));
     let bending = wrapped_check("Bend light through glass");
     let can_bend = crate::glass::blur_enabled() && crate::liquid_glass::available();
     bending.set_active(can_bend && crate::liquid_glass::bending_enabled());
@@ -2553,18 +2568,21 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } else {
         "This graphics setup cannot bend light, so glass stays frosted."
     }));
-    let debug = wrapped_check("Debug mode — show technical status details");
+    let debug = wrapped_check("Debug mode");
     debug.set_active(facts.debug_mode);
     {
         let actions = actions.clone();
         debug.connect_toggled(move |button| (actions.set_debug_mode)(button.is_active()));
     }
     motion.append(&debug);
+    motion.append(&dim(
+        "Show technical details, status messages, and full error text.",
+    ));
     advanced.append(&motion);
 
     let updates = settings_group("Updates");
     updates.append(&dim(&format!(
-        "Current version: v{}",
+        "Version {}",
         crate::updater::CURRENT_VERSION
     )));
     {
@@ -2619,7 +2637,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } = &facts.update_status
     {
         let dl_btn = gtk::Button::builder()
-            .label(format!("Download v{version}"))
+            .label(format!("Download {version}"))
             .halign(gtk::Align::Start)
             .build();
         dl_btn.add_css_class("goosic-collection-play");
@@ -2630,14 +2648,16 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     updates.append(&update_row);
     let update_note = match &facts.update_status {
         crate::updater::UpdateStatus::Idle => {
-            "Checks GitHub Releases anonymously for newer Linux builds.".to_owned()
+            "Goosic checks for new versions without sending anything about you.".to_owned()
         }
-        crate::updater::UpdateStatus::Checking => "Checking GitHub Releases…".to_owned(),
+        crate::updater::UpdateStatus::Checking => "Checking for updates…".to_owned(),
         crate::updater::UpdateStatus::UpToDate => "Goosic is up to date.".to_owned(),
         crate::updater::UpdateStatus::Available { version, .. } => {
-            format!("Goosic v{version} is available to download.")
+            format!("Goosic {version} is available.")
         }
-        crate::updater::UpdateStatus::Failed(reason) => reason.clone(),
+        crate::updater::UpdateStatus::Failed(reason) => {
+            crate::diagnostics::failure("Couldn't check for updates", reason)
+        }
     };
     updates.append(&dim(&update_note));
     general.append(&updates);

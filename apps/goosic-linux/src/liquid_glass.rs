@@ -449,7 +449,7 @@ fn engine(display: &gdk::Display) -> Option<Rc<Engine>> {
                 Some(engine)
             }
             Err(reason) => {
-                eprintln!("goosic: Liquid Glass is off: {reason}; glass stays frosted");
+                diag!("goosic: Liquid Glass is off: {reason}; glass stays frosted");
                 *state = EngineState::Failed;
                 None
             }
@@ -483,7 +483,7 @@ fn create_engine(display: &gdk::Display) -> Result<Engine, String> {
 }
 
 fn give_up(reason: &str) {
-    eprintln!("goosic: Liquid Glass is off: {reason}; glass stays frosted");
+    diag!("goosic: Liquid Glass is off: {reason}; glass stays frosted");
     ENGINE.with(|state| *state.borrow_mut() = EngineState::Failed);
 }
 

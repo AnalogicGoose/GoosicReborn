@@ -16,9 +16,7 @@ impl Shell {
             let blur = crate::glass::renderer_blurs(&renderer);
             crate::glass::set_blur_enabled(blur);
             if !blur {
-                eprintln!(
-                    "goosic: {renderer} draws on the CPU; glass is solid and the backdrop still"
-                );
+                diag!("goosic: {renderer} draws on the CPU; glass is solid and the backdrop still");
             }
         });
         self.window.connect_realize(move |window| {
@@ -104,7 +102,7 @@ impl Shell {
             let player = self.player.borrow();
             player.confirmed && !player.paused
         };
-        eprintln!("goosic: system sleep: paused={playing}");
+        diag!("goosic: system sleep: paused={playing}");
         self.pause_as_listener();
         if playing {
             self.set_status("Paused because the computer went to sleep.");

@@ -215,7 +215,7 @@ pub fn guard_navigation(view: &WebView, allowed: fn(&str) -> bool) {
         }
         // A silent refusal looks exactly like a page that never arrives, so the host is named on
         // stderr. The host only: a URL can carry tokens in its query.
-        eprintln!(
+        diag!(
             "goosic: refused navigation to {}",
             describe_destination(uri.as_deref())
         );

@@ -266,7 +266,9 @@ On a screen of 2x or more, SparkGlass draws at three quarters of the screen's de
 (`HIDPI_LIQUID_SHARE`, so 1.5x on a 2x screen) and GSK scales the result up. Glass is mostly
 blurred backdrop, so this barely shows beyond a slightly softer rim, and it cuts the SparkGlass
 share of a 2x frame by about a third. The clip around each surface still follows the screen's
-own pixels.
+own pixels. The frosted GSK glass does the same at half density (`HIDPI_FROST_SHARE`, so 1x on a 2x
+screen): `glass.rs` renders what is behind each surface offscreen at that scale, then blurs the
+smaller texture, which looks the same since a blur has no fine detail to lose.
 
 How clear or tinted glass looks is a second setting, the Liquid Glass slider in Settings, General,
 as on the Mac. It runs from 0 (clear) to 1 (tinted, the default) and is kept in
@@ -285,9 +287,25 @@ display with the renderer to measure:
 On Mesa's software GL (llvmpipe) at 1x, a frame takes about 10 ms without glass and 105 ms with
 Liquid Glass, three quarters of it in SparkGlass's shader; bending off brings it to 78 ms tinted and
 50 ms clear. At 2x, with SparkGlass drawn at 1.5x, a frame takes about 250 ms with bending on (332 ms when
-it drew at the full 2x), and the frosted glass with bending off costs more still (460 ms
-tinted). Cairo draws flat glass whatever the settings, adding about 6 ms.
+it drew at the full 2x), and the frosted glass with bending off about 150 ms tinted and 100 ms
+clear (460 and 250 ms when it blurred at the full 2x). Cairo draws flat glass whatever the settings, adding about 6 ms.
 Software GL exaggerates every figure, so compare rows from the same machine.
+
+## Messages and Debug mode
+
+The Linux shell speaks the way the Mac app and Apple Music do. Under the song, the player bar
+shows nothing unless there is something the listener can act on: a stall such as YouTube stopping
+the video, or a short notice ("Added to Library.", "Choose a lyrics file smaller than 2 MB.") that
+clears after five seconds. Failures read as one plain sentence ("Couldn't start the station.").
+What the player reports about itself, such as "Play requested; waiting for the player to confirm."
+or a refused lease, stays in `Player::status` and is shown only in Debug mode.
+
+Debug mode is in Settings, Advanced, with the Mac's wording ("Show technical details, status
+messages, and full error text."). It is kept in `$XDG_CONFIG_HOME/goosic/debug_mode`, and
+`GOOSIC_DEBUG=1` turns it on for one run. With it on, the player bar shows the status line, failures
+carry the service's reason after a colon, the sidebar names why
+the playback service is down, and the shell's diagnostics go to standard error through `diag!`.
+With it off, the shell writes nothing to the terminal.
 
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
@@ -867,6 +885,7 @@ apps/goosic-linux/
         full_player.rs     expanded cover, lyrics and queue presentation
         mini_player.rs     the compact Mini Player window
         glass_bench.rs     the glass speed check (tests only)
+        diagnostics.rs     Debug mode: whether status and terminal diagnostics are shown
         glass.rs           glass containers: SparkGlass on a GPU, or blurred in GSK's render graph
         liquid_glass.rs    hosts SparkGlass: its GL context, the backdrop upload and the hand-back to GSK
         spark_glass/       SparkGlass's material and GL renderer, vendored at a pinned commit

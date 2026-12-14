@@ -18,15 +18,16 @@ pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
 /// Decodes a session-only local timed-lyrics JSON file (`LyricsDocument` wire format).
 pub fn decode_imported_lyrics(bytes: &[u8]) -> Result<LyricsDocument, String> {
     if bytes.is_empty() {
-        return Err("The selected lyrics file is empty.".to_owned());
+        return Err("That lyrics file is empty.".to_owned());
     }
     if bytes.len() > MAX_IMPORT_BYTES {
-        return Err("Lyrics files larger than 2 MB are refused.".to_owned());
+        return Err("Choose a lyrics file smaller than 2 MB.".to_owned());
     }
-    let document: LyricsDocument = serde_json::from_slice(bytes)
-        .map_err(|_| "That file is not a valid Goosic timed-lyrics JSON document.".to_owned())?;
+    let document: LyricsDocument = serde_json::from_slice(bytes).map_err(|_| {
+        "Couldn't read that lyrics file. Check its format and try again.".to_owned()
+    })?;
     if document.lines.is_empty() {
-        return Err("The selected lyrics file contains no lines.".to_owned());
+        return Err("That lyrics file has no lines.".to_owned());
     }
     Ok(document)
 }
@@ -219,7 +220,10 @@ impl Lyrics {
                 if code == "lyricsNotFound" {
                     self.set(None, NOT_FOUND);
                 } else {
-                    self.set(None, &format!("Could not load lyrics: {message}"));
+                    self.set(
+                        None,
+                        &crate::diagnostics::failure("Couldn't load lyrics", &message),
+                    );
                 }
             }
         }

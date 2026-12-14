@@ -109,6 +109,8 @@ pub struct Shell {
     pending_play: RefCell<Option<(CatalogKey, bool)>>,
     /// The shell itself, for work that has to wait for an idle moment.
     me: Weak<Shell>,
+    /// Counts notices, so an older notice's timer leaves a newer one alone.
+    notice_serial: Cell<u64>,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
     /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
@@ -384,12 +386,11 @@ impl Shell {
             let client = match launched {
                 Ok(client) => Some(client),
                 Err(error) => {
-                    eprintln!("goosic: {error}");
+                    diag!("goosic: {error}");
                     sidebar.connection.set_label("Offline");
                     sidebar
                         .status
-                        .set_label("The playback service could not start.");
-                    sidebar.status.set_tooltip_text(Some(&error.to_string()));
+                        .set_label(&service_unavailable(&error.to_string()));
                     None
                 }
             };
@@ -563,6 +564,7 @@ impl Shell {
                 sidebar_prefs: RefCell::new(SidebarPrefs::load()),
                 pending_play: RefCell::new(None),
                 me: weak.clone(),
+                notice_serial: Cell::new(0),
                 official,
                 personal,
                 saved_pages: PageCache::new(),
@@ -657,7 +659,10 @@ impl Shell {
                 if error.invalidates_connection() {
                     shell.facts.borrow_mut().connected = false;
                     shell.sidebar.connection.set_label("Offline");
-                    shell.sidebar.status.set_label(&error.to_string());
+                    shell
+                        .sidebar
+                        .status
+                        .set_label(&service_unavailable(&error.to_string()));
                 }
             }
             done(&shell, result);
@@ -683,7 +688,7 @@ impl Shell {
                     .payload
                     .and_then(|payload| payload.message)
                     .unwrap_or_else(|| "goosic-service ready".to_owned());
-                eprintln!("goosic: connected — {message}");
+                diag!("goosic: connected — {message}");
                 self.facts.borrow_mut().connected = true;
                 self.sidebar.connection.set_label("Browsing as a guest");
                 self.sidebar.status.set_label("");
@@ -693,11 +698,11 @@ impl Shell {
             }
             Err(error) => {
                 let (code, message) = error.describe();
-                eprintln!("goosic: could not connect ({code}): {message}");
+                diag!("goosic: could not connect ({code}): {message}");
                 self.sidebar.connection.set_label("Offline");
                 self.sidebar
                     .status
-                    .set_label(&format!("Could not reach goosic-service.\n{message}"));
+                    .set_label(&service_unavailable(&message));
             }
         }
     }
@@ -931,8 +936,8 @@ impl Shell {
             return;
         }
         if self.sidebar_prefs.borrow().pins.len() >= crate::sidebar_prefs::MAXIMUM_PINS {
-            self.set_status(&format!(
-                "The sidebar holds {} pins. Unpin one to make room.",
+            self.notify(&format!(
+                "You can pin up to {} items. Unpin one to make room.",
                 crate::sidebar_prefs::MAXIMUM_PINS
             ));
             return;
@@ -997,7 +1002,9 @@ impl Shell {
     }
 
     fn set_debug_mode(self: &Rc<Self>, enabled: bool) {
+        crate::diagnostics::set_enabled(enabled);
         self.facts.borrow_mut().debug_mode = enabled;
+        self.refresh_player();
         self.render_soon();
     }
 
@@ -1022,8 +1029,8 @@ impl Shell {
                 return;
             }
             if let crate::updater::UpdateStatus::Available { ref version, .. } = status {
-                shell.set_status(&format!(
-                    "Goosic v{version} is available in Settings → Updates."
+                shell.notify(&format!(
+                    "Goosic {version} is available. Update in Settings."
                 ));
             }
             shell.facts.borrow_mut().update_status = status;
@@ -1088,7 +1095,7 @@ impl Shell {
             .as_ref()
             .map(|t| t.video_id.clone())
         else {
-            return self.set_status("Play a song before importing timed lyrics.");
+            return self.notify("Play a song to import its lyrics.");
         };
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Goosic Timed Lyrics (*.json)"));
@@ -1133,12 +1140,12 @@ impl Shell {
                             }
                             shell.queue_visible.set(false);
                             shell.sync_side_panels();
-                            shell.set_status(&format!("Imported timed lyrics from {label}."));
+                            shell.notify("Lyrics imported.");
                         }
-                        Err(reason) => shell.set_status(&reason),
+                        Err(reason) => shell.notify(&reason),
                     },
                     Err(error) => {
-                        shell.set_status(&format!("Could not read lyrics file: {error}"));
+                        shell.fail("Couldn't read that lyrics file", &error.to_string());
                     }
                 }
             },
@@ -1155,9 +1162,9 @@ impl Shell {
             "unsubscribeArtist"
         };
         let msg = if subscribed {
-            "Subscribed to artist."
+            "Following."
         } else {
-            "Unsubscribed from artist."
+            "Unfollowed."
         };
         self.mutate_library(op, json!({"channelId": artist_id}), msg);
     }
@@ -1199,7 +1206,7 @@ impl Shell {
     /// never carries credentials over.
     fn import_legacy_preferences(self: &Rc<Self>) {
         if !self.facts.borrow().legacy_available {
-            return self.set_status("No previous Goosic preferences were found on this machine.");
+            return self.notify("No earlier Goosic settings were found.");
         }
         self.set_status("Importing preferences from the previous Goosic…");
         self.send(
@@ -1212,16 +1219,11 @@ impl Shell {
                         shell.adopt_settings(settings);
                     }
                     shell.render();
-                    shell.set_status(
-                        payload
-                            .message
-                            .as_deref()
-                            .unwrap_or("Imported preferences from the previous Goosic."),
-                    );
+                    shell.notify("Settings imported from the earlier Goosic.");
                 }
                 Err(error) => {
                     let (_, message) = error.describe();
-                    shell.set_status(&format!("Could not import previous preferences: {message}"));
+                    shell.fail("Couldn't import your earlier settings", &message);
                 }
             },
         );
@@ -1398,7 +1400,7 @@ impl Shell {
             let title = entry.text().trim().to_owned();
             if let Some(shell) = weak.upgrade() {
                 if title.is_empty() {
-                    shell.set_status("Enter a playlist name.");
+                    shell.notify("A playlist needs a name.");
                 } else {
                     shell.mutate_library(
                         "createPlaylist",
@@ -1418,7 +1420,7 @@ impl Shell {
         self.mutate_library(
             "rateTrack",
             json!({"videoId": video_id, "status": "LIKE"}),
-            "Song liked.",
+            "Added to Liked Music.",
         );
     }
 
@@ -1426,7 +1428,7 @@ impl Shell {
         self.mutate_library(
             "rateTrack",
             json!({"videoId": video_id, "status": "INDIFFERENT"}),
-            "Song removed from liked songs.",
+            "Removed from Liked Music.",
         );
     }
 
@@ -1435,9 +1437,9 @@ impl Shell {
             "ratePlaylist",
             json!({"playlistId": playlist_id, "saved": saved}),
             if saved {
-                "Playlist saved to Library."
+                "Added to Library."
             } else {
-                "Playlist removed from Library."
+                "Removed from Library."
             },
         );
     }
@@ -1470,7 +1472,7 @@ impl Shell {
                         .find(|item| item["id"].as_str() == Some(bare))
                 });
                 let Some(found) = found else {
-                    shell.set_status("Only a playlist you own can be managed.");
+                    shell.notify("Only your own playlists can be edited.");
                     return;
                 };
                 let title = found["title"].as_str().unwrap_or("Playlist").to_owned();
@@ -1507,7 +1509,7 @@ impl Shell {
             if let Some(shell) = weak.upgrade() {
                 let title = name.text().trim().to_owned();
                 if title.is_empty() {
-                    shell.set_status("Enter a playlist name.");
+                    shell.notify("A playlist needs a name.");
                 } else {
                     shell.mutate_library(
                         "renamePlaylist",
@@ -1601,9 +1603,9 @@ impl Shell {
                         shell.browser.borrow_mut().clear_account_pages();
                         shell.expire_saved_pages(account.as_deref());
                         shell.navigate(Route::Library);
-                        shell.set_status("Playlist deleted.");
+                        shell.notify("Playlist deleted.");
                     }
-                    Err(message) => shell.set_status(&message),
+                    Err(message) => shell.fail("Couldn't delete the playlist", &message),
                 }
             },
         );
@@ -1636,7 +1638,7 @@ impl Shell {
                     .cloned()
                     .unwrap_or_default();
                 if playlists.is_empty() {
-                    shell.set_status("Create a playlist in Library before adding a song.");
+                    shell.notify("Create a playlist first, then add songs to it.");
                     return;
                 }
                 let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -1665,7 +1667,7 @@ impl Shell {
                                 shell.mutate_library(
                                     "addToPlaylist",
                                     json!({"playlistId": playlist_id, "videoId": video_id}),
-                                    "Song added to playlist.",
+                                    "Added to playlist.",
                                 );
                             }
                             if let Some(window) = dismiss.upgrade() {
@@ -1704,10 +1706,10 @@ impl Shell {
                         .set(shell.catalog_epoch.get().wrapping_add(1));
                     shell.browser.borrow_mut().clear_account_pages();
                     shell.expire_saved_pages(account.as_deref());
-                    shell.set_status(success);
+                    shell.notify(success);
                     shell.load_current(true);
                 }
-                Err(message) => shell.set_status(&message),
+                Err(message) => shell.fail("Couldn't update your library", &message),
             }
         });
     }
@@ -1915,7 +1917,7 @@ impl Shell {
                         }
                     }
                     Err(message) => {
-                        eprintln!("goosic: library warm-up skipped {name}: {message}");
+                        diag!("goosic: library warm-up skipped {name}: {message}");
                     }
                 }
                 shell.warm_library_from(scope, index + 1);
@@ -2084,9 +2086,13 @@ impl Shell {
             }
         };
         self.queue(command, std::slice::from_ref(&track));
-        self.set_status(&format!(
-            "Added {title} {}.",
-            if next { "to play next" } else { "to the queue" }
+        self.notify(&format!(
+            "{title} {}.",
+            if next {
+                "will play next"
+            } else {
+                "was added to Up Next"
+            }
         ));
         self.queue_visible.set(true);
         self.lyrics.borrow_mut().visible = false;
@@ -2152,7 +2158,12 @@ impl Shell {
     /// A command that may start another song, sent only when one may start.
     fn move_queue(self: &Rc<Self>, command: Command, carried: &[Track]) {
         if let Some(reason) = self.queue_move_blocked() {
-            return self.set_status(reason);
+            // Waiting out an ad is the one block a listener can act on, so it is said aloud.
+            return if reason == IN_ADVERTISEMENT {
+                self.notify("You can change songs when the ad ends.")
+            } else {
+                self.set_status(reason)
+            };
         }
         self.queue(command, carried);
     }
@@ -2184,7 +2195,7 @@ impl Shell {
                         ..Default::default()
                     });
                 }
-                Effect::Notice { text } => self.set_status(&text),
+                Effect::Notice { text } => self.queue_notice(&text),
             }
         }
         // Drawn once the signal that asked has returned: a queue row may have asked to remove
@@ -2226,7 +2237,7 @@ impl Shell {
                     let (code, message) = error.describe();
                     shell.queue(Command::RadioFailed { request }, &[]);
                     if code != "catalogEmpty" {
-                        shell.set_status(&format!("Could not load the radio: {message}"));
+                        shell.fail("Couldn't start the station", &message);
                     }
                     return;
                 }
@@ -2334,8 +2345,7 @@ impl Shell {
                     }
                 });
             }
-            Recovery::GiveUp => self
-                .set_status("The official player stopped unexpectedly. Press play to try again."),
+            Recovery::GiveUp => self.notify("Playback stopped. Press play to try again."),
         }
     }
 
@@ -2420,7 +2430,7 @@ impl Shell {
         self.official.pause();
         self.official_moved_on(requested_video_id);
         self.player.borrow_mut().pause_next_load = false;
-        self.set_status(&format!("“{title}” {reason}, so it was skipped."));
+        self.notify(&format!("“{title}” {reason}, so it was skipped."));
         self.render_soon();
     }
 
@@ -2465,9 +2475,7 @@ impl Shell {
                     glib::ControlFlow::Continue
                 }
                 StartWatchAction::GiveUp => {
-                    eprintln!(
-                        "goosic: the requested track never started; treating it as unplayable"
-                    );
+                    diag!("goosic: the requested track never started; treating it as unplayable");
                     shell.skip_unplayable(requested.unwrap_or_default(), "didn’t start playing");
                     glib::ControlFlow::Break
                 }
@@ -2521,7 +2529,7 @@ impl Shell {
                 now,
             );
             match watched {
-                WatchChange::Interrupted(kind) => eprintln!(
+                WatchChange::Interrupted(kind) => diag!(
                     "goosic: playback interrupted ({kind:?}) at {:.1}/{:.1}s of {}, state {}{}",
                     event.current_time,
                     event.duration,
@@ -2534,7 +2542,7 @@ impl Shell {
                     }
                 ),
                 WatchChange::Recovered => {
-                    eprintln!("goosic: playback recovered at {:.1}s", event.current_time)
+                    diag!("goosic: playback recovered at {:.1}s", event.current_time)
                 }
                 WatchChange::Unchanged => {}
             }
@@ -2729,7 +2737,7 @@ impl Shell {
         let entry = queued.and_then(|_| self.player.borrow().current_entry());
         match entry {
             Some(entry) => self.move_queue(Command::Jump { entry }, &[]),
-            None => self.set_status("Choose a track to begin."),
+            None => self.notify("Choose a song to play."),
         }
     }
 
@@ -2753,7 +2761,7 @@ impl Shell {
         let target = {
             let player = self.player.borrow();
             if player.advertisement {
-                Err("Seeking is unavailable during advertisements.")
+                Err("You can't skip ahead during an ad.")
             } else if player.transition() != PlaybackTransition::Idle
                 || !is_seekable(player.duration, player.lease.owner, player.advertisement)
             {
@@ -2774,7 +2782,7 @@ impl Shell {
                 self.official.seek(target);
                 self.refresh_player();
             }
-            Err(reason) if !reason.is_empty() => self.set_status(reason),
+            Err(reason) if !reason.is_empty() => self.notify(reason),
             // Put the slider back where the player really is.
             Err(_) => self.refresh_player(),
         }
@@ -2782,7 +2790,7 @@ impl Shell {
 
     fn set_volume(self: &Rc<Self>, volume: f64) {
         if self.player.borrow().advertisement {
-            return self.set_status("Volume is unchanged during advertisements.");
+            return self.notify("Volume can't be changed during an ad.");
         }
         let Some(volume) = clamp_volume(volume) else {
             return;
@@ -2815,7 +2823,7 @@ impl Shell {
             }
         };
         let Some(muted) = muted else {
-            return self.set_status("Mute is unavailable during advertisements.");
+            return self.notify("Sound can't be muted during an ad.");
         };
         self.official.set_muted(muted);
         self.save_preferences(PreferencesPatch {
@@ -2965,7 +2973,7 @@ impl Shell {
                 }
                 Err(error) => {
                     let (_, message) = error.describe();
-                    shell.set_status(&format!("Could not read accounts: {message}"));
+                    shell.fail("Couldn't load your accounts", &message);
                 }
             },
         );
@@ -3087,7 +3095,7 @@ impl Shell {
         }
         match web_profile::write_saved_queue(text.as_deref()) {
             Ok(()) => self.saved_queue_version.set(Some(version)),
-            Err(error) => eprintln!("goosic: could not save the queue: {error}"),
+            Err(error) => diag!("goosic: could not save the queue: {error}"),
         }
     }
 
@@ -3167,7 +3175,7 @@ impl Shell {
         let refusal = if !login::can_interact(busy) {
             Some("An account change is already in progress.")
         } else if advertisement {
-            Some("Accounts cannot change during an advertisement.")
+            Some("You can switch accounts when the ad ends.")
         } else if !login::can_start_account_transition(advertisement, transition) {
             Some(PENDING)
         } else if self.client.is_none() {
@@ -3176,7 +3184,9 @@ impl Shell {
             None
         };
         if let Some(refusal) = refusal {
-            self.set_status(refusal);
+            if crate::diagnostics::enabled() || refusal != PENDING {
+                self.notify(refusal);
+            }
             return false;
         }
         self.facts.borrow_mut().account_busy = true;
@@ -3194,7 +3204,7 @@ impl Shell {
             .map(|_| self.active_profile());
         self.personal.bind(profile);
         self.render_soon();
-        self.set_status(message);
+        self.notify(message);
         self.load_current(false);
         self.warm_library();
     }
@@ -3265,7 +3275,11 @@ impl Shell {
                         let (_, message) = error.describe();
                         fail(
                             shell,
-                            format!("Could not stop playback for the account change: {message}"),
+                            failure_text(
+                                "Couldn't switch accounts",
+                                &format!("playback did not stop: {message}"),
+                                crate::diagnostics::enabled(),
+                            ),
                         );
                     }
                 }
@@ -3298,7 +3312,7 @@ impl Shell {
             },
         );
         *self.login.borrow_mut() = Some(host);
-        self.set_status("Sign in with Google in the window that opened.");
+        self.notify("Sign in to Google in the window that opened.");
     }
 
     /// Stores the account Rust will know. Nothing about the sign-in is promoted yet.
@@ -3330,7 +3344,11 @@ impl Shell {
                 Err(error) => {
                     web_profile::discard_staging(result.profile_id);
                     let (_, message) = error.describe();
-                    shell.end_account_operation(&format!("Could not save the account: {message}"));
+                    shell.end_account_operation(&failure_text(
+                        "Couldn't finish signing in",
+                        &message,
+                        crate::diagnostics::enabled(),
+                    ));
                 }
             },
         );
@@ -3382,10 +3400,15 @@ impl Shell {
                 ));
                 return;
             }
-            let message = match activated {
-                Err(message) => format!("Rust did not activate the account: {message}"),
-                Ok(()) => "The sign-in could not be kept on disk.".to_owned(),
+            let detail = match activated {
+                Err(message) => format!("the service did not activate the account: {message}"),
+                Ok(()) => "the sign-in could not be kept on disk".to_owned(),
             };
+            let message = failure_text(
+                "Couldn't finish signing in",
+                &detail,
+                crate::diagnostics::enabled(),
+            );
             shell.roll_back_sign_in(account_id.clone(), result.profile_id, token, message);
         });
     }
@@ -3413,10 +3436,7 @@ impl Shell {
                     }
                     message
                 }
-                Err(_) => format!(
-                    "{message} Removing the half-made account also failed; reopen Settings \
-                     before trying again."
-                ),
+                Err(_) => format!("{message} Reopen Settings before you try again."),
             };
             shell.official.bind_profile(shell.active_profile());
             shell.player.borrow_mut().finish_transition(token);
@@ -3477,17 +3497,19 @@ impl Shell {
                                 web_profile::delete_profile(profile);
                             }
                             shell.end_account_operation(if removed.is_some() {
-                                "Account removed from this machine."
+                                "Account removed."
                             } else if target.is_none() {
                                 "Signed out."
                             } else {
-                                "Active account changed."
+                                "Switched accounts."
                             });
                         }
                         Err(error) => {
                             let (_, message) = error.describe();
-                            shell.end_account_operation(&format!(
-                                "The account change failed: {message}"
+                            shell.end_account_operation(&failure_text(
+                                "Couldn't switch accounts",
+                                &message,
+                                crate::diagnostics::enabled(),
                             ));
                         }
                     }
@@ -3700,9 +3722,50 @@ impl Shell {
         }
     }
 
+    /// Records what the player reports about itself. Only Debug mode shows it.
     fn set_status(&self, message: &str) {
         self.player.borrow_mut().status = message.to_owned();
         self.refresh_player();
+    }
+
+    /// Tells the listener something in the player bar, for a few seconds.
+    fn notify(&self, message: &str) {
+        let serial = self.notice_serial.get() + 1;
+        self.notice_serial.set(serial);
+        {
+            let mut player = self.player.borrow_mut();
+            player.notice = message.to_owned();
+            player.status = message.to_owned();
+        }
+        self.refresh_player();
+        let weak = self.me.clone();
+        glib::timeout_add_local_once(NOTICE_DURATION, move || {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            if shell.notice_serial.get() == serial {
+                shell.player.borrow_mut().notice.clear();
+                shell.refresh_player();
+            }
+        });
+    }
+
+    /// Passes the queue's own notices on, keeping its idle remarks to Debug mode.
+    fn queue_notice(&self, text: &str) {
+        if matches!(text, "Choose a track to begin." | "The queue has finished.") {
+            self.set_status(text);
+        } else {
+            self.notify(text);
+        }
+    }
+
+    /// Tells the listener something failed, with the technical reason only in Debug mode.
+    fn fail(&self, sentence: &str, detail: &str) {
+        self.notify(&failure_text(
+            sentence,
+            detail,
+            crate::diagnostics::enabled(),
+        ));
     }
 
     fn refresh_player(&self) {
@@ -3785,6 +3848,21 @@ impl Shell {
 fn played_length(player: &Player) -> Option<f64> {
     (player.confirmed && !player.advertisement && player.duration > 0.0).then_some(player.duration)
 }
+
+/// What the sidebar says when the playback service is down, with the reason only in Debug mode.
+fn service_unavailable(detail: &str) -> String {
+    let sentence = "The playback service is unavailable.";
+    if crate::diagnostics::enabled() && !detail.trim().is_empty() {
+        format!("{sentence}\n{}", detail.trim())
+    } else {
+        sentence.to_owned()
+    }
+}
+
+/// How long a notice stays in the player bar.
+const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
+use crate::diagnostics::failure_text;
 
 fn forward<A: 'static>(weak: &Weak<Shell>, method: fn(&Rc<Shell>, A)) -> impl Fn(A) + 'static {
     let weak = weak.clone();
