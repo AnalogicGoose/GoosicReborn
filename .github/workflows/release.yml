@@ -6,10 +6,16 @@ name: Release
 # workspace version and, if that version has no tag yet, tags the merge and builds it. Other
 # pushes to main (the CI workflow kept current there, a hotfix that did not move the version)
 # find their version already tagged and build nothing. A tag pushed by hand still builds.
+#
+# Linux ships in the same release, under the same tag. Its shell lives on platform/linux, so the
+# Linux job builds the Flatpak from that branch once the release has been merged into it, which
+# tools/release.sh does before the deployment, and tags the commit it built linux/<tag> so a
+# retried run builds the same source. A tag with -linux- in it is a Linux-only test build from
+# platform/linux, published by release-linux-alpha.yml there, and does not start this workflow.
 on:
     push:
         branches: [main]
-        tags: ['v*', '!v*-macos-*']
+        tags: ['v*', '!v*-macos-*', '!v*-linux-*']
     workflow_dispatch:
         inputs:
             tag:
@@ -139,11 +145,72 @@ jobs:
                       dist/*-windows-x64-setup.exe
                       dist/SHA256SUMS.txt
                   if-no-files-found: error
+    linux:
+        name: Goosic (Linux, Flatpak)
+        needs: tag
+        if: needs.tag.outputs.build == 'true'
+        runs-on: ubuntu-latest
+        env:
+            RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: platform/linux
+                  fetch-depth: 0
+            # The release has to be in platform/linux before it is built from there: the shell
+            # reports the root workspace's version, so a branch at another version would ship a
+            # Linux app that names a different release. The first run pins the commit it checked
+            # out, and a retry builds that commit again rather than whatever the branch holds then.
+            - name: Pin the Linux source to this release
+              run: |
+                  set -euo pipefail
+                  version="${RELEASE_TAG#v}"
+                  pin="linux/$RELEASE_TAG"
+                  if git rev-parse --verify --quiet "refs/tags/$pin" >/dev/null; then
+                      git checkout --quiet "refs/tags/$pin"
+                      pinned=true
+                  else
+                      pinned=false
+                  fi
+                  linux=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+                  if [ "$linux" != "$version" ]; then
+                      echo "::error::platform/linux is at $linux, not $version. Run sh tools/release.sh $version again: it merges the release into platform/linux."
+                      exit 1
+                  fi
+                  if [ "$pinned" = false ]; then
+                      git tag "$pin" HEAD
+                      git push origin "refs/tags/$pin"
+                  fi
+                  echo "Building the Linux shell from $(git rev-parse HEAD)"
+            - name: Install Flatpak builder and GNOME 50 runtime
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y flatpak flatpak-builder
+                  flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+                  flatpak install --user --noninteractive flathub \
+                      org.gnome.Platform//50 org.gnome.Sdk//50 \
+                      org.freedesktop.Sdk.Extension.rust-stable//25.08
+            # The manifest runs the shell's tests during the build, so a failing test fails here.
+            - name: Package and verify the Flatpak bundle
+              run: |
+                  set -euo pipefail
+                  version="${RELEASE_TAG#v}"
+                  sh tools/package-linux-flatpak.sh "$version"
+                  (cd dist && sha256sum -c SHA256SUMS-linux.txt)
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: linux
+                  path: |
+                      dist/*.flatpak
+                      dist/SHA256SUMS-linux.txt
+                  if-no-files-found: error
     draft:
         name: Create the release draft
-        needs: [tag, macos, windows]
+        needs: [tag, macos, windows, linux]
+        # Every platform ships in the release or none does: a draft without one of them would be
+        # published as the release for all three.
         if: >-
-            always() && needs.macos.result == 'success'
+            always() && needs.macos.result == 'success' && needs.linux.result == 'success'
             && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
         runs-on: ubuntu-latest
         env:
@@ -203,3 +270,5 @@ jobs:
                       downloads/windows/*.zip
                       downloads/windows/*-setup.exe
                       downloads/windows/SHA256SUMS.txt
+                      downloads/linux/*.flatpak
+                      downloads/linux/SHA256SUMS-linux.txt
