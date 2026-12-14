@@ -41,6 +41,45 @@ const LIQUID_RIM_PX: f32 = 1.0;
 /// far less (about half the pixels at 2x) and only softens its rim a touch.
 const HIDPI_LIQUID_SHARE: f32 = 0.75;
 
+/// On a screen of 2x or more, the share of its density frosted glass blurs at: half, so a 2x
+/// screen blurs a 1x copy of the backdrop with half the radius in pixels, about an eighth of the
+/// work. A blur hides the lost detail.
+const HIDPI_FROST_SHARE: f32 = 0.5;
+
+/// The scale frosted glass blurs at on a screen of `display` device pixels per logical pixel, or
+/// `None` below 2x, where it blurs in place at the screen's own.
+fn frost_render_scale(display: f32) -> Option<f32> {
+    (display >= 2.0).then_some(display * HIDPI_FROST_SHARE)
+}
+
+/// The backdrop behind a frosted frame, blurred: what part of the underlay to read, from where,
+/// and how much to blur it.
+struct Frost<'a> {
+    underlay: &'a gtk::Widget,
+    parent: &'a gtk::Widget,
+    /// Where the underlay starts, relative to the frame.
+    offset: graphene::Point,
+    radius: f32,
+    /// The opaque colour under the backdrop, so transparent parts blur to it and not to black.
+    base: gdk::RGBA,
+    /// The frame's bounds grown by the blur radius, in the frame's coordinates.
+    sample: graphene::Rect,
+}
+
+impl Frost<'_> {
+    fn append(&self, snapshot: &gtk::Snapshot) {
+        snapshot.push_blur(f64::from(self.radius));
+        snapshot.push_clip(&self.sample);
+        snapshot.append_color(&self.base, &self.sample);
+        snapshot.save();
+        snapshot.translate(&self.offset);
+        self.parent.snapshot_child(self.underlay, snapshot);
+        snapshot.restore();
+        snapshot.pop();
+        snapshot.pop();
+    }
+}
+
 /// The scale SparkGlass draws at for a surface of `display` device pixels per logical pixel: the
 /// screen's own below 2x, and from 2x up the HiDPI share of it.
 fn liquid_render_scale(display: f32) -> f32 {
@@ -308,6 +347,44 @@ mod imp {
         /// Draws this frame as Liquid Glass with SparkGlass, when glass may bend light here, and
         /// says whether it did. The slice of window behind the frame becomes SparkGlass's
         /// backdrop; the result is kept to the shape and its outline, over GSK's drop shadow.
+        /// On a screen of 2x or more, blurs the backdrop at a lower density in a texture of its
+        /// own and lets GSK scale it up, which costs a fraction of blurring at the screen's
+        /// density and looks the same once frosted. False when it can't, so the caller blurs
+        /// in place.
+        fn append_downscaled_frost(&self, snapshot: &gtk::Snapshot, frost: &Frost) -> bool {
+            let obj = self.obj();
+            let Some(native) = obj.native() else {
+                return false;
+            };
+            let display_scale = native
+                .surface()
+                .map(|surface| surface.scale() as f32)
+                .unwrap_or_else(|| obj.scale_factor() as f32);
+            let Some(scale) = frost_render_scale(display_scale) else {
+                return false;
+            };
+            let Some(renderer) = native.renderer() else {
+                return false;
+            };
+            let sample = frost.sample;
+            let offscreen = gtk::Snapshot::new();
+            offscreen.scale(scale, scale);
+            offscreen.translate(&graphene::Point::new(-sample.x(), -sample.y()));
+            frost.append(&offscreen);
+            let Some(node) = offscreen.to_node() else {
+                return false;
+            };
+            let viewport = graphene::Rect::new(
+                0.0,
+                0.0,
+                (sample.width() * scale).ceil(),
+                (sample.height() * scale).ceil(),
+            );
+            let texture = renderer.render_texture(&node, Some(&viewport));
+            snapshot.append_texture(&texture, &sample);
+            true
+        }
+
         fn snapshot_liquid(&self, snapshot: &gtk::Snapshot, width: f32, height: f32) -> bool {
             if !blur_enabled()
                 || !crate::liquid_glass::bending_enabled()
@@ -484,15 +561,17 @@ mod imp {
                                         height + blur_r * 2.0,
                                     );
                                     IN_GLASS_SNAPSHOT.with(|busy| busy.set(true));
-                                    snapshot.push_blur(f64::from(blur_r));
-                                    snapshot.push_clip(&sample_rect);
-                                    snapshot.append_color(&base, &sample_rect);
-                                    snapshot.save();
-                                    snapshot.translate(&graphene::Point::new(-rel.x(), -rel.y()));
-                                    underlay_parent.snapshot_child(&underlay, snapshot);
-                                    snapshot.restore();
-                                    snapshot.pop();
-                                    snapshot.pop();
+                                    let frost = Frost {
+                                        underlay: &underlay,
+                                        parent: &underlay_parent,
+                                        offset: graphene::Point::new(-rel.x(), -rel.y()),
+                                        radius: blur_r,
+                                        base,
+                                        sample: sample_rect,
+                                    };
+                                    if !self.append_downscaled_frost(snapshot, &frost) {
+                                        frost.append(snapshot);
+                                    }
                                     IN_GLASS_SNAPSHOT.with(|busy| busy.set(false));
                                 }
                             }
@@ -677,6 +756,14 @@ impl GlassGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frosted_glass_blurs_at_half_density_from_2x() {
+        assert_eq!(frost_render_scale(1.0), None);
+        assert_eq!(frost_render_scale(1.5), None);
+        assert_eq!(frost_render_scale(2.0), Some(1.0));
+        assert_eq!(frost_render_scale(3.0), Some(1.5));
+    }
 
     #[test]
     fn hidpi_glass_draws_a_little_below_the_screen() {
