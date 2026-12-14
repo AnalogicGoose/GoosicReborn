@@ -49,6 +49,51 @@ final class GoosicSidebarUITests: XCTestCase {
         add(attachment)
     }
 
+    func testFullPlayerReopensWithLyricsAndReachableWindowControls() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["GOOSIC_UI_FIXTURE": "quality", "GOOSIC_DIAGNOSTICS": "0"]
+        app.launch()
+        let open = app.buttons["Open full-screen player"].firstMatch
+        let close = app.buttons["Close full-screen player"].firstMatch
+        let line = app.staticTexts["Fixture lyric line 1"].firstMatch
+        for _ in 0..<2 {
+            XCTAssertTrue(open.waitForExistence(timeout: 5))
+            open.click()
+            XCTAssertTrue(close.waitForExistence(timeout: 3))
+            XCTAssertTrue(close.isHittable)
+            XCTAssertTrue(line.waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["Clear Up Next"].exists)
+            close.click()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["Clear Up Next"].waitForExistence(timeout: 3))
+        }
+    }
+
+    func testPlaylistSubmenuStaysOpen() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["GOOSIC_UI_FIXTURE": "quality", "GOOSIC_DIAGNOSTICS": "0"]
+        app.launchEnvironment["GOOSIC_TEST_MENU_TICKS"] = "1"
+        app.launch()
+        checkPlaylistHover(app, identifier: "player.more")
+        app.buttons["Open full-screen player"].firstMatch.click()
+        checkPlaylistHover(app, identifier: "fullPlayer.more")
+    }
+
+    private func checkPlaylistHover(_ app: XCUIApplication, identifier: String) {
+        let more = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.click()
+        let add = app.menuItems["Add to Playlist"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.hover()
+        let destination = app.menuItems["Fixture playlist 03"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 3))
+        destination.hover()
+        XCTAssertFalse(destination.waitForNonExistence(timeout: 2))
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testSettingsWindowExposesAllThemeChoices() throws {
         let app = launchFixture(appearance: "light")
         // Settings is a window of its own, reached by ⌘, or the account menu, not a sidebar row.

@@ -21,6 +21,9 @@ internal sealed record BridgeEvent
 
     /// <summary>Playing but unable to advance: seeking or short of data. Absent from an older observer.</summary>
     [JsonPropertyName("buffering")] public bool? Buffering { get; init; }
+
+    /// <summary><c>Date.now()</c> in the page when <see cref="CurrentTime"/> was read, in epoch milliseconds.</summary>
+    [JsonPropertyName("sampledAt")] public double? SampledAt { get; init; }
 }
 
 /// <summary>The verdict the rules library returned for one message.</summary>
