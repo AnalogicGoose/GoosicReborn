@@ -373,6 +373,16 @@ place. The song playing has no Remove, since removing it would stop the music. C
 gone, as neither the Mac nor Windows has it. In the full player, Up Next keeps clear of the top
 and bottom capsules beside the cover rather than passing under them.
 
+## The Search page
+
+Before anything is typed, Search shows what the Mac and Windows show. Recently searched is a row
+of 240 by 80 cards with corner 12 on a faint fill, each a history glyph beside the query on up to
+two lines, with a plain Clear beside the heading. Browse categories are cards at least 200 wide and
+150 high, with corner 12, a large faint glyph in the top corner and the name at the foot, each in
+the shared category gradient that Windows' palette gives: Explore #326CB3 to #008FFF, Charts
+#BD722F to #FF922A, Moods & genres #A92FB3 to #D929EE and New releases #B82E52 to #FF2D61. GTK has
+no SF Symbols, so the glyphs are the nearest symbolic icons in the theme.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and

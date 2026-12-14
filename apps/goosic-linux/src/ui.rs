@@ -990,7 +990,8 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             hero.upcast()
         }
         PageRow::RecentSearches(queries) => padded(&recent_searches(queries, actions), 8, 12),
-        PageRow::SearchBrowse => padded(&search_browse(actions), 8, 20),
+        // The Mac leaves 30 pixels between Recently searched and Browse categories.
+        PageRow::SearchBrowse => padded(&search_browse(actions), 22, 20),
         PageRow::LibrarySections(active) => {
             let tabs = row(4);
             tabs.add_css_class("goosic-search-segments");
@@ -1604,15 +1605,17 @@ fn set_artist_page_tint(r: u8, g: u8, b: u8) {
     ARTIST_PAGE_TINT.with(|provider| provider.load_from_string(&css));
 }
 
-/// Recently searched horizontal pill strip with a Clear button, shown above Browse categories.
+/// Recently searched, as the Mac and Windows draw it: a row of 240 by 80 cards, each a history
+/// glyph beside the query on up to two lines, with a plain Clear beside the heading.
 fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
-    let section = column(10);
+    let section = column(14);
     let header = row(8);
     let heading = plain("Recently searched");
-    heading.add_css_class("goosic-shelf-title");
+    heading.add_css_class("goosic-search-heading");
     heading.set_hexpand(true);
     let clear = gtk::Button::with_label("Clear");
-    clear.add_css_class("goosic-glass-pill-action");
+    clear.add_css_class("goosic-search-clear");
+    clear.set_tooltip_text(Some("Clear recent searches"));
     {
         let actions = actions.clone();
         clear.connect_clicked(move |_| (actions.clear_recent_searches)());
@@ -1621,22 +1624,40 @@ fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
     header.append(&clear);
     section.append(&header);
 
-    let strip = row(10);
+    let strip = row(16);
     for query in queries {
         let icon = gtk::Image::from_icon_name("document-open-recent-symbolic");
+        icon.set_pixel_size(22);
+        icon.set_size_request(28, -1);
         icon.add_css_class("dim-label");
-        let label = single_line(plain(query));
-        let inner = row(8);
+        let label = gtk::Label::builder()
+            .label(query)
+            .xalign(0.0)
+            // Fills the card; the card's own hexpand is set false so this stops there.
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(1)
+            .build();
+        label.add_css_class("goosic-recent-search-text");
+        let inner = row(12);
+        inner.set_valign(gtk::Align::Center);
         inner.append(&icon);
         inner.append(&label);
         let btn = gtk::Button::builder().child(&inner).build();
-        btn.add_css_class("goosic-recent-search-chip");
+        btn.set_size_request(240, 80);
+        btn.set_hexpand(false);
+        btn.set_halign(gtk::Align::Start);
+        btn.add_css_class("goosic-recent-search-card");
+        btn.set_tooltip_text(Some(&format!("Search for {query}")));
         let (actions, q) = (actions.clone(), query.clone());
         btn.connect_clicked(move |_| (actions.submit_search)(q.clone()));
         strip.append(&btn);
     }
     let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .child(&strip)
@@ -1645,11 +1666,12 @@ fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
     section
 }
 
-/// macOS Search landing page: colorful gradient Browse category cards.
+/// Browse categories: the Mac's 150-high cards, at least 200 wide, each the category's gradient
+/// with a large faint glyph in its top corner and the name at its foot.
 fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
-    let section = column(14);
+    let section = column(16);
     let heading = plain("Browse categories");
-    heading.add_css_class("goosic-shelf-title");
+    heading.add_css_class("goosic-search-heading");
     section.append(&heading);
 
     let grid = gtk::FlowBox::builder()
@@ -1657,31 +1679,39 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
         .homogeneous(true)
         .min_children_per_line(1)
         .max_children_per_line(4)
-        .column_spacing(16)
-        .row_spacing(16)
+        .column_spacing(18)
+        .row_spacing(18)
         .build();
 
     for (route, icon_name, css_class) in [
-        (Route::Explore, "web-browser-symbolic", "goosic-browse-blue"),
+        (
+            Route::Explore,
+            "web-browser-symbolic",
+            "goosic-browse-explore",
+        ),
         (
             Route::Charts,
             "view-sort-ascending-symbolic",
-            "goosic-browse-orange",
+            "goosic-browse-charts",
         ),
         (
             Route::MoodsAndGenres,
             "face-smile-symbolic",
-            "goosic-browse-purple",
+            "goosic-browse-moods",
         ),
-        (Route::NewReleases, "starred-symbolic", "goosic-browse-pink"),
+        (
+            Route::NewReleases,
+            "starred-symbolic",
+            "goosic-browse-releases",
+        ),
     ] {
         let glyph = gtk::Image::builder()
             .icon_name(icon_name)
-            .pixel_size(52)
+            .pixel_size(64)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(16)
-            .margin_end(16)
+            .margin_top(18)
+            .margin_end(18)
             .build();
         glyph.add_css_class("goosic-browse-glyph");
 
@@ -1689,13 +1719,13 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
             .label(route_title(route))
             .halign(gtk::Align::Start)
             .valign(gtk::Align::End)
-            .margin_start(16)
-            .margin_bottom(16)
+            .margin_start(18)
+            .margin_bottom(18)
             .build();
         label.add_css_class("goosic-browse-title");
 
         let card_bg = gtk::Overlay::new();
-        card_bg.set_size_request(180, 136);
+        card_bg.set_size_request(200, 150);
         let fill = gtk::Box::new(gtk::Orientation::Vertical, 0);
         fill.set_hexpand(true);
         fill.set_vexpand(true);

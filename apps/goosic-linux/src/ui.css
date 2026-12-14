@@ -319,15 +319,26 @@ separator.goosic-track-hairline {
 .goosic-page button.goosic-card:focus-visible .goosic-card-badge {
   opacity: 1;
 }
-.goosic-page button.goosic-recent-search-chip {
-  border-radius: 999px;
-  padding: 7px 14px;
-  background: alpha(white, 0.10);
-  border: 1px solid alpha(white, 0.16);
+.goosic-search-heading { font-size: 20px; font-weight: 600; }
+.goosic-page button.goosic-search-clear {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 2px 6px;
+  font-weight: 500;
 }
-.goosic-page button.goosic-recent-search-chip:hover {
-  background: alpha(white, 0.18);
+.goosic-page button.goosic-search-clear:hover { background: transparent; opacity: 0.7; }
+/* Recently searched: the Mac's 240 by 80 cards with corner 12 on a faint fill. */
+.goosic-page button.goosic-recent-search-card {
+  border-radius: 12px;
+  padding: 16px;
+  background: alpha(white, 0.06);
+  border: 0;
+  box-shadow: none;
 }
+.goosic-page button.goosic-recent-search-card:hover { background: alpha(white, 0.10); }
+.goosic-page button.goosic-recent-search-card:active { background: alpha(white, 0.14); }
+.goosic-recent-search-text { font-size: 14px; }
 .goosic-find-bar {
   padding: 4px 8px 4px 12px;
 }
@@ -529,20 +540,15 @@ button.goosic-search-submit:hover { background: alpha(white, 0.08); border-radiu
   padding: 0;
   box-shadow: 0 8px 22px alpha(black, 0.24);
 }
-.goosic-page button.goosic-browse-blue {
-  background-image: linear-gradient(135deg, #2d9cff, #0066dd);
-}
-.goosic-page button.goosic-browse-orange {
-  background-image: linear-gradient(135deg, #ffb340, #e66b00);
-}
-.goosic-page button.goosic-browse-purple {
-  background-image: linear-gradient(135deg, #c77dff, #7b2cbf);
-}
-.goosic-page button.goosic-browse-pink {
-  background-image: linear-gradient(135deg, #ff4d7d, #d9044b);
-}
-.goosic-browse-glyph { color: alpha(white, 0.32); }
-.goosic-browse-title { font-size: 18px; font-weight: 700; color: #ffffff; }
+/* The shared category gradients, top-left to bottom-right, as Windows' palette and the Mac's
+   system colours give them. */
+.goosic-page button.goosic-browse-explore { background-image: linear-gradient(135deg, #326CB3, #008FFF); }
+.goosic-page button.goosic-browse-charts { background-image: linear-gradient(135deg, #BD722F, #FF922A); }
+.goosic-page button.goosic-browse-moods { background-image: linear-gradient(135deg, #A92FB3, #D929EE); }
+.goosic-page button.goosic-browse-releases { background-image: linear-gradient(135deg, #B82E52, #FF2D61); }
+.goosic-page button.goosic-browse-card:hover { filter: brightness(1.06); }
+.goosic-browse-glyph { color: alpha(white, 0.30); }
+.goosic-browse-title { font-size: 20px; font-weight: 700; color: #ffffff; }
 
 /* Settings groups. */
 .goosic-settings-group {
@@ -907,3 +913,5 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
   border-color: white;
   box-shadow: none;
 }
+.goosic-light .goosic-page button.goosic-recent-search-card { background: alpha(black, 0.05); }
+.goosic-light .goosic-page button.goosic-recent-search-card:hover { background: alpha(black, 0.08); }
