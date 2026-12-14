@@ -349,7 +349,7 @@ fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popove
     widget.add_controller(keys);
 }
 
-fn menu_popover() -> (gtk::Popover, gtk::Box) {
+pub(crate) fn menu_popover() -> (gtk::Popover, gtk::Box) {
     let menu = column(4);
     menu.set_margin_top(6);
     menu.set_margin_bottom(6);
@@ -361,7 +361,12 @@ fn menu_popover() -> (gtk::Popover, gtk::Box) {
     (popover, menu)
 }
 
-fn menu_item(menu: &gtk::Box, popover: &gtk::Popover, label: &str, action: impl Fn() + 'static) {
+pub(crate) fn menu_item(
+    menu: &gtk::Box,
+    popover: &gtk::Popover,
+    label: &str,
+    action: impl Fn() + 'static,
+) {
     let button = gtk::Button::with_label(label);
     button.add_css_class("flat");
     if let Some(child) = button.child().and_downcast::<gtk::Label>() {
@@ -953,21 +958,8 @@ fn filter_label(filter: SearchFilter) -> &'static str {
 fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
     match page_row {
         PageRow::Clearance(height) => gtk::Box::builder().height_request(*height).build().upcast(),
-        PageRow::Back => {
-            let icon = gtk::Image::from_icon_name("go-previous-symbolic");
-            let label = plain("Back");
-            let content = row(4);
-            content.append(&icon);
-            content.append(&label);
-            let back = gtk::Button::builder()
-                .child(&content)
-                .halign(gtk::Align::Start)
-                .build();
-            back.add_css_class("goosic-back-button");
-            let actions = actions.clone();
-            back.connect_clicked(move |_| (actions.back)());
-            padded(&back, 10, 4)
-        }
+        // Back is the round button on the floating page toolbar; the row only marks the page.
+        PageRow::Back => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         PageRow::Header { title, subtitle } => {
             let header = column(4);
             let heading = plain(title);
@@ -1147,17 +1139,14 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         kind,
         thumbnail,
         tracks,
-        playlist_id,
         has_more,
-        sort,
         playing_here,
-        pin,
+        ..
     } = header_row
     else {
         unreachable!("collection_header draws only a collection header");
     };
-    let (thumbnail, playlist_id, has_more) =
-        (thumbnail.as_deref(), playlist_id.as_deref(), *has_more);
+    let (thumbnail, has_more) = (thumbnail.as_deref(), *has_more);
     let cover = artwork_picture(
         &actions.artwork,
         thumbnail,
@@ -1212,25 +1201,7 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     connect_page_play(&play, tracks, playing_here, actions);
     buttons.append(&shuffle);
     buttons.append(&play);
-    if let Some(pin) = pin {
-        buttons.append(&pin_button(pin, actions));
-    }
-
-    if let Some(id) = playlist_id {
-        let save = gtk::Button::with_label("Save");
-        save.add_css_class("goosic-glass-pill-action");
-        let (actions_s, id_s) = (actions.clone(), id.to_owned());
-        save.connect_clicked(move |_| (actions_s.save_playlist)(id_s.clone(), true));
-        let manage = gtk::Button::with_label("Manage");
-        manage.add_css_class("goosic-glass-pill-action");
-        let (actions_m, id_m) = (actions.clone(), id.to_owned());
-        manage.connect_clicked(move |_| (actions_m.manage_playlist)(id_m.clone()));
-        buttons.append(&save);
-        buttons.append(&manage);
-    }
-    if let Some(order) = sort {
-        buttons.append(&sort_menu(*order, actions));
-    }
+    // Pinning, the library, editing and sorting live in the page toolbar's More menu, as on the Mac.
     meta.append(&buttons);
 
     let header = row(28);
@@ -1240,30 +1211,13 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
 }
 
 /// "Pin Album" or "Unpin Album", as Apple Music words it.
-fn pin_label(pin: &Pin, actions: &Actions) -> String {
+pub(crate) fn pin_label(pin: &Pin, actions: &Actions) -> String {
     let verb = if (actions.is_pinned)(&pin.kind, &pin.id) {
         "Unpin"
     } else {
         "Pin"
     };
     format!("{verb} {}", pin.noun())
-}
-
-fn pin_button(pin: &Pin, actions: &Rc<Actions>) -> gtk::Button {
-    let pinned = (actions.is_pinned)(&pin.kind, &pin.id);
-    let label = pin_label(pin, actions);
-    let button = gtk::Button::builder()
-        .icon_name("view-pin-symbolic")
-        .tooltip_text(&label)
-        .build();
-    button.update_property(&[gtk::accessible::Property::Label(&label)]);
-    button.add_css_class("goosic-collection-circle");
-    if pinned {
-        button.add_css_class("goosic-pinned");
-    }
-    let (actions, pin) = (actions.clone(), pin.clone());
-    button.connect_clicked(move |_| (actions.toggle_pin)(pin.clone()));
-    button
 }
 
 /// A page's Play button reads Pause while that page's own list is playing, and Play otherwise.
@@ -1291,40 +1245,6 @@ fn connect_page_play(
             (actions.play_all)(tracks.clone());
         }
     });
-}
-
-/// The playlist's Sort menu: "Sort: Title", and a choice of the orders the Mac and Windows offer.
-fn sort_menu(current: TrackSort, actions: &Rc<Actions>) -> gtk::MenuButton {
-    let popover = gtk::Popover::new();
-    popover.add_css_class("goosic-popover");
-    let menu = column(2);
-    menu.set_margin_start(6);
-    menu.set_margin_end(6);
-    menu.set_margin_top(6);
-    menu.set_margin_bottom(6);
-    let mut group: Option<gtk::CheckButton> = None;
-    for order in TrackSort::ALL {
-        let choice = gtk::CheckButton::with_label(order.label());
-        choice.set_group(group.as_ref());
-        choice.set_active(order == current);
-        let (actions, close) = (actions.clone(), popover.clone());
-        choice.connect_toggled(move |choice| {
-            if choice.is_active() && order != current {
-                close.popdown();
-                (actions.sort_tracks)(order);
-            }
-        });
-        menu.append(&choice);
-        group.get_or_insert(choice);
-    }
-    popover.set_child(Some(&menu));
-    let button = gtk::MenuButton::builder()
-        .label(format!("Sort: {}", current.label()))
-        .popover(&popover)
-        .tooltip_text("Sort this playlist")
-        .build();
-    button.add_css_class("goosic-glass-pill-action");
-    button
 }
 
 /// macOS `NativeMacArtistHero`: edge-to-edge top-anchored banner (or circular portrait),
@@ -1894,7 +1814,7 @@ pub fn entity_link(entity: &EntityReference) -> Option<String> {
     }
 }
 
-fn copy_text(text: &str) {
+pub(crate) fn copy_text(text: &str) {
     if let Some(display) = gtk::gdk::Display::default() {
         display.clipboard().set_text(text);
     }

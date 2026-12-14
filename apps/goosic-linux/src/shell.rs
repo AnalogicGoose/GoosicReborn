@@ -56,6 +56,7 @@ use crate::mini_player::MiniPlayer;
 use crate::mpris::{Mpris, MprisHandlers};
 use crate::official_host::{self, OfficialHost};
 use crate::page_cache::{self, PageCache, Verdict};
+use crate::page_toolbar::{PageMenu, PageToolbar};
 use crate::pages::LibrarySection;
 use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
@@ -95,6 +96,8 @@ pub struct Shell {
     sidebar: ui::Sidebar,
     sidebar_glass: GlassFrame,
     sidebar_toggle_glass: GlassFrame,
+    /// Back, Find, Share and More over an album, playlist or artist page.
+    page_toolbar: PageToolbar,
     backdrop: ArtworkBackdrop,
     full_player: FullPlayer,
     mini_player: MiniPlayer,
@@ -299,7 +302,7 @@ impl Shell {
                 }),
                 unpin: Box::new(forward(weak, Shell::unpin)),
                 edit_sidebar: Box::new(forward_unit(weak, Shell::edit_sidebar)),
-                items: actions,
+                items: actions.clone(),
                 artwork: artwork.clone(),
             });
             let official = OfficialHost::new(official_host::Handlers {
@@ -413,6 +416,12 @@ impl Shell {
             base_scene.set_child(Some(&backdrop.widget));
             base_scene.add_overlay(&content);
             let underlay_widget: gtk::Widget = base_scene.clone().upcast();
+            let page_toolbar = PageToolbar::new(
+                actions.clone(),
+                &glass,
+                &underlay_widget,
+                forward_unit(weak, Shell::open_find_bar),
+            );
 
             let sidebar_glass =
                 glass.wrap(&sidebar.root, GlassKind::Sidebar, Some(&underlay_widget));
@@ -473,6 +482,8 @@ impl Shell {
             root.add_overlay(personal.widget());
             root.add_overlay(&search_bar);
             root.add_overlay(&find_bar);
+            root.add_overlay(&page_toolbar.back);
+            root.add_overlay(&page_toolbar.trailing);
             root.add_overlay(&sidebar_glass);
             root.add_overlay(&side_glass);
             root.add_overlay(&bar_glass);
@@ -537,6 +548,7 @@ impl Shell {
                 sidebar,
                 sidebar_glass,
                 sidebar_toggle_glass,
+                page_toolbar,
                 backdrop,
                 full_player,
                 mini_player,
@@ -1040,7 +1052,7 @@ impl Shell {
         }
         self.find_bar.set_visible(true);
         self.find_entry.grab_focus();
-        self.glass.invalidate();
+        self.apply_layout();
     }
 
     pub(super) fn close_find_bar(self: &Rc<Self>) {
@@ -1955,10 +1967,15 @@ impl Shell {
                 .to_string(),
         );
         self.sidebar.update_account_menu(&facts);
-        let (rows, searching) = {
+        let (rows, searching, menu) = {
             let browser = self.browser.borrow();
-            (browser.rows(&facts), browser.shows_search_bar())
+            let rows = browser.rows(&facts);
+            let menu = browser
+                .detail()
+                .map(|entity| PageMenu::from_rows(entity, &rows, browser.can_find_tracks()));
+            (rows, browser.shows_search_bar(), menu)
         };
+        self.page_toolbar.update(menu);
         self.start_pending_play(&rows);
         ui::set_rows(&self.rows, rows);
         self.search_bar.set_visible(searching);
@@ -4140,78 +4157,107 @@ mod presentation_tests {
         capture(&shell.window, "search-wide");
 
         // Capture Artist Hero page with sampled tint and frosted round actions
-        ui::set_rows(
-            &shell.rows,
-            vec![
-                PageRow::Back,
-                PageRow::ArtistHero {
-                    artist_id: "UC1".into(),
-                    name: "Beach House".into(),
-                    header: Box::new(goosic_protocol::ArtistHeader {
-                        banner: Some(remote.into()),
-                        portrait: None,
-                        audience: Some("12.4M monthly audience".into()),
-                        description: Some("Dream pop duo formed in Baltimore.".into()),
-                        subscribers: Some("1.8M".into()),
-                    }),
-                    tracks: tracks.clone(),
-                    playing_here: None,
-                },
-                PageRow::ShelfTitle("Top Songs".into()),
-                PageRow::Track {
-                    track: Box::new(tracks[2].clone()),
-                    context: tracks.clone(),
-                    album_column: false,
-                },
-                PageRow::ShowAll("VLOLAK5uy_every_song".into()),
-            ],
-        );
+        let artist_rows = vec![
+            PageRow::Back,
+            PageRow::ArtistHero {
+                artist_id: "UC1".into(),
+                name: "Beach House".into(),
+                header: Box::new(goosic_protocol::ArtistHeader {
+                    banner: Some(remote.into()),
+                    portrait: None,
+                    audience: Some("12.4M monthly audience".into()),
+                    description: Some("Dream pop duo formed in Baltimore.".into()),
+                    subscribers: Some("1.8M".into()),
+                }),
+                tracks: tracks.clone(),
+                playing_here: None,
+            },
+            PageRow::ShelfTitle("Top Songs".into()),
+            PageRow::Track {
+                track: Box::new(tracks[2].clone()),
+                context: tracks.clone(),
+                album_column: false,
+            },
+            PageRow::ShowAll("VLOLAK5uy_every_song".into()),
+        ];
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Artist("UC1".into()),
+            &artist_rows,
+            false,
+        )));
+        ui::set_rows(&shell.rows, artist_rows);
         shell.search_bar.set_visible(false);
         shell.apply_layout();
         settle();
+        assert!(shell.page_toolbar.back.is_visible());
+        assert!(shell.page_toolbar.trailing.is_visible());
         capture(&shell.window, "artist-hero-wide");
 
         // Capture a playlist whose list continues: its count reads "N+ songs" until it is whole
-        ui::set_rows(
-            &shell.rows,
-            vec![
-                PageRow::Back,
-                PageRow::CollectionHeader {
-                    title: "Late Night Drive".into(),
-                    subtitle: "Playlist · Goosic".into(),
-                    kind: "Playlist".into(),
-                    thumbnail: Some(remote.into()),
-                    tracks: tracks.clone(),
-                    playlist_id: None,
-                    has_more: true,
-                    sort: Some(crate::pages::TrackSort::Album),
-                    playing_here: Some(false),
-                    pin: Some(crate::sidebar_prefs::Pin::new(
-                        "playlist",
-                        "PLfixture",
-                        "Late Night Drive",
-                    )),
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[0].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[1].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[2].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::More(crate::pages::MoreRow::Available),
-            ],
-        );
+        let collection_rows = vec![
+            PageRow::Back,
+            PageRow::CollectionHeader {
+                title: "Late Night Drive".into(),
+                subtitle: "Playlist · Goosic".into(),
+                kind: "Playlist".into(),
+                thumbnail: Some(remote.into()),
+                tracks: tracks.clone(),
+                playlist_id: None,
+                has_more: true,
+                sort: Some(crate::pages::TrackSort::Album),
+                playing_here: Some(false),
+                pin: Some(crate::sidebar_prefs::Pin::new(
+                    "playlist",
+                    "PLfixture",
+                    "Late Night Drive",
+                )),
+            },
+            PageRow::Track {
+                track: Box::new(tracks[0].clone()),
+                context: tracks.clone(),
+                album_column: true,
+            },
+            PageRow::Track {
+                track: Box::new(tracks[1].clone()),
+                context: tracks.clone(),
+                album_column: true,
+            },
+            PageRow::Track {
+                track: Box::new(tracks[2].clone()),
+                context: tracks.clone(),
+                album_column: true,
+            },
+            PageRow::More(crate::pages::MoreRow::Available),
+        ];
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Playlist("VLPLfixture".into()),
+            &collection_rows,
+            true,
+        )));
+        ui::set_rows(&shell.rows, collection_rows);
+        shell.apply_layout();
         settle();
         capture(&shell.window, "collection-more-wide");
+        // The page's More menu, shown in a window of its own as the card menu is above.
+        let page_menu = shell
+            .page_toolbar
+            .popover()
+            .expect("a page has a More menu");
+        let page_items = page_menu.child().unwrap();
+        page_menu.set_child(None::<&gtk::Widget>);
+        let page_window = gtk::Window::builder()
+            .title("Page menu")
+            .default_width(220)
+            .child(&page_items)
+            .build();
+        page_window.add_css_class("goosic-popover");
+        page_window.present();
+        settle();
+        capture(&page_window, "page-more-menu");
+        page_window.close();
+        shell.page_toolbar.update(None);
+        shell.apply_layout();
+        settle();
 
         // Capture Mini Player window
         shell.open_mini_player();

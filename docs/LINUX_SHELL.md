@@ -319,6 +319,22 @@ rule, even when YouTube Music sends them both as tracks and as a list shelf. Und
 opens the playlist that holds every one of the artist's songs whenever the page names it, as the
 Mac and Windows apps do.
 
+## The page toolbar
+
+An album, playlist or artist page has the toolbar the Mac draws over it, floating on the window
+rather than scrolling with the page: a round Back button at the page's top-leading corner, and a
+capsule at its trailing corner with Find in Playlist (on an album or playlist with songs), Share,
+which copies the page's link, and More. Both are `GlassFrame`s on the window overlay, placed by
+`Shell::apply_layout` inside the page's own edges, with Back stepping right of the sidebar button
+when that floats at the window's corner. The capsule steps aside while the find bar is open in its
+place. The page's artwork starts just under the toolbar.
+
+More holds what the header used to carry as extra pills, in the Mac's order: Sort By for a
+playlist, Shuffle, Start Radio, Pin or Unpin, then, with an account, Add to Library, Remove from
+Library and Edit Playlist for a playlist or Subscribe and Unsubscribe for an artist, and Copy Link.
+The header keeps only Shuffle and Play. `page_toolbar::PageMenu` reads the menu from the rows the
+page drew, so it never knows more than the page does.
+
 ## Right-click menus
 
 A right-click opens the same menus the Mac and Windows apps give, built fresh on each click and

@@ -102,6 +102,31 @@ button.goosic-sidebar-toggle {
 }
 button.goosic-sidebar-toggle:hover { background: alpha(white, 0.16); }
 
+/* The floating page toolbar: a round Back button and the Find, Share and More capsule, drawn as
+   plain glyphs on GlassFrame's frosted shapes, as the Mac's toolbar items are. */
+button.goosic-toolbar-button,
+menubutton.goosic-toolbar-menu > button {
+  background: transparent;
+  background-image: none;
+  color: #f6f6f9;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  padding: 0;
+  min-width: 34px;
+  min-height: 34px;
+}
+button.goosic-toolbar-button:hover,
+menubutton.goosic-toolbar-menu > button:hover,
+menubutton.goosic-toolbar-menu > button:checked { background: alpha(white, 0.16); }
+.goosic-page-toolbar { padding: 0 2px; }
+popover.goosic-popover label.goosic-menu-heading {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.6;
+  margin: 4px 8px 2px;
+}
+
 /* Floating frosted glass player capsule — GlassFrame paints real GSK blur, tint, sheen and rim. */
 .goosic-player-pill {
   background: transparent;
@@ -238,7 +263,6 @@ scale.goosic-volume slider {
 }
 .goosic-page button.goosic-carousel-arrow:hover { background: alpha(white, 0.20); }
 
-.goosic-page button.goosic-back-button,
 .goosic-page button.goosic-glass-pill-action,
 .goosic-page menubutton.goosic-glass-pill-action > button {
   border-radius: 999px;
@@ -328,11 +352,6 @@ frame.goosic-collection-cover {
   border: 1px solid alpha(white, 0.18);
 }
 
-/* A pinned page's pin reads as on, as a toggle does. */
-.goosic-page button.goosic-collection-circle.goosic-pinned {
-  background: alpha(white, 0.9);
-  color: #1c1c1e;
-}
 .goosic-page button.goosic-collection-play {
   min-width: 144px;
   min-height: 36px;
@@ -667,6 +686,11 @@ window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
 .goosic-light .goosic-account-avatar { background: #1d1d24; }
 .goosic-light .goosic-sidebar label.goosic-account-avatar { color: #f6f6f9; }
 .goosic-light button.goosic-sidebar-toggle { color: #1d1d24; }
+.goosic-light button.goosic-toolbar-button,
+.goosic-light menubutton.goosic-toolbar-menu > button { color: #1d1d24; }
+.goosic-light button.goosic-toolbar-button:hover,
+.goosic-light menubutton.goosic-toolbar-menu > button:hover,
+.goosic-light menubutton.goosic-toolbar-menu > button:checked { background: alpha(black, 0.08); }
 .goosic-light .goosic-player-pill {
   background: transparent;
   border: 0;

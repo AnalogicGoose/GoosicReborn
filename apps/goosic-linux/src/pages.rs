@@ -302,6 +302,11 @@ impl Browser {
         self.track_sort = TrackSort::Custom;
     }
 
+    /// The album, playlist or artist open over the route, if any.
+    pub fn detail(&self) -> Option<&EntityReference> {
+        self.detail.as_ref()
+    }
+
     pub fn back(&mut self) {
         self.detail = None;
         self.track_find.clear();

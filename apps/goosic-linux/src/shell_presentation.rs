@@ -197,8 +197,24 @@ impl Shell {
         } else {
             0
         };
+        let toggle_showing = !full && (geometry.narrow || !self.sidebar_open.get());
+        let toolbar_lead = if geometry.left == 0 && toggle_showing {
+            42
+        } else {
+            0
+        };
+        self.page_toolbar.place(
+            geometry.left,
+            geometry.right,
+            toolbar_lead,
+            !full,
+            self.find_bar.is_visible(),
+        );
         let top = if search_showing {
             search_height + 24
+        } else if self.page_toolbar.has_page() {
+            // The page's artwork starts just under the floating toolbar, as on the Mac.
+            crate::page_toolbar::TOP_MARGIN + crate::page_toolbar::BUTTON_SIZE + 14
         } else if geometry.left == 0 {
             42
         } else {

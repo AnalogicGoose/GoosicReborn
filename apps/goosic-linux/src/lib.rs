@@ -22,6 +22,7 @@ mod mpris;
 mod now_playing;
 pub mod official_host;
 mod page_cache;
+mod page_toolbar;
 pub mod pages;
 mod personal_host;
 pub mod playback;
