@@ -141,6 +141,7 @@ public sealed partial class MainWindow : Window
                 }
             };
             WireSystemMediaControls();
+            WireSystemSuspend();
         }
 
         var rules = CheckShellSupport();

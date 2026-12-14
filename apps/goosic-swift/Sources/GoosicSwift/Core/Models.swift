@@ -626,6 +626,7 @@ final class GoosicAppModel: Combine.ObservableObject {
             detail = .playlist("ui-quality")
             adoptFixtureQueue(Array(tracks.prefix(4)), current: 1)
             currentTrack = tracks[1]
+            lyricsVideoID = tracks[1].videoID
             lyrics = GoosicLyrics(source: "fixture", synced: true,
                 lines: (0..<20).map { GoosicLyricsLine(atMs: Int64($0 * 5000), text: "Fixture lyric line \($0 + 1)") })
             lyricsStatus = "Synced lyrics"
@@ -3174,6 +3175,19 @@ final class GoosicAppModel: Combine.ObservableObject {
         listenerPaused = true
         officialPlaybackHost.pause()
         status = "Pause requested; waiting for a validated official-player event."
+    }
+
+    /// Pauses before the computer sleeps, so the renderer has nothing to resume on wake.
+    /// Unlike a media key it does not wait for the command to be available: a track still
+    /// loading is paused too, because its queued play would otherwise start after waking.
+    /// Returns whether a pause was requested.
+    @discardableResult
+    func pauseForSystemSleep() -> Bool {
+        guard playbackState.owner == .officialWebView,
+              officialPlaybackHost.loadedVideoID != nil,
+              !listenerPaused else { return false }
+        pauseOfficialVideo()
+        return listenerPaused
     }
 
     func stopOfficialVideo() {
