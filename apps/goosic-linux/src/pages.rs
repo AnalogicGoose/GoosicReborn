@@ -1317,6 +1317,42 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
 
 /// "12 songs, 41 min" under an album or playlist, as the Mac app writes it: the count says "100+"
 /// while more rows are still to come, and the length is left off until the list is whole.
+/// An album or playlist header's byline and facts, read from the page's subtitle as the Mac reads
+/// them (`CollectionHeaderLines`): the kind is dropped, the first part that is not a number is the
+/// byline, such as the artist or the playlist's owner, and the rest are facts, such as the year.
+///
+/// This is the same for every shell and belongs in `goosic-shell-support`; it lives here until the
+/// next shared change carries it there.
+pub fn header_lines(subtitle: &str, kind: &str) -> (Option<String>, Vec<String>) {
+    const KIND_WORDS: [&str; 8] = [
+        "album",
+        "single",
+        "ep",
+        "playlist",
+        "auto playlist",
+        "liked music",
+        "song",
+        "video",
+    ];
+    let meaningful: Vec<String> = subtitle
+        .split(['•', '·'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter(|part| {
+            let lower = part.to_lowercase();
+            !KIND_WORDS.contains(&lower.as_str()) && lower != kind.to_lowercase()
+        })
+        .map(str::to_owned)
+        .collect();
+    let is_fact = |part: &String| part.chars().next().is_some_and(char::is_numeric);
+    let byline = meaningful.iter().find(|part| !is_fact(part)).cloned();
+    let facts = meaningful
+        .into_iter()
+        .filter(|part| Some(part) != byline.as_ref())
+        .collect();
+    (byline, facts)
+}
+
 pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
     let count = player_text::song_count(tracks.len(), has_more);
     if has_more {
@@ -1337,6 +1373,19 @@ pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_header_reads_its_byline_and_facts_as_the_mac_does() {
+        assert_eq!(
+            header_lines("Album · M83 · 2011", "Album"),
+            (Some("M83".to_owned()), vec!["2011".to_owned()])
+        );
+        assert_eq!(
+            header_lines("Playlist • Goosic • 2.1M views", "Playlist"),
+            (Some("Goosic".to_owned()), vec!["2.1M views".to_owned()])
+        );
+        assert_eq!(header_lines("EP", "Album"), (None, Vec::new()));
+    }
     use goosic_protocol::{
         CatalogItem, CatalogItemKind, CatalogPage, CatalogShelf, ResponsePayload,
     };

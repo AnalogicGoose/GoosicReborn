@@ -1139,8 +1139,9 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
     }
 }
 
-/// macOS `NativeMacCollectionHeader`: rounded artwork beside title, pink byline, metadata,
-/// circular Shuffle button, and frosted glass Play capsule.
+/// macOS `NativeMacCollectionHeader`: a large shadowed cover beside the title, the artist or owner
+/// as a byline, the facts and song count, a round Shuffle and a quiet Play capsule. Beside the
+/// cover while it fits, and stacked under a smaller cover in a narrow window.
 fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     let PageRow::CollectionHeader {
         title,
@@ -1155,42 +1156,77 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     else {
         unreachable!("collection_header draws only a collection header");
     };
-    let (thumbnail, has_more) = (thumbnail.as_deref(), *has_more);
-    let cover = artwork_picture(
-        &actions.artwork,
-        thumbnail,
-        216,
-        216,
-        false,
-        "audio-x-generic-symbolic",
-    );
-    cover.add_css_class("goosic-collection-cover");
+    let (byline, facts) = crate::pages::header_lines(subtitle, kind);
+    let covers: Vec<gtk::Frame> = [(270, "wide"), (158, "narrow")]
+        .into_iter()
+        .map(|(size, name)| {
+            let cover = artwork_picture(
+                &actions.artwork,
+                thumbnail.as_deref(),
+                size,
+                size,
+                false,
+                "audio-x-generic-symbolic",
+            );
+            cover.add_css_class("goosic-collection-cover");
+            cover.set_widget_name(name);
+            cover.set_valign(gtk::Align::End);
+            cover
+        })
+        .collect();
 
     let meta = column(6);
     meta.set_valign(gtk::Align::End);
     meta.set_hexpand(true);
     let heading = plain(if title.is_empty() { kind } else { title });
     heading.add_css_class("goosic-collection-title");
+    heading.set_wrap(true);
+    heading.set_lines(3);
+    heading.set_ellipsize(pango::EllipsizeMode::End);
     meta.append(&heading);
-    if !subtitle.is_empty() {
-        let sub = dim(subtitle);
-        sub.add_css_class("goosic-collection-meta");
-        meta.append(&sub);
+    if let Some(byline) = byline {
+        let artist = tracks
+            .iter()
+            .find(|track| track.artist == byline)
+            .and_then(|track| track.artist_id.clone());
+        let label = single_line(plain(&byline));
+        label.add_css_class("goosic-collection-byline");
+        match artist {
+            Some(artist_id) => {
+                let button = gtk::Button::builder()
+                    .child(&label)
+                    .halign(gtk::Align::Start)
+                    .tooltip_text("Go to Artist")
+                    .build();
+                button.add_css_class("goosic-collection-byline-link");
+                let actions = actions.clone();
+                button.connect_clicked(move |_| {
+                    (actions.open)(EntityReference::Artist(artist_id.clone()))
+                });
+                meta.append(&button);
+            }
+            None => meta.append(&label),
+        }
     }
+    let mut line = facts;
     if !tracks.is_empty() {
-        let count = dim(&crate::pages::collection_count(tracks, has_more));
-        count.add_css_class("goosic-collection-meta");
-        meta.append(&count);
+        line.push(crate::pages::collection_count(tracks, *has_more));
+    }
+    if !line.is_empty() {
+        let facts = single_line(dim(&line.join(" · ")));
+        facts.add_css_class("goosic-collection-meta");
+        meta.append(&facts);
     }
 
-    let buttons = row(10);
-    buttons.set_margin_top(12);
+    let buttons = row(12);
+    buttons.set_margin_top(18);
     let shuffle = gtk::Button::builder()
         .icon_name("media-playlist-shuffle-symbolic")
         .tooltip_text("Shuffle")
         .sensitive(!tracks.is_empty())
         .build();
     shuffle.add_css_class("goosic-collection-circle");
+    shuffle.update_property(&[gtk::accessible::Property::Label("Shuffle")]);
     {
         let (actions, tracks) = (actions.clone(), tracks.clone());
         shuffle.connect_clicked(move |_| (actions.shuffle_play)(tracks.clone()));
@@ -1213,10 +1249,46 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     // Pinning, the library, editing and sorting live in the page toolbar's More menu, as on the Mac.
     meta.append(&buttons);
 
-    let header = row(28);
-    header.append(&cover);
+    let header = row(34);
+    header.set_margin_top(8);
+    for cover in &covers {
+        header.append(cover);
+    }
     header.append(&meta);
-    header
+    // The Mac's ViewThatFits: the cover sits beside the metadata until the page is too narrow,
+    // then a smaller cover stands above it.
+    let probe = gtk::DrawingArea::builder().hexpand(true).build();
+    probe.set_can_target(false);
+    let stacked = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    stacked.append(&header);
+    stacked.append(&probe);
+    let arrange = {
+        let header = header.downgrade();
+        let covers: Vec<_> = covers.iter().map(|c| c.downgrade()).collect();
+        move |width: i32| {
+            let Some(header) = header.upgrade() else {
+                return;
+            };
+            let narrow = width < 270 + 34 + 280;
+            header.set_orientation(if narrow {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+            header.set_spacing(if narrow { 20 } else { 34 });
+            for cover in covers.iter().filter_map(|c| c.upgrade()) {
+                let wide = cover.widget_name() == "wide";
+                cover.set_visible(wide != narrow);
+                cover.set_halign(gtk::Align::Start);
+            }
+        }
+    };
+    arrange(10_000);
+    probe.connect_resize(move |_, width, _| {
+        let arrange = arrange.clone();
+        glib::idle_add_local_once(move || arrange(width));
+    });
+    stacked
 }
 
 /// "Pin Album" or "Unpin Album", as Apple Music words it.

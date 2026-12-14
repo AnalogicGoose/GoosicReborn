@@ -364,33 +364,43 @@ frame.goosic-artwork-round {
   box-shadow: none;
 }
 
-/* Collection header (Album / Playlist). */
+/* Collection header (Album / Playlist), as the Mac draws it: a large shadowed cover, a 32 pt
+   title, the artist or owner as a byline, and Shuffle and Play on quiet frosted fills. */
 frame.goosic-collection-cover {
   border-radius: 10px;
-  box-shadow: 0 14px 32px alpha(black, 0.36);
+  box-shadow: 0 10px 36px alpha(black, 0.30);
 }
-.goosic-collection-title { font-size: 30px; font-weight: 700; }
-.goosic-collection-meta { font-size: 13px; }
+.goosic-collection-title { font-size: 32px; font-weight: 700; }
+.goosic-collection-byline { font-size: 24px; font-weight: 500; }
+.goosic-page button.goosic-collection-byline-link {
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.goosic-page button.goosic-collection-byline-link:hover label { text-decoration: underline; }
+.goosic-collection-meta { font-size: 13px; font-weight: 500; }
 .goosic-page button.goosic-collection-circle {
-  min-width: 36px;
-  min-height: 36px;
+  min-width: 34px;
+  min-height: 34px;
   padding: 0;
   border-radius: 999px;
-  background: alpha(white, 0.12);
-  border: 1px solid alpha(white, 0.18);
+  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.14);
 }
-
 .goosic-page button.goosic-collection-play {
-  min-width: 144px;
-  min-height: 36px;
+  min-width: 150px;
+  min-height: 34px;
+  padding: 0 14px;
   border-radius: 999px;
-  background: #f6f6f9;
-  border: 1px solid alpha(white, 0.20);
-  color: #141418;
-  font-weight: 600;
+  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.14);
+  color: #f6f6f9;
 }
-.goosic-page button.goosic-collection-play label { color: #141418; font-weight: 600; }
-.goosic-page button.goosic-collection-play:hover { background: alpha(white, 0.22); }
+.goosic-page button.goosic-collection-play label { font-size: 14px; font-weight: 600; }
+.goosic-page button.goosic-collection-circle:hover,
+.goosic-page button.goosic-collection-play:hover { background: alpha(white, 0.16); }
 
 /* Artist Hero (macOS NativeMacArtistHero). */
 .goosic-artist-hero-frame {
@@ -823,8 +833,10 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 .goosic-light .goosic-side-panel .goosic-queue-current { background: alpha(black, 0.08); }
 .goosic-light frame.goosic-artwork,
 .goosic-light frame.goosic-artwork-round { background: alpha(black, 0.06); }
-.goosic-light .goosic-page button.goosic-collection-play { background: #1d1d24; border-color: alpha(black, 0.20); color: #f6f6f9; }
-.goosic-light .goosic-page button.goosic-collection-play label { color: #f6f6f9; }
+.goosic-light .goosic-page button.goosic-collection-play,
+.goosic-light .goosic-page button.goosic-collection-circle { background: alpha(black, 0.05); border-color: alpha(black, 0.10); color: #1d1d24; }
+.goosic-light .goosic-page button.goosic-collection-play:hover,
+.goosic-light .goosic-page button.goosic-collection-circle:hover { background: alpha(black, 0.09); }
 .goosic-light scale.goosic-volume highlight { background: alpha(black, 0.65); }
 
 /* The full player's volume fills white, as Music's full-screen volume does, in either appearance. */

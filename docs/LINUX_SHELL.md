@@ -342,6 +342,12 @@ for the hero's height before deepening toward black, in the dark appearance what
 The Mac's blur and dissolve as the hero scrolls away are not drawn on Linux yet: the hero scrolls
 with the page.
 
+An album or playlist header is the Mac's: a 270 px cover with a soft shadow, a 32 px title, the
+artist or owner as a 24 px byline that opens the artist when a song names them, then the facts and
+the song count, such as "2011 · 12 songs, 48 min". `pages::header_lines` splits the subtitle the
+way the Mac's `CollectionHeaderLines` does. Shuffle is a round button and Play a quiet frosted
+capsule, as on the Mac, not a white pill. In a narrow page a 158 px cover stands above the text.
+
 ## Song rows
 
 A song row is drawn the way the Mac draws it. A hairline runs under each row, starting after the
