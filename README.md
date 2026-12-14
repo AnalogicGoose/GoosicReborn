@@ -43,7 +43,7 @@ Experimental builds are available on the [releases page](https://github.com/Anal
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
 | **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** (x86_64) | Alpha | [Linux alpha Flatpak and installation instructions](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.7-linux-alpha.1). See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
+| **Linux** (x86_64) | Alpha | [Linux alpha Flatpak and installation instructions](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.7-linux-alpha.2). See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
 
 On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
 is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
