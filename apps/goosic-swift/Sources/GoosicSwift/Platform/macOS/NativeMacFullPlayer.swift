@@ -387,6 +387,8 @@ struct NativeMacFullPlayer: View {
     /// The spinner in Play's place; see the player bar's. It disables nothing.
     private var loading: Bool { busy || model.isLoadingTrack }
     private var canControl: Bool { model.currentTrack != nil && model.serviceConnected && !busy }
+    /// Play also starts a restored queue's entry, which `canControl` does not count.
+    private var canPlay: Bool { model.canPlayOrResume && model.serviceConnected && !busy }
     private var backdropFile: URL? { model.artworkFile(for: model.currentTrack?.thumbnail) }
     private var lyricsUnavailable: Bool {
         model.lyrics == nil && (model.lyricsStatus == "No lyrics were found for this track."
@@ -763,7 +765,7 @@ struct NativeMacFullPlayer: View {
         .accessibilityLabel(model.isPaused ? "Play" : "Pause")
         .accessibilityValue(loading ? "Loading" : "")
 
-        .disabled(!canControl)
+        .disabled(!canPlay)
     }
 
     private func control(_ title: String, _ symbol: String, size: CGFloat, active: Bool = false,

@@ -35,6 +35,8 @@ final class SavedQueueTests: XCTestCase {
             XCTAssertEqual(next.queue.currentIndex, 1)
             XCTAssertEqual(next.queue.tracks[1].artist, "Artist", "the full row comes back")
             XCTAssertNil(next.currentTrack, "restoring is not playing")
+            XCTAssertTrue(next.canPlayOrResume, "Play can start the restored entry")
+            XCTAssertTrue(next.isPaused)
         }
     }
 
