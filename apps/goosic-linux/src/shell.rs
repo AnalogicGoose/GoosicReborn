@@ -56,12 +56,13 @@ use crate::mini_player::MiniPlayer;
 use crate::mpris::{Mpris, MprisHandlers};
 use crate::official_host::{self, OfficialHost};
 use crate::page_cache::{self, PageCache, Verdict};
+use crate::page_toolbar::{PageMenu, PageToolbar};
 use crate::pages::LibrarySection;
 use crate::pages::{Browser, ShellFacts};
 use crate::personal_host::PersonalHost;
 use crate::playback::{queue_track, Player, Recovery, RendererLoss};
 use crate::player_bar::{BarActions, PlayerBar};
-use crate::side_panels::{LyricsPanel, QueueEdit, QueuePanel};
+use crate::side_panels::{LyricsPanel, PanelSwitch, QueueEdit, QueuePanel};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
 use crate::status_icon::{StatusIcon, TrayHandlers};
 use crate::system_sleep::SystemSleep;
@@ -95,6 +96,8 @@ pub struct Shell {
     sidebar: ui::Sidebar,
     sidebar_glass: GlassFrame,
     sidebar_toggle_glass: GlassFrame,
+    /// Back, Find, Share and More over an album, playlist or artist page.
+    page_toolbar: PageToolbar,
     backdrop: ArtworkBackdrop,
     full_player: FullPlayer,
     mini_player: MiniPlayer,
@@ -106,6 +109,8 @@ pub struct Shell {
     pending_play: RefCell<Option<(CatalogKey, bool)>>,
     /// The shell itself, for work that has to wait for an idle moment.
     me: Weak<Shell>,
+    /// Counts notices, so an older notice's timer leaves a newer one alone.
+    notice_serial: Cell<u64>,
     official: Rc<OfficialHost>,
     personal: Rc<PersonalHost>,
     /// The last copy of each page seen, so going back is instant, as on macOS and Windows.
@@ -135,6 +140,7 @@ pub struct Shell {
     side_glass: GlassFrame,
     queue_panel: QueuePanel,
     lyrics_panel: LyricsPanel,
+    panel_switch: PanelSwitch,
     diagnostics: RefCell<String>,
     pending_preferences: RefCell<Option<PreferencesPatch>>,
     preference_token: Cell<u64>,
@@ -299,7 +305,7 @@ impl Shell {
                 }),
                 unpin: Box::new(forward(weak, Shell::unpin)),
                 edit_sidebar: Box::new(forward_unit(weak, Shell::edit_sidebar)),
-                items: actions,
+                items: actions.clone(),
                 artwork: artwork.clone(),
             });
             let official = OfficialHost::new(official_host::Handlers {
@@ -372,21 +378,25 @@ impl Shell {
                 artwork.clone(),
             );
             let lyrics_panel = LyricsPanel::new(forward(weak, Shell::seek));
+            let panel_switch = PanelSwitch::new(
+                forward_unit(weak, Shell::show_lyrics),
+                forward_unit(weak, Shell::show_queue),
+            );
 
             let client = match launched {
                 Ok(client) => Some(client),
                 Err(error) => {
-                    eprintln!("goosic: {error}");
+                    diag!("goosic: {error}");
                     sidebar.connection.set_label("Offline");
                     sidebar
                         .status
-                        .set_label("The playback service could not start.");
-                    sidebar.status.set_tooltip_text(Some(&error.to_string()));
+                        .set_label(&service_unavailable(&error.to_string()));
                     None
                 }
             };
 
             let panels = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            panels.append(&panel_switch.root);
             panels.append(&queue_panel.root);
             panels.append(&lyrics_panel.root);
             let side = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -413,6 +423,12 @@ impl Shell {
             base_scene.set_child(Some(&backdrop.widget));
             base_scene.add_overlay(&content);
             let underlay_widget: gtk::Widget = base_scene.clone().upcast();
+            let page_toolbar = PageToolbar::new(
+                actions.clone(),
+                &glass,
+                &underlay_widget,
+                forward_unit(weak, Shell::open_find_bar),
+            );
 
             let sidebar_glass =
                 glass.wrap(&sidebar.root, GlassKind::Sidebar, Some(&underlay_widget));
@@ -473,6 +489,8 @@ impl Shell {
             root.add_overlay(personal.widget());
             root.add_overlay(&search_bar);
             root.add_overlay(&find_bar);
+            root.add_overlay(&page_toolbar.back);
+            root.add_overlay(&page_toolbar.trailing);
             root.add_overlay(&sidebar_glass);
             root.add_overlay(&side_glass);
             root.add_overlay(&bar_glass);
@@ -537,6 +555,7 @@ impl Shell {
                 sidebar,
                 sidebar_glass,
                 sidebar_toggle_glass,
+                page_toolbar,
                 backdrop,
                 full_player,
                 mini_player,
@@ -545,6 +564,7 @@ impl Shell {
                 sidebar_prefs: RefCell::new(SidebarPrefs::load()),
                 pending_play: RefCell::new(None),
                 me: weak.clone(),
+                notice_serial: Cell::new(0),
                 official,
                 personal,
                 saved_pages: PageCache::new(),
@@ -568,6 +588,7 @@ impl Shell {
                 side_glass,
                 queue_panel,
                 lyrics_panel,
+                panel_switch,
                 diagnostics: RefCell::new(String::new()),
                 pending_preferences: RefCell::new(None),
                 preference_token: Cell::new(0),
@@ -638,7 +659,10 @@ impl Shell {
                 if error.invalidates_connection() {
                     shell.facts.borrow_mut().connected = false;
                     shell.sidebar.connection.set_label("Offline");
-                    shell.sidebar.status.set_label(&error.to_string());
+                    shell
+                        .sidebar
+                        .status
+                        .set_label(&service_unavailable(&error.to_string()));
                 }
             }
             done(&shell, result);
@@ -664,7 +688,7 @@ impl Shell {
                     .payload
                     .and_then(|payload| payload.message)
                     .unwrap_or_else(|| "goosic-service ready".to_owned());
-                eprintln!("goosic: connected — {message}");
+                diag!("goosic: connected — {message}");
                 self.facts.borrow_mut().connected = true;
                 self.sidebar.connection.set_label("Browsing as a guest");
                 self.sidebar.status.set_label("");
@@ -674,11 +698,11 @@ impl Shell {
             }
             Err(error) => {
                 let (code, message) = error.describe();
-                eprintln!("goosic: could not connect ({code}): {message}");
+                diag!("goosic: could not connect ({code}): {message}");
                 self.sidebar.connection.set_label("Offline");
                 self.sidebar
                     .status
-                    .set_label(&format!("Could not reach goosic-service.\n{message}"));
+                    .set_label(&service_unavailable(&message));
             }
         }
     }
@@ -912,8 +936,8 @@ impl Shell {
             return;
         }
         if self.sidebar_prefs.borrow().pins.len() >= crate::sidebar_prefs::MAXIMUM_PINS {
-            self.set_status(&format!(
-                "The sidebar holds {} pins. Unpin one to make room.",
+            self.notify(&format!(
+                "You can pin up to {} items. Unpin one to make room.",
                 crate::sidebar_prefs::MAXIMUM_PINS
             ));
             return;
@@ -978,7 +1002,9 @@ impl Shell {
     }
 
     fn set_debug_mode(self: &Rc<Self>, enabled: bool) {
+        crate::diagnostics::set_enabled(enabled);
         self.facts.borrow_mut().debug_mode = enabled;
+        self.refresh_player();
         self.render_soon();
     }
 
@@ -1003,8 +1029,8 @@ impl Shell {
                 return;
             }
             if let crate::updater::UpdateStatus::Available { ref version, .. } = status {
-                shell.set_status(&format!(
-                    "Goosic v{version} is available in Settings → Updates."
+                shell.notify(&format!(
+                    "Goosic {version} is available. Update in Settings."
                 ));
             }
             shell.facts.borrow_mut().update_status = status;
@@ -1040,7 +1066,7 @@ impl Shell {
         }
         self.find_bar.set_visible(true);
         self.find_entry.grab_focus();
-        self.glass.invalidate();
+        self.apply_layout();
     }
 
     pub(super) fn close_find_bar(self: &Rc<Self>) {
@@ -1069,7 +1095,7 @@ impl Shell {
             .as_ref()
             .map(|t| t.video_id.clone())
         else {
-            return self.set_status("Play a song before importing timed lyrics.");
+            return self.notify("Play a song to import its lyrics.");
         };
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Goosic Timed Lyrics (*.json)"));
@@ -1114,12 +1140,12 @@ impl Shell {
                             }
                             shell.queue_visible.set(false);
                             shell.sync_side_panels();
-                            shell.set_status(&format!("Imported timed lyrics from {label}."));
+                            shell.notify("Lyrics imported.");
                         }
-                        Err(reason) => shell.set_status(&reason),
+                        Err(reason) => shell.notify(&reason),
                     },
                     Err(error) => {
-                        shell.set_status(&format!("Could not read lyrics file: {error}"));
+                        shell.fail("Couldn't read that lyrics file", &error.to_string());
                     }
                 }
             },
@@ -1136,9 +1162,9 @@ impl Shell {
             "unsubscribeArtist"
         };
         let msg = if subscribed {
-            "Subscribed to artist."
+            "Following."
         } else {
-            "Unsubscribed from artist."
+            "Unfollowed."
         };
         self.mutate_library(op, json!({"channelId": artist_id}), msg);
     }
@@ -1180,7 +1206,7 @@ impl Shell {
     /// never carries credentials over.
     fn import_legacy_preferences(self: &Rc<Self>) {
         if !self.facts.borrow().legacy_available {
-            return self.set_status("No previous Goosic preferences were found on this machine.");
+            return self.notify("No earlier Goosic settings were found.");
         }
         self.set_status("Importing preferences from the previous Goosic…");
         self.send(
@@ -1193,16 +1219,11 @@ impl Shell {
                         shell.adopt_settings(settings);
                     }
                     shell.render();
-                    shell.set_status(
-                        payload
-                            .message
-                            .as_deref()
-                            .unwrap_or("Imported preferences from the previous Goosic."),
-                    );
+                    shell.notify("Settings imported from the earlier Goosic.");
                 }
                 Err(error) => {
                     let (_, message) = error.describe();
-                    shell.set_status(&format!("Could not import previous preferences: {message}"));
+                    shell.fail("Couldn't import your earlier settings", &message);
                 }
             },
         );
@@ -1379,7 +1400,7 @@ impl Shell {
             let title = entry.text().trim().to_owned();
             if let Some(shell) = weak.upgrade() {
                 if title.is_empty() {
-                    shell.set_status("Enter a playlist name.");
+                    shell.notify("A playlist needs a name.");
                 } else {
                     shell.mutate_library(
                         "createPlaylist",
@@ -1399,7 +1420,7 @@ impl Shell {
         self.mutate_library(
             "rateTrack",
             json!({"videoId": video_id, "status": "LIKE"}),
-            "Song liked.",
+            "Added to Liked Music.",
         );
     }
 
@@ -1407,7 +1428,7 @@ impl Shell {
         self.mutate_library(
             "rateTrack",
             json!({"videoId": video_id, "status": "INDIFFERENT"}),
-            "Song removed from liked songs.",
+            "Removed from Liked Music.",
         );
     }
 
@@ -1416,9 +1437,9 @@ impl Shell {
             "ratePlaylist",
             json!({"playlistId": playlist_id, "saved": saved}),
             if saved {
-                "Playlist saved to Library."
+                "Added to Library."
             } else {
-                "Playlist removed from Library."
+                "Removed from Library."
             },
         );
     }
@@ -1451,7 +1472,7 @@ impl Shell {
                         .find(|item| item["id"].as_str() == Some(bare))
                 });
                 let Some(found) = found else {
-                    shell.set_status("Only a playlist you own can be managed.");
+                    shell.notify("Only your own playlists can be edited.");
                     return;
                 };
                 let title = found["title"].as_str().unwrap_or("Playlist").to_owned();
@@ -1488,7 +1509,7 @@ impl Shell {
             if let Some(shell) = weak.upgrade() {
                 let title = name.text().trim().to_owned();
                 if title.is_empty() {
-                    shell.set_status("Enter a playlist name.");
+                    shell.notify("A playlist needs a name.");
                 } else {
                     shell.mutate_library(
                         "renamePlaylist",
@@ -1582,9 +1603,9 @@ impl Shell {
                         shell.browser.borrow_mut().clear_account_pages();
                         shell.expire_saved_pages(account.as_deref());
                         shell.navigate(Route::Library);
-                        shell.set_status("Playlist deleted.");
+                        shell.notify("Playlist deleted.");
                     }
-                    Err(message) => shell.set_status(&message),
+                    Err(message) => shell.fail("Couldn't delete the playlist", &message),
                 }
             },
         );
@@ -1617,7 +1638,7 @@ impl Shell {
                     .cloned()
                     .unwrap_or_default();
                 if playlists.is_empty() {
-                    shell.set_status("Create a playlist in Library before adding a song.");
+                    shell.notify("Create a playlist first, then add songs to it.");
                     return;
                 }
                 let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -1646,7 +1667,7 @@ impl Shell {
                                 shell.mutate_library(
                                     "addToPlaylist",
                                     json!({"playlistId": playlist_id, "videoId": video_id}),
-                                    "Song added to playlist.",
+                                    "Added to playlist.",
                                 );
                             }
                             if let Some(window) = dismiss.upgrade() {
@@ -1685,10 +1706,10 @@ impl Shell {
                         .set(shell.catalog_epoch.get().wrapping_add(1));
                     shell.browser.borrow_mut().clear_account_pages();
                     shell.expire_saved_pages(account.as_deref());
-                    shell.set_status(success);
+                    shell.notify(success);
                     shell.load_current(true);
                 }
-                Err(message) => shell.set_status(&message),
+                Err(message) => shell.fail("Couldn't update your library", &message),
             }
         });
     }
@@ -1896,7 +1917,7 @@ impl Shell {
                         }
                     }
                     Err(message) => {
-                        eprintln!("goosic: library warm-up skipped {name}: {message}");
+                        diag!("goosic: library warm-up skipped {name}: {message}");
                     }
                 }
                 shell.warm_library_from(scope, index + 1);
@@ -1955,10 +1976,15 @@ impl Shell {
                 .to_string(),
         );
         self.sidebar.update_account_menu(&facts);
-        let (rows, searching) = {
+        let (rows, searching, menu) = {
             let browser = self.browser.borrow();
-            (browser.rows(&facts), browser.shows_search_bar())
+            let rows = browser.rows(&facts);
+            let menu = browser
+                .detail()
+                .map(|entity| PageMenu::from_rows(entity, &rows, browser.can_find_tracks()));
+            (rows, browser.shows_search_bar(), menu)
         };
+        self.page_toolbar.update(menu);
         self.start_pending_play(&rows);
         ui::set_rows(&self.rows, rows);
         self.search_bar.set_visible(searching);
@@ -2060,9 +2086,13 @@ impl Shell {
             }
         };
         self.queue(command, std::slice::from_ref(&track));
-        self.set_status(&format!(
-            "Added {title} {}.",
-            if next { "to play next" } else { "to the queue" }
+        self.notify(&format!(
+            "{title} {}.",
+            if next {
+                "will play next"
+            } else {
+                "was added to Up Next"
+            }
         ));
         self.queue_visible.set(true);
         self.lyrics.borrow_mut().visible = false;
@@ -2101,11 +2131,6 @@ impl Shell {
                     }
                 }
                 QueueEdit::ClearUpcoming => vec![Command::ClearUpcoming { now }],
-                // Songs already played, before the one playing; Previous no longer reaches them.
-                QueueEdit::ClearPlayed => (0..player.index)
-                    .filter_map(|row| player.entry_at(row))
-                    .map(|entry| Command::Remove { entry })
-                    .collect(),
                 QueueEdit::UndoClear => vec![Command::UndoClear { now }],
             }
         };
@@ -2133,7 +2158,12 @@ impl Shell {
     /// A command that may start another song, sent only when one may start.
     fn move_queue(self: &Rc<Self>, command: Command, carried: &[Track]) {
         if let Some(reason) = self.queue_move_blocked() {
-            return self.set_status(reason);
+            // Waiting out an ad is the one block a listener can act on, so it is said aloud.
+            return if reason == IN_ADVERTISEMENT {
+                self.notify("You can change songs when the ad ends.")
+            } else {
+                self.set_status(reason)
+            };
         }
         self.queue(command, carried);
     }
@@ -2165,7 +2195,7 @@ impl Shell {
                         ..Default::default()
                     });
                 }
-                Effect::Notice { text } => self.set_status(&text),
+                Effect::Notice { text } => self.queue_notice(&text),
             }
         }
         // Drawn once the signal that asked has returned: a queue row may have asked to remove
@@ -2207,7 +2237,7 @@ impl Shell {
                     let (code, message) = error.describe();
                     shell.queue(Command::RadioFailed { request }, &[]);
                     if code != "catalogEmpty" {
-                        shell.set_status(&format!("Could not load the radio: {message}"));
+                        shell.fail("Couldn't start the station", &message);
                     }
                     return;
                 }
@@ -2315,8 +2345,7 @@ impl Shell {
                     }
                 });
             }
-            Recovery::GiveUp => self
-                .set_status("The official player stopped unexpectedly. Press play to try again."),
+            Recovery::GiveUp => self.notify("Playback stopped. Press play to try again."),
         }
     }
 
@@ -2401,7 +2430,7 @@ impl Shell {
         self.official.pause();
         self.official_moved_on(requested_video_id);
         self.player.borrow_mut().pause_next_load = false;
-        self.set_status(&format!("“{title}” {reason}, so it was skipped."));
+        self.notify(&format!("“{title}” {reason}, so it was skipped."));
         self.render_soon();
     }
 
@@ -2446,9 +2475,7 @@ impl Shell {
                     glib::ControlFlow::Continue
                 }
                 StartWatchAction::GiveUp => {
-                    eprintln!(
-                        "goosic: the requested track never started; treating it as unplayable"
-                    );
+                    diag!("goosic: the requested track never started; treating it as unplayable");
                     shell.skip_unplayable(requested.unwrap_or_default(), "didn’t start playing");
                     glib::ControlFlow::Break
                 }
@@ -2502,7 +2529,7 @@ impl Shell {
                 now,
             );
             match watched {
-                WatchChange::Interrupted(kind) => eprintln!(
+                WatchChange::Interrupted(kind) => diag!(
                     "goosic: playback interrupted ({kind:?}) at {:.1}/{:.1}s of {}, state {}{}",
                     event.current_time,
                     event.duration,
@@ -2515,7 +2542,7 @@ impl Shell {
                     }
                 ),
                 WatchChange::Recovered => {
-                    eprintln!("goosic: playback recovered at {:.1}s", event.current_time)
+                    diag!("goosic: playback recovered at {:.1}s", event.current_time)
                 }
                 WatchChange::Unchanged => {}
             }
@@ -2710,7 +2737,7 @@ impl Shell {
         let entry = queued.and_then(|_| self.player.borrow().current_entry());
         match entry {
             Some(entry) => self.move_queue(Command::Jump { entry }, &[]),
-            None => self.set_status("Choose a track to begin."),
+            None => self.notify("Choose a song to play."),
         }
     }
 
@@ -2734,7 +2761,7 @@ impl Shell {
         let target = {
             let player = self.player.borrow();
             if player.advertisement {
-                Err("Seeking is unavailable during advertisements.")
+                Err("You can't skip ahead during an ad.")
             } else if player.transition() != PlaybackTransition::Idle
                 || !is_seekable(player.duration, player.lease.owner, player.advertisement)
             {
@@ -2755,7 +2782,7 @@ impl Shell {
                 self.official.seek(target);
                 self.refresh_player();
             }
-            Err(reason) if !reason.is_empty() => self.set_status(reason),
+            Err(reason) if !reason.is_empty() => self.notify(reason),
             // Put the slider back where the player really is.
             Err(_) => self.refresh_player(),
         }
@@ -2763,7 +2790,7 @@ impl Shell {
 
     fn set_volume(self: &Rc<Self>, volume: f64) {
         if self.player.borrow().advertisement {
-            return self.set_status("Volume is unchanged during advertisements.");
+            return self.notify("Volume can't be changed during an ad.");
         }
         let Some(volume) = clamp_volume(volume) else {
             return;
@@ -2796,7 +2823,7 @@ impl Shell {
             }
         };
         let Some(muted) = muted else {
-            return self.set_status("Mute is unavailable during advertisements.");
+            return self.notify("Sound can't be muted during an ad.");
         };
         self.official.set_muted(muted);
         self.save_preferences(PreferencesPatch {
@@ -2946,7 +2973,7 @@ impl Shell {
                 }
                 Err(error) => {
                     let (_, message) = error.describe();
-                    shell.set_status(&format!("Could not read accounts: {message}"));
+                    shell.fail("Couldn't load your accounts", &message);
                 }
             },
         );
@@ -3068,7 +3095,7 @@ impl Shell {
         }
         match web_profile::write_saved_queue(text.as_deref()) {
             Ok(()) => self.saved_queue_version.set(Some(version)),
-            Err(error) => eprintln!("goosic: could not save the queue: {error}"),
+            Err(error) => diag!("goosic: could not save the queue: {error}"),
         }
     }
 
@@ -3148,7 +3175,7 @@ impl Shell {
         let refusal = if !login::can_interact(busy) {
             Some("An account change is already in progress.")
         } else if advertisement {
-            Some("Accounts cannot change during an advertisement.")
+            Some("You can switch accounts when the ad ends.")
         } else if !login::can_start_account_transition(advertisement, transition) {
             Some(PENDING)
         } else if self.client.is_none() {
@@ -3157,7 +3184,9 @@ impl Shell {
             None
         };
         if let Some(refusal) = refusal {
-            self.set_status(refusal);
+            if crate::diagnostics::enabled() || refusal != PENDING {
+                self.notify(refusal);
+            }
             return false;
         }
         self.facts.borrow_mut().account_busy = true;
@@ -3175,7 +3204,7 @@ impl Shell {
             .map(|_| self.active_profile());
         self.personal.bind(profile);
         self.render_soon();
-        self.set_status(message);
+        self.notify(message);
         self.load_current(false);
         self.warm_library();
     }
@@ -3246,7 +3275,11 @@ impl Shell {
                         let (_, message) = error.describe();
                         fail(
                             shell,
-                            format!("Could not stop playback for the account change: {message}"),
+                            failure_text(
+                                "Couldn't switch accounts",
+                                &format!("playback did not stop: {message}"),
+                                crate::diagnostics::enabled(),
+                            ),
                         );
                     }
                 }
@@ -3279,7 +3312,7 @@ impl Shell {
             },
         );
         *self.login.borrow_mut() = Some(host);
-        self.set_status("Sign in with Google in the window that opened.");
+        self.notify("Sign in to Google in the window that opened.");
     }
 
     /// Stores the account Rust will know. Nothing about the sign-in is promoted yet.
@@ -3311,7 +3344,11 @@ impl Shell {
                 Err(error) => {
                     web_profile::discard_staging(result.profile_id);
                     let (_, message) = error.describe();
-                    shell.end_account_operation(&format!("Could not save the account: {message}"));
+                    shell.end_account_operation(&failure_text(
+                        "Couldn't finish signing in",
+                        &message,
+                        crate::diagnostics::enabled(),
+                    ));
                 }
             },
         );
@@ -3363,10 +3400,15 @@ impl Shell {
                 ));
                 return;
             }
-            let message = match activated {
-                Err(message) => format!("Rust did not activate the account: {message}"),
-                Ok(()) => "The sign-in could not be kept on disk.".to_owned(),
+            let detail = match activated {
+                Err(message) => format!("the service did not activate the account: {message}"),
+                Ok(()) => "the sign-in could not be kept on disk".to_owned(),
             };
+            let message = failure_text(
+                "Couldn't finish signing in",
+                &detail,
+                crate::diagnostics::enabled(),
+            );
             shell.roll_back_sign_in(account_id.clone(), result.profile_id, token, message);
         });
     }
@@ -3394,10 +3436,7 @@ impl Shell {
                     }
                     message
                 }
-                Err(_) => format!(
-                    "{message} Removing the half-made account also failed; reopen Settings \
-                     before trying again."
-                ),
+                Err(_) => format!("{message} Reopen Settings before you try again."),
             };
             shell.official.bind_profile(shell.active_profile());
             shell.player.borrow_mut().finish_transition(token);
@@ -3458,17 +3497,19 @@ impl Shell {
                                 web_profile::delete_profile(profile);
                             }
                             shell.end_account_operation(if removed.is_some() {
-                                "Account removed from this machine."
+                                "Account removed."
                             } else if target.is_none() {
                                 "Signed out."
                             } else {
-                                "Active account changed."
+                                "Switched accounts."
                             });
                         }
                         Err(error) => {
                             let (_, message) = error.describe();
-                            shell.end_account_operation(&format!(
-                                "The account change failed: {message}"
+                            shell.end_account_operation(&failure_text(
+                                "Couldn't switch accounts",
+                                &message,
+                                crate::diagnostics::enabled(),
                             ));
                         }
                     }
@@ -3535,6 +3576,20 @@ impl Shell {
             ..Default::default()
         });
         self.sync_side_panels();
+    }
+
+    /// The side panel's switch chose Lyrics; it shows them in place of Up Next.
+    fn show_lyrics(self: &Rc<Self>) {
+        if !self.lyrics.borrow().visible {
+            self.toggle_lyrics();
+        }
+    }
+
+    /// The side panel's switch chose Up Next; it shows the queue in place of the lyrics.
+    fn show_queue(self: &Rc<Self>) {
+        if !self.queue_visible.get() {
+            self.toggle_queue();
+        }
     }
 
     pub fn toggle_lyrics(self: &Rc<Self>) {
@@ -3614,7 +3669,9 @@ impl Shell {
                 if let Some(parent) = self.queue_panel.root.parent().and_downcast::<gtk::Box>() {
                     parent.remove(&self.queue_panel.root);
                 }
-                panels.prepend(&self.queue_panel.root);
+                // Under the Lyrics and Up Next switch, which is always the first child.
+                panels.insert_child_after(&self.queue_panel.root, Some(&self.panel_switch.root));
+                crate::side_panels::set_panel_margins(&self.queue_panel.root);
             }
         }
         self.queue_panel.root.set_visible(queue);
@@ -3622,6 +3679,7 @@ impl Shell {
         self.side_glass
             .set_visible((queue || lyrics) && !self.full_open.get());
         self.bar.set_panels(lyrics, queue);
+        self.panel_switch.set(lyrics, queue);
         self.full_player.set_panels(lyrics, queue);
         self.apply_layout();
         self.refresh_panels();
@@ -3664,9 +3722,50 @@ impl Shell {
         }
     }
 
+    /// Records what the player reports about itself. Only Debug mode shows it.
     fn set_status(&self, message: &str) {
         self.player.borrow_mut().status = message.to_owned();
         self.refresh_player();
+    }
+
+    /// Tells the listener something in the player bar, for a few seconds.
+    fn notify(&self, message: &str) {
+        let serial = self.notice_serial.get() + 1;
+        self.notice_serial.set(serial);
+        {
+            let mut player = self.player.borrow_mut();
+            player.notice = message.to_owned();
+            player.status = message.to_owned();
+        }
+        self.refresh_player();
+        let weak = self.me.clone();
+        glib::timeout_add_local_once(NOTICE_DURATION, move || {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            if shell.notice_serial.get() == serial {
+                shell.player.borrow_mut().notice.clear();
+                shell.refresh_player();
+            }
+        });
+    }
+
+    /// Passes the queue's own notices on, keeping its idle remarks to Debug mode.
+    fn queue_notice(&self, text: &str) {
+        if matches!(text, "Choose a track to begin." | "The queue has finished.") {
+            self.set_status(text);
+        } else {
+            self.notify(text);
+        }
+    }
+
+    /// Tells the listener something failed, with the technical reason only in Debug mode.
+    fn fail(&self, sentence: &str, detail: &str) {
+        self.notify(&failure_text(
+            sentence,
+            detail,
+            crate::diagnostics::enabled(),
+        ));
     }
 
     fn refresh_player(&self) {
@@ -3680,6 +3779,7 @@ impl Shell {
         {
             let player = self.player.borrow();
             self.bar.update(&player, loaded);
+            ui::set_now_playing(player.current.as_ref().map(|t| t.video_id.as_str()));
             let cancel_end_timer = self.sleep_end_track.borrow().as_ref().is_some_and(|id| {
                 player
                     .current
@@ -3748,6 +3848,21 @@ impl Shell {
 fn played_length(player: &Player) -> Option<f64> {
     (player.confirmed && !player.advertisement && player.duration > 0.0).then_some(player.duration)
 }
+
+/// What the sidebar says when the playback service is down, with the reason only in Debug mode.
+fn service_unavailable(detail: &str) -> String {
+    let sentence = "The playback service is unavailable.";
+    if crate::diagnostics::enabled() && !detail.trim().is_empty() {
+        format!("{sentence}\n{}", detail.trim())
+    } else {
+        sentence.to_owned()
+    }
+}
+
+/// How long a notice stays in the player bar.
+const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
+use crate::diagnostics::failure_text;
 
 fn forward<A: 'static>(weak: &Weak<Shell>, method: fn(&Rc<Shell>, A)) -> impl Fn(A) + 'static {
     let weak = weak.clone();
@@ -3821,6 +3936,14 @@ mod presentation_tests {
         std::fs::create_dir_all(&directory).unwrap();
         let child = window.child().unwrap();
         let snapshot = gtk::Snapshot::new();
+        // Render at the window's own scale, so a HiDPI capture shows the pixels a HiDPI screen
+        // does rather than a 1x downsample.
+        let scale = window
+            .surface()
+            .map(|surface| surface.scale() as f32)
+            .unwrap_or(1.0)
+            .max(1.0);
+        snapshot.scale(scale, scale);
         let base = if window.has_css_class("goosic-high-contrast") {
             gdk::RGBA::new(0.0, 0.0, 0.0, 1.0)
         } else if window.has_css_class("goosic-immersive") {
@@ -3841,7 +3964,12 @@ mod presentation_tests {
             f64::from(child.height()),
         );
         let node = snapshot.to_node().expect("a visible window renders");
-        let rect = graphene::Rect::new(0.0, 0.0, child.width() as f32, child.height() as f32);
+        let rect = graphene::Rect::new(
+            0.0,
+            0.0,
+            (child.width() as f32 * scale).ceil(),
+            (child.height() as f32 * scale).ceil(),
+        );
         let texture = window
             .renderer()
             .unwrap()
@@ -4045,6 +4173,22 @@ mod presentation_tests {
         shell.toggle_queue();
         settle();
         capture(&shell.window, "queue-wide");
+        assert_eq!(
+            usize::try_from(shell.queue_panel.row_count()).unwrap(),
+            shell.player.borrow().queue.len(),
+            "Up Next draws one row per queued song"
+        );
+        assert!(
+            shell.queue_panel.clear_sensitive(),
+            "Clear Up Next is offered while songs wait after the one playing"
+        );
+        assert!(shell.panel_switch.root.is_mapped());
+        shell.show_lyrics();
+        settle();
+        assert!(!shell.queue_visible.get() && shell.lyrics.borrow().visible);
+        shell.show_queue();
+        settle();
+        assert!(shell.queue_visible.get() && !shell.lyrics.borrow().visible);
         shell.toggle_queue();
 
         // Capture a customised sidebar: Charts and Moods & genres hidden, three pins, and the
@@ -4140,78 +4284,144 @@ mod presentation_tests {
         capture(&shell.window, "search-wide");
 
         // Capture Artist Hero page with sampled tint and frosted round actions
-        ui::set_rows(
-            &shell.rows,
-            vec![
-                PageRow::Back,
-                PageRow::ArtistHero {
-                    artist_id: "UC1".into(),
-                    name: "Beach House".into(),
-                    header: Box::new(goosic_protocol::ArtistHeader {
-                        banner: Some(remote.into()),
-                        portrait: None,
-                        audience: Some("12.4M monthly audience".into()),
-                        description: Some("Dream pop duo formed in Baltimore.".into()),
-                        subscribers: Some("1.8M".into()),
-                    }),
-                    tracks: tracks.clone(),
-                    playing_here: None,
-                },
-                PageRow::ShelfTitle("Top Songs".into()),
-                PageRow::Track {
-                    track: Box::new(tracks[2].clone()),
-                    context: tracks.clone(),
-                    album_column: false,
-                },
-                PageRow::ShowAll("VLOLAK5uy_every_song".into()),
-            ],
-        );
+        let artist_rows = vec![
+            PageRow::Back,
+            PageRow::ArtistHero {
+                artist_id: "UC1".into(),
+                name: "Beach House".into(),
+                header: Box::new(goosic_protocol::ArtistHeader {
+                    banner: Some(remote.into()),
+                    portrait: None,
+                    audience: Some("12.4M monthly audience".into()),
+                    description: Some("Dream pop duo formed in Baltimore.".into()),
+                    subscribers: Some("1.8M".into()),
+                }),
+                tracks: tracks.clone(),
+                playing_here: None,
+            },
+            PageRow::ShelfTitle("Top Songs".into()),
+            PageRow::Track {
+                track: Box::new(tracks[2].clone()),
+                context: tracks.clone(),
+                album_column: false,
+                numbered: false,
+            },
+            PageRow::ShowAll("VLOLAK5uy_every_song".into()),
+        ];
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Artist("UC1".into()),
+            &artist_rows,
+            false,
+        )));
+        ui::set_rows(&shell.rows, artist_rows);
         shell.search_bar.set_visible(false);
         shell.apply_layout();
         settle();
+        assert!(shell.page_toolbar.back.is_visible());
+        assert!(shell.page_toolbar.trailing.is_visible());
         capture(&shell.window, "artist-hero-wide");
 
         // Capture a playlist whose list continues: its count reads "N+ songs" until it is whole
-        ui::set_rows(
-            &shell.rows,
-            vec![
-                PageRow::Back,
-                PageRow::CollectionHeader {
-                    title: "Late Night Drive".into(),
-                    subtitle: "Playlist · Goosic".into(),
-                    kind: "Playlist".into(),
-                    thumbnail: Some(remote.into()),
-                    tracks: tracks.clone(),
-                    playlist_id: None,
-                    has_more: true,
-                    sort: Some(crate::pages::TrackSort::Album),
-                    playing_here: Some(false),
-                    pin: Some(crate::sidebar_prefs::Pin::new(
-                        "playlist",
-                        "PLfixture",
-                        "Late Night Drive",
-                    )),
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[0].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[1].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::Track {
-                    track: Box::new(tracks[2].clone()),
-                    context: tracks.clone(),
-                    album_column: true,
-                },
-                PageRow::More(crate::pages::MoreRow::Available),
-            ],
-        );
+        let collection_rows = vec![
+            PageRow::Back,
+            PageRow::CollectionHeader {
+                title: "Late Night Drive".into(),
+                subtitle: "Playlist · Goosic".into(),
+                kind: "Playlist".into(),
+                thumbnail: Some(remote.into()),
+                tracks: tracks.clone(),
+                playlist_id: None,
+                has_more: true,
+                sort: Some(crate::pages::TrackSort::Album),
+                playing_here: Some(false),
+                pin: Some(crate::sidebar_prefs::Pin::new(
+                    "playlist",
+                    "PLfixture",
+                    "Late Night Drive",
+                )),
+            },
+            PageRow::Track {
+                track: Box::new(tracks[0].clone()),
+                context: tracks.clone(),
+                album_column: true,
+                numbered: false,
+            },
+            PageRow::Track {
+                track: Box::new(tracks[1].clone()),
+                context: tracks.clone(),
+                album_column: true,
+                numbered: false,
+            },
+            PageRow::Track {
+                track: Box::new(tracks[2].clone()),
+                context: tracks.clone(),
+                album_column: true,
+                numbered: false,
+            },
+            PageRow::More(crate::pages::MoreRow::Available),
+        ];
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Playlist("VLPLfixture".into()),
+            &collection_rows,
+            true,
+        )));
+        ui::set_rows(&shell.rows, collection_rows);
+        shell.apply_layout();
         settle();
         capture(&shell.window, "collection-more-wide");
+        // The page's More menu, shown in a window of its own as the card menu is above.
+        let page_menu = shell
+            .page_toolbar
+            .popover()
+            .expect("a page has a More menu");
+        let page_items = page_menu.child().unwrap();
+        page_menu.set_child(None::<&gtk::Widget>);
+        let page_window = gtk::Window::builder()
+            .title("Page menu")
+            .default_width(220)
+            .child(&page_items)
+            .build();
+        page_window.add_css_class("goosic-popover");
+        page_window.present();
+        settle();
+        capture(&page_window, "page-more-menu");
+        page_window.close();
+
+        // An album numbers its songs, marks the one playing and draws hairlines between them.
+        let album_rows: Vec<PageRow> = std::iter::once(PageRow::Back)
+            .chain(std::iter::once(PageRow::CollectionHeader {
+                title: "Hurry Up, We're Dreaming".into(),
+                subtitle: "Album · M83 · 2011".into(),
+                kind: "Album".into(),
+                thumbnail: Some(remote.into()),
+                tracks: tracks.clone(),
+                playlist_id: None,
+                has_more: false,
+                sort: None,
+                playing_here: None,
+                pin: None,
+            }))
+            .chain(tracks.iter().map(|track| PageRow::Track {
+                track: Box::new(track.clone()),
+                context: tracks.clone(),
+                album_column: false,
+                numbered: true,
+            }))
+            .collect();
+        shell.page_toolbar.update(Some(PageMenu::from_rows(
+            &EntityReference::Album("MPREfixture".into()),
+            &album_rows,
+            true,
+        )));
+        ui::set_now_playing(Some(&tracks[1].video_id));
+        ui::set_rows(&shell.rows, album_rows);
+        shell.apply_layout();
+        settle();
+        capture(&shell.window, "album-wide");
+        ui::set_now_playing(None);
+        shell.page_toolbar.update(None);
+        shell.apply_layout();
+        settle();
 
         // Capture Mini Player window
         shell.open_mini_player();
@@ -4393,6 +4603,7 @@ mod presentation_tests {
             facts.launch_at_login = Some(true);
             facts.launch_at_login_error = Some("Goosic couldn’t change its login item.".into());
         }
+        ui::set_settings_tab("playback");
         shell.render();
         settle();
         let login = labelled_descendant(&shell.scroller, "Launch at login")
@@ -4413,6 +4624,13 @@ mod presentation_tests {
         }
         shell.set_update_channel(UpdateChannel::Stable);
         shell.scroller.vadjustment().set_value(0.0);
+        ui::set_settings_tab("accounts");
+        settle();
+        capture(&shell.window, "settings-accounts-narrow");
+        ui::set_settings_tab("advanced");
+        settle();
+        capture(&shell.window, "settings-advanced-narrow");
+        ui::set_settings_tab("general");
         settle();
         assert!(
             shell.window.width() <= 500,
@@ -4424,6 +4642,32 @@ mod presentation_tests {
         shell.apply_layout();
         settle();
         capture(&shell.window, "settings-light-narrow");
+        // The Mac's Appearance and Liquid Glass rows sit beside their names on a wide window.
+        shell.window.set_default_size(1180, 780);
+        shell.navigate(Route::Settings);
+        settle();
+        shell.scroller.vadjustment().set_value(90.0);
+        settle();
+        capture(&shell.window, "settings-appearance-light-wide");
+        {
+            let content = shell.window.child().unwrap();
+            let name = labelled_descendant(&content, "Liquid Glass").expect("the Liquid Glass row");
+            let slider = descendant_with_class(&content, "goosic-glass-tint-slider")
+                .expect("the Liquid Glass slider");
+            let name_box = name.compute_bounds(&content).unwrap();
+            let slider_box = slider.compute_bounds(&content).unwrap();
+            assert!(
+                slider_box.x() > name_box.x() + name_box.width(),
+                "the slider sits right of its name on a wide window"
+            );
+            assert!(
+                slider_box.x() + slider_box.width() <= shell.window.width() as f32,
+                "the slider stays inside the window"
+            );
+        }
+        shell.window.set_default_size(480, 640);
+        shell.scroller.vadjustment().set_value(0.0);
+        settle();
         shell.toggle_full_player();
         settle();
         capture(&shell.window, "full-from-light-narrow");
@@ -4434,6 +4678,22 @@ mod presentation_tests {
         capture(&shell.window, "full-high-contrast-narrow");
         assert!(!shell.backdrop.widget.is_visible());
         shell.window.destroy();
+    }
+
+    /// The first widget under `root` with the CSS class `class`.
+    fn descendant_with_class(root: &impl IsA<gtk::Widget>, class: &str) -> Option<gtk::Widget> {
+        let mut pending = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = pending.pop() {
+            if widget.has_css_class(class) {
+                return Some(widget);
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        None
     }
 
     /// The first widget under `root` holding a label that starts with `text`.

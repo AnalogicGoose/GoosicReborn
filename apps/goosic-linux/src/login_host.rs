@@ -198,7 +198,7 @@ impl LoginHost {
             // Returning Break removes this source, so its id must not be removed again.
             self.poll.borrow_mut().take();
             // Without this the window simply vanishes, which looks the same as a crash.
-            eprintln!(
+            diag!(
                 "goosic login: gave up waiting for a completed sign-in after {}s",
                 COMPLETION_TIMEOUT.as_secs()
             );
@@ -236,7 +236,7 @@ impl LoginHost {
                         Err(error) => {
                             // The page's exception, never the page's URL or content.
                             if !host.failure_reported.replace(true) {
-                                eprintln!("goosic login: the completion check failed: {error}");
+                                diag!("goosic login: the completion check failed: {error}");
                             }
                         }
                     }

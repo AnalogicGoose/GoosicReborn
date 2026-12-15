@@ -14,12 +14,98 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
+use crate::liquid_glass::{FrameGlass, Material};
+use crate::spark_glass::glass::GlassStyle;
+
 thread_local! {
     /// Prevents recursive glass snapshots if an underlay ever references a widget containing glass.
     static IN_GLASS_SNAPSHOT: Cell<bool> = const { Cell::new(false) };
     /// Whether live blur is affordable: false once the window turns out to be drawn by GTK's
     /// software renderer.
     static BLUR: Cell<bool> = const { Cell::new(true) };
+    /// Every glass frame, so a change of material can redraw them all.
+    static FRAMES: RefCell<Vec<glib::WeakRef<GlassFrame>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How far past its own edges a Liquid Glass frame reads the window behind it, in logical pixels,
+/// so refraction near the rim bends real content in instead of a clamped edge.
+const LIQUID_MARGIN: f32 = 8.0;
+
+/// How far past the shape the Liquid Glass result is kept, in device pixels, so SparkGlass's
+/// half-pixel outline shows. Any wider and the copy of the window behind the glass shows as a
+/// ring wherever it differs from what the window really draws there, such as under a scrim.
+const LIQUID_RIM_PX: f32 = 1.0;
+
+/// On a HiDPI screen, the share of its pixels SparkGlass draws at. Glass is mostly blurred
+/// backdrop, so drawing it a little below the screen's density and letting GSK scale it up costs
+/// far less (about half the pixels at 2x) and only softens its rim a touch.
+const HIDPI_LIQUID_SHARE: f32 = 0.75;
+
+/// On a screen of 2x or more, the share of its density frosted glass blurs at: half, so a 2x
+/// screen blurs a 1x copy of the backdrop with half the radius in pixels, about an eighth of the
+/// work. A blur hides the lost detail.
+const HIDPI_FROST_SHARE: f32 = 0.5;
+
+/// The scale frosted glass blurs at on a screen of `display` device pixels per logical pixel, or
+/// `None` below 2x, where it blurs in place at the screen's own.
+fn frost_render_scale(display: f32) -> Option<f32> {
+    (display >= 2.0).then_some(display * HIDPI_FROST_SHARE)
+}
+
+/// The backdrop behind a frosted frame, blurred: what part of the underlay to read, from where,
+/// and how much to blur it.
+struct Frost<'a> {
+    underlay: &'a gtk::Widget,
+    parent: &'a gtk::Widget,
+    /// Where the underlay starts, relative to the frame.
+    offset: graphene::Point,
+    radius: f32,
+    /// The opaque colour under the backdrop, so transparent parts blur to it and not to black.
+    base: gdk::RGBA,
+    /// The frame's bounds grown by the blur radius, in the frame's coordinates.
+    sample: graphene::Rect,
+}
+
+impl Frost<'_> {
+    fn append(&self, snapshot: &gtk::Snapshot) {
+        snapshot.push_blur(f64::from(self.radius));
+        snapshot.push_clip(&self.sample);
+        snapshot.append_color(&self.base, &self.sample);
+        snapshot.save();
+        snapshot.translate(&self.offset);
+        self.parent.snapshot_child(self.underlay, snapshot);
+        snapshot.restore();
+        snapshot.pop();
+        snapshot.pop();
+    }
+}
+
+/// The scale SparkGlass draws at for a surface of `display` device pixels per logical pixel: the
+/// screen's own below 2x, and from 2x up the HiDPI share of it.
+fn liquid_render_scale(display: f32) -> f32 {
+    if display >= 2.0 {
+        display * HIDPI_LIQUID_SHARE
+    } else {
+        display
+    }
+}
+
+/// At the clear end of the Liquid Glass slider, the share of its blur and veil frosted glass keeps.
+const CLEAR_BLUR: f32 = 0.5;
+const CLEAR_VEIL: f32 = 0.35;
+
+/// Redraws every glass frame, for when the glass material itself changed.
+pub fn redraw_all() {
+    FRAMES.with(|frames| {
+        frames.borrow_mut().retain(|weak| {
+            if let Some(frame) = weak.upgrade() {
+                frame.queue_draw();
+                true
+            } else {
+                false
+            }
+        });
+    });
 }
 
 /// Whether GTK draws on the GPU with the renderer it picked for a window. Frosted glass renders the
@@ -103,24 +189,24 @@ impl GlassKind {
 
     fn tint(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar, false) => gdk::RGBA::new(0.08, 0.07, 0.12, 0.50),
-            (Self::Sidebar, true) => gdk::RGBA::new(0.95, 0.95, 0.98, 0.62),
-            (Self::SidebarOverlay, false) => gdk::RGBA::new(0.09, 0.08, 0.13, 0.72),
-            (Self::SidebarOverlay, true) => gdk::RGBA::new(0.96, 0.96, 0.99, 0.80),
-            (Self::SidePanel, false) => gdk::RGBA::new(0.08, 0.07, 0.13, 0.68),
-            (Self::SidePanel, true) => gdk::RGBA::new(0.95, 0.95, 0.98, 0.78),
+            (Self::Sidebar, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::Sidebar, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
+            (Self::SidebarOverlay, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.94),
+            (Self::SidebarOverlay, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.80),
+            (Self::SidePanel, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::SidePanel, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.78),
             (Self::PlayerPill | Self::PlayerStacked, false) => {
-                gdk::RGBA::new(0.13, 0.11, 0.19, 0.56)
+                gdk::RGBA::new(0.17, 0.17, 0.17, 0.86)
             }
             (Self::PlayerPill | Self::PlayerStacked, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.68),
-            (Self::SearchPill, false) => gdk::RGBA::new(0.14, 0.12, 0.20, 0.52),
+            (Self::SearchPill, false) => gdk::RGBA::new(0.20, 0.20, 0.20, 0.52),
             (Self::SearchPill, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.70),
-            (Self::SegmentedPill, false) => gdk::RGBA::new(0.12, 0.10, 0.18, 0.54),
-            (Self::SegmentedPill, true) => gdk::RGBA::new(0.94, 0.94, 0.97, 0.68),
-            (Self::Capsule, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.34),
-            (Self::Circle, _) => gdk::RGBA::new(0.12, 0.11, 0.16, 0.30),
+            (Self::SegmentedPill, false) => gdk::RGBA::new(0.20, 0.20, 0.20, 0.54),
+            (Self::SegmentedPill, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.68),
+            (Self::Capsule, _) => gdk::RGBA::new(0.13, 0.13, 0.13, 0.34),
+            (Self::Circle, _) => gdk::RGBA::new(0.13, 0.13, 0.13, 0.30),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
-            (Self::Card, false) => gdk::RGBA::new(0.12, 0.11, 0.18, 0.56),
+            (Self::Card, false) => gdk::RGBA::new(0.157, 0.157, 0.157, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
         }
     }
@@ -132,7 +218,7 @@ impl GlassKind {
             }
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.14),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.16),
-            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.11),
+            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.06),
             (_, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.36),
         }
     }
@@ -141,7 +227,7 @@ impl GlassKind {
         let color = match (self, light) {
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.24),
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.30),
-            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.20),
+            (_, false) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.12),
             (_, true) => gdk::RGBA::new(0.0, 0.0, 0.0, 0.11),
         };
         let widths = match self {
@@ -150,6 +236,55 @@ impl GlassKind {
             _ => [1.0, 1.0, 1.0, 1.0],
         };
         (widths, color)
+    }
+
+    /// SparkGlass's size class: the Full Player's clear glass is its clear style; everything else
+    /// is the Figma "Liquid Glass - Regular" material, frost 16 at full tint.
+    fn liquid_style(self) -> GlassStyle {
+        match self {
+            Self::ClearCapsule | Self::ClearCircle => GlassStyle::Thin,
+            Self::Sidebar | Self::SidebarOverlay | Self::SidePanel => GlassStyle::Navigation,
+            _ => GlassStyle::Regular,
+        }
+    }
+
+    /// Whether SparkGlass draws the dark tint. Clear glass sits on artwork and keeps the light one.
+    fn liquid_dark(self, light: bool) -> bool {
+        !light && !matches!(self, Self::ClearCapsule | Self::ClearCircle)
+    }
+
+    /// Figma corner smoothing: the iOS squircle on rounded shapes, square corners on panels.
+    /// Continuous-corner smoothing for SparkGlass. Only cards get it: on a capsule or a circle it
+    /// flattens the round ends into a squircle, which reads as a cut edge.
+    fn liquid_smoothing(self) -> f32 {
+        match self {
+            Self::PlayerStacked | Self::Card => 0.6,
+            _ => 0.0,
+        }
+    }
+
+    /// The Figma drop shadow under floating Liquid Glass, as SparkGlass's shader draws it: 0 8 48
+    /// at 25% on light glass, 0 18 48 at 45% on dark. Docked panels and clear glass have none.
+    fn liquid_shadow(self, light: bool) -> Option<(f32, f32, f32, gdk::RGBA)> {
+        let (dy, alpha) = if light { (8.0, 0.25) } else { (18.0, 0.45) };
+        match self {
+            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle => None,
+            Self::SidebarOverlay => Some((dy, 0.0, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
+            _ => Some((0.0, dy, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
+        }
+    }
+
+    /// The opaque colour behind glass, so the window's own transparency never shows through.
+    fn base(self, light: bool) -> gdk::RGBA {
+        if matches!(self, Self::ClearCapsule | Self::ClearCircle) {
+            gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+        } else if matches!(self, Self::Capsule | Self::Circle) {
+            gdk::RGBA::new(0.07, 0.07, 0.07, 1.0)
+        } else if light {
+            gdk::RGBA::new(0.984, 0.984, 0.992, 1.0)
+        } else {
+            gdk::RGBA::new(0.118, 0.118, 0.118, 1.0)
+        }
     }
 
     fn shadow(self, light: bool) -> Option<(f32, f32, f32, gdk::RGBA)> {
@@ -180,6 +315,11 @@ mod imp {
         pub kind: Cell<GlassKind>,
         pub light: Cell<bool>,
         pub high_contrast: Cell<bool>,
+        /// Take light and high contrast from the window's classes at each draw, for glass that no
+        /// `GlassGroup` keeps up to date (the Settings preview).
+        pub follow_window: Cell<bool>,
+        /// This frame's SparkGlass renderer, made on its first Liquid Glass draw.
+        pub liquid: RefCell<Option<FrameGlass>>,
     }
 
     #[glib::object_subclass]
@@ -199,6 +339,161 @@ mod imp {
             if let Some(child) = self.child.borrow_mut().take() {
                 child.unparent();
             }
+            self.liquid.borrow_mut().take();
+        }
+    }
+
+    impl GlassFrame {
+        /// Draws this frame as Liquid Glass with SparkGlass, when glass may bend light here, and
+        /// says whether it did. The slice of window behind the frame becomes SparkGlass's
+        /// backdrop; the result is kept to the shape and its outline, over GSK's drop shadow.
+        /// On a screen of 2x or more, blurs the backdrop at a lower density in a texture of its
+        /// own and lets GSK scale it up, which costs a fraction of blurring at the screen's
+        /// density and looks the same once frosted. False when it can't, so the caller blurs
+        /// in place.
+        fn append_downscaled_frost(&self, snapshot: &gtk::Snapshot, frost: &Frost) -> bool {
+            let obj = self.obj();
+            let Some(native) = obj.native() else {
+                return false;
+            };
+            let display_scale = native
+                .surface()
+                .map(|surface| surface.scale() as f32)
+                .unwrap_or_else(|| obj.scale_factor() as f32);
+            let Some(scale) = frost_render_scale(display_scale) else {
+                return false;
+            };
+            let Some(renderer) = native.renderer() else {
+                return false;
+            };
+            let sample = frost.sample;
+            let offscreen = gtk::Snapshot::new();
+            offscreen.scale(scale, scale);
+            offscreen.translate(&graphene::Point::new(-sample.x(), -sample.y()));
+            frost.append(&offscreen);
+            let Some(node) = offscreen.to_node() else {
+                return false;
+            };
+            let viewport = graphene::Rect::new(
+                0.0,
+                0.0,
+                (sample.width() * scale).ceil(),
+                (sample.height() * scale).ceil(),
+            );
+            let texture = renderer.render_texture(&node, Some(&viewport));
+            snapshot.append_texture(&texture, &sample);
+            true
+        }
+
+        fn snapshot_liquid(&self, snapshot: &gtk::Snapshot, width: f32, height: f32) -> bool {
+            if !blur_enabled()
+                || !crate::liquid_glass::bending_enabled()
+                || !crate::liquid_glass::available()
+                || IN_GLASS_SNAPSHOT.with(Cell::get)
+            {
+                return false;
+            }
+            let obj = self.obj();
+            let Some(underlay) = self.underlay.upgrade() else {
+                return false;
+            };
+            let (Some(underlay_parent), Some(rel), Some(native)) = (
+                underlay.parent(),
+                obj.compute_bounds(&underlay),
+                obj.native(),
+            ) else {
+                return false;
+            };
+            let Some(renderer) = native.renderer() else {
+                return false;
+            };
+            let display_scale = native
+                .surface()
+                .map(|surface| surface.scale() as f32)
+                .unwrap_or_else(|| obj.scale_factor() as f32)
+                .max(1.0);
+            // SparkGlass draws at this scale; the clip below still follows the screen's pixels.
+            let scale = liquid_render_scale(display_scale);
+            let kind = self.kind.get();
+            let light = self.light.get();
+            let margin = LIQUID_MARGIN;
+            let region = graphene::Rect::new(
+                -margin,
+                -margin,
+                width + margin * 2.0,
+                height + margin * 2.0,
+            );
+
+            let behind = gtk::Snapshot::new();
+            behind.scale(scale, scale);
+            behind.append_color(
+                &kind.base(light),
+                &graphene::Rect::new(0.0, 0.0, region.width(), region.height()),
+            );
+            behind.translate(&graphene::Point::new(margin - rel.x(), margin - rel.y()));
+            IN_GLASS_SNAPSHOT.with(|busy| busy.set(true));
+            underlay_parent.snapshot_child(&underlay, &behind);
+            IN_GLASS_SNAPSHOT.with(|busy| busy.set(false));
+            let Some(node) = behind.to_node() else {
+                return false;
+            };
+            let viewport = graphene::Rect::new(
+                0.0,
+                0.0,
+                (region.width() * scale).ceil(),
+                (region.height() * scale).ceil(),
+            );
+            let started = std::time::Instant::now();
+            let backdrop = renderer.render_texture(&node, Some(&viewport));
+            crate::liquid_glass::phase!(0, started);
+
+            let mut liquid = self.liquid.borrow_mut();
+            if liquid.is_none() {
+                *liquid = FrameGlass::new(&obj.display());
+            }
+            let Some(frame_glass) = liquid.as_mut() else {
+                return false;
+            };
+            let radius = kind.corner_radius(height);
+            let material = Material {
+                style: kind.liquid_style(),
+                dark: kind.liquid_dark(light),
+                radius: radius * scale,
+                smoothing: kind.liquid_smoothing(),
+                scale,
+                tint: crate::liquid_glass::glass_tint(),
+            };
+            let shape = graphene::Rect::new(
+                margin * scale,
+                margin * scale,
+                width * scale,
+                height * scale,
+            );
+            let Some(glass) = frame_glass.draw(&backdrop, shape, material) else {
+                return false;
+            };
+
+            let bounds = graphene::Rect::new(0.0, 0.0, width, height);
+            if let Some((dx, dy, blur, color)) = kind.liquid_shadow(light) {
+                let rounded = gsk::RoundedRect::from_rect(bounds, radius);
+                snapshot.append_outset_shadow(&rounded, &color, dx, dy, 0.0, blur);
+            }
+            let rim_width = LIQUID_RIM_PX / display_scale;
+            let rim = graphene::Rect::new(
+                -rim_width,
+                -rim_width,
+                width + rim_width * 2.0,
+                height + rim_width * 2.0,
+            );
+            let rim_radius = if radius > 0.0 {
+                radius + rim_width
+            } else {
+                0.0
+            };
+            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(rim, rim_radius));
+            snapshot.append_texture(&glass, &region);
+            snapshot.pop();
+            true
         }
     }
 
@@ -208,6 +503,13 @@ mod imp {
             let width = obj.width() as f32;
             let height = obj.height() as f32;
             if width > 0.0 && height > 0.0 {
+                if self.follow_window.get() {
+                    if let Some(root) = obj.root() {
+                        self.light.set(root.has_css_class("goosic-light"));
+                        self.high_contrast
+                            .set(root.has_css_class("goosic-high-contrast"));
+                    }
+                }
                 let kind = self.kind.get();
                 let light = self.light.get();
                 let high_contrast = self.high_contrast.get();
@@ -226,6 +528,8 @@ mod imp {
                         _ => [2.0, 2.0, 2.0, 2.0],
                     };
                     snapshot.append_border(&rounded, &widths, &[white, white, white, white]);
+                } else if self.snapshot_liquid(snapshot, width, height) {
+                    // SparkGlass drew the glass.
                 } else {
                     if let Some((dx, dy, blur, color)) = kind.shadow(light) {
                         snapshot.append_outset_shadow(&rounded, &color, dx, dy, 0.0, blur);
@@ -234,15 +538,7 @@ mod imp {
 
                     // Opaque base prevents sharp underlying pixels from bleeding through the blur.
                     // Clear glass has no base of its own: only the blurred backdrop shows.
-                    let base = if matches!(kind, GlassKind::ClearCapsule | GlassKind::ClearCircle) {
-                        gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
-                    } else if matches!(kind, GlassKind::Capsule | GlassKind::Circle) {
-                        gdk::RGBA::new(0.06, 0.05, 0.09, 1.0)
-                    } else if light {
-                        gdk::RGBA::new(0.96, 0.96, 0.98, 1.0)
-                    } else {
-                        gdk::RGBA::new(0.09, 0.08, 0.13, 1.0)
-                    };
+                    let base = kind.base(light);
                     snapshot.append_color(&base, &bounds);
 
                     let should_blur = blur_enabled() && IN_GLASS_SNAPSHOT.with(|busy| !busy.get());
@@ -250,7 +546,12 @@ mod imp {
                         if let Some(underlay) = self.underlay.upgrade() {
                             if let Some(underlay_parent) = underlay.parent() {
                                 if let Some(rel) = obj.compute_bounds(&underlay) {
-                                    let blur_r = kind.blur_radius();
+                                    let blur_r = kind.blur_radius()
+                                        * crate::liquid_glass::toward_tinted(
+                                            crate::liquid_glass::glass_tint(),
+                                            CLEAR_BLUR,
+                                            1.0,
+                                        );
                                     // Clip tightly around this frame (+blur margin) so GSK only
                                     // blurs the slice behind the glass instead of the full window.
                                     let sample_rect = graphene::Rect::new(
@@ -260,23 +561,34 @@ mod imp {
                                         height + blur_r * 2.0,
                                     );
                                     IN_GLASS_SNAPSHOT.with(|busy| busy.set(true));
-                                    snapshot.push_blur(f64::from(blur_r));
-                                    snapshot.push_clip(&sample_rect);
-                                    snapshot.append_color(&base, &sample_rect);
-                                    snapshot.save();
-                                    snapshot.translate(&graphene::Point::new(-rel.x(), -rel.y()));
-                                    underlay_parent.snapshot_child(&underlay, snapshot);
-                                    snapshot.restore();
-                                    snapshot.pop();
-                                    snapshot.pop();
+                                    let frost = Frost {
+                                        underlay: &underlay,
+                                        parent: &underlay_parent,
+                                        offset: graphene::Point::new(-rel.x(), -rel.y()),
+                                        radius: blur_r,
+                                        base,
+                                        sample: sample_rect,
+                                    };
+                                    if !self.append_downscaled_frost(snapshot, &frost) {
+                                        frost.append(snapshot);
+                                    }
                                     IN_GLASS_SNAPSHOT.with(|busy| busy.set(false));
                                 }
                             }
                         }
                     }
 
-                    // Translucent frosted veil.
-                    snapshot.append_color(&kind.tint(light), &bounds);
+                    // Translucent frosted veil, as tinted as the Liquid Glass setting asks.
+                    let mut veil = kind.tint(light);
+                    veil.set_alpha(
+                        veil.alpha()
+                            * crate::liquid_glass::toward_tinted(
+                                crate::liquid_glass::glass_tint(),
+                                CLEAR_VEIL,
+                                1.0,
+                            ),
+                    );
+                    snapshot.append_color(&veil, &bounds);
 
                     // Subtle top-edge luminous sheen for depth without Liquid Glass distortion.
                     let top = kind.specular_top(light);
@@ -319,6 +631,7 @@ impl GlassFrame {
     pub fn new(kind: GlassKind) -> Self {
         let frame: Self = glib::Object::new();
         frame.imp().kind.set(kind);
+        FRAMES.with(|frames| frames.borrow_mut().push(frame.downgrade()));
         frame
     }
 
@@ -341,6 +654,12 @@ impl GlassFrame {
         if self.imp().kind.replace(kind) != kind {
             self.queue_draw();
         }
+    }
+
+    /// Takes light and high contrast from the window at each draw instead of from a group.
+    pub fn follow_window_appearance(&self) {
+        self.imp().follow_window.set(true);
+        self.queue_draw();
     }
 
     pub fn set_appearance(&self, light: bool, high_contrast: bool) {
@@ -437,6 +756,22 @@ impl GlassGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frosted_glass_blurs_at_half_density_from_2x() {
+        assert_eq!(frost_render_scale(1.0), None);
+        assert_eq!(frost_render_scale(1.5), None);
+        assert_eq!(frost_render_scale(2.0), Some(1.0));
+        assert_eq!(frost_render_scale(3.0), Some(1.5));
+    }
+
+    #[test]
+    fn hidpi_glass_draws_a_little_below_the_screen() {
+        assert_eq!(liquid_render_scale(1.0), 1.0);
+        assert_eq!(liquid_render_scale(1.25), 1.25);
+        assert_eq!(liquid_render_scale(2.0), 1.5);
+        assert_eq!(liquid_render_scale(3.0), 2.25);
+    }
 
     #[test]
     fn only_the_software_renderer_gives_up_live_blur() {

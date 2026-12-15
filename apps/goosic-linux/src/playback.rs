@@ -130,8 +130,10 @@ pub struct Player {
     pub autoplay: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    /// What the shell tells the user about playback.
+    /// What the player reports about itself, shown only in Debug mode.
     pub status: String,
+    /// A short message for the listener, shown in the player bar for a few seconds.
+    pub notice: String,
     /// Video IDs the official player refused this session. Rows stay visible, dimmed, with a reason.
     pub refused_video_ids: HashSet<String>,
     /// Carries a listener pause across a refused-swap automatic advance into the next load.
@@ -198,6 +200,7 @@ impl Player {
             shuffle: false,
             repeat: RepeatMode::Off,
             status: "Choose a track to begin.".to_owned(),
+            notice: String::new(),
             refused_video_ids: HashSet::new(),
             pause_next_load: false,
             last_sample_at: None,

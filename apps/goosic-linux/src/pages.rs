@@ -165,6 +165,8 @@ pub enum PageRow {
         context: Rc<[Track]>,
         /// A playlist gathers songs from many albums, so its rows name the album in a column.
         album_column: bool,
+        /// An album's song shows its place on the album in place of its artwork, as on the Mac.
+        numbered: bool,
     },
     ShelfTitle(String),
     /// Four compact song rows per horizontal column, matching macOS Quick picks.
@@ -300,6 +302,11 @@ impl Browser {
         self.detail = Some(entity);
         self.track_find.clear();
         self.track_sort = TrackSort::Custom;
+    }
+
+    /// The album, playlist or artist open over the route, if any.
+    pub fn detail(&self) -> Option<&EntityReference> {
+        self.detail.as_ref()
     }
 
     pub fn back(&mut self) {
@@ -917,7 +924,22 @@ impl Browser {
                 }
             }
         }
-        rows.extend(body_rows(state, &format!("this {}", kind.to_lowercase())));
+        let body = body_rows(state, &format!("this {}", kind.to_lowercase()));
+        let album = matches!(entity, EntityReference::Album(_));
+        rows.extend(body.into_iter().map(|row| match row {
+            PageRow::Track {
+                track,
+                context,
+                album_column,
+                ..
+            } if album => PageRow::Track {
+                track,
+                context,
+                album_column,
+                numbered: true,
+            },
+            row => row,
+        }));
         rows
     }
 }
@@ -976,7 +998,7 @@ pub fn route_title(route: Route) -> &'static str {
 
 fn route_subtitle(route: Route) -> &'static str {
     match route {
-        Route::Settings => "Preferences, accounts, and the service",
+        Route::Settings => "Preferences and accounts",
         Route::Home
         | Route::Explore
         | Route::Search
@@ -984,6 +1006,34 @@ fn route_subtitle(route: Route) -> &'static str {
         | Route::Charts
         | Route::MoodsAndGenres
         | Route::NewReleases => "",
+    }
+}
+
+/// A failed page in plain words, as on the Mac and in Apple Music. The service's own reason
+/// shows only in Debug mode.
+fn page_failure(code: &str, message: &str, subject: &str) -> (String, String) {
+    let debug = crate::diagnostics::enabled();
+    match code {
+        "catalogEmpty" => {
+            let text = failure_text(code, message, subject);
+            (text.title, text.detail)
+        }
+        "catalogUnavailable" => (
+            "Couldn't connect".to_owned(),
+            "Could not reach YouTube Music. Check your connection and try again.".to_owned(),
+        ),
+        "offline" => (
+            "Not connected".to_owned(),
+            crate::diagnostics::failure_text("The playback service is unavailable", message, debug),
+        ),
+        _ => (
+            format!("Couldn't load {subject}"),
+            if debug && !message.trim().is_empty() {
+                message.trim().to_owned()
+            } else {
+                "Try again in a moment.".to_owned()
+            },
+        ),
     }
 }
 
@@ -997,11 +1047,8 @@ fn body_rows(state: &LoadState, subject: &str) -> Vec<PageRow> {
             subject: subject.to_owned(),
         }],
         LoadState::Failed { code, message } => {
-            let text = failure_text(code, message, subject);
-            vec![PageRow::Failure {
-                title: text.title,
-                detail: text.detail,
-            }]
+            let (title, detail) = page_failure(code, message, subject);
+            vec![PageRow::Failure { title, detail }]
         }
         LoadState::Loaded(page) if page.is_empty() => vec![PageRow::Empty {
             title: "Nothing to show".to_owned(),
@@ -1038,6 +1085,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
             track,
             context,
             album_column,
+            numbered,
         } => {
             if track.explicit {
                 return None;
@@ -1052,6 +1100,7 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 track,
                 context,
                 album_column,
+                numbered,
             })
         }
         PageRow::PlayAll(tracks) => {
@@ -1158,6 +1207,7 @@ fn track_rows(list: &Rc<[Track]>) -> Vec<PageRow> {
             track: Box::new(track.clone()),
             context: list.clone(),
             album_column: false,
+            numbered: false,
         })
         .collect()
 }
@@ -1284,6 +1334,7 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
             track,
             context,
             album_column: true,
+            numbered: false,
         };
     }
     out
@@ -1291,6 +1342,42 @@ fn arrange_playlist(rows: Vec<PageRow>, order: TrackSort) -> Vec<PageRow> {
 
 /// "12 songs, 41 min" under an album or playlist, as the Mac app writes it: the count says "100+"
 /// while more rows are still to come, and the length is left off until the list is whole.
+/// An album or playlist header's byline and facts, read from the page's subtitle as the Mac reads
+/// them (`CollectionHeaderLines`): the kind is dropped, the first part that is not a number is the
+/// byline, such as the artist or the playlist's owner, and the rest are facts, such as the year.
+///
+/// This is the same for every shell and belongs in `goosic-shell-support`; it lives here until the
+/// next shared change carries it there.
+pub fn header_lines(subtitle: &str, kind: &str) -> (Option<String>, Vec<String>) {
+    const KIND_WORDS: [&str; 8] = [
+        "album",
+        "single",
+        "ep",
+        "playlist",
+        "auto playlist",
+        "liked music",
+        "song",
+        "video",
+    ];
+    let meaningful: Vec<String> = subtitle
+        .split(['•', '·'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter(|part| {
+            let lower = part.to_lowercase();
+            !KIND_WORDS.contains(&lower.as_str()) && lower != kind.to_lowercase()
+        })
+        .map(str::to_owned)
+        .collect();
+    let is_fact = |part: &String| part.chars().next().is_some_and(char::is_numeric);
+    let byline = meaningful.iter().find(|part| !is_fact(part)).cloned();
+    let facts = meaningful
+        .into_iter()
+        .filter(|part| Some(part) != byline.as_ref())
+        .collect();
+    (byline, facts)
+}
+
 pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
     let count = player_text::song_count(tracks.len(), has_more);
     if has_more {
@@ -1311,6 +1398,19 @@ pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_header_reads_its_byline_and_facts_as_the_mac_does() {
+        assert_eq!(
+            header_lines("Album · M83 · 2011", "Album"),
+            (Some("M83".to_owned()), vec!["2011".to_owned()])
+        );
+        assert_eq!(
+            header_lines("Playlist • Goosic • 2.1M views", "Playlist"),
+            (Some("Goosic".to_owned()), vec!["2.1M views".to_owned()])
+        );
+        assert_eq!(header_lines("EP", "Album"), (None, Vec::new()));
+    }
     use goosic_protocol::{
         CatalogItem, CatalogItemKind, CatalogPage, CatalogShelf, ResponsePayload,
     };
@@ -1524,6 +1624,7 @@ mod tests {
                         track,
                         context,
                         album_column,
+                        ..
                     } => {
                         assert!(album_column, "a playlist shows its albums");
                         assert_eq!(
@@ -1619,9 +1720,7 @@ mod tests {
             }),
         );
         let rows = rows(&browser);
-        assert!(
-            matches!(&rows[1], PageRow::Failure { title, .. } if title == "Catalog unreachable")
-        );
+        assert!(matches!(&rows[1], PageRow::Failure { title, .. } if title == "Couldn't connect"));
     }
 
     #[test]
@@ -1630,9 +1729,11 @@ mod tests {
         let key = browser.current_key().unwrap();
         browser.fail_offline(key);
         let rows = rows(&browser);
-        assert!(
-            matches!(&rows[1], PageRow::Failure { title, .. } if title == "Service not connected")
-        );
+        assert!(matches!(
+            &rows[1],
+            PageRow::Failure { title, detail }
+                if title == "Not connected" && !detail.contains("Rust")
+        ));
     }
 
     #[test]

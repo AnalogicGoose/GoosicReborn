@@ -725,7 +725,7 @@ impl OfficialHost {
                 view.set_is_muted(true);
             }
             if !loading && !host.warned_volume_guard.replace(true) {
-                eprintln!("goosic: {failure}; WebKit playback is muted for safety");
+                diag!("goosic: {failure}; WebKit playback is muted for safety");
                 host.status("Volume protection is unavailable; WebKit playback is muted.");
             }
         });
@@ -927,7 +927,7 @@ impl OfficialHost {
             Verdict::Rejected {
                 reason,
                 superseded: true,
-            } => eprintln!("goosic: refused an official-player report: {reason}"),
+            } => diag!("goosic: refused an official-player report: {reason}"),
             Verdict::Rejected { reason, .. } => {
                 self.status(&format!("Rejected an official-player report: {reason}."))
             }
@@ -1020,7 +1020,7 @@ impl OfficialHost {
         view.set_is_muted(true);
         self.invalidate_expectations();
         self.document_live.set(false);
-        eprintln!("goosic: the official renderer was lost ({loss:?}): {detail}");
+        diag!("goosic: the official renderer was lost ({loss:?}): {detail}");
         (self.handlers.on_renderer_lost)(loss);
     }
 

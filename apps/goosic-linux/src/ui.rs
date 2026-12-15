@@ -17,7 +17,6 @@ use crate::artwork::ArtworkCache;
 use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::pages::{route_title, LibrarySection, MoreRow, PageRow, ShellFacts, TrackSort};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
-use crate::theme;
 
 /// What a row can ask the shell to do, and the artwork cache rows draw from.
 pub struct Actions {
@@ -198,15 +197,18 @@ fn same_row(old: &PageRow, new: &PageRow) -> bool {
                 track: old_track,
                 context: old_context,
                 album_column: old_column,
+                numbered: old_numbered,
             },
             PageRow::Track {
                 track: new_track,
                 context: new_context,
                 album_column: new_column,
+                numbered: new_numbered,
             },
         ) => {
             old_track == new_track
                 && old_column == new_column
+                && old_numbered == new_numbered
                 && (Rc::ptr_eq(old_context, new_context)
                     || (old_context.len() == new_context.len()
                         && old_context
@@ -304,7 +306,10 @@ fn pin_icon(pin: &Pin) -> &'static str {
 
 /// Opens the menu `build` makes at the point a secondary click landed on `widget`. The popover is
 /// made for each click and unparented when it closes, so a redrawn sidebar leaves nothing behind.
-fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popover + 'static) {
+pub(crate) fn context_click(
+    widget: &impl IsA<gtk::Widget>,
+    build: impl Fn() -> gtk::Popover + 'static,
+) {
     let build = Rc::new(build);
     let show = move |target: &gtk::Widget, x: f64, y: f64| {
         let popover = build();
@@ -349,7 +354,7 @@ fn context_click(widget: &impl IsA<gtk::Widget>, build: impl Fn() -> gtk::Popove
     widget.add_controller(keys);
 }
 
-fn menu_popover() -> (gtk::Popover, gtk::Box) {
+pub(crate) fn menu_popover() -> (gtk::Popover, gtk::Box) {
     let menu = column(4);
     menu.set_margin_top(6);
     menu.set_margin_bottom(6);
@@ -361,7 +366,12 @@ fn menu_popover() -> (gtk::Popover, gtk::Box) {
     (popover, menu)
 }
 
-fn menu_item(menu: &gtk::Box, popover: &gtk::Popover, label: &str, action: impl Fn() + 'static) {
+pub(crate) fn menu_item(
+    menu: &gtk::Box,
+    popover: &gtk::Popover,
+    label: &str,
+    action: impl Fn() + 'static,
+) {
     let button = gtk::Button::with_label(label);
     button.add_css_class("flat");
     if let Some(child) = button.child().and_downcast::<gtk::Label>() {
@@ -462,6 +472,8 @@ impl Sidebar {
             let (actions, close) = (self.actions.clone(), self.account_popover.clone());
             settings.connect_clicked(move |_| {
                 close.popdown();
+                // The account menu opens Settings on Accounts, as the Mac's does.
+                set_settings_tab("accounts");
                 (actions.navigate)(Route::Settings);
             });
         }
@@ -953,21 +965,8 @@ fn filter_label(filter: SearchFilter) -> &'static str {
 fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
     match page_row {
         PageRow::Clearance(height) => gtk::Box::builder().height_request(*height).build().upcast(),
-        PageRow::Back => {
-            let icon = gtk::Image::from_icon_name("go-previous-symbolic");
-            let label = plain("Back");
-            let content = row(4);
-            content.append(&icon);
-            content.append(&label);
-            let back = gtk::Button::builder()
-                .child(&content)
-                .halign(gtk::Align::Start)
-                .build();
-            back.add_css_class("goosic-back-button");
-            let actions = actions.clone();
-            back.connect_clicked(move |_| (actions.back)());
-            padded(&back, 10, 4)
-        }
+        // Back is the round button on the floating page toolbar; the row only marks the page.
+        PageRow::Back => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         PageRow::Header { title, subtitle } => {
             let header = column(4);
             let heading = plain(title);
@@ -985,13 +984,15 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             header,
             tracks,
             playing_here,
-        } => padded(
-            &artist_hero(artist_id, name, header, tracks, *playing_here, actions),
-            4,
-            18,
-        ),
+        } => {
+            // The hero fills the page edge to edge, under the floating toolbar, as on the Mac.
+            let hero = artist_hero(artist_id, name, header, tracks, *playing_here, actions);
+            hero.set_margin_bottom(18);
+            hero.upcast()
+        }
         PageRow::RecentSearches(queries) => padded(&recent_searches(queries, actions), 8, 12),
-        PageRow::SearchBrowse => padded(&search_browse(actions), 8, 20),
+        // The Mac leaves 30 pixels between Recently searched and Browse categories.
+        PageRow::SearchBrowse => padded(&search_browse(actions), 22, 20),
         PageRow::LibrarySections(active) => {
             let tabs = row(4);
             tabs.add_css_class("goosic-search-segments");
@@ -1089,7 +1090,12 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             track,
             context,
             album_column,
-        } => padded(&track_row(track, context, *album_column, actions), 2, 2),
+            numbered,
+        } => padded(
+            &track_row(track, context, *album_column, *numbered, actions),
+            0,
+            0,
+        ),
         PageRow::ShelfTitle(title) => {
             let heading = plain(title);
             heading.add_css_class("goosic-shelf-title");
@@ -1129,7 +1135,10 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
                     line.append(&dim("Loading more…"));
                 }
                 MoreRow::Failed(message) => {
-                    line.append(&dim(&format!("Could not load more: {message}")));
+                    line.append(&dim(&crate::diagnostics::failure(
+                        "Couldn't load more",
+                        message,
+                    )));
                     line.append(&action_button("Try again"));
                 }
             }
@@ -1138,8 +1147,9 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
     }
 }
 
-/// macOS `NativeMacCollectionHeader`: rounded artwork beside title, pink byline, metadata,
-/// circular Shuffle button, and frosted glass Play capsule.
+/// macOS `NativeMacCollectionHeader`: a large shadowed cover beside the title, the artist or owner
+/// as a byline, the facts and song count, a round Shuffle and a quiet Play capsule. Beside the
+/// cover while it fits, and stacked under a smaller cover in a narrow window.
 fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     let PageRow::CollectionHeader {
         title,
@@ -1147,52 +1157,84 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
         kind,
         thumbnail,
         tracks,
-        playlist_id,
         has_more,
-        sort,
         playing_here,
-        pin,
+        ..
     } = header_row
     else {
         unreachable!("collection_header draws only a collection header");
     };
-    let (thumbnail, playlist_id, has_more) =
-        (thumbnail.as_deref(), playlist_id.as_deref(), *has_more);
-    let cover = artwork_picture(
-        &actions.artwork,
-        thumbnail,
-        216,
-        216,
-        false,
-        "audio-x-generic-symbolic",
-    );
-    cover.add_css_class("goosic-collection-cover");
+    let (byline, facts) = crate::pages::header_lines(subtitle, kind);
+    let covers: Vec<gtk::Frame> = [(270, "wide"), (158, "narrow")]
+        .into_iter()
+        .map(|(size, name)| {
+            let cover = artwork_picture(
+                &actions.artwork,
+                thumbnail.as_deref(),
+                size,
+                size,
+                false,
+                "audio-x-generic-symbolic",
+            );
+            cover.add_css_class("goosic-collection-cover");
+            cover.set_widget_name(name);
+            cover.set_valign(gtk::Align::End);
+            cover
+        })
+        .collect();
 
     let meta = column(6);
     meta.set_valign(gtk::Align::End);
     meta.set_hexpand(true);
     let heading = plain(if title.is_empty() { kind } else { title });
     heading.add_css_class("goosic-collection-title");
+    heading.set_wrap(true);
+    heading.set_lines(3);
+    heading.set_ellipsize(pango::EllipsizeMode::End);
     meta.append(&heading);
-    if !subtitle.is_empty() {
-        let sub = dim(subtitle);
-        sub.add_css_class("goosic-collection-meta");
-        meta.append(&sub);
+    if let Some(byline) = byline {
+        let artist = tracks
+            .iter()
+            .find(|track| track.artist == byline)
+            .and_then(|track| track.artist_id.clone());
+        let label = single_line(plain(&byline));
+        label.add_css_class("goosic-collection-byline");
+        match artist {
+            Some(artist_id) => {
+                let button = gtk::Button::builder()
+                    .child(&label)
+                    .halign(gtk::Align::Start)
+                    .tooltip_text("Go to Artist")
+                    .build();
+                button.add_css_class("goosic-collection-byline-link");
+                let actions = actions.clone();
+                button.connect_clicked(move |_| {
+                    (actions.open)(EntityReference::Artist(artist_id.clone()))
+                });
+                meta.append(&button);
+            }
+            None => meta.append(&label),
+        }
     }
+    let mut line = facts;
     if !tracks.is_empty() {
-        let count = dim(&crate::pages::collection_count(tracks, has_more));
-        count.add_css_class("goosic-collection-meta");
-        meta.append(&count);
+        line.push(crate::pages::collection_count(tracks, *has_more));
+    }
+    if !line.is_empty() {
+        let facts = single_line(dim(&line.join(" · ")));
+        facts.add_css_class("goosic-collection-meta");
+        meta.append(&facts);
     }
 
-    let buttons = row(10);
-    buttons.set_margin_top(12);
+    let buttons = row(12);
+    buttons.set_margin_top(18);
     let shuffle = gtk::Button::builder()
         .icon_name("media-playlist-shuffle-symbolic")
         .tooltip_text("Shuffle")
         .sensitive(!tracks.is_empty())
         .build();
     shuffle.add_css_class("goosic-collection-circle");
+    shuffle.update_property(&[gtk::accessible::Property::Label("Shuffle")]);
     {
         let (actions, tracks) = (actions.clone(), tracks.clone());
         shuffle.connect_clicked(move |_| (actions.shuffle_play)(tracks.clone()));
@@ -1212,58 +1254,59 @@ fn collection_header(header_row: &PageRow, actions: &Rc<Actions>) -> gtk::Box {
     connect_page_play(&play, tracks, playing_here, actions);
     buttons.append(&shuffle);
     buttons.append(&play);
-    if let Some(pin) = pin {
-        buttons.append(&pin_button(pin, actions));
-    }
-
-    if let Some(id) = playlist_id {
-        let save = gtk::Button::with_label("Save");
-        save.add_css_class("goosic-glass-pill-action");
-        let (actions_s, id_s) = (actions.clone(), id.to_owned());
-        save.connect_clicked(move |_| (actions_s.save_playlist)(id_s.clone(), true));
-        let manage = gtk::Button::with_label("Manage");
-        manage.add_css_class("goosic-glass-pill-action");
-        let (actions_m, id_m) = (actions.clone(), id.to_owned());
-        manage.connect_clicked(move |_| (actions_m.manage_playlist)(id_m.clone()));
-        buttons.append(&save);
-        buttons.append(&manage);
-    }
-    if let Some(order) = sort {
-        buttons.append(&sort_menu(*order, actions));
-    }
+    // Pinning, the library, editing and sorting live in the page toolbar's More menu, as on the Mac.
     meta.append(&buttons);
 
-    let header = row(28);
-    header.append(&cover);
+    let header = row(34);
+    header.set_margin_top(8);
+    for cover in &covers {
+        header.append(cover);
+    }
     header.append(&meta);
-    header
+    // The Mac's ViewThatFits: the cover sits beside the metadata until the page is too narrow,
+    // then a smaller cover stands above it.
+    let probe = gtk::DrawingArea::builder().hexpand(true).build();
+    probe.set_can_target(false);
+    let stacked = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    stacked.append(&header);
+    stacked.append(&probe);
+    let arrange = {
+        let header = header.downgrade();
+        let covers: Vec<_> = covers.iter().map(|c| c.downgrade()).collect();
+        move |width: i32| {
+            let Some(header) = header.upgrade() else {
+                return;
+            };
+            let narrow = width < 270 + 34 + 280;
+            header.set_orientation(if narrow {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+            header.set_spacing(if narrow { 20 } else { 34 });
+            for cover in covers.iter().filter_map(|c| c.upgrade()) {
+                let wide = cover.widget_name() == "wide";
+                cover.set_visible(wide != narrow);
+                cover.set_halign(gtk::Align::Start);
+            }
+        }
+    };
+    arrange(10_000);
+    probe.connect_resize(move |_, width, _| {
+        let arrange = arrange.clone();
+        glib::idle_add_local_once(move || arrange(width));
+    });
+    stacked
 }
 
 /// "Pin Album" or "Unpin Album", as Apple Music words it.
-fn pin_label(pin: &Pin, actions: &Actions) -> String {
+pub(crate) fn pin_label(pin: &Pin, actions: &Actions) -> String {
     let verb = if (actions.is_pinned)(&pin.kind, &pin.id) {
         "Unpin"
     } else {
         "Pin"
     };
     format!("{verb} {}", pin.noun())
-}
-
-fn pin_button(pin: &Pin, actions: &Rc<Actions>) -> gtk::Button {
-    let pinned = (actions.is_pinned)(&pin.kind, &pin.id);
-    let label = pin_label(pin, actions);
-    let button = gtk::Button::builder()
-        .icon_name("view-pin-symbolic")
-        .tooltip_text(&label)
-        .build();
-    button.update_property(&[gtk::accessible::Property::Label(&label)]);
-    button.add_css_class("goosic-collection-circle");
-    if pinned {
-        button.add_css_class("goosic-pinned");
-    }
-    let (actions, pin) = (actions.clone(), pin.clone());
-    button.connect_clicked(move |_| (actions.toggle_pin)(pin.clone()));
-    button
 }
 
 /// A page's Play button reads Pause while that page's own list is playing, and Play otherwise.
@@ -1293,40 +1336,6 @@ fn connect_page_play(
     });
 }
 
-/// The playlist's Sort menu: "Sort: Title", and a choice of the orders the Mac and Windows offer.
-fn sort_menu(current: TrackSort, actions: &Rc<Actions>) -> gtk::MenuButton {
-    let popover = gtk::Popover::new();
-    popover.add_css_class("goosic-popover");
-    let menu = column(2);
-    menu.set_margin_start(6);
-    menu.set_margin_end(6);
-    menu.set_margin_top(6);
-    menu.set_margin_bottom(6);
-    let mut group: Option<gtk::CheckButton> = None;
-    for order in TrackSort::ALL {
-        let choice = gtk::CheckButton::with_label(order.label());
-        choice.set_group(group.as_ref());
-        choice.set_active(order == current);
-        let (actions, close) = (actions.clone(), popover.clone());
-        choice.connect_toggled(move |choice| {
-            if choice.is_active() && order != current {
-                close.popdown();
-                (actions.sort_tracks)(order);
-            }
-        });
-        menu.append(&choice);
-        group.get_or_insert(choice);
-    }
-    popover.set_child(Some(&menu));
-    let button = gtk::MenuButton::builder()
-        .label(format!("Sort: {}", current.label()))
-        .popover(&popover)
-        .tooltip_text("Sort this playlist")
-        .build();
-    button.add_css_class("goosic-glass-pill-action");
-    button
-}
-
 /// macOS `NativeMacArtistHero`: edge-to-edge top-anchored banner (or circular portrait),
 /// tint-sampled gradient foot scrim, bold centered name, audience line, and frosted About / Play / Subscribe.
 fn artist_hero(
@@ -1340,6 +1349,24 @@ fn artist_hero(
     let hero_height = goosic_shell_support::hero::MIN_HEIGHT as i32;
     let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
     backdrop.set_height_request(hero_height);
+    // The hero's height follows the page's width between a floor and a ceiling, as the shared
+    // rule says; a zero-height probe reports the width the row was given.
+    let probe = gtk::DrawingArea::builder().hexpand(true).build();
+    probe.set_can_target(false);
+    {
+        let backdrop = backdrop.downgrade();
+        probe.connect_resize(move |_, width, _| {
+            let height = goosic_shell_support::hero::height(f64::from(width)).round() as i32;
+            let backdrop = backdrop.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(backdrop) = backdrop.upgrade() {
+                    if backdrop.height_request() != height {
+                        backdrop.set_height_request(height);
+                    }
+                }
+            });
+        });
+    }
     backdrop.set_hexpand(true);
     backdrop.set_overflow(gtk::Overflow::Hidden);
     backdrop.add_css_class("goosic-artist-hero");
@@ -1367,8 +1394,9 @@ fn artist_hero(
                     (b * 255.0).round() as u8,
                 );
                 let css = format!(
-                    ".goosic-artist-scrim {{ background: linear-gradient(to bottom, rgba({ri},{gi},{bi},0.06) 0%, rgba({ri},{gi},{bi},0.52) 55%, rgba({ri},{gi},{bi},0.94) 100%); }}"
+                    ".goosic-artist-scrim {{ background: linear-gradient(to bottom, rgba({ri},{gi},{bi},0.0) 0%, rgba({ri},{gi},{bi},0.12) 35%, rgba({ri},{gi},{bi},0.72) 72%, rgb({ri},{gi},{bi}) 100%); }}"
                 );
+                set_artist_page_tint(ri, gi, bi);
                 let provider = gtk::CssProvider::new();
                 provider.load_from_string(&css);
                 #[allow(deprecated)]
@@ -1480,8 +1508,8 @@ fn artist_hero(
     about_box.append(&pin_artist);
     about_popover.set_child(Some(&about_box));
     let about_btn = gtk::MenuButton::builder()
-        .icon_name("dialog-information-symbolic")
-        .tooltip_text("About and pin")
+        .icon_name("help-about-symbolic")
+        .tooltip_text("About")
         .valign(gtk::Align::Center)
         .popover(&about_popover)
         .build();
@@ -1545,20 +1573,53 @@ fn artist_hero(
     overlay.set_overflow(gtk::Overflow::Hidden);
     overlay.add_css_class("goosic-artist-hero-frame");
     overlay.set_child(Some(&backdrop));
+    overlay.add_overlay(&probe);
     overlay.add_overlay(&scrim);
     overlay.add_overlay(&content);
+    probe.set_valign(gtk::Align::Start);
     overlay
 }
 
-/// Recently searched horizontal pill strip with a Clear button, shown above Browse categories.
+thread_local! {
+    static ARTIST_PAGE_TINT: gtk::CssProvider = {
+        let provider = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_USER,
+            );
+        }
+        provider
+    };
+}
+
+/// Gives the artist page the colour sampled from the foot of its picture. The colour runs
+/// unchanged for the hero's height and then deepens toward black down the page, so the hero's foot
+/// meets it wherever it has scrolled to.
+fn set_artist_page_tint(r: u8, g: u8, b: u8) {
+    let hero = goosic_shell_support::hero::MAX_HEIGHT as i32;
+    let deep = |c: u8| (f32::from(c) * 0.35).round() as u8;
+    let css = format!(
+        "scrolledwindow.goosic-page.goosic-artist-page {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
+        deep(r),
+        deep(g),
+        deep(b)
+    );
+    ARTIST_PAGE_TINT.with(|provider| provider.load_from_string(&css));
+}
+
+/// Recently searched, as the Mac and Windows draw it: a row of 240 by 80 cards, each a history
+/// glyph beside the query on up to two lines, with a plain Clear beside the heading.
 fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
-    let section = column(10);
+    let section = column(14);
     let header = row(8);
     let heading = plain("Recently searched");
-    heading.add_css_class("goosic-shelf-title");
+    heading.add_css_class("goosic-search-heading");
     heading.set_hexpand(true);
     let clear = gtk::Button::with_label("Clear");
-    clear.add_css_class("goosic-glass-pill-action");
+    clear.add_css_class("goosic-search-clear");
+    clear.set_tooltip_text(Some("Clear recent searches"));
     {
         let actions = actions.clone();
         clear.connect_clicked(move |_| (actions.clear_recent_searches)());
@@ -1567,22 +1628,40 @@ fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
     header.append(&clear);
     section.append(&header);
 
-    let strip = row(10);
+    let strip = row(16);
     for query in queries {
         let icon = gtk::Image::from_icon_name("document-open-recent-symbolic");
+        icon.set_pixel_size(22);
+        icon.set_size_request(28, -1);
         icon.add_css_class("dim-label");
-        let label = single_line(plain(query));
-        let inner = row(8);
+        let label = gtk::Label::builder()
+            .label(query)
+            .xalign(0.0)
+            // Fills the card; the card's own hexpand is set false so this stops there.
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(1)
+            .build();
+        label.add_css_class("goosic-recent-search-text");
+        let inner = row(12);
+        inner.set_valign(gtk::Align::Center);
         inner.append(&icon);
         inner.append(&label);
         let btn = gtk::Button::builder().child(&inner).build();
-        btn.add_css_class("goosic-recent-search-chip");
+        btn.set_size_request(240, 80);
+        btn.set_hexpand(false);
+        btn.set_halign(gtk::Align::Start);
+        btn.add_css_class("goosic-recent-search-card");
+        btn.set_tooltip_text(Some(&format!("Search for {query}")));
         let (actions, q) = (actions.clone(), query.clone());
         btn.connect_clicked(move |_| (actions.submit_search)(q.clone()));
         strip.append(&btn);
     }
     let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .child(&strip)
@@ -1591,11 +1670,12 @@ fn recent_searches(queries: &[String], actions: &Rc<Actions>) -> gtk::Box {
     section
 }
 
-/// macOS Search landing page: colorful gradient Browse category cards.
+/// Browse categories: the Mac's 150-high cards, at least 200 wide, each the category's gradient
+/// with a large faint glyph in its top corner and the name at its foot.
 fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
-    let section = column(14);
+    let section = column(16);
     let heading = plain("Browse categories");
-    heading.add_css_class("goosic-shelf-title");
+    heading.add_css_class("goosic-search-heading");
     section.append(&heading);
 
     let grid = gtk::FlowBox::builder()
@@ -1603,31 +1683,39 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
         .homogeneous(true)
         .min_children_per_line(1)
         .max_children_per_line(4)
-        .column_spacing(16)
-        .row_spacing(16)
+        .column_spacing(18)
+        .row_spacing(18)
         .build();
 
     for (route, icon_name, css_class) in [
-        (Route::Explore, "web-browser-symbolic", "goosic-browse-blue"),
+        (
+            Route::Explore,
+            "web-browser-symbolic",
+            "goosic-browse-explore",
+        ),
         (
             Route::Charts,
             "view-sort-ascending-symbolic",
-            "goosic-browse-orange",
+            "goosic-browse-charts",
         ),
         (
             Route::MoodsAndGenres,
             "face-smile-symbolic",
-            "goosic-browse-purple",
+            "goosic-browse-moods",
         ),
-        (Route::NewReleases, "starred-symbolic", "goosic-browse-pink"),
+        (
+            Route::NewReleases,
+            "starred-symbolic",
+            "goosic-browse-releases",
+        ),
     ] {
         let glyph = gtk::Image::builder()
             .icon_name(icon_name)
-            .pixel_size(52)
+            .pixel_size(64)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(16)
-            .margin_end(16)
+            .margin_top(18)
+            .margin_end(18)
             .build();
         glyph.add_css_class("goosic-browse-glyph");
 
@@ -1635,13 +1723,13 @@ fn search_browse(actions: &Rc<Actions>) -> gtk::Box {
             .label(route_title(route))
             .halign(gtk::Align::Start)
             .valign(gtk::Align::End)
-            .margin_start(16)
-            .margin_bottom(16)
+            .margin_start(18)
+            .margin_bottom(18)
             .build();
         label.add_css_class("goosic-browse-title");
 
         let card_bg = gtk::Overlay::new();
-        card_bg.set_size_request(180, 136);
+        card_bg.set_size_request(200, 150);
         let fill = gtk::Box::new(gtk::Orientation::Vertical, 0);
         fill.set_hexpand(true);
         fill.set_vexpand(true);
@@ -1665,17 +1753,53 @@ fn track_row(
     track: &Track,
     context: &Rc<[Track]>,
     album_column: bool,
+    numbered: bool,
     actions: &Rc<Actions>,
 ) -> gtk::Box {
     let line = row(12);
-    line.append(&artwork_picture(
-        &actions.artwork,
-        track.thumbnail.as_deref(),
-        42,
-        42,
-        false,
-        "audio-x-generic-symbolic",
-    ));
+    // The leading slot: the artwork, or the song's place on an album, with a play glyph on hover
+    // and a speaker while the song is the one playing, as the Mac's rows have.
+    let lead = gtk::Overlay::new();
+    lead.set_valign(gtk::Align::Center);
+    let lead_size = if numbered {
+        let number = context
+            .iter()
+            .position(|t| t.id == track.id)
+            .map(|at| (at + 1).to_string())
+            .unwrap_or_default();
+        let label = dim(&number);
+        label.add_css_class("goosic-track-number");
+        label.add_css_class("numeric");
+        label.set_width_request(28);
+        label.set_height_request(34);
+        label.set_xalign(0.5);
+        lead.set_child(Some(&label));
+        28
+    } else {
+        lead.set_child(Some(&artwork_picture(
+            &actions.artwork,
+            track.thumbnail.as_deref(),
+            40,
+            40,
+            false,
+            "audio-x-generic-symbolic",
+        )));
+        40
+    };
+    for (icon, class) in [
+        ("media-playback-start-symbolic", "goosic-track-hover-play"),
+        ("audio-volume-high-symbolic", "goosic-track-playing"),
+    ] {
+        let glyph = gtk::Image::from_icon_name(icon);
+        glyph.add_css_class(class);
+        if numbered {
+            glyph.add_css_class("goosic-track-glyph-bare");
+        }
+        glyph.set_can_target(false);
+        glyph.set_size_request(lead_size, lead_size.min(40));
+        lead.add_overlay(&glyph);
+    }
+    line.append(&lead);
 
     let text = column(2);
     text.set_hexpand(true);
@@ -1691,7 +1815,8 @@ fn track_row(
     }
     text.append(&title_line);
     // With an album column the line under the title names only the artist, as on the Mac.
-    let byline = if album_column && !track.artist.is_empty() {
+    // On an album the page already names the album, so the line names only the artist.
+    let byline = if (album_column || numbered) && !track.artist.is_empty() {
         track.artist.clone()
     } else {
         track.secondary_text()
@@ -1717,6 +1842,8 @@ fn track_row(
 
     let duration = dim(&track.duration);
     duration.set_valign(gtk::Align::Center);
+    duration.add_css_class("numeric");
+    duration.add_css_class("goosic-track-duration");
     line.append(&duration);
     let refused = (actions.is_refused)(&track.video_id);
     let button = gtk::Button::builder()
@@ -1729,9 +1856,13 @@ fn track_row(
         .build();
     button.add_css_class("flat");
     button.add_css_class("goosic-track-row");
+    if numbered {
+        button.add_css_class("goosic-track-row-numbered");
+    }
     if refused {
         button.add_css_class("goosic-track-refused");
     }
+    track_marker(&track.video_id, button.upcast_ref());
     let (selected, context_for_play, play_actions) =
         (track.clone(), context.clone(), actions.clone());
     button
@@ -1742,7 +1873,57 @@ fn track_row(
     outer.append(&track_menu(track, context, actions));
     let (track, context, actions) = (track.clone(), context.clone(), actions.clone());
     context_click(&button, move || track_popover(&track, &context, &actions));
-    outer
+    // A hairline under the row that starts after the artwork or number, never cutting through it.
+    let hairline = gtk::Separator::new(gtk::Orientation::Horizontal);
+    hairline.add_css_class("goosic-track-hairline");
+    hairline.set_margin_start(8 + lead_size + 12);
+    let stack = column(0);
+    stack.append(&outer);
+    stack.append(&hairline);
+    stack
+}
+
+/// The song playing now, and the song rows on screen with the song each one plays.
+type NowPlaying = (Option<String>, Vec<(String, glib::WeakRef<gtk::Widget>)>);
+
+thread_local! {
+    static NOW_PLAYING: std::cell::RefCell<NowPlaying> = Default::default();
+}
+
+/// Marks the rows of the song playing now, and unmarks the others. Rows drawn later mark
+/// themselves as they are bound.
+pub fn set_now_playing(video_id: Option<&str>) {
+    NOW_PLAYING.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if state.0.as_deref() == video_id {
+            return;
+        }
+        state.0 = video_id.map(str::to_owned);
+        state.1.retain(|(id, weak)| match weak.upgrade() {
+            Some(row) => {
+                set_playing_class(&row, video_id == Some(id.as_str()));
+                true
+            }
+            None => false,
+        });
+    });
+}
+
+fn track_marker(video_id: &str, row: &gtk::Widget) {
+    NOW_PLAYING.with(|cell| {
+        let mut state = cell.borrow_mut();
+        set_playing_class(row, state.0.as_deref() == Some(video_id));
+        state.1.retain(|(_, weak)| weak.upgrade().is_some());
+        state.1.push((video_id.to_owned(), row.downgrade()));
+    });
+}
+
+fn set_playing_class(row: &gtk::Widget, playing: bool) {
+    if playing {
+        row.add_css_class("goosic-now-playing");
+    } else {
+        row.remove_css_class("goosic-now-playing");
+    }
 }
 
 fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::MenuButton {
@@ -1894,7 +2075,7 @@ pub fn entity_link(entity: &EntityReference) -> Option<String> {
     }
 }
 
-fn copy_text(text: &str) {
+pub(crate) fn copy_text(text: &str) {
     if let Some(display) = gtk::gdk::Display::default() {
         display.clipboard().set_text(text);
     }
@@ -2216,33 +2397,28 @@ fn card_widget(card: &Card, actions: &Rc<Actions>) -> gtk::Button {
     button
 }
 
+/// Settings in the Mac's four tabs: General, Playback, Accounts and Advanced, switched at the top
+/// as the Mac's toolbar and Windows' tab strip do, one tab's groups at a time in a 560-pixel
+/// column. The chosen tab outlives the redraws a change of setting causes.
 fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
-    let page = column(14);
+    let general = column(14);
+    let playback_tab = column(14);
+    let accounts_tab = column(14);
+    let advanced = column(14);
 
-    let appearance = settings_group("Appearance");
-    appearance.append(&dim("Choose how Goosic follows your desktop."));
-    let themes = row(4);
-    themes.add_css_class("goosic-search-segments");
-    themes.set_halign(gtk::Align::Start);
-    let mut first: Option<gtk::ToggleButton> = None;
-    for option in Theme::ALL {
-        let toggle = gtk::ToggleButton::with_label(theme::label(option));
-        toggle.add_css_class("goosic-segment-button");
-        match &first {
-            Some(first) => toggle.set_group(Some(first)),
-            None => first = Some(toggle.clone()),
-        }
-        toggle.set_active(option == facts.theme);
+    let appearance = column(10);
+    appearance.add_css_class("goosic-settings-group");
+    {
         let actions = actions.clone();
-        toggle.connect_toggled(move |toggle| {
-            if toggle.is_active() {
-                (actions.set_theme)(option);
-            }
-        });
-        themes.append(&toggle);
+        appearance.append(&crate::appearance_settings::rows(
+            facts.theme,
+            move |theme| (actions.set_theme)(theme),
+        ));
     }
-    appearance.append(&themes);
-    let backdrop = gtk::CheckButton::with_label("Use the playing cover as the background");
+    let more = gtk::Separator::new(gtk::Orientation::Horizontal);
+    more.add_css_class("goosic-form-hairline");
+    appearance.append(&more);
+    let backdrop = gtk::CheckButton::with_label("Album art background");
     backdrop.set_active(facts.artwork_background);
     {
         let actions = actions.clone();
@@ -2250,6 +2426,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
             .connect_toggled(move |button| (actions.set_artwork_background)(button.is_active()));
     }
     appearance.append(&backdrop);
+    appearance.append(&dim("Blur the playing song's artwork behind the window."));
     let sidebar_row = row(12);
     let sidebar_text = dim("Choose which destinations the sidebar shows, and reorder your pins.");
     sidebar_text.set_hexpand(true);
@@ -2265,7 +2442,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     sidebar_row.append(&sidebar_text);
     sidebar_row.append(&edit_sidebar);
     appearance.append(&sidebar_row);
-    page.append(&appearance);
+    general.append(&appearance);
 
     let content = settings_group("Content");
     let explicit = gtk::CheckButton::with_label("Hide explicit songs");
@@ -2275,6 +2452,9 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         explicit.connect_toggled(move |button| (actions.set_hide_explicit)(button.is_active()));
     }
     content.append(&explicit);
+    content.append(&dim(
+        "Leave songs marked explicit out of lists and shelves.",
+    ));
     let start = column(8);
     start.append(&plain("Start page"));
     let start_row = row(4);
@@ -2304,33 +2484,36 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     }
     start.append(&start_row);
     content.append(&start);
-    page.append(&content);
+    general.append(&content);
 
     let playback_group = settings_group("Playback & Integrations");
-    let autoplay = wrapped_check("Autoplay — keep the music going with related recommendations");
+    let autoplay = wrapped_check("Autoplay");
     autoplay.set_active(facts.autoplay);
     {
         let actions = actions.clone();
         autoplay.connect_toggled(move |_| (actions.toggle_autoplay)());
     }
     playback_group.append(&autoplay);
-    let shuffle = wrapped_check("Shuffle — play the current queue in a randomized order");
+    playback_group.append(&dim("Keep the music going with related recommendations."));
+    let shuffle = wrapped_check("Shuffle");
     shuffle.set_active(facts.shuffle);
     {
         let actions = actions.clone();
         shuffle.connect_toggled(move |_| (actions.toggle_shuffle)());
     }
     playback_group.append(&shuffle);
-    let discord = wrapped_check("Discord status — show the playing song on your Discord profile");
+    playback_group.append(&dim("Play the current queue in a randomized order."));
+    let discord = wrapped_check("Discord status");
     discord.set_active(facts.discord_status);
     {
         let actions = actions.clone();
         discord.connect_toggled(move |button| (actions.set_discord_status)(button.is_active()));
     }
     playback_group.append(&discord);
-    let notify = wrapped_check(
-        "Now-playing notifications — name the new song when Goosic is in the background",
-    );
+    playback_group.append(&dim(
+        "Show the song playing on your Discord profile while Discord is open.",
+    ));
+    let notify = wrapped_check("Now-playing notifications");
     notify.set_active(facts.now_playing_notifications);
     {
         let actions = actions.clone();
@@ -2339,14 +2522,16 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         });
     }
     playback_group.append(&notify);
+    playback_group.append(&dim("Show the new song when Goosic is in the background."));
     if let Some(enabled) = facts.launch_at_login {
-        let login = wrapped_check("Launch at login — start quietly when you sign in");
+        let login = wrapped_check("Launch at login");
         login.set_active(enabled);
         {
             let actions = actions.clone();
             login.connect_toggled(move |button| (actions.set_launch_at_login)(button.is_active()));
         }
         playback_group.append(&login);
+        playback_group.append(&dim("Start quietly when you sign in to your computer."));
         if let Some(error) = &facts.launch_at_login_error {
             let reason = gtk::Label::new(Some(error));
             reason.set_xalign(0.0);
@@ -2355,28 +2540,49 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
             playback_group.append(&reason);
         }
     }
-    page.append(&playback_group);
+    playback_tab.append(&playback_group);
 
     let motion = settings_group("Motion & Diagnostics");
-    let reduce = wrapped_check("Reduce decorative motion");
+    let reduce = wrapped_check("Reduce motion");
     reduce.set_active(facts.reduce_motion);
     {
         let actions = actions.clone();
         reduce.connect_toggled(move |button| (actions.set_reduce_motion)(button.is_active()));
     }
     motion.append(&reduce);
-    let debug = wrapped_check("Debug mode — show technical status details");
+    motion.append(&dim(
+        "Skip decorative animation, on top of the system setting.",
+    ));
+    let bending = wrapped_check("Bend light through glass");
+    let can_bend = crate::glass::blur_enabled() && crate::liquid_glass::available();
+    bending.set_active(can_bend && crate::liquid_glass::bending_enabled());
+    bending.set_sensitive(can_bend);
+    bending.connect_toggled(|button| {
+        crate::liquid_glass::set_bending_enabled(button.is_active());
+        crate::glass::redraw_all();
+    });
+    motion.append(&bending);
+    motion.append(&dim(if can_bend {
+        "Liquid Glass refracts what is behind it. Turn this off for smoother scrolling on slower \
+         graphics; glass stays frosted."
+    } else {
+        "This graphics setup cannot bend light, so glass stays frosted."
+    }));
+    let debug = wrapped_check("Debug mode");
     debug.set_active(facts.debug_mode);
     {
         let actions = actions.clone();
         debug.connect_toggled(move |button| (actions.set_debug_mode)(button.is_active()));
     }
     motion.append(&debug);
-    page.append(&motion);
+    motion.append(&dim(
+        "Show technical details, status messages, and full error text.",
+    ));
+    advanced.append(&motion);
 
     let updates = settings_group("Updates");
     updates.append(&dim(&format!(
-        "Current version: v{}",
+        "Version {}",
         crate::updater::CURRENT_VERSION
     )));
     {
@@ -2431,7 +2637,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } = &facts.update_status
     {
         let dl_btn = gtk::Button::builder()
-            .label(format!("Download v{version}"))
+            .label(format!("Download {version}"))
             .halign(gtk::Align::Start)
             .build();
         dl_btn.add_css_class("goosic-collection-play");
@@ -2442,17 +2648,19 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     updates.append(&update_row);
     let update_note = match &facts.update_status {
         crate::updater::UpdateStatus::Idle => {
-            "Checks GitHub Releases anonymously for newer Linux builds.".to_owned()
+            "Goosic checks for new versions without sending anything about you.".to_owned()
         }
-        crate::updater::UpdateStatus::Checking => "Checking GitHub Releases…".to_owned(),
+        crate::updater::UpdateStatus::Checking => "Checking for updates…".to_owned(),
         crate::updater::UpdateStatus::UpToDate => "Goosic is up to date.".to_owned(),
         crate::updater::UpdateStatus::Available { version, .. } => {
-            format!("Goosic v{version} is available to download.")
+            format!("Goosic {version} is available.")
         }
-        crate::updater::UpdateStatus::Failed(reason) => reason.clone(),
+        crate::updater::UpdateStatus::Failed(reason) => {
+            crate::diagnostics::failure("Couldn't check for updates", reason)
+        }
     };
     updates.append(&dim(&update_note));
-    page.append(&updates);
+    general.append(&updates);
     let shortcuts = gtk::Expander::builder().label("Keyboard shortcuts").build();
     let keys = column(6);
     for (key, action) in [
@@ -2478,7 +2686,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         keys.append(&dim(&format!("{key}  ·  {action}")));
     }
     shortcuts.set_child(Some(&keys));
-    page.append(&shortcuts);
+    advanced.append(&shortcuts);
 
     let accounts = settings_group("Accounts");
     accounts.append(&dim(if facts.accounts.is_empty() {
@@ -2536,13 +2744,13 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     accounts.append(&dim(
         "Sign-in data stays in each account's local web profile.",
     ));
-    page.append(&accounts);
+    accounts_tab.append(&accounts);
 
     let playback = settings_group("Playback");
     playback.append(&plain(
         "Volume, shuffle, repeat and autoplay are available in the player controls.",
     ));
-    page.append(&playback);
+    playback_tab.append(&playback);
 
     let migration = settings_group("Previous Goosic install");
     if facts.legacy_imported {
@@ -2562,7 +2770,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } else {
         migration.append(&dim("No previous install was found."));
     }
-    page.append(&migration);
+    accounts_tab.append(&migration);
 
     let connection = settings_group("Connection");
     connection.append(&plain(if facts.connected {
@@ -2570,8 +2778,70 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     } else {
         "Unavailable. Restart Goosic to reconnect."
     }));
-    page.append(&connection);
-    page
+    advanced.append(&connection);
+    settings_tabs([
+        ("general", "General", general),
+        ("playback", "Playback", playback_tab),
+        ("accounts", "Accounts", accounts_tab),
+        ("advanced", "Advanced", advanced),
+    ])
+}
+
+thread_local! {
+    /// The Settings tab on show, kept across redraws, and the stack showing it.
+    static SETTINGS_TAB: std::cell::RefCell<(String, glib::WeakRef<gtk::Stack>)> =
+        std::cell::RefCell::new(("general".to_owned(), glib::WeakRef::new()));
+}
+
+/// Shows the Settings tab called `name` (general, playback, accounts or advanced) now and after
+/// the next redraw.
+pub fn set_settings_tab(name: &str) {
+    let stack = SETTINGS_TAB.with(|tab| {
+        let mut tab = tab.borrow_mut();
+        tab.0 = name.to_owned();
+        tab.1.upgrade()
+    });
+    // Outside the borrow: the stack's own notify handler records the tab too.
+    if let Some(stack) = stack {
+        stack.set_visible_child_name(name);
+    }
+}
+
+fn settings_tabs(tabs: [(&str, &str, gtk::Box); 4]) -> gtk::Box {
+    let stack = gtk::Stack::builder()
+        .vhomogeneous(false)
+        // Each tab is as wide as its own groups need, so no hidden tab widens a narrow window.
+        .hhomogeneous(false)
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(120)
+        .build();
+    for (name, title, content) in tabs {
+        stack.add_titled(&content, Some(name), title);
+    }
+    let name = SETTINGS_TAB.with(|tab| {
+        let tab = tab.borrow_mut();
+        tab.1.set(Some(&stack));
+        tab.0.clone()
+    });
+    stack.set_visible_child_name(&name);
+    stack.connect_visible_child_name_notify(|stack| {
+        if let Some(name) = stack.visible_child_name() {
+            SETTINGS_TAB.with(|tab| tab.borrow_mut().0 = name.to_string());
+        }
+    });
+    let switcher = gtk::StackSwitcher::builder()
+        .stack(&stack)
+        .halign(gtk::Align::Center)
+        .build();
+    switcher.add_css_class("goosic-settings-tabs");
+    let page = column(18);
+    page.add_css_class("goosic-settings");
+    page.append(&switcher);
+    page.append(&stack);
+    // The Mac's pane is 560 wide; a wider page centres it, a narrower one gives it all there is.
+    let outer = column(0);
+    outer.append(&crate::max_width::MaxWidth::new(&page, 560));
+    outer
 }
 
 fn settings_group(title: &str) -> gtk::Box {

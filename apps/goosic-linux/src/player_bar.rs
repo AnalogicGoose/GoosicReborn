@@ -421,15 +421,10 @@ impl PlayerBar {
             self.title.set_markup(&title);
         }
         set_text(&self.subtitle, &now_playing_subtitle(track));
-        set_text(&self.status, &player.status);
-        self.status.set_visible(
-            player.advertisement
-                || player.watch.interruption().is_some()
-                || ["Could not", "unavailable", "failed", "refused"]
-                    .iter()
-                    .any(|word| player.status.contains(word)),
-        );
-        set_tip(&self.root, &player.status);
+        let shown = bar_message(player, crate::diagnostics::enabled());
+        set_text(&self.status, shown);
+        self.status.set_visible(!shown.is_empty());
+        set_tip(&self.root, shown);
         self.show_artwork(track.and_then(|track| track.thumbnail.clone()));
 
         let idle = player.transition() == PlaybackTransition::Idle;
@@ -760,4 +755,31 @@ fn connect_toggle(
             action(&actions);
         }
     });
+}
+
+/// What the player bar says under the song: a stall the listener has to act on, a recent
+/// notice, or in Debug mode the player's own report. Otherwise nothing, as in Apple Music.
+fn bar_message(player: &Player, debug: bool) -> &str {
+    if let Some(kind) = player.watch.interruption() {
+        kind.message(player.advertisement)
+    } else if debug {
+        &player.status
+    } else {
+        &player.notice
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_shows_notices_and_keeps_the_player_report_for_debug_mode() {
+        let mut player = Player::new();
+        player.status = "Play requested; waiting for the player to confirm.".into();
+        assert_eq!(bar_message(&player, false), "");
+        assert_eq!(bar_message(&player, true), player.status);
+        player.notice = "Added to Library.".into();
+        assert_eq!(bar_message(&player, false), "Added to Library.");
+    }
 }

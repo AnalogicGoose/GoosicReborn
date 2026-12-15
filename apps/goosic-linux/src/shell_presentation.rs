@@ -16,9 +16,7 @@ impl Shell {
             let blur = crate::glass::renderer_blurs(&renderer);
             crate::glass::set_blur_enabled(blur);
             if !blur {
-                eprintln!(
-                    "goosic: {renderer} draws on the CPU; glass is solid and the backdrop still"
-                );
+                diag!("goosic: {renderer} draws on the CPU; glass is solid and the backdrop still");
             }
         });
         self.window.connect_realize(move |window| {
@@ -104,7 +102,7 @@ impl Shell {
             let player = self.player.borrow();
             player.confirmed && !player.paused
         };
-        eprintln!("goosic: system sleep: paused={playing}");
+        diag!("goosic: system sleep: paused={playing}");
         self.pause_as_listener();
         if playing {
             self.set_status("Paused because the computer went to sleep.");
@@ -197,13 +195,36 @@ impl Shell {
         } else {
             0
         };
+        let toggle_showing = !full && (geometry.narrow || !self.sidebar_open.get());
+        let toolbar_lead = if geometry.left == 0 && toggle_showing {
+            42
+        } else {
+            0
+        };
+        self.page_toolbar.place(
+            geometry.left,
+            geometry.right,
+            toolbar_lead,
+            !full,
+            self.find_bar.is_visible(),
+        );
         let top = if search_showing {
             search_height + 24
+        } else if self.page_toolbar.has_artist_hero() {
+            0
+        } else if self.page_toolbar.has_page() {
+            // The page's artwork starts just under the floating toolbar, as on the Mac.
+            crate::page_toolbar::TOP_MARGIN + crate::page_toolbar::BUTTON_SIZE + 14
         } else if geometry.left == 0 {
             42
         } else {
             12
         };
+        if self.page_toolbar.has_artist_hero() {
+            self.scroller.add_css_class("goosic-artist-page");
+        } else {
+            self.scroller.remove_css_class("goosic-artist-page");
+        }
         let bar_height = self.bar_glass.measure(gtk::Orientation::Vertical, -1).1;
         ui::set_clearance(&self.rows, top, bar_height + 28);
         self.full_player.layout(

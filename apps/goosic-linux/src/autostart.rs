@@ -99,7 +99,7 @@ pub fn request_background(autostart: bool, on_answer: impl Fn(Permission) + 'sta
             gio::DBusSignalFlags::NO_MATCH_RULE,
             move |signal| {
                 let answer = read_response(signal.parameters);
-                eprintln!("goosic: the Background portal answered {answer:?}");
+                diag!("goosic: the Background portal answered {answer:?}");
                 on_answer(answer);
                 // One answer per request; dropping the subscription unsubscribes.
                 held.borrow_mut().take();
@@ -136,7 +136,7 @@ pub fn request_background(autostart: bool, on_answer: impl Fn(Permission) + 'sta
         None::<&gio::Cancellable>,
         move |result| {
             if let Err(error) = result {
-                eprintln!("goosic: the Background portal is unavailable: {error}");
+                diag!("goosic: the Background portal is unavailable: {error}");
                 on_answer(Permission::Unavailable);
                 subscription.borrow_mut().take();
             }

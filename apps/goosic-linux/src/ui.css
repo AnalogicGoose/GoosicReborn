@@ -3,11 +3,21 @@
  * neutral primary icons (no colour accent, as on macOS and Windows), floating frosted glass player capsule with inline
  * volume pill, clean artwork-led shelves, and dark vivid immersive full player. */
 
-window.goosic-shell { background: #181620; color: #f6f6f9; }
+/* The shared palette: the Mac's dark appearance, a #1E1E1E page beside a solid #262526 sidebar
+ * with a #3F3E40 hairline between them, with the Windows app's #282828 cards and #9E9EA7 secondary
+ * text, and #FBFBFD with #5C5C66 in light. No colour tint, so the artwork is the only strong colour
+ * on screen. */
+@define-color goosic_page #1e1e1e;
+@define-color goosic_card #282828;
+@define-color goosic_secondary #9e9ea7;
+@define-color goosic_light_page #fbfbfd;
+@define-color goosic_light_secondary #5c5c66;
+
+window.goosic-shell { background: @goosic_page; color: #f6f6f9; }
 .goosic-page, .goosic-sidebar, .goosic-side-panel, .goosic-player-pill { color: #f6f6f9; }
 .goosic-page label, .goosic-sidebar label, .goosic-side-panel label, .goosic-player-pill label { color: #f6f6f9; }
 .goosic-page .dim-label, .goosic-sidebar .dim-label, .goosic-side-panel .dim-label, .goosic-player-pill .dim-label {
-  color: alpha(#f6f6f9, 0.62);
+  color: @goosic_secondary;
   opacity: 1;
 }
 
@@ -32,18 +42,21 @@ window.goosic-shell { background: #181620; color: #f6f6f9; }
 
 .goosic-sidebar list, .goosic-side-panel list, .goosic-page list,
 .goosic-page listview, .goosic-page row { background: transparent; }
+/* Rows carry their own spacing, so an empty row takes no room and the artist hero can meet the
+   window's top edge. */
+.goosic-page listview > row { padding: 0; min-height: 0; }
 .goosic-sidebar row {
   border-radius: 7px;
   margin: 1px 4px;
   min-height: 30px;
 }
 .goosic-sidebar row:selected {
-  background: alpha(white, 0.12);
+  background: alpha(white, 0.09);
   color: #ffffff;
 }
 .goosic-sidebar row:selected label { font-weight: 600; }
-.goosic-sidebar row:hover { background: alpha(white, 0.06); }
-.goosic-sidebar row:selected:hover { background: alpha(white, 0.14); }
+.goosic-sidebar row:hover { background: alpha(white, 0.05); }
+.goosic-sidebar row:selected:hover { background: alpha(white, 0.11); }
 .goosic-sidebar-section {
   color: alpha(#f6f6f9, 0.46);
   font-size: 11px;
@@ -101,6 +114,31 @@ button.goosic-sidebar-toggle {
   padding: 0;
 }
 button.goosic-sidebar-toggle:hover { background: alpha(white, 0.16); }
+
+/* The floating page toolbar: a round Back button and the Find, Share and More capsule, drawn as
+   plain glyphs on GlassFrame's frosted shapes, as the Mac's toolbar items are. */
+button.goosic-toolbar-button,
+menubutton.goosic-toolbar-menu > button {
+  background: transparent;
+  background-image: none;
+  color: #f6f6f9;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  padding: 0;
+  min-width: 34px;
+  min-height: 34px;
+}
+button.goosic-toolbar-button:hover,
+menubutton.goosic-toolbar-menu > button:hover,
+menubutton.goosic-toolbar-menu > button:checked { background: alpha(white, 0.16); }
+.goosic-page-toolbar { padding: 0 2px; }
+popover.goosic-popover label.goosic-menu-heading {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.6;
+  margin: 4px 8px 2px;
+}
 
 /* Floating frosted glass player capsule — GlassFrame paints real GSK blur, tint, sheen and rim. */
 .goosic-player-pill {
@@ -232,13 +270,12 @@ scale.goosic-volume slider {
   min-height: 28px;
   padding: 0;
   border-radius: 999px;
-  background: alpha(white, 0.11);
-  border: 1px solid alpha(white, 0.16);
+  background: alpha(white, 0.07);
+  border-color: transparent;
   color: alpha(white, 0.90);
 }
-.goosic-page button.goosic-carousel-arrow:hover { background: alpha(white, 0.20); }
+.goosic-page button.goosic-carousel-arrow:hover { background: alpha(white, 0.13); }
 
-.goosic-page button.goosic-back-button,
 .goosic-page button.goosic-glass-pill-action,
 .goosic-page menubutton.goosic-glass-pill-action > button {
   border-radius: 999px;
@@ -249,15 +286,40 @@ scale.goosic-volume slider {
 
 .goosic-page .goosic-track-row {
   border-radius: 8px;
-  padding: 5px 8px;
+  padding: 6px 8px;
 }
-.goosic-page .goosic-track-row:hover { background: alpha(white, 0.08); }
+.goosic-page .goosic-track-row:hover { background: alpha(white, 0.05); }
+.goosic-page .goosic-track-row.goosic-track-row-numbered { padding: 8px 8px; }
+.goosic-page .goosic-track-row:active { background: alpha(white, 0.10); }
+/* Song rows, as the Mac draws them: a hairline that starts after the artwork, a play glyph over
+   the artwork on hover, and a speaker on the song playing now. */
+separator.goosic-track-hairline {
+  min-height: 1px;
+  background: alpha(white, 0.09);
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.goosic-track-hover-play, .goosic-track-playing {
+  color: #ffffff;
+  background: alpha(black, 0.45);
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.goosic-track-glyph-bare { background: transparent; color: inherit; }
+.goosic-page .goosic-track-row:hover .goosic-track-hover-play { opacity: 1; }
+.goosic-page .goosic-track-row.goosic-now-playing .goosic-track-playing { opacity: 1; }
+.goosic-page .goosic-track-row.goosic-now-playing:hover .goosic-track-hover-play { opacity: 0; }
+.goosic-page .goosic-track-row:hover .goosic-track-number,
+.goosic-page .goosic-track-row.goosic-now-playing .goosic-track-number { opacity: 0; }
+.goosic-track-row frame.goosic-artwork { border-radius: 5px; }
+.goosic-track-duration { font-size: 12.5px; }
 .goosic-page .goosic-track-row.goosic-track-refused { opacity: 0.42; }
 .goosic-card-badge {
   min-width: 30px;
   min-height: 30px;
   border-radius: 999px;
-  background: alpha(#161420, 0.72);
+  background: alpha(@goosic_page, 0.72);
   border: 1px solid alpha(white, 0.22);
   color: #ffffff;
   opacity: 0;
@@ -267,15 +329,26 @@ scale.goosic-volume slider {
 .goosic-page button.goosic-card:focus-visible .goosic-card-badge {
   opacity: 1;
 }
-.goosic-page button.goosic-recent-search-chip {
-  border-radius: 999px;
-  padding: 7px 14px;
-  background: alpha(white, 0.10);
-  border: 1px solid alpha(white, 0.16);
+.goosic-search-heading { font-size: 20px; font-weight: 600; }
+.goosic-page button.goosic-search-clear {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 2px 6px;
+  font-weight: 500;
 }
-.goosic-page button.goosic-recent-search-chip:hover {
-  background: alpha(white, 0.18);
+.goosic-page button.goosic-search-clear:hover { background: transparent; opacity: 0.7; }
+/* Recently searched: the Mac's 240 by 80 cards with corner 12 on a faint fill. */
+.goosic-page button.goosic-recent-search-card {
+  border-radius: 12px;
+  padding: 16px;
+  background: alpha(white, 0.06);
+  border: 0;
+  box-shadow: none;
 }
+.goosic-page button.goosic-recent-search-card:hover { background: alpha(white, 0.10); }
+.goosic-page button.goosic-recent-search-card:active { background: alpha(white, 0.14); }
+.goosic-recent-search-text { font-size: 14px; }
 .goosic-find-bar {
   padding: 4px 8px 4px 12px;
 }
@@ -312,46 +385,58 @@ frame.goosic-artwork-round {
   box-shadow: none;
 }
 
-/* Collection header (Album / Playlist). */
+/* Collection header (Album / Playlist), as the Mac draws it: a large shadowed cover, a 32 pt
+   title, the artist or owner as a byline, and Shuffle and Play on quiet frosted fills. */
 frame.goosic-collection-cover {
   border-radius: 10px;
-  box-shadow: 0 14px 32px alpha(black, 0.36);
+  box-shadow: 0 10px 36px alpha(black, 0.30);
 }
-.goosic-collection-title { font-size: 30px; font-weight: 700; }
-.goosic-collection-meta { font-size: 13px; }
+.goosic-collection-title { font-size: 32px; font-weight: 700; }
+.goosic-collection-byline { font-size: 24px; font-weight: 500; }
+.goosic-page button.goosic-collection-byline-link {
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.goosic-page button.goosic-collection-byline-link:hover label { text-decoration: underline; }
+.goosic-collection-meta { font-size: 13px; font-weight: 500; }
 .goosic-page button.goosic-collection-circle {
-  min-width: 36px;
-  min-height: 36px;
+  min-width: 34px;
+  min-height: 34px;
   padding: 0;
   border-radius: 999px;
-  background: alpha(white, 0.12);
-  border: 1px solid alpha(white, 0.18);
-}
-
-/* A pinned page's pin reads as on, as a toggle does. */
-.goosic-page button.goosic-collection-circle.goosic-pinned {
-  background: alpha(white, 0.9);
-  color: #1c1c1e;
+  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.14);
 }
 .goosic-page button.goosic-collection-play {
-  min-width: 144px;
-  min-height: 36px;
+  min-width: 150px;
+  min-height: 34px;
+  padding: 0 14px;
   border-radius: 999px;
-  background: #f6f6f9;
-  border: 1px solid alpha(white, 0.20);
-  color: #141418;
-  font-weight: 600;
+  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.14);
+  color: #f6f6f9;
 }
-.goosic-page button.goosic-collection-play label { color: #141418; font-weight: 600; }
-.goosic-page button.goosic-collection-play:hover { background: alpha(white, 0.22); }
+.goosic-page button.goosic-collection-play label { font-size: 14px; font-weight: 600; }
+.goosic-page button.goosic-collection-circle:hover,
+.goosic-page button.goosic-collection-play:hover { background: alpha(white, 0.16); }
 
 /* Artist Hero (macOS NativeMacArtistHero). */
 .goosic-artist-hero-frame {
-  border-radius: 14px;
   background: #1c1a28;
 }
+/* An artist page takes the artist's colour, sampled from the hero's foot, and is drawn in the dark
+   appearance over it whatever the app's theme. This deep colour stands in until a picture gives one. */
+scrolledwindow.goosic-page.goosic-artist-page {
+  background: linear-gradient(to bottom, #1c1a28 0px, #1c1a28 620px, #0b0a10 100%);
+}
+.goosic-light scrolledwindow.goosic-artist-page label { color: #f6f6f9; }
+.goosic-light scrolledwindow.goosic-artist-page label.dim-label { color: alpha(#f6f6f9, 0.62); }
+.goosic-light scrolledwindow.goosic-artist-page button { color: #f6f6f9; }
 .goosic-artist-scrim {
-  background: linear-gradient(to bottom, alpha(black, 0.05) 0%, alpha(#12101a, 0.45) 55%, alpha(#12101a, 0.92) 100%);
+  background: linear-gradient(to bottom, alpha(#1c1a28, 0.0) 0%, alpha(#1c1a28, 0.12) 35%, alpha(#1c1a28, 0.72) 72%, #1c1a28 100%);
 }
 .goosic-artist-hero-name {
   font-size: 46px;
@@ -428,7 +513,7 @@ button.goosic-search-submit:hover { background: alpha(white, 0.08); border-radiu
   padding: 3px;
 }
 .goosic-page .goosic-search-segments {
-  background: alpha(#1b1826, 0.66);
+  background: alpha(@goosic_card, 0.66);
   border: 1px solid alpha(white, 0.16);
 }
 .goosic-search-segments button.goosic-segment-button,
@@ -465,20 +550,47 @@ button.goosic-search-submit:hover { background: alpha(white, 0.08); border-radiu
   padding: 0;
   box-shadow: 0 8px 22px alpha(black, 0.24);
 }
-.goosic-page button.goosic-browse-blue {
-  background-image: linear-gradient(135deg, #2d9cff, #0066dd);
+/* The shared category gradients, top-left to bottom-right, as Windows' palette and the Mac's
+   system colours give them. */
+.goosic-page button.goosic-browse-explore { background-image: linear-gradient(135deg, #326CB3, #008FFF); }
+.goosic-page button.goosic-browse-charts { background-image: linear-gradient(135deg, #BD722F, #FF922A); }
+.goosic-page button.goosic-browse-moods { background-image: linear-gradient(135deg, #A92FB3, #D929EE); }
+.goosic-page button.goosic-browse-releases { background-image: linear-gradient(135deg, #B82E52, #FF2D61); }
+.goosic-page button.goosic-browse-card:hover { filter: brightness(1.06); }
+.goosic-browse-glyph { color: alpha(white, 0.30); }
+.goosic-browse-title { font-size: 20px; font-weight: 700; color: #ffffff; }
+
+/* Settings tabs: the Mac's toolbar tabs and Windows' tab strip, as one segmented control. */
+stackswitcher.goosic-settings-tabs {
+  background: alpha(white, 0.08);
+  border-radius: 9px;
+  padding: 3px;
 }
-.goosic-page button.goosic-browse-orange {
-  background-image: linear-gradient(135deg, #ffb340, #e66b00);
+stackswitcher.goosic-settings-tabs > button {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  /* GTK's own theme asks 100 pixels of every switcher button; four of those overflow a narrow window. */
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: alpha(#f6f6f9, 0.78);
 }
-.goosic-page button.goosic-browse-purple {
-  background-image: linear-gradient(135deg, #c77dff, #7b2cbf);
+stackswitcher.goosic-settings-tabs > button:hover { color: #ffffff; }
+stackswitcher.goosic-settings-tabs > button:checked {
+  background: alpha(white, 0.20);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px alpha(black, 0.22);
 }
-.goosic-page button.goosic-browse-pink {
-  background-image: linear-gradient(135deg, #ff4d7d, #d9044b);
-}
-.goosic-browse-glyph { color: alpha(white, 0.32); }
-.goosic-browse-title { font-size: 18px; font-weight: 700; color: #ffffff; }
+.goosic-light stackswitcher.goosic-settings-tabs { background: alpha(black, 0.06); }
+.goosic-light stackswitcher.goosic-settings-tabs > button { background: transparent; box-shadow: none; color: alpha(#1d1d24, 0.72); }
+.goosic-light stackswitcher.goosic-settings-tabs > button:checked { background: #ffffff; color: #1d1d24; box-shadow: 0 1px 2px alpha(black, 0.14); }
+.goosic-high-contrast stackswitcher.goosic-settings-tabs > button:checked { background: #ffffff; color: #000000; }
 
 /* Settings groups. */
 .goosic-settings-group {
@@ -487,6 +599,86 @@ button.goosic-search-submit:hover { background: alpha(white, 0.08); border-radiu
   border: 1px solid alpha(white, 0.10);
   padding: 18px;
 }
+
+/* The Mac's Appearance and Liquid Glass rows: name on the left, control on the right. */
+.goosic-form-row { padding: 4px 0 14px 0; }
+.goosic-form-hairline + .goosic-form-row { padding-top: 14px; }
+.goosic-form-label { font-size: 1.05em; }
+separator.goosic-form-hairline { background: alpha(white, 0.10); min-height: 1px; margin: 0; }
+.goosic-light separator.goosic-form-hairline { background: alpha(black, 0.10); }
+
+button.goosic-appearance-choice,
+button.goosic-appearance-choice:hover,
+button.goosic-appearance-choice:checked,
+.goosic-page button.goosic-appearance-choice,
+.goosic-page button.goosic-appearance-choice:hover,
+.goosic-page button.goosic-appearance-choice:checked,
+.goosic-light .goosic-page button.goosic-appearance-choice,
+.goosic-light .goosic-page button.goosic-appearance-choice:hover,
+.goosic-light .goosic-page button.goosic-appearance-choice:checked {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  outline: none;
+}
+.goosic-appearance-thumb {
+  border-radius: 9px;
+  border: 0;
+  padding: 0;
+  box-shadow: 0 0 0 1px alpha(white, 0.16), 0 1px 3px alpha(black, 0.3);
+}
+.goosic-light .goosic-appearance-thumb { box-shadow: 0 0 0 1px alpha(black, 0.12), 0 1px 3px alpha(black, 0.16); }
+button.goosic-appearance-choice:checked .goosic-appearance-thumb {
+  box-shadow: 0 0 0 1px alpha(black, 0.3), 0 0 0 4px #0a84ff;
+}
+.goosic-light button.goosic-appearance-choice:checked .goosic-appearance-thumb {
+  box-shadow: 0 0 0 1px alpha(white, 0.9), 0 0 0 4px #007aff;
+}
+button.goosic-appearance-choice:focus-visible .goosic-appearance-thumb {
+  box-shadow: 0 0 0 4px alpha(#0a84ff, 0.5);
+}
+.goosic-appearance-name { color: @goosic_secondary; }
+.goosic-light .goosic-appearance-name { color: @goosic_light_secondary; }
+button.goosic-appearance-choice:checked .goosic-appearance-name { font-weight: bold; color: inherit; }
+
+.goosic-glass-preview { border-radius: 16px; border: 0; padding: 0; }
+.goosic-glass-preview-capsule { padding: 2px 8px; }
+.goosic-glass-preview-search { padding: 0 14px; min-height: 36px; }
+.goosic-glass-preview-capsule image,
+.goosic-glass-preview-circle image,
+.goosic-glass-preview-search image { color: #f6f6f9; }
+.goosic-glass-preview-search label { color: alpha(#f6f6f9, 0.7); opacity: 1; }
+.goosic-light .goosic-glass-preview-capsule image,
+.goosic-light .goosic-glass-preview-circle image,
+.goosic-light .goosic-glass-preview-search image { color: #1d1d24; }
+.goosic-light .goosic-glass-preview-search label { color: alpha(#1d1d24, 0.6); }
+scale.goosic-glass-tint-slider trough { min-height: 6px; border-radius: 3px; }
+scale.goosic-glass-tint-slider slider,
+scale.goosic-glass-tint-slider.marks-after slider,
+scale.goosic-glass-tint-slider slider:hover,
+scale.goosic-glass-tint-slider slider:active {
+  min-width: 24px;
+  min-height: 24px;
+  margin: -9px;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  background-image: none;
+  box-shadow: 0 1px 3px alpha(black, 0.35), 0 0 0 0.5px alpha(black, 0.12);
+  -gtk-icon-source: none;
+}
+scale.goosic-glass-tint-slider marks indicator {
+  min-height: 3px;
+  min-width: 3px;
+  border-radius: 999px;
+  background: alpha(currentColor, 0.35);
+}
+scale.goosic-glass-tint-slider highlight { background: #0a84ff; }
+.goosic-light scale.goosic-glass-tint-slider highlight { background: #007aff; }
+.goosic-glass-tint-end { color: @goosic_secondary; }
+.goosic-light .goosic-glass-tint-end { color: @goosic_light_secondary; }
 
 /* Immersive Full Player (always dark over vivid blurred artwork). */
 window.goosic-shell.goosic-immersive { background: #0c0b10; }
@@ -600,11 +792,63 @@ scale.goosic-full-progress slider {
   background: alpha(white, 0.16);
 }
 
-/* Queue & Lyrics panels. */
-.goosic-queue-row { padding: 6px 6px; border-radius: 8px; }
+/* Queue & Lyrics panels. The Lyrics and Up Next switch is the Mac inspector's segmented control:
+   a quiet track with the chosen side lifted. */
+.goosic-panel-switch {
+  background: alpha(white, 0.08);
+  border-radius: 8px;
+  padding: 2px;
+  margin: 0 4px 6px 4px;
+}
+.goosic-panel-switch button {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: alpha(#f6f6f9, 0.78);
+}
+.goosic-panel-switch button:hover { color: #ffffff; }
+.goosic-panel-switch button:checked {
+  background: alpha(white, 0.20);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px alpha(black, 0.22);
+}
+/* Up Next, as on the Mac: a secondary "From …" line, one quiet Clear Up Next button, then rows
+   that run to the panel's edges with an 18px inset, the cover, the title and the artist. */
+.goosic-queue-summary { font-size: 13px; margin: 0 4px; }
+.goosic-queue-tools { margin: 2px 4px 6px 4px; }
+.goosic-queue-tools button {
+  background: alpha(white, 0.08);
+  background-image: none;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.goosic-queue-tools button:hover { background: alpha(white, 0.14); }
+.goosic-queue-tools button:disabled { opacity: 0.45; }
+.goosic-queue-list > row { padding: 0; border-radius: 8px; }
+.goosic-queue-list > row:hover { background: alpha(white, 0.05); }
+.goosic-queue-list > row.goosic-queue-drop { box-shadow: inset 0 2px alpha(white, 0.55); }
+.goosic-queue-row { padding: 8px 4px; border-radius: 8px; }
 .goosic-queue-current { background: alpha(white, 0.08); }
 .goosic-queue-current label { color: #f6f6f9; }
-.goosic-queue-row button { padding: 3px; min-width: 24px; background: transparent; border: 0; box-shadow: none; }
+.goosic-queue-current .goosic-queue-title { font-weight: 600; }
+.goosic-queue-art { border-radius: 7px; background: alpha(white, 0.08); }
+.goosic-queue-title { font-size: 13px; }
+.goosic-queue-artist { font-size: 11px; }
+.goosic-queue-length { font-size: 11px; opacity: 0.8; }
+.goosic-queue-speaker { color: #f6f6f9; -gtk-icon-size: 12px; }
+.goosic-queue-empty-title { font-size: 15px; font-weight: 700; }
 
 .goosic-lyrics-lines label { font-size: 18px; font-weight: 600; padding: 8px 0; color: alpha(#f6f6f9, 0.42); }
 .goosic-lyrics-lines label.goosic-lyric-active { color: #ffffff; }
@@ -619,7 +863,7 @@ scale.goosic-full-progress slider {
 .goosic-lyrics-lines button.goosic-lyric-row:hover label { color: #ffffff; opacity: 1; }
 button.goosic-resume-lyrics {
   border-radius: 999px;
-  background: alpha(#1b1826, 0.85);
+  background: alpha(@goosic_card, 0.85);
   border: 1px solid alpha(white, 0.20);
   padding: 6px 14px;
   color: #ffffff;
@@ -642,14 +886,14 @@ popover.goosic-popover button:hover {
 }
 
 /* Light appearance (browser only — Full Player always stays dark). */
-window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
+window.goosic-shell.goosic-light { background: @goosic_light_page; color: #1d1d24; }
 .goosic-light .goosic-page, .goosic-light .goosic-sidebar,
 .goosic-light .goosic-side-panel, .goosic-light .goosic-player-pill { color: #1d1d24; }
 .goosic-light .goosic-page label, .goosic-light .goosic-sidebar label,
 .goosic-light .goosic-side-panel label, .goosic-light .goosic-player-pill label { color: #1d1d24; }
 .goosic-light .goosic-page .dim-label, .goosic-light .goosic-sidebar .dim-label,
 .goosic-light .goosic-side-panel .dim-label, .goosic-light .goosic-player-pill .dim-label {
-  color: alpha(#1d1d24, 0.58);
+  color: @goosic_light_secondary;
 }
 .goosic-light .goosic-sidebar {
   background: transparent;
@@ -667,6 +911,14 @@ window.goosic-shell.goosic-light { background: #f6f6fa; color: #1d1d24; }
 .goosic-light .goosic-account-avatar { background: #1d1d24; }
 .goosic-light .goosic-sidebar label.goosic-account-avatar { color: #f6f6f9; }
 .goosic-light button.goosic-sidebar-toggle { color: #1d1d24; }
+.goosic-light separator.goosic-track-hairline { background: alpha(black, 0.12); }
+.goosic-light .goosic-page .goosic-track-row:hover { background: alpha(black, 0.05); }
+.goosic-light .goosic-track-glyph-bare { color: #1d1d24; }
+.goosic-light button.goosic-toolbar-button,
+.goosic-light menubutton.goosic-toolbar-menu > button { color: #1d1d24; }
+.goosic-light button.goosic-toolbar-button:hover,
+.goosic-light menubutton.goosic-toolbar-menu > button:hover,
+.goosic-light menubutton.goosic-toolbar-menu > button:checked { background: alpha(black, 0.08); }
 .goosic-light .goosic-player-pill {
   background: transparent;
   border: 0;
@@ -749,6 +1001,7 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
   color: #000000;
 }
 .goosic-high-contrast .goosic-queue-current { border: 2px solid #ffffff; }
+.goosic-high-contrast .goosic-panel-switch button:checked { background: #ffffff; color: #000000; }
 .goosic-high-contrast .goosic-lyric-active { text-decoration: underline; }
 .goosic-high-contrast scale highlight { background: #ffffff; }
 
@@ -759,10 +1012,20 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 .goosic-light button.goosic-search-submit,
 .goosic-light .goosic-side-panel .goosic-queue-current label { color: #1d1d24; }
 .goosic-light .goosic-side-panel .goosic-queue-current { background: alpha(black, 0.08); }
+.goosic-light .goosic-side-panel .goosic-panel-switch,
+.goosic-light .goosic-side-panel .goosic-queue-tools button { background: alpha(black, 0.06); }
+.goosic-light .goosic-side-panel .goosic-queue-tools button:hover { background: alpha(black, 0.10); }
+.goosic-light .goosic-side-panel .goosic-panel-switch button { color: alpha(#1d1d24, 0.72); }
+.goosic-light .goosic-side-panel .goosic-panel-switch button:checked { background: #ffffff; color: #1d1d24; }
+.goosic-light .goosic-side-panel .goosic-queue-list > row:hover { background: alpha(black, 0.04); }
+.goosic-light .goosic-side-panel .goosic-queue-speaker { color: #1d1d24; }
+.goosic-light .goosic-side-panel .goosic-queue-art { background: alpha(black, 0.06); }
 .goosic-light frame.goosic-artwork,
 .goosic-light frame.goosic-artwork-round { background: alpha(black, 0.06); }
-.goosic-light .goosic-page button.goosic-collection-play { background: #1d1d24; border-color: alpha(black, 0.20); color: #f6f6f9; }
-.goosic-light .goosic-page button.goosic-collection-play label { color: #f6f6f9; }
+.goosic-light .goosic-page button.goosic-collection-play,
+.goosic-light .goosic-page button.goosic-collection-circle { background: alpha(black, 0.05); border-color: alpha(black, 0.10); color: #1d1d24; }
+.goosic-light .goosic-page button.goosic-collection-play:hover,
+.goosic-light .goosic-page button.goosic-collection-circle:hover { background: alpha(black, 0.09); }
 .goosic-light scale.goosic-volume highlight { background: alpha(black, 0.65); }
 
 /* The full player's volume fills white, as Music's full-screen volume does, in either appearance. */
@@ -772,3 +1035,5 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
   border-color: white;
   box-shadow: none;
 }
+.goosic-light .goosic-page button.goosic-recent-search-card { background: alpha(black, 0.05); }
+.goosic-light .goosic-page button.goosic-recent-search-card:hover { background: alpha(black, 0.08); }

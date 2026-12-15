@@ -17,6 +17,8 @@ goosic-protocol = { path = "../../crates/goosic-protocol" }
 goosic-shell-support = { path = "../../crates/goosic-shell-support" }
 # GTK 4.20 is the floor the GNOME runtime guarantees. Without a version feature gtk4 hides the
 # interfaces webkit6 implements, and webkit6 does not compile.
+glam = "0.27"
+glow = "0.14"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_20"] }
 soup3 = "0.9"
 serde_json = "1"

@@ -4,6 +4,9 @@
 //! no machine in it comes from `goosic-shell-support`, and everything it knows about GTK stays
 //! here. See `docs/LINUX_SHELL.md` for why it is built this way.
 
+#[macro_use]
+mod diagnostics;
+mod appearance_settings;
 mod artwork;
 pub mod autostart;
 mod backdrop;
@@ -14,14 +17,19 @@ pub mod discord;
 mod field;
 mod full_player;
 mod glass;
+#[cfg(test)]
+mod glass_bench;
 pub mod layout;
+mod liquid_glass;
 mod login_host;
 pub mod lyrics;
+mod max_width;
 mod mini_player;
 mod mpris;
 mod now_playing;
 pub mod official_host;
 mod page_cache;
+mod page_toolbar;
 pub mod pages;
 mod personal_host;
 pub mod playback;
@@ -30,6 +38,8 @@ pub mod service;
 pub mod shell;
 mod side_panels;
 pub mod sidebar_prefs;
+#[rustfmt::skip]
+mod spark_glass;
 mod status_icon;
 mod system_sleep;
 pub mod theme;

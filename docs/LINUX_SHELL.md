@@ -172,7 +172,7 @@ of its widgets without taking its look.
 Two design rules follow. The window keeps the system's own titlebar rather than a GNOME-style
 header bar — drawn by the window manager on X11 and by GTK on Wayland, styled by the theme either
 way. The layout follows the macOS shell's composition: a grouped adaptive sidebar and the
-Playing Next or Lyrics panel sit over the content, and a compact transport capsule floats at the
+Up Next or Lyrics panel sit over the content, and a compact transport capsule floats at the
 bottom. Home presents song shelves as horizontally scrolling columns of four compact rows. GTK
 uses neutral light and dark palettes with native controls, and the floating surfaces are frosted
 glass, described [below](#frosted-glass-and-the-artwork-backdrop). Like macOS and Windows since 0.4.4,
@@ -185,6 +185,12 @@ wide rather than cropped, while pausing still steps the cover back inside the sa
 and immersive behavior follows [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Frosted glass and the artwork backdrop
+
+The dark appearance follows the Mac's: a #1E1E1E page beside a near-solid #262526 sidebar, a
+#3F3E40 hairline between them, the selected row a step lighter at about #383838, and a #303030
+player capsule. Secondary text is #9E9EA7 and cards #282828, from the Windows palette; light is
+#FBFBFD with #5C5C66 secondary text. Every glass tint is a neutral grey, so the artwork is the only
+strong colour on screen. The named colours are `@define-color` tokens at the top of `ui.css`.
 
 Live blur needs a GPU. Each glass surface draws the page behind it again before blurring it, so
 one frame draws the page several times, and the artwork backdrop blurs a cover larger than the
@@ -226,6 +232,81 @@ white rather than tinting the artwork. A guard stops a glass
 surface from snapshotting another one inside it, which would recurse. High contrast skips the blur
 and the transparency entirely and draws solid surfaces with crisp borders, as UI_DESIGN.md asks.
 
+### Liquid Glass
+
+On a GPU, glass is drawn by SparkGlass, Analogic Goose's Liquid Glass material, rather than by
+GSK's blur. SparkGlass is a set of GLSL shaders that bend the scene through a curved bezel, split
+its colours slightly at the rim, frost it, lay the tint fills and the light band over it and draw
+the outline, matching the Figma "Liquid Glass - Regular" component: light at 0° and 25%,
+refraction 70, depth 30, dispersion 20, frost 16 and splay 20. Its files are vendored in
+`spark_glass/`, unchanged apart from the module paths and two marked additions, at the commit that
+module's header names; `#[rustfmt::skip]` keeps them byte-comparable with upstream. They are copied
+rather than taken as a crate because the crate also builds SparkGlass's Macroquad reference app.
+
+`liquid_glass.rs` is the host SparkGlass's architecture asks for. It makes one GDK GL context that
+shares with GTK's, finds GL's entry points through the libepoxy GTK already loaded, and restates
+the GLSL ES shaders as GLSL 1.50 when GDK hands out a desktop core context, as it does on most
+desktops. For each frame, `glass.rs` renders the slice of window behind the glass, 8 px wider than
+it on every side so refraction near the rim bends real content in, with the window's own renderer,
+uploads it as SparkGlass's backdrop, and gets the result back as a GL texture GSK composites
+without copying. The result is kept to the shape and its 1.5 px outline; the Figma drop shadow, 0 8
+48 at 25% on light glass and 0 18 48 at 45% on dark, is a GSK shadow under it, because anything
+SparkGlass drew further out would cover neighbouring glass with a copy of the page. Panels and the
+player use the large frost at full tint, the Full Player's clear chrome SparkGlass's clear style.
+Each frame keeps its own renderer, and up to eight renderers of frames that went away are kept for
+the next ones, so rebuilding a page's toolbar does not compile the shaders again.
+
+The upload is the one copy in the path, because GTK has no public way to give another GL context
+the texture it rendered, and it is why bending is a setting: Settings, Advanced, Bend light through
+glass. It is on unless turned off, kept in `$XDG_CONFIG_HOME/goosic/glass_bending`; off, or where no
+GL 3.2 or GLES 3 context can be had, glass is the frosted GSK glass described above. The Cairo
+renderer and high contrast never use SparkGlass.
+
+On a screen of 2x or more, SparkGlass draws at three quarters of the screen's density
+(`HIDPI_LIQUID_SHARE`, so 1.5x on a 2x screen) and GSK scales the result up. Glass is mostly
+blurred backdrop, so this barely shows beyond a slightly softer rim, and it cuts the SparkGlass
+share of a 2x frame by about a third. The clip around each surface still follows the screen's
+own pixels. The frosted GSK glass does the same at half density (`HIDPI_FROST_SHARE`, so 1x on a 2x
+screen): `glass.rs` renders what is behind each surface offscreen at that scale, then blurs the
+smaller texture, which looks the same since a blur has no fine detail to lose.
+
+How clear or tinted glass looks is a second setting, the Liquid Glass slider in Settings, General,
+as on the Mac. It runs from 0 (clear) to 1 (tinted, the default) and is kept in
+`$XDG_CONFIG_HOME/goosic/glass_tint`. Clear keeps 40% of the frost and 15% of the fill on
+SparkGlass, and half the blur and 35% of the veil on the frosted GSK glass, so it works with bending
+on or off.
+
+`glass_bench.rs` measures what glass costs: an ignored test, `glass_draw_cost`, draws a window
+with the Home page's eight glass surfaces over a busy backdrop and times forty fresh frames with no
+glass, then with bending on and off at both ends of the slider, and splits Liquid Glass's share into
+rendering what is behind, reading it back, SparkGlass's shader and the copy out. Run it under a
+display with the renderer to measure:
+
+    GSK_RENDERER=gl xvfb-run -a cargo test --release glass_draw_cost -- --ignored --nocapture
+
+On Mesa's software GL (llvmpipe) at 1x, a frame takes about 10 ms without glass and 105 ms with
+Liquid Glass, three quarters of it in SparkGlass's shader; bending off brings it to 78 ms tinted and
+50 ms clear. At 2x, with SparkGlass drawn at 1.5x, a frame takes about 250 ms with bending on (332 ms when
+it drew at the full 2x), and the frosted glass with bending off about 150 ms tinted and 100 ms
+clear (460 and 250 ms when it blurred at the full 2x). Cairo draws flat glass whatever the settings, adding about 6 ms.
+Software GL exaggerates every figure, so compare rows from the same machine.
+
+## Messages and Debug mode
+
+The Linux shell speaks the way the Mac app and Apple Music do. Under the song, the player bar
+shows nothing unless there is something the listener can act on: a stall such as YouTube stopping
+the video, or a short notice ("Added to Library.", "Choose a lyrics file smaller than 2 MB.") that
+clears after five seconds. Failures read as one plain sentence ("Couldn't start the station.").
+What the player reports about itself, such as "Play requested; waiting for the player to confirm."
+or a refused lease, stays in `Player::status` and is shown only in Debug mode.
+
+Debug mode is in Settings, Advanced, with the Mac's wording ("Show technical details, status
+messages, and full error text."). It is kept in `$XDG_CONFIG_HOME/goosic/debug_mode`, and
+`GOOSIC_DEBUG=1` turns it on for one run. With it on, the player bar shows the status line, failures
+carry the service's reason after a colon, the sidebar names why
+the playback service is down, and the shell's diagnostics go to standard error through `diag!`.
+With it off, the shell writes nothing to the terminal.
+
 Behind the browser, `backdrop.rs` can still paint a full-bleed blurred crop of the playing cover
 tinted with the window colour, the ambient backdrop the Mac draws, controlled by the saved
 `artwork_background` setting. The Full Player and the Mini Player draw the cover's own colours at
@@ -255,7 +336,11 @@ lyrics is chosen. Lyrics are 48 pixels in the Full Player and 25 in the side pan
 UI_DESIGN.md gives every platform. Beside the cover the Full Player's lyrics take the window's full
 height, passing under the top capsules, which float on their own so the gap between them still
 scrolls the lyrics, and fading out gradually toward the bottom edge; they draw no scrollbar over
-the artwork. The position between the page's half-second reports is interpolated so a word
+the artwork. The two columns take the Mac's proportions, through `layout::full_split`, a port of
+Windows' `FullPlayerLayout.Split`: margins and the gap grow with the window, the cover's column
+gets at most 44% of what is left (never under 300 pixels), the lyrics get the rest up to 768, and
+the group is centred. A line of lyrics now holds a phrase rather than two or three words. Up Next
+in that column stops at 520 pixels, as the Mac's does. The position between the page's half-second reports is interpolated so a word
 does not jump.
 
 Import Timed Lyrics opens the desktop's file chooser for a JSON timing file, validates it, and
@@ -318,6 +403,87 @@ An artist page lists its top songs once, through the shared `listed_tracks` and 
 rule, even when YouTube Music sends them both as tracks and as a list shelf. Under them, Show all
 opens the playlist that holds every one of the artist's songs whenever the page names it, as the
 Mac and Windows apps do.
+
+## The page toolbar
+
+An album, playlist or artist page has the toolbar the Mac draws over it, floating on the window
+rather than scrolling with the page: a round Back button at the page's top-leading corner, and a
+capsule at its trailing corner with Find in Playlist (on an album or playlist with songs), Share,
+which copies the page's link, and More. Both are `GlassFrame`s on the window overlay, placed by
+`Shell::apply_layout` inside the page's own edges, with Back stepping right of the sidebar button
+when that floats at the window's corner. The capsule steps aside while the find bar is open in its
+place. The page's artwork starts just under the toolbar.
+
+More holds what the header used to carry as extra pills, in the Mac's order: Sort By for a
+playlist, Shuffle, Start Radio, Pin or Unpin, then, with an account, Add to Library, Remove from
+Library and Edit Playlist for a playlist or Subscribe and Unsubscribe for an artist, and Copy Link.
+The header keeps only Shuffle and Play. `page_toolbar::PageMenu` reads the menu from the rows the
+page drew, so it never knows more than the page does.
+
+An artist page's hero runs edge to edge under that toolbar, from the window's top to the page's
+sides, at the height `goosic_shell_support::hero::height` gives for the page's width. Its scrim
+ends in the colour sampled from the picture's foot, and the page behind the rows takes that colour
+for the hero's height before deepening toward black, in the dark appearance whatever the theme.
+The Mac's blur and dissolve as the hero scrolls away are not drawn on Linux yet: the hero scrolls
+with the page.
+
+An album or playlist header is the Mac's: a 270 px cover with a soft shadow, a 32 px title, the
+artist or owner as a 24 px byline that opens the artist when a song names them, then the facts and
+the song count, such as "2011 · 12 songs, 48 min". `pages::header_lines` splits the subtitle the
+way the Mac's `CollectionHeaderLines` does. Shuffle is a round button and Play a quiet frosted
+capsule, as on the Mac, not a white pill. In a narrow page a 158 px cover stands above the text.
+
+## Song rows
+
+A song row is drawn the way the Mac draws it. A hairline runs under each row, starting after the
+artwork or number so it never cuts through them. Hovering shows a play glyph over the artwork, and
+the song playing now carries a speaker there instead; `ui::set_now_playing` marks and unmarks the
+rows on screen as the song changes, without redrawing the list. An album numbers its songs in place
+of artwork, and its rows name only the artist, since the page already names the album.
+
+## Up Next
+
+The side panel holds Lyrics or Up Next, with a two-part switch at its top as the Mac's inspector
+has; the player bar's two buttons open the same panel on either side. Up Next is the Mac's: the
+"From …" line, one Clear Up Next button with Undo beside it while the shared engine still offers
+Undo, then the songs. Each row is the cover, the title and the artist, with a speaker on the song
+playing (its title in semibold) and the length on the rest. There are no buttons on every row:
+right-click, the Menu key or Shift+F10 opens Play, Move Up, Move Down and Remove from Up Next;
+Alt+Up and Alt+Down move the focused row, as on Windows; and a row dragged onto another takes its
+place. The song playing has no Remove, since removing it would stop the music. Clear Played is
+gone, as neither the Mac nor Windows has it. In the full player, Up Next keeps clear of the top
+and bottom capsules beside the cover rather than passing under them.
+
+## The Search page
+
+Before anything is typed, Search shows what the Mac and Windows show. Recently searched is a row
+of 240 by 80 cards with corner 12 on a faint fill, each a history glyph beside the query on up to
+two lines, with a plain Clear beside the heading. Browse categories are cards at least 200 wide and
+150 high, with corner 12, a large faint glyph in the top corner and the name at the foot, each in
+the shared category gradient that Windows' palette gives: Explore #326CB3 to #008FFF, Charts
+#BD722F to #FF922A, Moods & genres #A92FB3 to #D929EE and New releases #B82E52 to #FF2D61. GTK has
+no SF Symbols, so the glyphs are the nearest symbolic icons in the theme.
+
+## Settings
+
+Settings is split into the Mac's four tabs, chosen from a segmented switcher at the top: General
+(Appearance, Content and Updates), Playback (Playback & Integrations, which holds autoplay, shuffle,
+Discord status, notifications and Launch at login, then a note on the player controls), Accounts
+(accounts and the previous install) and Advanced (motion and diagnostics, keyboard shortcuts and the
+connection). The pane is at most 560 wide, the width of the Mac's Settings window, and sits centred
+on a wider page; a narrower window gives it all the room there is.
+
+General opens with the Mac's form, built in `appearance_settings.rs`: Appearance picks Light, Dark
+or Auto (follow the desktop) from window thumbnails drawn with Cairo, and Liquid Glass shows a scene
+with live glass buttons and a search pill over it and the clear-to-tinted slider under it. Each row
+puts its label beside the control, or above it when the window is too narrow. GTK 4 without libadwaita has no
+`AdwClamp`, so `max_width.rs` does that one job. Settings… in the account menu opens the Accounts
+tab, since that menu is about accounts. The open tab is kept while the shell runs, so a re-render
+after a change does not jump back to General.
+
+Settings stays a page in the main window rather than a window of its own, because the shell's
+routing, the sidebar's way back and the layout checks all treat it as a page. The groups keep the
+card style of the rest of the shell rather than the Mac's right-aligned form columns.
 
 ## Right-click menus
 
@@ -584,6 +750,8 @@ variables rather than spelling out a path.
 | Saved catalog pages, one folder per account | `$XDG_CACHE_HOME/goosic/pages/<scope>` | the shell |
 | The queue between launches | `$XDG_DATA_HOME/goosic/queue.json` | the shell |
 | Sidebar choices and pins | `$XDG_CONFIG_HOME/goosic/sidebar.json` | the shell |
+| Whether glass bends light | `$XDG_CONFIG_HOME/goosic/glass_bending` | the shell |
+| How clear or tinted glass is | `$XDG_CONFIG_HOME/goosic/glass_tint` | the shell |
 | Launch at login, outside the Flatpak | `$XDG_CONFIG_HOME/autostart/io.github.analogicgoose.Goosic.desktop` | the shell |
 
 Web profiles hold cookies and are user data, never a cache: clearing a cache must not sign anybody
@@ -725,18 +893,24 @@ apps/goosic-linux/
         playback.rs        queue, lease and transport state, decided without GTK
         lyrics.rs          the lyrics panel's lookups and highlight, decided without GTK
         ui.rs              page rows, sidebar, search bar, settings screen
+        appearance_settings.rs  the Appearance thumbnails and the Liquid Glass preview and slider
         sidebar_prefs.rs   hidden sidebar destinations and pins, decided without GTK
         ui.css             the stylesheet, compiled in and loaded by theme.rs
         player_bar.rs      compact/full transport and the fixed-size volume layer
         full_player.rs     expanded cover, lyrics and queue presentation
         mini_player.rs     the compact Mini Player window
-        glass.rs           frosted-glass containers blurred in GSK's render graph
+        glass_bench.rs     the glass speed check (tests only)
+        diagnostics.rs     Debug mode: whether status and terminal diagnostics are shown
+        glass.rs           glass containers: SparkGlass on a GPU, or blurred in GSK's render graph
+        liquid_glass.rs    hosts SparkGlass: its GL context, the backdrop upload and the hand-back to GSK
+        spark_glass/       SparkGlass's material and GL renderer, vendored at a pinned commit
         field.rs           the twisted, blurred cover backdrop behind the Full and Mini Player
         cover.rs           larger cover renders and artist banner tint sampling
         backdrop.rs        cropped artwork blur through GTK's render graph
         layout.rs          tested window breakpoints and transport placement
         shell_presentation.rs window layout, shortcuts, the window menu and sleep-timer orchestration
         side_panels.rs     the queue and lyrics panels
+        max_width.rs       centres a child up to a width limit, as the Settings pane needs
         artwork.rs         anonymous libsoup fetches into the XDG cache, under the shared rules
         theme.rs           gtk-interface-color-scheme, which GTK 4.20 made the way to choose
         official_host.rs   WebKitGTK player: script world, bridge handler, per-account session
@@ -892,7 +1066,7 @@ sign-in in the sandbox. That has not yet been followed by a restart and authenti
 The parity work on `feature/linux/windows-parity` synchronizes the shared 0.2.7 backend and adds
 an adaptive GTK presentation following [UI_DESIGN.md](UI_DESIGN.md). Navigation becomes an overlay
 below 820 logical pixels; the transport stays within a 740-pixel capsule and wraps into two rows
-when needed, retaining Lyrics and Playing Next. Search floats above its results, with its native
+when needed, retaining Lyrics and Up Next. Search floats above its results, with its native
 single-selection category group wrapping at narrow widths. Clearance is represented inside the
 virtualized scroll content, so both the first result and last actionable row remain reachable.
 The volume slider replaces the utility controls in a homogeneous native stack: opening it does
@@ -916,8 +1090,8 @@ of recommendations) and carries out its answer: load an entry, seek to the start
 save shuffle and repeat, or show a sentence. A song chosen on an album, a playlist, Liked Music or
 an artist plays that list in order; a search result or a shelf card starts a station of its own,
 which keeps a few recommendations ahead so Next never waits. Previous more than three seconds into
-a song starts it again. The queue panel's heading is the shared Up Next line, such as "From Liked
-Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
+a song starts it again. Up Next opens with the shared line naming where the queue came from, such as
+"From Liked Music · 99 songs". An album or playlist header counts its songs with the shared rule too, and adds the
 total length, as "12 songs, 41 min"; while more of the list is still to come it reads "12+ songs",
 so a partial list never presents itself as whole. A playlist shows each song's album in a column of its
 own and has a Sort menu with the Mac and Windows orders: custom (the playlist's own), title, artist,
@@ -996,7 +1170,7 @@ cargo test --manifest-path apps/goosic-linux/Cargo.toml \
 
 `Ctrl+Shift+F` opens or closes the full player, `F11` changes full-screen presentation, and
 `Escape` dismisses it or the current temporary layer. Search is `Ctrl+F`, Lyrics is `Ctrl+L`,
-Playing Next is `Ctrl+Shift+Q`, and the sidebar is `Ctrl+B`; `Ctrl+Q` retains its Linux meaning of
+Up Next is `Ctrl+Shift+Q`, and the sidebar is `Ctrl+B`; `Ctrl+Q` retains its Linux meaning of
 Quit. Previous/Next are `Ctrl+Left/Right`, volume is `Ctrl+Up/Down`, seek is `Shift+Left/Right`,
 Mute is `Ctrl+M`, Shuffle is `Ctrl+S`, and Repeat is `Ctrl+R`. Space leaves text entry, buttons
 and scales to GTK. Settings contains the complete shortcut list.
