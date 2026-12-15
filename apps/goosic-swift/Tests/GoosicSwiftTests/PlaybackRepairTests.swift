@@ -36,7 +36,7 @@ final class PlaybackJavaScriptTests: XCTestCase {
           {id:'ad', paused:true, ended:true, readyState:4},
           {id:'content', paused:true, ended:false, readyState:4}
         ];
-        var document = {querySelectorAll: () => candidates};
+        var document = {getElementsByTagName: name => name === 'video' ? candidates : []};
         """)
         XCTAssertEqual(js.evaluateScript(OfficialBridge.activeMediaElementScript)?.forProperty("id")?.toString(), "content")
         js.evaluateScript("candidates.unshift({id:'playing', paused:false, ended:false, readyState:4});")
@@ -46,27 +46,108 @@ final class PlaybackJavaScriptTests: XCTestCase {
         XCTAssertNil(js.exception)
     }
 
-    func testObserverDoesNotTreatRetainedAdTextAsAnActiveAdvertisement() throws {
+    /// Video alone is read from the engine's live list; audio, which the page does not use, is
+    /// still placed among the video in document order by the selector.
+    func testActiveMediaKeepsDocumentOrderWhenAudioExists() throws {
         let js = try context()
         js.evaluateScript("""
-        var activeAd = false, events = [], poll;
-        var window = this;
-        window.location = {search:'?v=requested'};
-        class URLSearchParams { get() { return 'requested'; } }
-        window.webkit = {messageHandlers:{goosicBridge:{postMessage:event => events.push(event)}}};
-        window.setInterval = callback => { poll = callback; };
-        var media = {paused:false, ended:false, readyState:4, currentTime:10, duration:180,
-          volume:0.2, muted:false, addEventListener:() => {}};
-        var document = {documentElement:{}, querySelectorAll:() => [media],
-          querySelector:selector => activeAd || selector.includes('.ytp-ad-text') ? {} : null};
-        class MutationObserver { observe() {} }
+        var video = {id:'video', paused:true, ended:false, readyState:4};
+        var audio = {id:'audio', paused:true, ended:false, readyState:4};
+        var document = {
+          getElementsByTagName: name => name === 'video' ? [video] : [audio],
+          querySelectorAll: selector => selector === 'audio, video' ? [audio, video] : []
+        };
         """)
+        XCTAssertEqual(js.evaluateScript(OfficialBridge.activeMediaElementScript)?.forProperty("id")?.toString(), "audio")
+        js.evaluateScript("video.paused = false;")
+        XCTAssertEqual(js.evaluateScript(OfficialBridge.activeMediaElementScript)?.forProperty("id")?.toString(), "video")
+        XCTAssertNil(js.exception)
+    }
+
+    /// A page with one playing video, a clock the test moves by hand, and a record of every
+    /// listener, report and search the observer makes.
+    private static let observerPage = """
+    var activeAd = false, events = [], poll, listeners = {}, searches = 0, now = 0;
+    var window = this;
+    var performance = {now: () => now};
+    window.location = {search:'?v=requested'};
+    class URLSearchParams { get() { return 'requested'; } }
+    window.webkit = {messageHandlers:{goosicBridge:{postMessage:event => events.push(event)}}};
+    window.setInterval = (callback, interval) => { poll = callback; window.pollInterval = interval; };
+    var media = {paused:false, ended:false, readyState:4, currentTime:10, duration:180,
+      volume:0.2, muted:false};
+    var videos = [media];
+    // The engine's live lists: read at install, current at every later read.
+    var adShowing = { get 0() { return activeAd ? {} : undefined; }, get length() { return activeAd ? 1 : 0; } };
+    var document = {
+      getElementsByTagName: name => name === 'video' ? videos : [],
+      getElementsByClassName: name =>
+        name === 'ad-showing' ? adShowing : name === 'ytp-ad-text' ? [{}] : [],
+      querySelectorAll: () => { searches++; return videos; },
+      querySelector: () => { searches++; return null; },
+      addEventListener: (name, listener, options) => {
+        (listeners[name] = listeners[name] || []).push({listener, options});
+      }
+    };
+    function fire(name) { (listeners[name] || []).forEach(entry => entry.listener({type: name})); }
+    """
+
+    func testObserverDoesNotTreatRetainedAdTextAsAnActiveAdvertisement() throws {
+        let js = try context()
+        js.evaluateScript(Self.observerPage)
         js.evaluateScript(OfficialBridge.observerScript(token: "token", generation: 1, videoID: "requested"))
         XCTAssertFalse(js.evaluateScript("events[events.length - 1].isAdvertisement")?.toBool() == true)
-        js.evaluateScript("activeAd = true; poll();")
+        js.evaluateScript("activeAd = true; now += 500; poll();")
         XCTAssertTrue(js.evaluateScript("events[events.length - 1].isAdvertisement")?.toBool() == true)
-        js.evaluateScript("activeAd = false; poll();")
+        js.evaluateScript("activeAd = false; now += 500; poll();")
         XCTAssertFalse(js.evaluateScript("events[events.length - 1].isAdvertisement")?.toBool() == true)
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 3)
+        XCTAssertNil(js.exception)
+    }
+
+    /// A change of state goes out the moment it happens; the position alone goes out at the
+    /// report cadence, whether `timeupdate` or the timer asks; and none of it searches the page.
+    func testObserverReportsChangesAtOnceAndThePositionAtItsCadence() throws {
+        let js = try context()
+        js.evaluateScript(Self.observerPage)
+        js.evaluateScript(OfficialBridge.observerScript(token: "token", generation: 1, videoID: "requested"))
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 1)
+        XCTAssertEqual(js.evaluateScript("window.pollInterval")?.toInt32(), 500)
+        // Every listener is on the document, in the capture phase, where media events arrive.
+        XCTAssertEqual(js.evaluateScript("""
+        Object.values(listeners).every(list => list.every(entry => entry.options.capture === true))
+        """)?.toBool(), true)
+        XCTAssertEqual(js.evaluateScript("['play', 'pause', 'ended', 'seeked', 'volumechange', 'waiting', 'timeupdate'].every(name => listeners[name])")?.toBool(), true)
+
+        // Playing media fires `timeupdate` about every quarter second; only every other one reports.
+        js.evaluateScript("now += 250; media.currentTime = 10.25; fire('timeupdate');")
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 1)
+        js.evaluateScript("now += 250; media.currentTime = 10.5; fire('timeupdate');")
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 2)
+        XCTAssertEqual(js.evaluateScript("events[1].currentTime")?.toDouble(), 10.5)
+        js.evaluateScript("poll();")
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 2)
+
+        // A pause is reported at once, with no wait for the cadence.
+        js.evaluateScript("now += 10; media.paused = true; fire('pause');")
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 3)
+        XCTAssertEqual(js.evaluateScript("events[2].state")?.toString(), "paused")
+
+        // Nothing plays, so nothing fires `timeupdate`: the timer keeps the reports coming.
+        js.evaluateScript("now += 500; poll(); now += 500; poll();")
+        XCTAssertEqual(js.evaluateScript("events.length")?.toInt32(), 5)
+
+        // An element the page puts in later is heard without being looked for.
+        js.evaluateScript("""
+        videos.unshift({paused:false, ended:false, readyState:4, currentTime:42, duration:200,
+          volume:1, muted:false});
+        now += 10; fire('play');
+        """)
+        XCTAssertEqual(js.evaluateScript("events[events.length - 1].currentTime")?.toDouble(), 42)
+        XCTAssertEqual(js.evaluateScript("events[events.length - 1].state")?.toString(), "playing")
+
+        XCTAssertEqual(js.evaluateScript("events.map(event => event.sequence).join()")?.toString(), "1,2,3,4,5,6")
+        XCTAssertEqual(js.evaluateScript("searches")?.toInt32(), 0)
         XCTAssertNil(js.exception)
     }
 
@@ -137,7 +218,7 @@ final class PlaybackJavaScriptTests: XCTestCase {
         var ad = false, writes = [], media = [], observer;
         var window = this;
         var document = { querySelector: () => ad ? {} : null,
-          querySelectorAll: () => media, addEventListener: () => {} };
+          getElementsByTagName: name => name === 'video' ? media : [], addEventListener: () => {} };
         class MutationObserver { constructor(fn) { observer = fn; } observe() {} }
         class HTMLMediaElement {
           constructor() { this.v = 1; this.m = false; }

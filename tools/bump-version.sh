@@ -3,8 +3,8 @@
 #
 # Usage: sh tools/bump-version.sh <x.y.z | x.y.z-beta.N>
 #
-# It rewrites the workspace version in Cargo.toml and refreshes Cargo.lock, and the Windows and
-# macOS packaging defaults. The release workflow reads the version and the notes file from the
+# It rewrites the workspace version in Cargo.toml and refreshes Cargo.lock, the Linux shell's
+# lock where there is one, and the Windows and macOS packaging defaults. The release workflow reads the version and the notes file from the
 # tag, so it has nothing to move. Each edit is anchored to the line it belongs to rather than
 # to the old version alone, because the wire protocol has its own version that happens to share
 # numbers with a release and must not move with it. The README paragraph stays hand-written.
@@ -52,6 +52,8 @@ rewrite tools/package-macos.sh "s/^version=\${1:-$o}/version=\${1:-$new}/"
 
 # Only the workspace's own packages move; nothing is upgraded.
 cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace
+# The Linux shell's own lock names the shared crates it links; on development there is none.
+sh tools/align-linux-version.sh "$new"
 
 echo "Moved $old to $new."
 if [ ! -f "docs/RELEASE_$new.md" ]; then
