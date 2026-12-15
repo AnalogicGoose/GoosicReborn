@@ -5,9 +5,7 @@
 //! the page observer, and the rules that reject an event live here so every host decides
 //! identically; a second copy of [`rejection_reason`] would be a second answer to "may this play".
 //!
-//! The scripts are data the rules travel with, not code a shell runs on its own terms. They are
-//! the versions on `development`; the macOS branch has since taught the observer to follow the
-//! media element that is actually playing, and this copy is updated when that branch lands.
+//! The scripts are data the rules travel with, not code a shell runs on its own terms.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -193,17 +191,39 @@ pub fn song_version_settled(answer: &str) -> bool {
 /// How many times, half a second apart, a host runs [`SONG_VERSION_SCRIPT`] after a load.
 pub const SONG_VERSION_ATTEMPTS: u32 = 20;
 
+/// The body of a function that answers the media element that is actually playing; see
+/// [`ACTIVE_MEDIA_ELEMENT_SCRIPT`]. One text, so the observer, the play and pause scripts and a
+/// host acting on the element directly can never choose differently.
+///
+/// The candidates are the page's audio and video elements in document order, as
+/// `querySelectorAll('audio, video')` lists them. The page nearly always has one video and no
+/// audio, and then the engine's own live list of video elements is that same list. It is kept
+/// current by the engine and allocates nothing to read, where the selector searched YouTube
+/// Music's whole document and built two arrays every time the observer reported, which was
+/// several times a second; the selector still orders the two kinds together when audio exists.
+macro_rules! active_media_choice {
+    () => {
+        r#"  const videos = document.getElementsByTagName('video');
+  const audios = document.getElementsByTagName('audio');
+  const candidates = audios.length === 0 ? videos : document.querySelectorAll('audio, video');
+  let ready = null;
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    if (candidate.ended || !(candidate.readyState > 0)) continue;
+    if (!candidate.paused) return candidate;
+    if (!ready) ready = candidate;
+  }
+  return ready ?? candidates[0] ?? null;"#
+    };
+}
+
 /// Picks the media element that is actually playing, rather than whichever audio or video tag
 /// came first in the page: YouTube Music can keep a paused element while it swaps in the one
-/// carrying the next track or an advertisement. An expression; the observer below uses the same
-/// choice, and a host evaluates this one when it acts on the element directly.
-pub const ACTIVE_MEDIA_ELEMENT_SCRIPT: &str = r#"(() => {
-  const candidates = Array.from(document.querySelectorAll('audio, video'));
-  return candidates.find(candidate => !candidate.paused && !candidate.ended && candidate.readyState > 0)
-    ?? candidates.find(candidate => !candidate.ended && candidate.readyState > 0)
-    ?? candidates[0]
-    ?? null;
-})()"#;
+/// carrying the next track or an advertisement. The first playing element wins, then the first
+/// one that has data and has not ended, then the first of all. An expression; the observer below
+/// uses the same choice, and a host evaluates this one when it acts on the element directly.
+pub const ACTIVE_MEDIA_ELEMENT_SCRIPT: &str =
+    concat!("(() => {\n", active_media_choice!(), "\n})()");
 
 /// The `play()` rejections worth asking again, a moment later.
 ///
@@ -287,13 +307,9 @@ pub const PLAY_OUTCOME_SCRIPT: &str = r#"(() => {
 /// retries of any play request still in flight, so they cannot undo the pause.
 pub const PAUSE_SCRIPT: &str = concat!(
     "(() => {\n  window.goosicPlayRequest = (window.goosicPlayRequest || 0) + 1;\n  const media = ",
-    r#"(() => {
-  const candidates = Array.from(document.querySelectorAll('audio, video'));
-  return candidates.find(candidate => !candidate.paused && !candidate.ended && candidate.readyState > 0)
-    ?? candidates.find(candidate => !candidate.ended && candidate.readyState > 0)
-    ?? candidates[0]
-    ?? null;
-})()"#,
+    "(() => {\n",
+    active_media_choice!(),
+    "\n})()",
     ";\n  if (!media) return 'no-media';\n  media.pause();\n  return 'paused';\n})()"
 );
 
@@ -305,48 +321,85 @@ pub const IDLE_PROMPT_SCRIPT: &str = r#"(() => {
   return !!prompt && prompt.offsetParent !== null;
 })()"#;
 
+/// The media events that change what a report says. Each is reported as it happens.
+///
+/// Media events do not bubble, but the observer listens for them on the document in the capture
+/// phase, which hears every media element in the page, including one inserted later. Before, it
+/// listened on each element it found, and found them by searching the whole document whenever
+/// any part of the page changed.
+pub const OBSERVER_STATE_EVENTS: [&str; 12] = [
+    "play",
+    "pause",
+    "ended",
+    "durationchange",
+    "loadedmetadata",
+    "volumechange",
+    "seeked",
+    "waiting",
+    "playing",
+    "seeking",
+    "stalled",
+    "canplay",
+];
+
+/// How often, in milliseconds, the observer reports the position while nothing else has.
+///
+/// Playing media fires `timeupdate` about four times a second, and each one was a report: with
+/// the timer's, six reports a second crossed the bridge, each one the page's work, a message, a
+/// native decode and a round trip to the service. The position now goes out at this cadence,
+/// which is the one the shells were written for: the lyrics may run ahead of a confirmation by
+/// a second, and the progress bars move once a second. While nothing plays, the timer keeps
+/// reporting at the same cadence.
+pub const OBSERVER_REPORT_INTERVAL_MS: u32 = 500;
+
+/// The shortest gap, in milliseconds, between reports of the position alone. Under
+/// [`OBSERVER_REPORT_INTERVAL_MS`], so that a `timeupdate` that arrives a little early does not
+/// push a report to the one after it.
+pub const OBSERVER_PROGRESS_GAP_MS: u32 = 400;
+
 /// The per-load page observer.
 ///
 /// Identity is injected rather than read from the URL: the official app rewrites its own location
 /// and drops query items it does not recognise. The video id is still read live, so that a
 /// client-side navigation to a different track is reported honestly and rejected.
 pub fn observer_script(token: &str, generation: u64, video_id: &str) -> String {
+    let events = serde_json::to_string(&OBSERVER_STATE_EVENTS).unwrap_or_else(|_| "[]".into());
     format!(
-        "(() => {{\n  const token = {};\n  const generation = {generation};\n  const requestedVideoId = {};\n{OBSERVER_BODY}",
+        "(() => {{\n  const token = {};\n  const generation = {generation};\n  const requestedVideoId = {};\n  const stateEvents = {events};\n  const reportInterval = {OBSERVER_REPORT_INTERVAL_MS};\n  const progressGap = {OBSERVER_PROGRESS_GAP_MS};\n{OBSERVER_BODY}",
         js_string_literal(token),
         js_string_literal(video_id),
     )
 }
 
-const OBSERVER_BODY: &str = r#"  let sequence = 0;
-  let media;
+const OBSERVER_BODY: &str = concat!(
+    r#"  let sequence = 0;
+  let lastReport = -Infinity;
   const activeMedia = () => {
-    const candidates = Array.from(document.querySelectorAll('audio, video'));
-    return candidates.find(candidate => !candidate.paused && !candidate.ended && candidate.readyState > 0)
-      ?? candidates.find(candidate => !candidate.ended && candidate.readyState > 0)
-      ?? candidates[0]
-      ?? null;
+"#,
+    active_media_choice!(),
+    r#"
   };
-  const currentVideoId = () =>
-    new URLSearchParams(window.location.search).get('v') || requestedVideoId;
-  const isAd = () => Boolean(document.querySelector(
-    '.ad-showing, .ad-interrupting'
-  ));
-  // Every element that becomes the active one gets the listeners once. The interval
-  // below can switch to an element already in the page, and install() then saw no
-  // change and never listened to it, so its waiting and seeking went unreported.
-  const listened = new WeakSet();
-  const listen = (element) => {
-    if (!element || listened.has(element)) return;
-    listened.add(element);
-    ['play','pause','ended','timeupdate','durationchange','loadedmetadata','volumechange','seeked',
-     'waiting','playing','seeking','stalled','canplay']
-      .forEach(name => element.addEventListener(name, send, { passive: true }));
+  // The location is parsed again only when it changes, rather than on every report.
+  let lastSearch = null;
+  let lastVideoId = requestedVideoId;
+  const currentVideoId = () => {
+    const search = window.location.search;
+    if (search !== lastSearch) {
+      lastSearch = search;
+      lastVideoId = new URLSearchParams(search).get('v') || requestedVideoId;
+    }
+    return lastVideoId;
   };
+  // Live lists of the elements carrying the player's advertisement classes, which the engine
+  // keeps current. Asking `querySelector` searched the whole document on every report, and
+  // without an advertisement it found nothing, so it always searched all of it.
+  const adShowing = document.getElementsByClassName('ad-showing');
+  const adInterrupting = document.getElementsByClassName('ad-interrupting');
+  const isAd = () => Boolean(adShowing[0] || adInterrupting[0]);
   const send = () => {
-    media = activeMedia();
-    listen(media);
+    const media = activeMedia();
     if (!media || !window.webkit?.messageHandlers?.goosicBridge) return;
+    lastReport = performance.now();
     const actualVideoId = currentVideoId();
     const advertisement = isAd();
     if (actualVideoId !== requestedVideoId && !advertisement && !media.paused) {
@@ -375,21 +428,21 @@ const OBSERVER_BODY: &str = r#"  let sequence = 0;
       buffering, sampledAt
     });
   };
-  const install = () => {
-    const next = activeMedia();
-    listen(next);
-    if (next === media) return;
-    media = next;
-    if (!media) return;
-    send();
+  // A change of state goes out at once, from whichever media element it happened to. The
+  // capture phase on the document hears every one of them, so no element has to be found first.
+  stateEvents.forEach(name => document.addEventListener(name, send, { capture: true, passive: true }));
+  // The position alone goes out at the report cadence: on `timeupdate` while media plays, and
+  // from the timer while nothing does. The clock is monotonic, so a change to the wall clock
+  // cannot stop the reports.
+  const progress = () => {
+    if (performance.now() - lastReport >= progressGap) send();
   };
-  install();
-  new MutationObserver(install).observe(document.documentElement, {
-    childList: true, subtree: true
-  });
-  window.setInterval(send, 500);
+  document.addEventListener('timeupdate', progress, { capture: true, passive: true });
+  window.setInterval(progress, reportInterval);
+  send();
 })();
-"#;
+"#
+);
 
 /// Clears the page's Media Session metadata and action handlers so the operating system has one
 /// owner of its media controls: the shell's adapter. The script carries no Goosic state, URLs, or
@@ -456,9 +509,8 @@ mod tests {
     #[test]
     fn the_observer_chooses_media_as_the_standalone_picker_does() {
         let script = observer_script("t", 1, "v");
-        for line in ACTIVE_MEDIA_ELEMENT_SCRIPT.lines().skip(1).take(5) {
-            assert!(script.contains(line.trim()), "observer lacks {line}");
-        }
+        assert!(script.contains(active_media_choice!()));
+        assert!(ACTIVE_MEDIA_ELEMENT_SCRIPT.contains(active_media_choice!()));
     }
 
     #[test]
@@ -631,15 +683,67 @@ mod tests {
         assert!(script.contains("media.seeking || media.readyState < 3"));
         assert!(script.contains("const sampledAt = Date.now();"));
         assert!(script.contains("buffering, sampledAt"));
-        for name in [
-            "'waiting'",
-            "'playing'",
-            "'seeking'",
-            "'stalled'",
-            "'canplay'",
-        ] {
-            assert!(script.contains(name), "{name}");
+        for name in ["waiting", "playing", "seeking", "stalled", "canplay"] {
+            assert!(OBSERVER_STATE_EVENTS.contains(&name), "{name}");
         }
+    }
+
+    /// End detection, the queue's advance and the volume all hang on these arriving as they
+    /// happen rather than at the next report.
+    #[test]
+    fn every_change_of_state_is_reported_as_it_happens() {
+        let script = observer_script("t", 1, "v");
+        let injected = serde_json::to_string(&OBSERVER_STATE_EVENTS).unwrap();
+        assert!(script.contains(&format!("const stateEvents = {injected};")));
+        assert!(script.contains(
+            "stateEvents.forEach(name => document.addEventListener(name, send, { capture: true, passive: true }));"
+        ));
+        for name in [
+            "play",
+            "pause",
+            "ended",
+            "seeked",
+            "volumechange",
+            "durationchange",
+        ] {
+            assert!(OBSERVER_STATE_EVENTS.contains(&name), "{name}");
+        }
+        assert!(!OBSERVER_STATE_EVENTS.contains(&"timeupdate"));
+    }
+
+    #[test]
+    fn the_position_alone_goes_out_at_the_report_cadence() {
+        let script = observer_script("t", 1, "v");
+        assert!(script.contains(&format!(
+            "const reportInterval = {OBSERVER_REPORT_INTERVAL_MS};"
+        )));
+        assert!(script.contains(&format!("const progressGap = {OBSERVER_PROGRESS_GAP_MS};")));
+        assert!(script.contains(
+            "document.addEventListener('timeupdate', progress, { capture: true, passive: true });"
+        ));
+        assert!(script.contains("window.setInterval(progress, reportInterval);"));
+        assert!(script.contains("performance.now() - lastReport >= progressGap"));
+        const { assert!(OBSERVER_PROGRESS_GAP_MS < OBSERVER_REPORT_INTERVAL_MS) };
+        // Two reports inside the span the lyrics may run ahead of a confirmed position, so one
+        // late report never leaves them frozen at the limit.
+        let interval = f64::from(OBSERVER_REPORT_INTERVAL_MS) / 1_000.0;
+        assert!(interval * 2.0 <= crate::lyrics_motion::INTERPOLATION_LIMIT_SECONDS);
+    }
+
+    /// The observer runs several times a second for as long as anything plays, so it must not
+    /// search the document to do it. The one selector left orders audio among video, which
+    /// YouTube Music's page does not have.
+    #[test]
+    fn the_observer_never_searches_the_page_to_report() {
+        let script = observer_script("t", 1, "v");
+        assert!(!script.contains("MutationObserver"));
+        assert_eq!(script.matches("querySelector(").count(), 0);
+        assert_eq!(script.matches("querySelectorAll(").count(), 1);
+        assert!(script
+            .contains("audios.length === 0 ? videos : document.querySelectorAll('audio, video')"));
+        assert!(!script.contains("Array.from"));
+        assert!(script.contains("document.getElementsByClassName('ad-showing')"));
+        assert!(script.contains("document.getElementsByClassName('ad-interrupting')"));
     }
 
     #[test]

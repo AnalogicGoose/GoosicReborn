@@ -33,7 +33,9 @@ internal sealed class FullPlayerArtworkBackdrop : Grid
     private string? _cachedFile;
     private BitmapImage? _cachedTexture;
     private bool _animate;
+    private bool _still;
     private bool _drifting;
+    private bool _held;
 
     internal FullPlayerArtworkBackdrop()
     {
@@ -60,9 +62,13 @@ internal sealed class FullPlayerArtworkBackdrop : Grid
         SizeChanged += (_, _) => UpdateBounds();
     }
 
-    internal void Update(string? file, bool animate)
+    /// <param name="still">
+    /// Playback is paused: the drift holds where it is and carries on from there on resume.
+    /// </param>
+    internal void Update(string? file, bool animate, bool still = false)
     {
         _animate = animate;
+        _still = still;
         if (!string.Equals(_requestedFile, file, StringComparison.Ordinal))
         {
             _requestedFile = file;
@@ -117,30 +123,47 @@ internal sealed class FullPlayerArtworkBackdrop : Grid
         }
 
         var drift = _animate && _overlay.Source is not null;
-        if (drift == _drifting)
-        {
-            return;
-        }
-
-        _drifting = drift;
         const string angle = nameof(Visual.RotationAngleInDegrees);
-        if (!drift)
+        if (drift != _drifting)
         {
-            visual.StopAnimation(angle);
-            visual.RotationAngleInDegrees = 0;
+            _drifting = drift;
+            _held = false;
+            if (!drift)
+            {
+                visual.StopAnimation(angle);
+                visual.RotationAngleInDegrees = 0;
+                return;
+            }
+
+            using var ease = visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(0.42f, 0), new Vector2(0.58f, 1));
+            using var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+            animation.Duration = TimeSpan.FromSeconds(22);
+            animation.IterationBehavior = AnimationIterationBehavior.Forever;
+            animation.InsertKeyFrame(0, 0);
+            animation.InsertKeyFrame(0.25f, Turn * (180 / MathF.PI), ease);
+            animation.InsertKeyFrame(0.5f, 0, ease);
+            animation.InsertKeyFrame(0.75f, -Turn * (180 / MathF.PI), ease);
+            animation.InsertKeyFrame(1, 0, ease);
+            visual.StartAnimation(angle, animation);
+        }
+
+        if (!_drifting || _held == _still)
+        {
             return;
         }
 
-        using var ease = visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(0.42f, 0), new Vector2(0.58f, 1));
-        using var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
-        animation.Duration = TimeSpan.FromSeconds(22);
-        animation.IterationBehavior = AnimationIterationBehavior.Forever;
-        animation.InsertKeyFrame(0, 0);
-        animation.InsertKeyFrame(0.25f, Turn * (180 / MathF.PI), ease);
-        animation.InsertKeyFrame(0.5f, 0, ease);
-        animation.InsertKeyFrame(0.75f, -Turn * (180 / MathF.PI), ease);
-        animation.InsertKeyFrame(1, 0, ease);
-        visual.StartAnimation(angle, animation);
+        // A paused player draws nothing on a clock. Pausing the animation stops it where it is,
+        // rather than turning it back to its start, and resuming carries on from the same place.
+        _held = _still;
+        var controller = visual.TryGetAnimationController(angle);
+        if (_still)
+        {
+            controller?.Pause();
+        }
+        else
+        {
+            controller?.Resume();
+        }
     }
 
     private async Task LoadTextureAsync(string file, int request)
