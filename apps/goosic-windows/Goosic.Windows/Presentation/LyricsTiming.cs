@@ -33,6 +33,12 @@ public static class LyricsTiming
     /// <summary>How far the presentation may run ahead of the last confirmed position, in seconds.</summary>
     public const double InterpolationLimit = 1;
 
+    /// <summary>Maximum bridge delivery latency compensated from a sample's <c>sampledAt</c> timestamp.</summary>
+    public const double MaxSampleAgeSeconds = 0.5;
+
+    /// <summary>Narrowest seek-landed tolerance for short lyric-line seeks, in seconds.</summary>
+    public const double ShortSeekMinToleranceSeconds = 0.35;
+
     /// <summary>How lit the part of the current line not yet sung is drawn.</summary>
     public const double UnsungOpacity = 0.4;
 
@@ -210,15 +216,19 @@ public static class LyricsTiming
     /// <summary>
     /// The moments inside the interpolation limit after <paramref name="positionMs"/> at which the
     /// presentation changes: a line starting, or a line reaching its rest. In order, without repeats.
+    /// Scaling the horizon by <paramref name="rate"/> ensures a slowed clock never schedules a change
+    /// after freezing at the one-second limit while a slightly fast clock catches lines it reaches.
     /// </summary>
-    public static IReadOnlyList<long> UpcomingChanges(IReadOnlyList<TimedLine> lines, bool synced, long positionMs)
+    public static IReadOnlyList<long> UpcomingChanges(IReadOnlyList<TimedLine> lines, bool synced, long positionMs,
+        double rate = 1)
     {
-        if (!synced)
+        if (!synced || !double.IsFinite(rate) || rate <= 0)
         {
             return [];
         }
 
-        var limit = positionMs + (long)(InterpolationLimit * 1_000);
+        var horizon = Math.Max(0L, (long)Math.Round(InterpolationLimit * rate * 1_000, MidpointRounding.AwayFromZero));
+        var limit = positionMs > long.MaxValue - horizon ? long.MaxValue : positionMs + horizon;
         var moments = new SortedSet<long>();
         for (var index = 0; index < lines.Count; index++)
         {
@@ -244,13 +254,48 @@ public static class LyricsTiming
     /// </summary>
     public static bool KeepsPresented(int presented, int confirmed, IReadOnlyList<TimedLine> lines, long positionMs)
     {
-        if (presented < 0 || presented >= lines.Count || presented != confirmed + 1)
+        if (presented < 0 || presented >= lines.Count || presented <= confirmed)
         {
             return false;
         }
 
         var lead = lines[presented].AtMs - positionMs;
         return lead > 0 && lead <= 250;
+    }
+
+    /// <summary>
+    /// Clamped bridge delivery latency, in seconds, for a sample read at <paramref name="sampledAtMs"/>
+    /// (epoch milliseconds). Frozen samples carry zero age because playback is not advancing.
+    /// </summary>
+    public static double SampleAgeSeconds(DateTimeOffset now, double? sampledAtMs, bool frozen)
+    {
+        if (frozen || sampledAtMs is not { } ms || !double.IsFinite(ms) || ms < 0)
+        {
+            return 0;
+        }
+
+        var age = (now - DateTimeOffset.UnixEpoch).TotalSeconds - ms / 1_000.0;
+        return Math.Clamp(age, 0, MaxSampleAgeSeconds);
+    }
+
+    /// <summary>
+    /// Whether a pending seek has landed for lyric following. Short seeks tighten their landed
+    /// tolerance so stale pre-seek samples do not snap lyrics back to the previous line.
+    /// </summary>
+    public static bool SeekSettled(double confirmed, double target, double? origin, TimeSpan elapsed)
+    {
+        var seconds = elapsed.TotalSeconds;
+        var waited = !double.IsFinite(seconds) || seconds < 0 || seconds >= 1;
+        if (waited || !double.IsFinite(target) || !double.IsFinite(confirmed))
+        {
+            return true;
+        }
+
+        const double maxTolerance = 1.5;
+        var tolerance = origin is { } from && double.IsFinite(from)
+            ? Math.Clamp(Math.Abs(target - from) * 0.5, ShortSeekMinToleranceSeconds, maxTolerance)
+            : maxTolerance;
+        return Math.Abs(confirmed - target) < tolerance;
     }
 
     /// <summary>

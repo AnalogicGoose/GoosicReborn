@@ -147,6 +147,7 @@ struct NativeMacMiniPlayer: SwiftUI.View {
         SwiftUI.Group {
             if store.model.currentTrack != nil {
                 NativeMacFullPlayer(store: store, clock: store.model.clock, compact: true)
+                    .ignoresSafeArea()
             } else {
                 SwiftUI.ContentUnavailableView(
                     "Nothing playing", systemImage: "music.note",
@@ -237,6 +238,8 @@ final class NativeMacModelStore: Combine.ObservableObject {
     let model: GoosicAppModel
     @Combine.Published var searchFocusRequest = 0
     private var observation: AnyCancellable?
+    /// Writes the queue as Goosic quits, so the last few seconds of changes are kept too.
+    private var termination: NSObjectProtocol?
     /// Tells Discord what is playing while the listener has that turned on.
     private let discord = DiscordPresenceBridge()
 
@@ -246,6 +249,11 @@ final class NativeMacModelStore: Combine.ObservableObject {
         )
         observation = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        termination = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.saveQueueNow() }
         }
     }
 }
@@ -264,6 +272,15 @@ public struct GoosicMacUITestHost: SwiftUI.View {
             .onAppear {
                 NSApplication.shared.activate(ignoringOtherApps: true)
                 if !store.model.usesDebugSidebarFixture { store.model.connect() }
+            }
+            .task {
+                guard store.model.usesDebugSidebarFixture,
+                      ProcessInfo.processInfo.environment["GOOSIC_TEST_MENU_TICKS"] == "1" else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    store.model.clock.position += 0.25
+                    store.model.objectWillChange.send()
+                }
             }
     }
 }
@@ -299,12 +316,14 @@ private struct NativeMacRootView: SwiftUI.View {
     /// Pages start at the detail column's own edge now that the sidebar is a real column.
     private let leadingInset: CGFloat = 0
     private var nowPlayingPanelVisible: Bool { model.queueVisible || model.lyricsVisible }
-    private static let fullPlayerSlideSeconds = 0.4
     private var fullPlayerShowing: Bool { model.fullPlayerOpen && model.currentTrack != nil }
     /// Whether the window has become the full player's: sidebar aside, its toolbar in place. Later
     /// than opening it and earlier than closing it, so that relayout happens behind the opaque
     /// panel. Run during the animation, it re-laid out the entire page underneath on every frame.
     @SwiftUI.State private var fullPlayerCoversWindow = false
+    @SwiftUI.State private var fullPlayerPresentation: UUID?
+    @SwiftUI.State private var detailAtWindowEdge = false
+    private static let minimumSidebarWidth: CGFloat = 180
 
     var body: some SwiftUI.View {
         ZStack {
@@ -330,13 +349,16 @@ private struct NativeMacRootView: SwiftUI.View {
                 set: { _ in }
             )) {
                 NativeMacSidebar(store: store)
-                    .navigationSplitViewColumnWidth(min: 180, ideal: 212, max: 300)
+                    .navigationSplitViewColumnWidth(min: Self.minimumSidebarWidth, ideal: 212, max: 300)
                     // The split view adds a sidebar button of its own; Music has none, and with
                     // nowhere to sit it was folded into a stray » overflow button.
                     .toolbar(removing: .sidebarToggle)
             } detail: {
                 detailColumn
                     .frame(minWidth: 0, maxWidth: .infinity)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.frame(in: .global).minX < Self.minimumSidebarWidth / 2
+                    } action: { detailAtWindowEdge = $0 }
                     // No width of its own: the content column takes whatever the sidebar and the
                     // inspector leave. Given an ideal width, the split view defended it by taking
                     // the space from the sidebar when the inspector opened, crushing the sidebar
@@ -344,33 +366,37 @@ private struct NativeMacRootView: SwiftUI.View {
                     // least 520 beside a 220 sidebar and a 320 inspector.
             }
 
-            // Above everything, but the layers beneath stay mounted: the official playback
-            // surface in particular must outlive opening and closing this.
-            // An opaque panel sliding over the page. Nothing beneath it has to be blended, and
-            // the page is not redrawn; a fade showed both at once and left the title bar strip
-            // looking cut off. Its animation is scoped to this panel for the same reason.
-            ZStack {
-                if fullPlayerShowing {
-                    NativeMacFullPlayer(store: store, clock: model.clock)
-                        // The cover and background often load mid-slide. Without a group of its
-                        // own, whatever arrives late is placed where the panel will end up.
-                        .geometryGroup()
-                        // The group takes the safe area as its bounds, so it must also ignore it
-                        // for the panel to reach the top of the window.
-                        .ignoresSafeArea()
-                        .transition(.move(edge: .bottom))
+            // Only the stationary viewport extends under the title bar. If the moving
+            // panel ignores the safe area, SwiftUI changes its proposed height as it
+            // crosses the title bar, resizing the artwork and rewrapping the lyrics.
+            GeometryReader { viewport in
+                ZStack {
+                    if fullPlayerPresentation != nil {
+                        NativeMacFullPlayer(store: store, clock: model.clock, surfaceSettled: fullPlayerCoversWindow)
+                            .frame(width: viewport.size.width, height: viewport.size.height)
+                            .geometryGroup()
+                            .transition(.move(edge: .bottom))
+                    }
                 }
+                .frame(width: viewport.size.width, height: viewport.size.height)
             }
-            .animation(reduceMotion ? nil : .smooth(duration: Self.fullPlayerSlideSeconds), value: fullPlayerShowing)
+            .ignoresSafeArea()
             .zIndex(10)
         }
-        .task(id: fullPlayerShowing) {
-            guard fullPlayerShowing else {
-                fullPlayerCoversWindow = false
-                return
+        .onChange(of: fullPlayerShowing, initial: true) { _, showing in
+            guard showing != (fullPlayerPresentation != nil) else { return }
+            // Restore the catalog behind the opaque panel before it slides away.
+            if !showing { fullPlayerCoversWindow = false }
+            let presentation = showing ? UUID() : nil
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30), completionCriteria: .removed) {
+                fullPlayerPresentation = presentation
+            } completion: {
+                // Only the current opening may install the toolbar. A quick close
+                // and reopen can retire the old animation during the new slide.
+                if let presentation, fullPlayerPresentation == presentation {
+                    fullPlayerCoversWindow = true
+                }
             }
-            if !reduceMotion { try? await Task.sleep(for: .seconds(Self.fullPlayerSlideSeconds)) }
-            if !Task.isCancelled { fullPlayerCoversWindow = true }
         }
         // Owned here rather than by the menu that opens it: a context menu is gone by the time
         // its action runs, and an alert presented from a view that no longer exists never appears.
@@ -447,12 +473,17 @@ private struct NativeMacRootView: SwiftUI.View {
             pageColumn
             if nowPlayingPanelVisible {
                 SwiftUI.Divider()
-                NativeMacNowPlayingInspector(store: store)
+                NativeMacNowPlayingInspector(store: store, covered: fullPlayerCoversWindow)
                     .frame(width: 320)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .background(.regularMaterial)
             }
         }
+        // The catalog stays mounted behind the player. Disable just the covered
+        // content so the native player toolbar remains interactive.
+        .allowsHitTesting(!fullPlayerShowing)
+        .accessibilityHidden(fullPlayerShowing)
+        .environment(\.catalogCoveredByPlayer, fullPlayerShowing)
         // Deliberately not animated. Opening the panel changes the page's width, and animating
         // that re-lays out every row, grid, scroll view and the blurred backdrop on every frame;
         // lazy stacks and scroll views do not interpolate, so the whole window shook and tore
@@ -588,6 +619,9 @@ private struct NativeMacRootView: SwiftUI.View {
         .padding(4)
         .modifier(NativeMacClearGlassCapsule())
         .environment(\.colorScheme, .dark)
+        // During the sidebar collapse, AppKit briefly hosts this toolbar item
+        // beside the old sidebar. Reveal it only at its final position.
+        .opacity(detailAtWindowEdge ? 1 : 0)
     }
 
     private var fullPlayerVolume: some SwiftUI.View {
@@ -1305,6 +1339,39 @@ private struct NativeMacSidebarArtwork: SwiftUI.View {
     }
 }
 
+/// Keep the native parent menu alive while the playback clock advances. Replacing
+/// the parent closes AppKit's tracked submenu even if its own contents are equal.
+struct NativeMacPlaybackMenu<Content: View>: View, Equatable {
+    private struct Inputs: Equatable {
+        let track: GoosicTrack?
+        let account: String?
+        let rating: TrackRating
+        let playlists: [PersonalPlaylistSummary]
+        let state: CatalogContinuationState
+        let timer: String
+        let muted: Bool
+        let busy: Bool
+        let shuffle: Bool
+        let repeatLabel: String
+        let debug: Bool
+    }
+
+    private let inputs: Inputs
+    private let content: Content
+
+    init(model: GoosicAppModel, @ViewBuilder content: () -> Content) {
+        inputs = Inputs(track: model.currentTrack, account: model.activeAccountId,
+                        rating: model.rating(of: model.currentTrack), playlists: model.userPlaylists,
+                        state: model.userPlaylistsState, timer: model.sleepTimerLabel, muted: model.isMuted,
+                        busy: model.accountOperationInProgress || model.playbackTransition != .idle,
+                        shuffle: model.shuffle, repeatLabel: model.repeatMode.label, debug: model.debugMode)
+        self.content = content()
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.inputs == rhs.inputs }
+    var body: some View { content }
+}
+
 /// The compact now-playing capsule, laid out like Music's: transport, the current song over a
 /// hairline progress bar, then More, Lyrics, Queue, and a volume slider that unfolds out of the
 /// speaker button. Panel toggles remain visible as the controls wrap in a narrow window.
@@ -1613,19 +1680,23 @@ private struct NativeMacPlayerBar: SwiftUI.View {
     }
 
     private var moreMenu: some SwiftUI.View {
-        SwiftUI.Menu {
-            SwiftUI.Group { moreMenuItems }.labelStyle(.titleAndIcon)
-        } label: {
-            NativeMacFixedSymbol(name: "ellipsis", glyphSize: 15, width: 30, height: 30)
-                .foregroundStyle(model.sleepTimerActive ? SwiftUI.Color.goosicAccent : SwiftUI.Color.primary)
-                .contentShape(Rectangle())
+        NativeMacPlaybackMenu(model: model) {
+            SwiftUI.Menu {
+                SwiftUI.Group { moreMenuItems }.labelStyle(.titleAndIcon)
+            } label: {
+                NativeMacFixedSymbol(name: "ellipsis", glyphSize: 15, width: 30, height: 30)
+                    .foregroundStyle(model.sleepTimerActive ? SwiftUI.Color.goosicAccent : SwiftUI.Color.primary)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(NativeMacPlayerButtonStyle())
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("More")
+            .accessibilityLabel("More playback actions")
+            .accessibilityIdentifier("player.more")
         }
-        .menuStyle(.button)
-        .buttonStyle(NativeMacPlayerButtonStyle())
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("More")
-        .accessibilityLabel("More playback actions")
+        .equatable()
         .popover(isPresented: $statusVisible) {
             SwiftUI.VStack(alignment: .leading, spacing: 8) {
                 SwiftUI.Text("Playback status").font(.headline)
@@ -2244,6 +2315,7 @@ private struct NativeMacNoticeView: SwiftUI.View {
 /// Music's is. The player bar's two buttons open it on either side.
 private struct NativeMacNowPlayingInspector: SwiftUI.View {
     @ObservedObject var store: NativeMacModelStore
+    let covered: Bool
 
     private var model: GoosicAppModel { store.model }
 
@@ -2265,17 +2337,12 @@ private struct NativeMacNowPlayingInspector: SwiftUI.View {
             .padding(.top, 8)
 
             if model.lyricsVisible {
-                NativeMacLyricsPanel(store: store)
+                NativeMacLyricsView(store: store, immersive: false, covered: covered)
             } else {
                 NativeMacQueuePanel(store: store)
             }
         }
     }
-}
-
-private struct NativeMacLyricsPanel: SwiftUI.View {
-    @ObservedObject var store: NativeMacModelStore
-    var body: some SwiftUI.View { NativeMacLyricsView(store: store, clock: store.model.lyricsClock, immersive: false) }
 }
 
 private struct NativeMacPanelArtwork: SwiftUI.View {

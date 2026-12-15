@@ -37,7 +37,7 @@ access personal content, or browse the catalog without an account.
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
 The latest stable release is **0.4.7**.
-Experimental builds are available on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
+The experimental build **0.4.8-beta.1** tests smoother lyrics on macOS and Windows, full-player transitions and playlist menus on Mac, and pause on sleep. Find experimental builds on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
 
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
