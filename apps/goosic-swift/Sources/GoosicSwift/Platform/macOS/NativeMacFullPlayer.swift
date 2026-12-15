@@ -114,19 +114,29 @@ enum NowPlayingArtworkTexture {
 private struct NowPlayingArtworkBackground: NSViewRepresentable {
     let file: URL?
     let animate: Bool
+    /// Playback is paused: the drift holds where it is and carries on from there on resume.
+    let still: Bool
 
     func makeNSView(context: Context) -> ArtworkLayers { ArtworkLayers() }
 
     func updateNSView(_ view: ArtworkLayers, context: Context) {
-        view.update(file: file, animate: animate)
+        view.update(file: file, animate: animate, still: still)
     }
 
     @MainActor
     final class ArtworkLayers: NSView {
         private static let turn = 0.29
+        private static let cycle: CFTimeInterval = 22
+        private static let driftKey = "drift"
         private let base = CALayer()
         private let overlay = CALayer()
         private var animate = false
+        private var still = false
+        /// When the running drift began, in the overlay's time, and how far into its cycle.
+        private var driftBegan: CFTimeInterval = 0
+        private var driftOffset: CFTimeInterval = 0
+        /// How far into its cycle the drift was when playback paused, while it is held.
+        private var heldPhase: CFTimeInterval?
         private var file: URL?
         private var renderedFile: URL?
         private var renderTask: Task<Void, Never>?
@@ -148,7 +158,7 @@ private struct NowPlayingArtworkBackground: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        func update(file: URL?, animate: Bool) {
+        func update(file: URL?, animate: Bool, still: Bool) {
             if self.file != file {
                 self.file = file
                 cancelRender()
@@ -156,6 +166,7 @@ private struct NowPlayingArtworkBackground: NSViewRepresentable {
                 setImage(nil)
             }
             self.animate = animate
+            self.still = still
             updateVisibility()
         }
 
@@ -252,16 +263,63 @@ private struct NowPlayingArtworkBackground: NSViewRepresentable {
 
         private func updateMotion() {
             guard animate, visible, overlay.contents != nil else {
-                overlay.removeAnimation(forKey: "drift")
+                stopDrift()
                 return
             }
-            guard overlay.animation(forKey: "drift") == nil else { return }
+            if still {
+                holdDrift()
+            } else {
+                startDrift()
+            }
+        }
+
+        private func startDrift() {
+            guard overlay.animation(forKey: Self.driftKey) == nil else { return }
+            let now = overlay.convertTime(CACurrentMediaTime(), from: nil)
             let drift = CAKeyframeAnimation(keyPath: "transform.rotation.z")
             drift.values = [0, Self.turn, 0, -Self.turn, 0]
             drift.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 4)
-            drift.duration = 22
+            drift.duration = Self.cycle
             drift.repeatCount = .infinity
-            overlay.add(drift, forKey: "drift")
+            drift.beginTime = now
+            drift.timeOffset = heldPhase ?? 0
+            // The texture is 128 pixels across, blurred and enlarged, so its colour boundaries
+            // move a few points a frame at most. Thirty frames a second looks the same as the
+            // display's full rate and, on a 120 Hz screen, composites the window a quarter as
+            // often; the lyrics and everything else still draw at the display's rate.
+            drift.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            driftBegan = now
+            driftOffset = heldPhase ?? 0
+            heldPhase = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            overlay.transform = CATransform3DIdentity
+            overlay.add(drift, forKey: Self.driftKey)
+            CATransaction.commit()
+        }
+
+        /// A paused player draws nothing on a clock: the drift stops where it is, rather than
+        /// turning back to its start, and its place in the cycle is kept for the resume.
+        private func holdDrift() {
+            guard overlay.animation(forKey: Self.driftKey) != nil else { return }
+            let now = overlay.convertTime(CACurrentMediaTime(), from: nil)
+            heldPhase = (now - driftBegan + driftOffset).truncatingRemainder(dividingBy: Self.cycle)
+            let angle = (overlay.presentation()?.value(forKeyPath: "transform.rotation.z") as? NSNumber)?
+                .doubleValue ?? 0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            overlay.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+            overlay.removeAnimation(forKey: Self.driftKey)
+            CATransaction.commit()
+        }
+
+        private func stopDrift() {
+            heldPhase = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            overlay.removeAnimation(forKey: Self.driftKey)
+            overlay.transform = CATransform3DIdentity
+            CATransaction.commit()
         }
     }
 }
@@ -476,7 +534,8 @@ struct NativeMacFullPlayer: View {
         ZStack {
             Color.black
             NowPlayingArtworkBackground(file: backdropFile,
-                                        animate: !reduceMotion && surfaceSettled && (compact || model.fullPlayerOpen))
+                                        animate: !reduceMotion && surfaceSettled && (compact || model.fullPlayerOpen),
+                                        still: model.isPaused)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

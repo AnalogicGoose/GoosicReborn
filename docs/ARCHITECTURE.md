@@ -122,6 +122,20 @@ it was sampled on arrival. Both are validated like the other numbers (a non-fini
 them. The observer also listens for `waiting`, `playing`, `seeking`, `stalled` and `canplay`, so
 a change in `buffering` is reported promptly instead of at the next half-second tick.
 
+The observer reports a change of state the moment it happens and the position alone twice a
+second. Media events do not bubble, but a listener on the document in the capture phase hears
+them from every media element in the page, including one inserted later, so nothing has to find
+an element before it can listen to it. Playing media fires `timeupdate` about four times a
+second, and the observer passes on every other one; a timer keeps the same cadence while nothing
+plays (`OBSERVER_REPORT_INTERVAL_MS`). Before, it listened on each element it found, found them
+by searching YouTube Music's whole document whenever any part of the page changed, and reported
+every `timeupdate` as well as every tick: about six messages a second, each one a search of the
+page, a message, a decode and a request to the service. Half a second is the cadence the shells
+were written for. The progress bars move once a second, and the lyrics run ahead of a confirmed
+position by at most `INTERPOLATION_LIMIT_SECONDS`, so two reports land inside that span. The
+choice of media element reads the engine's live list of video elements rather than running a
+selector, for the same reason.
+
 What stays per-platform is only the transport — creating the view, installing the script, and
 receiving the message — plus how the message's origin is established. macOS checks
 `WKScriptMessage.frameInfo.securityOrigin` against the allowed host after the fact. WebKitGTK
@@ -133,11 +147,12 @@ the handler to post to it in the first place.
 
 One web view renders the official player, in a data store of its own, and is the only place online audio is produced: a `WKWebView` with a `WKWebsiteDataStore` on macOS, a `WebKitWebView` with a `WebKitNetworkSession` on Linux. The session is construct-only on Linux, so switching accounts there means building a new renderer inside a container that stays put rather than swapping a store into the existing one.
 
-Three things about that host are load-bearing and easy to break:
+Four things about that host are load-bearing and easy to break:
 
 - **User agent.** YouTube Music refuses to run under WKWebView's bare agent and shows "not optimized for your browser" instead. The configuration names a Safari version so the default agent is a complete Safari string, which is what this engine is.
 - **Gesture gating.** The user's click happens in native UI and does not cross into the web view, so `mediaTypesRequiringUserActionForPlayback` is cleared. Without it the host's own play request is blocked and no media element ever starts.
 - **Observer identity.** The bridge nonce, lease generation, and requested video id are injected into each load's user script rather than passed as URL parameters, because the official app rewrites its own location and drops query items it does not recognize. Injected values are encoded as JSON string literals.
+- **The JIT.** The player needs WebKit's JavaScript JIT, so the Mac's configuration leaves Lockdown Mode to the system setting. Forcing it on roughly halved the page's memory, but YouTube Music's scripts then ran in the interpreter and their garbage was collected on the page's main thread, which measured about a third of a core of processor time for as long as music played. A person who has turned Lockdown Mode on for the whole Mac still has it here. WebView2 has no such mode and runs the JIT.
 
 Bridge events are accepted only when the version, nonce, generation, and video id all match the active load, the sequence advances, and the reported position, duration, and volume are possible. A rejection says which check failed; an opaque rejection is unactionable.
 
