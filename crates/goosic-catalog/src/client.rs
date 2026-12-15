@@ -44,6 +44,9 @@ pub fn search_params(filter: &str) -> Result<Option<&'static str>, CatalogError>
 /// Performs InnerTube POSTs and remembers the visitor identity upstream hands back.
 pub struct InnertubeClient {
     agent: ureq::Agent,
+    /// Where requests go. Always [`ORIGIN`] outside tests; a test points it at a local server
+    /// so the transport can be checked on the wire without reaching YouTube Music.
+    origin: String,
     /// `visitorData` is an anonymous session token, not an account credential. Echoing it back
     /// keeps results stable across requests; it is never written to stdout or persisted.
     visitor_data: Mutex<Option<String>>,
@@ -64,7 +67,18 @@ impl InnertubeClient {
             .new_agent();
         Self {
             agent,
+            origin: ORIGIN.to_owned(),
             visitor_data: Mutex::new(None),
+        }
+    }
+
+    /// A client that sends its requests to `origin` instead of YouTube Music. Test-only: the
+    /// headers still name the real origin, so what goes on the wire is exactly what ships.
+    #[cfg(test)]
+    pub(crate) fn with_origin(origin: &str) -> Self {
+        Self {
+            origin: origin.to_owned(),
+            ..Self::new()
         }
     }
 
@@ -105,7 +119,7 @@ impl InnertubeClient {
 
     fn post(&self, endpoint: &str, mut body: Value) -> Result<Value, CatalogError> {
         body["context"] = self.context();
-        let url = format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
+        let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.origin);
         let mut response = self
             .agent
             .post(&url)
@@ -290,6 +304,130 @@ mod tests {
                 !wire.contains(forbidden),
                 "context leaked `{forbidden}`: {wire}"
             );
+        }
+    }
+
+    // On the wire. The tests above check what the client builds; these check what a server
+    // actually receives, which is where an anonymous catalog has to be anonymous.
+
+    use crate::test_server::{Reply, TestServer};
+
+    #[test]
+    fn a_request_on_the_wire_carries_no_cookie_or_account_header() {
+        let server = TestServer::start(vec![Reply::ok(serde_json::json!({}))]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        client.search("signal", "songs").unwrap();
+        let sent = &server.finish()[0];
+        for forbidden in [
+            "cookie",
+            "authorization",
+            "x-goog-authuser",
+            "x-goog-visitor-id",
+            "x-youtube-identity-token",
+        ] {
+            assert!(
+                sent.header(forbidden).is_none(),
+                "`{forbidden}` went on the wire: {:?}",
+                sent.headers
+            );
+        }
+        let body = sent.body.to_ascii_lowercase();
+        for forbidden in ["sapisid", "authuser", "cookie", "\"pageid\""] {
+            assert!(
+                !body.contains(forbidden),
+                "body carried `{forbidden}`: {}",
+                sent.body
+            );
+        }
+        assert_eq!(sent.header("origin"), Some(ORIGIN));
+        assert_eq!(sent.header("x-youtube-client-name"), Some(CLIENT_NAME_ID));
+        assert_eq!(sent.header("user-agent"), Some(USER_AGENT));
+    }
+
+    #[test]
+    fn the_visitor_identity_from_one_answer_is_sent_with_the_next_request() {
+        let server = TestServer::start(vec![
+            Reply::ok(serde_json::json!({"responseContext": {"visitorData": "Cgt2aXNpdG9y"}})),
+            Reply::ok(serde_json::json!({})),
+        ]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        client.browse("FEmusic_home").unwrap();
+        client.browse("FEmusic_explore").unwrap();
+        let sent = server.finish();
+        assert!(sent[0].json()["context"]["client"]
+            .get("visitorData")
+            .is_none());
+        assert_eq!(
+            sent[1].json()["context"]["client"]["visitorData"],
+            "Cgt2aXNpdG9y"
+        );
+    }
+
+    #[test]
+    fn an_http_error_is_reported_with_its_status() {
+        let server = TestServer::start(vec![Reply::status(503)]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        let error = client.browse("FEmusic_home").unwrap_err();
+        assert!(matches!(error, CatalogError::Upstream(503)), "{error:?}");
+        server.finish();
+    }
+
+    #[test]
+    fn an_answer_that_is_not_json_is_a_decode_error() {
+        let server = TestServer::start(vec![Reply::raw("<html>consent</html>")]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        let error = client.browse("FEmusic_home").unwrap_err();
+        assert!(matches!(error, CatalogError::Decode(_)), "{error:?}");
+        server.finish();
+    }
+
+    #[test]
+    fn a_browse_without_params_sends_none_and_with_params_sends_them() {
+        let server = TestServer::start(vec![
+            Reply::ok(serde_json::json!({})),
+            Reply::ok(serde_json::json!({})),
+        ]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        client.browse_with_params("FEmusic_moods", "").unwrap();
+        client.browse_with_params("FEmusic_moods", "ggMP").unwrap();
+        let sent = server.finish();
+        assert!(sent[0].json().get("params").is_none());
+        assert_eq!(sent[1].json()["params"], "ggMP");
+    }
+
+    #[test]
+    fn an_empty_browse_id_is_refused_before_any_network_call() {
+        let client = InnertubeClient::new();
+        assert!(matches!(
+            client.browse(" "),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            client.browse_with_params("", "ggMP"),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn continuations_post_only_their_token() {
+        let server = TestServer::start(vec![
+            Reply::ok(serde_json::json!({})),
+            Reply::ok(serde_json::json!({})),
+            Reply::ok(serde_json::json!({})),
+        ]);
+        let client = InnertubeClient::with_origin(&server.origin);
+        client.search_continuation("s-token").unwrap();
+        client.browse_continuation("b-token").unwrap();
+        client.radio_continuation("r-token").unwrap();
+        let sent = server.finish();
+        let paths: Vec<_> = sent.iter().map(|r| r.request_line.clone()).collect();
+        assert!(paths[0].contains("/youtubei/v1/search"), "{paths:?}");
+        assert!(paths[1].contains("/youtubei/v1/browse"), "{paths:?}");
+        assert!(paths[2].contains("/youtubei/v1/next"), "{paths:?}");
+        for (request, token) in sent.iter().zip(["s-token", "b-token", "r-token"]) {
+            let body = request.json();
+            assert_eq!(body["continuation"], token);
+            assert!(body.get("query").is_none() && body.get("browseId").is_none());
         }
     }
 }

@@ -403,8 +403,9 @@ The queue survives a restart. It comes back positioned on the song the listener 
 paused: restoring never plays, and the first sound still waits for the listener and the lease. A
 queue returns only into the account it was built under, with the guest counted as an account of
 its own. The file's format and rules are shared in `goosic_shell_support::saved_queue`, and the
-engine restores through `Command::Restore`. The GTK shell does this; macOS (#307) and Windows
-(#308) do not save the queue yet.
+engine restores through `Command::Restore`. Every shell does this: the GTK shell in
+`$XDG_DATA_HOME/goosic/queue.json`, macOS in `Application Support/Goosic/queue.json` and Windows
+in `%LOCALAPPDATA%\Goosic\queue.json`. Play on a restored queue starts the song it is on.
 
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
@@ -461,6 +462,12 @@ colour boundaries travel visibly behind the controls over a few seconds. An off-
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
 as it turns. Missing or unreadable artwork leaves the dark fallback. Stop decorative animation
 when the player is hidden or minimised, or when the effective motion preference suppresses it.
+While playback is paused the backdrop holds still where it is, as the artwork steps back, and
+carries on from the same place on resume: a paused player draws nothing on a clock. The drift is
+slow and the texture soft, so macOS asks Core Animation for at most 30 frames a second for it,
+which looks the same and composites the window a quarter as often on a 120 Hz display; the
+lyrics and every other animation keep the display's full rate. Windows' compositor takes no
+such request and draws the drift at the display's rate.
 The still image must keep lyrics and controls readable. During the full-player entrance, use the
 main screen's already-rendered background, including its plain base when artwork is turned off
 or unavailable. Prepare and start the immersive backdrop only after the entrance finishes, and
@@ -470,7 +477,8 @@ can prepare its still backdrop as soon as it opens. Browsing alone does not prep
 Before shipping, compare the old and new backdrop on macOS and Windows using the same square
 cover, wide video thumbnail and window sizes. Check CPU, GPU, resident memory, and player
 opening smoothness. Include a track change with the player closed and check that decorative
-animation stops after minimising or turning on Reduce Motion.
+animation stops after minimising or turning on Reduce Motion, and that pausing holds the
+backdrop where it is and resuming carries on without a jump.
 
 Mini player is a compact native listening window with cover, metadata, timeline and core
 transport. Large lyric/queue columns can step aside there, with a route back to the full

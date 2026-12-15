@@ -37,23 +37,30 @@ access personal content, or browse the catalog without an account.
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
 The latest stable release is **0.4.7**.
-The experimental build **0.4.8-beta.1** tests smoother lyrics on macOS and Windows, full-player transitions and playlist menus on Mac, and pause on sleep. Find experimental builds on the [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
+The experimental build **0.4.8 beta 2** is the first to ship on Mac, Windows and Linux at once. It
+makes playback lighter on the processor, keeps your queue between launches on Mac and Windows, and
+brings the Linux app's screens in line with the Mac's. Find experimental builds on the
+[releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
 
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
 | **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** (x86_64) | Alpha | [Linux alpha Flatpak and installation instructions](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.3-linux-alpha.1). See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
+| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 2 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
 
 On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
 is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
 ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
+On Linux, install the Flatpak bundle with `flatpak install --user`; it is unsigned and not on
+Flathub, and the release lists its checksum in `SHA256SUMS-linux.txt`.
 Check the release notes for first-launch instructions and SHA-256 checksums. Verify the publisher
 and download source before overriding a system warning.
 
 Installed Windows copies can update through Goosic. On macOS, use **Goosic → Check for Updates**.
-The portable Windows ZIP reports updates but does not install them. Both desktop apps offer stable
-and experimental update channels; experimental releases may be less reliable.
+The portable Windows ZIP reports updates but does not install them. On Linux, Goosic finds new
+releases and opens the Flatpak download for you to install. All three apps offer stable and
+experimental update channels; experimental releases may be less reliable. A Linux alpha copy
+left on Stable is not offered betas; choose Experimental in Settings to move onto them.
 
 ---
 
@@ -115,6 +122,8 @@ contribution, and the project’s development workflow.
 make test           # Run Rust tests and native Swift tests on macOS
 make test-rust      # Run Rust tests across crates
 make test-swift     # Run Swift tests only
+make test-performance  # Time the Rust hot paths, optimised (CI runs this too)
+make coverage       # Rust line coverage (needs cargo-llvm-cov)
 make build-swift    # Build native macOS shell
 make run-swift      # Build service and launch macOS shell
 make build-linux    # Build service and native GTK 4 shell on Linux

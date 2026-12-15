@@ -80,7 +80,7 @@ private struct NativeMacCommands: SwiftUI.Commands {
         }
         SwiftUI.CommandMenu("Controls") {
             SwiftUI.Button(model.isPaused ? "Play" : "Pause", action: model.togglePause)
-                .disabled(model.currentTrack == nil)
+                .disabled(!model.canPlayOrResume)
             SwiftUI.Button("Next", action: model.next)
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(model.queue.tracks.isEmpty || model.isAdvertisement)
@@ -160,6 +160,7 @@ struct NativeMacMiniPlayer: SwiftUI.View {
         .preferredColorScheme(store.model.theme.colorScheme)
         .environment(\.goosicArtworkModel, store.model)
         .environment(\.goosicReduceMotion, systemReduceMotion || store.model.reduceMotion)
+        .modifier(NativeMacWindowActivity())
     }
 }
 
@@ -238,6 +239,8 @@ final class NativeMacModelStore: Combine.ObservableObject {
     let model: GoosicAppModel
     @Combine.Published var searchFocusRequest = 0
     private var observation: AnyCancellable?
+    /// Writes the queue as Goosic quits, so the last few seconds of changes are kept too.
+    private var termination: NSObjectProtocol?
     /// Tells Discord what is playing while the listener has that turned on.
     private let discord = DiscordPresenceBridge()
 
@@ -247,6 +250,11 @@ final class NativeMacModelStore: Combine.ObservableObject {
         )
         observation = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        termination = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.saveQueueNow() }
         }
     }
 }
@@ -449,6 +457,7 @@ private struct NativeMacRootView: SwiftUI.View {
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: model.notice)
         .environment(\.goosicArtworkModel, model)
         .environment(\.goosicReduceMotion, reduceMotion)
+        .modifier(NativeMacWindowActivity())
         .preferredColorScheme(model.theme.colorScheme)
     }
 
@@ -1389,6 +1398,8 @@ private struct NativeMacPlayerBar: SwiftUI.View {
     /// `busy` it disables nothing, so a listener can pause a track that is still loading.
     private var loading: Bool { busy || model.isLoadingTrack }
     private var canControl: Bool { model.currentTrack != nil && model.serviceConnected && !busy }
+    /// Play also starts a restored queue's entry, which `canControl` does not count.
+    private var canPlay: Bool { model.canPlayOrResume && model.serviceConnected && !busy }
     private var canAdjustVolume: Bool { !busy }
     /// Keep the player compact while listening. The timeline is the one interaction that needs
     /// additional space, so it alone reveals the full scrubber and elapsed/remaining times.
@@ -1492,7 +1503,7 @@ private struct NativeMacPlayerBar: SwiftUI.View {
         .accessibilityLabel(model.isPaused ? "Play" : "Pause")
         .accessibilityValue(loading ? "Loading" : "")
         .help(busy ? "Preparing playback" : model.isLoadingTrack ? "Loading" : model.isPaused ? "Play" : "Pause")
-        .disabled(!canControl)
+        .disabled(!canPlay)
     }
 
     /// The artwork and the song, with the progress line directly beneath both, from the

@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
             if (args.PropertyName == nameof(ShellViewModel.IsPlaying))
             {
                 UpdateCoverScale(animate: true);
+                UpdateFullPlayerBackdrop();
             }
             if (args.PropertyName == nameof(ShellViewModel.ArtworkBackground))
             {
@@ -144,7 +145,9 @@ public sealed partial class MainWindow : Window
         var visible = FullPlayer.Visibility == Visibility.Visible && AppWindow.IsVisible
             && AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
                 { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
-        _fullPlayerArtworkBackdrop.Update(visible ? _fullPlayerArtworkFile : null, AnimationsEnabled);
+        // The backdrop holds still while paused, as the cover steps back.
+        _fullPlayerArtworkBackdrop.Update(visible ? _fullPlayerArtworkFile : null, AnimationsEnabled,
+            still: !Model.IsPlaying);
     }
 
     private readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
