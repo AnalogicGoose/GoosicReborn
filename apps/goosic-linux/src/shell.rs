@@ -600,7 +600,9 @@ impl Shell {
         let weak = Rc::downgrade(&shell);
         *shell.theme_subscription.borrow_mut() = theme::watch_system(move || {
             if let Some(shell) = weak.upgrade() {
-                theme::apply_window(&shell.window, shell.facts.borrow().theme);
+                // The desktop changed, or its first answer came in: GTK's menus, the window and
+                // the glass all move together.
+                shell.apply_theme();
                 shell.refresh_player();
             }
         });
@@ -761,11 +763,25 @@ impl Shell {
         if let Some(gtk_settings) = gtk::Settings::default() {
             gtk_settings.set_gtk_enable_animations(!settings.reduce_motion);
         }
-        theme::apply(theme);
-        theme::apply_window(&self.window, theme);
-        self.sync_appearance();
+        self.apply_theme();
         self.queue_visible.set(settings.queue_visible);
         self.sync_side_panels();
+    }
+
+    /// Applies the chosen appearance to GTK, the window, its open dialogs and the glass.
+    fn apply_theme(&self) {
+        let theme = self.facts.borrow().theme;
+        theme::apply(theme);
+        theme::apply_window(&self.window, theme);
+        for window in gtk::Window::list_toplevels() {
+            let Ok(window) = window.downcast::<gtk::Window>() else {
+                continue;
+            };
+            if window.transient_for().as_ref() == Some(self.window.upcast_ref()) {
+                theme::match_window(&window, &self.window);
+            }
+        }
+        self.sync_appearance();
     }
 
     fn sync_appearance(&self) {
@@ -809,9 +825,7 @@ impl Shell {
 
     pub fn set_theme(self: &Rc<Self>, theme: Theme) {
         self.facts.borrow_mut().theme = theme;
-        theme::apply(theme);
-        theme::apply_window(&self.window, theme);
-        self.sync_appearance();
+        self.apply_theme();
         // Redrawn once the current signal has returned: the choice may come from the settings
         // page's own toggle, and rebuilding the page inside that toggle's signal would destroy it
         // mid-emission.
@@ -1394,6 +1408,7 @@ impl Shell {
             .default_width(320)
             .child(&form)
             .build();
+        theme::match_window(&window, &self.window);
         let weak = Rc::downgrade(self);
         let dismiss = window.downgrade();
         create.connect_clicked(move |_| {
@@ -1503,6 +1518,7 @@ impl Shell {
             .default_width(360)
             .child(&form)
             .build();
+        theme::match_window(&window, &self.window);
         let weak = Rc::downgrade(self);
         let id = playlist_id.clone();
         rename.connect_clicked(move |_| {
@@ -1562,6 +1578,7 @@ impl Shell {
             .modal(true)
             .child(&content)
             .build();
+        theme::match_window(&window, parent);
         let dismiss = window.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(window) = dismiss.upgrade() {
@@ -1653,6 +1670,7 @@ impl Shell {
                     .default_width(320)
                     .child(&list)
                     .build();
+                theme::match_window(&window, &shell.window);
                 for playlist in &playlists {
                     if let (Some(id), Some(title)) =
                         (playlist["id"].as_str(), playlist["title"].as_str())
@@ -3120,7 +3138,7 @@ impl Shell {
         }
         self.prepare_for_account_change(
             |shell| shell.open_sign_in(),
-            |shell, message| shell.end_account_operation(&message),
+            |shell, message| shell.end_account_operation(&message, AccountOutcome::Failed),
         );
     }
 
@@ -3175,7 +3193,7 @@ impl Shell {
         let refusal = if !login::can_interact(busy) {
             Some("An account change is already in progress.")
         } else if advertisement {
-            Some("You can switch accounts when the ad ends.")
+            Some(ACCOUNTS_AFTER_AD)
         } else if !login::can_start_account_transition(advertisement, transition) {
             Some(PENDING)
         } else if self.client.is_none() {
@@ -3184,8 +3202,11 @@ impl Shell {
             None
         };
         if let Some(refusal) = refusal {
-            if crate::diagnostics::enabled() || refusal != PENDING {
+            // Waiting out an ad is the one refusal a listener can act on.
+            if refusal == ACCOUNTS_AFTER_AD {
                 self.notify(refusal);
+            } else {
+                self.set_status(refusal);
             }
             return false;
         }
@@ -3194,7 +3215,10 @@ impl Shell {
         true
     }
 
-    fn end_account_operation(self: &Rc<Self>, message: &str) {
+    /// Ends an account change. As in Apple Music, a change that went as asked (signed in,
+    /// signed out, switched, cancelled) says nothing on the player bar, since the account
+    /// menu already shows it; only a failure is told to the listener.
+    fn end_account_operation(self: &Rc<Self>, message: &str, outcome: AccountOutcome) {
         self.facts.borrow_mut().account_busy = false;
         let profile = self
             .facts
@@ -3204,7 +3228,10 @@ impl Shell {
             .map(|_| self.active_profile());
         self.personal.bind(profile);
         self.render_soon();
-        self.notify(message);
+        match outcome {
+            AccountOutcome::Done => self.set_status(message),
+            AccountOutcome::Failed => self.notify(message),
+        }
         self.load_current(false);
         self.warm_library();
     }
@@ -3306,13 +3333,13 @@ impl Shell {
                 on_cancelled: Box::new(move || {
                     if let Some(shell) = cancelled.upgrade() {
                         shell.login.borrow_mut().take();
-                        shell.end_account_operation("Sign-in cancelled.");
+                        shell.end_account_operation("Sign-in cancelled.", AccountOutcome::Done);
                     }
                 }),
             },
         );
         *self.login.borrow_mut() = Some(host);
-        self.notify("Sign in to Google in the window that opened.");
+        self.set_status("Sign in to Google in the window that opened.");
     }
 
     /// Stores the account Rust will know. Nothing about the sign-in is promoted yet.
@@ -3344,11 +3371,14 @@ impl Shell {
                 Err(error) => {
                     web_profile::discard_staging(result.profile_id);
                     let (_, message) = error.describe();
-                    shell.end_account_operation(&failure_text(
-                        "Couldn't finish signing in",
-                        &message,
-                        crate::diagnostics::enabled(),
-                    ));
+                    shell.end_account_operation(
+                        &failure_text(
+                            "Couldn't finish signing in",
+                            &message,
+                            crate::diagnostics::enabled(),
+                        ),
+                        AccountOutcome::Failed,
+                    );
                 }
             },
         );
@@ -3394,10 +3424,10 @@ impl Shell {
             if login::can_commit_staging(true, activated.is_ok(), promoted) {
                 shell.official.bind_profile(result.profile_id);
                 shell.player.borrow_mut().finish_transition(token);
-                shell.end_account_operation(&format!(
-                    "Signed in as {}.",
-                    result.summary.display_name
-                ));
+                shell.end_account_operation(
+                    &format!("Signed in as {}.", result.summary.display_name),
+                    AccountOutcome::Done,
+                );
                 return;
             }
             let detail = match activated {
@@ -3440,7 +3470,7 @@ impl Shell {
             };
             shell.official.bind_profile(shell.active_profile());
             shell.player.borrow_mut().finish_transition(token);
-            shell.end_account_operation(&message);
+            shell.end_account_operation(&message, AccountOutcome::Failed);
         });
     }
 
@@ -3496,26 +3526,32 @@ impl Shell {
                             if let Some(profile) = removed {
                                 web_profile::delete_profile(profile);
                             }
-                            shell.end_account_operation(if removed.is_some() {
-                                "Account removed."
-                            } else if target.is_none() {
-                                "Signed out."
-                            } else {
-                                "Switched accounts."
-                            });
+                            shell.end_account_operation(
+                                if removed.is_some() {
+                                    "Account removed."
+                                } else if target.is_none() {
+                                    "Signed out."
+                                } else {
+                                    "Switched accounts."
+                                },
+                                AccountOutcome::Done,
+                            );
                         }
                         Err(error) => {
                             let (_, message) = error.describe();
-                            shell.end_account_operation(&failure_text(
-                                "Couldn't switch accounts",
-                                &message,
-                                crate::diagnostics::enabled(),
-                            ));
+                            shell.end_account_operation(
+                                &failure_text(
+                                    "Couldn't switch accounts",
+                                    &message,
+                                    crate::diagnostics::enabled(),
+                                ),
+                                AccountOutcome::Failed,
+                            );
                         }
                     }
                 });
             },
-            |shell, message| shell.end_account_operation(&message),
+            |shell, message| shell.end_account_operation(&message, AccountOutcome::Failed),
         );
     }
 
@@ -3859,6 +3895,15 @@ fn service_unavailable(detail: &str) -> String {
     }
 }
 
+/// Whether an account change went as asked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AccountOutcome {
+    Done,
+    Failed,
+}
+
+const ACCOUNTS_AFTER_AD: &str = "You can switch accounts when the ad ends.";
+
 /// How long a notice stays in the player bar.
 const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -3926,6 +3971,44 @@ mod presentation_tests {
             .render_texture(&node, Some(&rect))
             .save_to_png(directory.join(format!("{name}.png")))
             .unwrap();
+    }
+
+    /// How bright an open menu's middle is, from 0 (black) to 1 (white).
+    fn popover_brightness(
+        popover: &(impl IsA<gtk::Popover> + IsA<gtk::Native> + IsA<gtk::Widget>),
+    ) -> f64 {
+        let widget = popover.upcast_ref::<gtk::Widget>();
+        let (width, height) = (widget.width(), widget.height());
+        assert!(width > 0 && height > 0, "the menu is on screen");
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(widget)).snapshot(
+            &snapshot,
+            f64::from(width),
+            f64::from(height),
+        );
+        let rect = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let node = snapshot.to_node().expect("an open menu renders");
+        let texture = popover
+            .renderer()
+            .unwrap()
+            .render_texture(&node, Some(&rect));
+        let (w, h) = (texture.width() as usize, texture.height() as usize);
+        let mut pixels = vec![0u8; w * h * 4];
+        texture.download(&mut pixels, w * 4);
+        let (mut sum, mut count) = (0.0, 0.0);
+        for y in h / 4..h * 3 / 4 {
+            for x in w / 4..w * 3 / 4 {
+                let at = (y * w + x) * 4;
+                let [b, g, r, a] = [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
+                if a > 200 {
+                    sum += (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b))
+                        / 255.0;
+                    count += 1.0;
+                }
+            }
+        }
+        assert!(count > 0.0, "the menu has an opaque middle");
+        sum / count
     }
 
     fn capture(window: &(impl IsA<gtk::Window> + IsA<gtk::Widget> + IsA<gtk::Native>), name: &str) {
@@ -4667,6 +4750,33 @@ mod presentation_tests {
         }
         shell.window.set_default_size(480, 640);
         shell.scroller.vadjustment().set_value(0.0);
+        settle();
+        // Auto on a dark desktop: GTK's own menus and dialogs come out dark with the window,
+        // whatever GTK's theme would pick by itself (here, Xvfb's light default).
+        theme::set_system_dark(Some(true));
+        shell.set_theme(Theme::System);
+        settle();
+        assert!(!shell.window.has_css_class("goosic-light"));
+        let auto_menu = gtk::PopoverMenu::from_model(Some(&shell.window_menu()));
+        auto_menu.set_parent(&shell.window.child().unwrap());
+        auto_menu.set_autohide(false);
+        auto_menu.set_has_arrow(false);
+        auto_menu.set_pointing_to(Some(&gdk::Rectangle::new(240, 120, 1, 1)));
+        auto_menu.popup();
+        settle();
+        capture_popover(&auto_menu, "auto-dark-window-menu");
+        assert!(
+            popover_brightness(&auto_menu) < 0.4,
+            "a menu on Auto follows the dark desktop"
+        );
+        auto_menu.popdown();
+        auto_menu.unparent();
+        theme::set_system_dark(Some(false));
+        shell.set_theme(Theme::System);
+        settle();
+        assert!(shell.window.has_css_class("goosic-light"));
+        theme::set_system_dark(None);
+        shell.set_theme(Theme::Light);
         settle();
         shell.toggle_full_player();
         settle();

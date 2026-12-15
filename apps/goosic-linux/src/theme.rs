@@ -2,9 +2,11 @@
 //!
 //! The shell uses GTK without libadwaita so that it takes each desktop's own theme, which means the
 //! choice goes through GTK's own setting rather than a style manager. Since GTK 4.20 that setting
-//! is `gtk-interface-color-scheme`: its default follows the desktop through the settings portal,
-//! and light and dark override it for this application only. The older
-//! `gtk-application-prefer-dark-theme` is deprecated as of 4.20 and is not touched.
+//! is `gtk-interface-color-scheme`. Goosic decides light or dark once, from the desktop's
+//! settings portal, and hands GTK that answer rather than its "default": GTK can read the desktop
+//! differently (a theme without a dark variant, no portal in a sandbox), and then its menus and
+//! dialogs came out light on a dark Goosic. The older `gtk-application-prefer-dark-theme` is
+//! deprecated as of 4.20 and is only read, as a last hint.
 
 use goosic_shell_support::navigation::Theme;
 use gtk::glib::variant::ToVariant;
@@ -107,17 +109,64 @@ pub fn install() {
     );
 }
 
-pub fn color_scheme(theme: Theme) -> InterfaceColorScheme {
-    match theme {
-        Theme::System => InterfaceColorScheme::Default,
-        Theme::Light => InterfaceColorScheme::Light,
-        Theme::Dark => InterfaceColorScheme::Dark,
+/// The scheme GTK is told to use, so its own menus, popovers and dialogs match Goosic.
+pub fn color_scheme(light: bool) -> InterfaceColorScheme {
+    if light {
+        InterfaceColorScheme::Light
+    } else {
+        InterfaceColorScheme::Dark
     }
+}
+
+/// Whether `theme` comes out light: the choice itself, or for Auto what the desktop says.
+pub fn is_light(theme: Theme) -> bool {
+    match theme {
+        Theme::Light => true,
+        Theme::Dark => false,
+        Theme::System => system_light(SYSTEM_DARK.get(), gtk::Settings::default().as_ref()),
+    }
+}
+
+/// The desktop's answer for Auto: the settings portal, else the GTK theme's name, else GTK's
+/// own dark preference. Without any of them, light, as GTK's default is.
+#[allow(deprecated)]
+fn system_light(portal_dark: Option<bool>, settings: Option<&gtk::Settings>) -> bool {
+    if let Some(dark) = portal_dark {
+        return !dark;
+    }
+    let Some(settings) = settings else {
+        return true;
+    };
+    let named_dark = settings
+        .gtk_theme_name()
+        .is_some_and(|name| name.to_ascii_lowercase().contains("dark"));
+    !(named_dark || settings.is_gtk_application_prefer_dark_theme())
 }
 
 pub fn apply(theme: Theme) {
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_interface_color_scheme(color_scheme(theme));
+        settings.set_gtk_interface_color_scheme(color_scheme(is_light(theme)));
+    }
+}
+
+/// Lets a test stand in for the desktop's settings portal.
+#[cfg(test)]
+pub fn set_system_dark(dark: Option<bool>) {
+    SYSTEM_DARK.set(dark);
+}
+
+/// Gives a dialog the main window's light and contrast classes, so Goosic's own styles in it
+/// follow the same appearance.
+pub fn match_window(
+    window: &impl gtk::prelude::IsA<gtk::Widget>,
+    main: &impl gtk::prelude::IsA<gtk::Widget>,
+) {
+    for class in ["goosic-light", "goosic-high-contrast"] {
+        if main.has_css_class(class) {
+            window.add_css_class(class);
+        } else {
+            window.remove_css_class(class);
+        }
     }
 }
 
@@ -131,16 +180,7 @@ pub fn apply_window(window: &gtk::ApplicationWindow, theme: Theme) {
     } else {
         window.remove_css_class("goosic-high-contrast");
     }
-    let light = match theme {
-        Theme::Light => true,
-        Theme::Dark => false,
-        Theme::System => SYSTEM_DARK.get().map(|dark| !dark).unwrap_or_else(|| {
-            gtk::Settings::default()
-                .and_then(|settings| settings.gtk_theme_name())
-                .is_some_and(|name| !name.to_ascii_lowercase().contains("dark"))
-        }),
-    };
-    if light {
+    if is_light(theme) {
         window.add_css_class("goosic-light");
     } else {
         window.remove_css_class("goosic-light");
@@ -160,9 +200,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_hands_the_choice_back_to_the_desktop() {
-        assert_eq!(color_scheme(Theme::System), InterfaceColorScheme::Default);
-        assert_eq!(color_scheme(Theme::Light), InterfaceColorScheme::Light);
-        assert_eq!(color_scheme(Theme::Dark), InterfaceColorScheme::Dark);
+    fn gtk_is_always_told_light_or_dark() {
+        assert_eq!(color_scheme(true), InterfaceColorScheme::Light);
+        assert_eq!(color_scheme(false), InterfaceColorScheme::Dark);
+    }
+
+    #[test]
+    fn auto_follows_the_portal_first() {
+        assert!(!system_light(Some(true), None));
+        assert!(system_light(Some(false), None));
+        assert!(system_light(None, None));
     }
 }
