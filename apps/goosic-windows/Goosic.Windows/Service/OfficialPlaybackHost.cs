@@ -1093,7 +1093,14 @@ internal sealed class OfficialPlaybackHost
                     }
                   });
                   proto.play = function(...args) { apply(this); return originalPlay.apply(this, args); };
-                  const applyAll = () => document.querySelectorAll('video, audio').forEach(apply);
+                  // Live lists the engine keeps current, so applying the preference to every
+                  // element searches nothing and allocates nothing, however often the page changes.
+                  const videos = document.getElementsByTagName('video');
+                  const audios = document.getElementsByTagName('audio');
+                  const applyAll = () => {
+                    for (let index = 0; index < videos.length; index++) apply(videos[index]);
+                    for (let index = 0; index < audios.length; index++) apply(audios[index]);
+                  };
                   window.goosicSetVolumePreference = (value, mute) => {
                     if (Number.isFinite(value)) preferred = Math.min(1, Math.max(0, value));
                     if (typeof mute === 'boolean') intendedMute = mute;
@@ -1104,8 +1111,11 @@ internal sealed class OfficialPlaybackHost
                       if (event.target instanceof HTMLMediaElement) apply(event.target);
                     }, true);
                   }
+                  // A new element or a new source gets the preference before it can be heard.
+                  // Class changes are not watched: they mattered only while advertisements were
+                  // exempt from the preference, and the page changes classes all the time.
                   new MutationObserver(applyAll).observe(document, {
-                    subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'src']
+                    subtree: true, childList: true, attributes: true, attributeFilter: ['src']
                   });
                   applyAll();
                 })();
