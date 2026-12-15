@@ -1,0 +1,71 @@
+name: Update feed
+
+# Windows and Linux copies of Goosic learn of releases from releases.json on the `updates`
+# branch. This writes it from GitHub's own release list whenever that list changes, so
+# publishing a release is all it takes and there is no separate step to forget.
+#
+# The branch holds that one file and shares no history with the others. It is not development,
+# because a feed commit there would start CI and race the pull requests merging into it. The Mac
+# feed stays in updates/macos-alpha.xml: its items are signed with a key that never leaves the
+# release Mac. See docs/RELEASING.md.
+on:
+    release:
+        types: [published, unpublished, edited, deleted, released, prereleased]
+    # Repairs a run that failed, without waiting for the next release.
+    schedule:
+        - cron: "40 5 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+# One at a time, and never cancelled: the last run always sees the final list.
+concurrency:
+    group: update-feed
+
+jobs:
+    publish:
+        name: Publish the Windows and Linux update feed
+        runs-on: ubuntu-latest
+        steps:
+            # The default branch, not the release's tag, so an edit to an old release does not
+            # write the feed with that release's older rules.
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event.repository.default_branch }}
+            - uses: dtolnay/rust-toolchain@stable
+            - name: Write the feed from the release list
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/list.json"
+                  # An empty or unreadable list fails here and leaves the last good feed in place.
+                  cargo run --locked --quiet -p goosic-shell-support --example update-feed \
+                      < "$RUNNER_TEMP/list.json" > "$RUNNER_TEMP/releases.json"
+                  cat "$RUNNER_TEMP/releases.json"
+            - name: Publish it
+              run: |
+                  set -euo pipefail
+                  feed="$RUNNER_TEMP/feed"
+                  if git fetch --quiet --depth=1 origin updates; then
+                      git worktree add --quiet --detach "$feed" FETCH_HEAD
+                  elif git ls-remote --exit-code --heads origin updates >/dev/null; then
+                      echo "::error::The updates branch exists but could not be fetched."
+                      exit 1
+                  else
+                      git worktree add --quiet --detach "$feed"
+                      git -C "$feed" checkout --quiet --orphan updates
+                      git -C "$feed" rm -r --quiet --force .
+                  fi
+                  cp "$RUNNER_TEMP/releases.json" "$feed/releases.json"
+                  cd "$feed"
+                  git add releases.json
+                  if git diff --cached --quiet; then
+                      echo "The feed already matches the release list."
+                      exit 0
+                  fi
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git commit --quiet -m "Update the release feed"
+                  git push origin HEAD:refs/heads/updates

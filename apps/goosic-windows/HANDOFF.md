@@ -26,15 +26,15 @@ feed signing is the owner's step.
 Settings → Updates checks this repository's latest GitHub release, and a copy installed by
 Setup also checks once, eight seconds after launch, and says so in a toast when a newer version
 exists. Installing downloads the release's `Goosic-<version>-windows-x64-setup.exe`, refuses it
-unless its SHA-256 matches the release's `SHA256SUMS.txt` and it came from this repository's
+unless its SHA-256 matches the one the update feed lists and it came from this repository's
 release downloads, then runs it with `/SILENT /CLOSEAPPLICATIONS /RELAUNCH=1` and exits so
 Setup can replace the files; Setup reopens Goosic afterwards. The rules live in
 `Presentation/UpdateRules.cs` with their tests, and the network half in `Service/AppUpdater.cs`.
 
-This puts three requirements on every release. The tag is `v<major>.<minor>.<patch>`, and a
-pre-release is never offered. The Setup file keeps its name. And `SHA256SUMS.txt` is uploaded
-beside it: `build-installer.ps1` now writes it into `dist/`, where the 0.1.0 one was written by
-hand. The portable ZIP and development builds have no `unins000.exe` beside them, so they report
+Which release is offered is `goosic_shell_support::update_feed`'s decision, over the feed
+described in [RELEASING.md](../../docs/RELEASING.md#the-windows-and-linux-update-feed). It asks one
+thing of a release: that the Setup file's name still ends in `-windows-x64-setup.exe`.
+The portable ZIP and development builds have no `unins000.exe` beside them, so they report
 available updates but never offer to install one; a development build is version 0.0.0 and is
 never told it is out of date. The checksum shows the download arrived intact, but because the
 installer is unsigned it cannot show who published the release.
