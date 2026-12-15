@@ -30,8 +30,16 @@ Windows because both ship it. Changes to shared shell rules or the protocol run 
 workspace and all applicable shell suites. When the comparison baseline is unavailable, CI
 runs all applicable suites.
 
-The Rust matrix tests on Linux, macOS and Windows. macOS builds and tests Swift against
-AppKit. Windows runs its presentation tests and builds WinUI. Where the GTK source is
+The Rust matrix tests on Linux, macOS and Windows. Two more Rust jobs run on Linux beside
+it. The performance job times the hot paths (the queue, pipe framing, bridge events, catalog
+and lyrics parsing, and the service's start-up and round trip) in an optimised build, against
+budgets with wide headroom, and most of its checks also compare a run with one ten times
+larger, so an accidental quadratic fails on any runner. Those checks are `#[ignore]`d in the
+ordinary suite because a debug build times the wrong thing; `make test-performance` runs them
+locally. The coverage job measures line coverage and fails below a floor of 90%, a little
+under today's figure, so that a large untested addition cannot land quietly; its per-file
+table is on the run's summary page, and `make coverage` prints the same. macOS builds and
+tests Swift against AppKit. Windows runs its presentation tests and builds WinUI. Where the GTK source is
 present, Linux checks the native shell and the Flatpak. GitHub records a `ci-passed/` tag
 when CI ran the complete set of applicable build suites and the workflow's success criteria
 were met. A later run for that exact Git tree can reuse the result. A full run is always
