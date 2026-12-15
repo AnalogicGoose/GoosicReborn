@@ -149,6 +149,7 @@ public sealed partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            Model.SaveQueueNow();
             _tray?.Dispose();
             _notifier?.Dispose();
             _discord?.Dispose();

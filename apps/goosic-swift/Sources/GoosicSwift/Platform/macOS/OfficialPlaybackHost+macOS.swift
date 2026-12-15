@@ -103,10 +103,12 @@ final class OfficialPlaybackHost: NSObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile.identifier)
         configuration.preferences.isFraudulentWebsiteWarningEnabled = true
-        // This page exists only to play audio and nobody ever sees it. Lockdown turns off the
-        // JIT and other engine features it does not need, which measured about half the memory
-        // at the same CPU. It is scoped to this renderer; the login and catalog pages are unchanged.
-        configuration.defaultWebpagePreferences.isLockdownModeEnabled = true
+        // Lockdown Mode follows the system setting here, as it does for every other page. Forcing
+        // it on for this one halved the page's memory, but it also ran YouTube Music's player
+        // without a JIT: every script ran in the interpreter and its garbage was collected on the
+        // page's main thread, which measured about a third of a core for as long as music played.
+        // The main document is limited to music.youtube.com by `OfficialNavigationPolicy`; the
+        // frames inside it are whatever that page embeds, as they would be in Safari.
         // YouTube Music refuses to run its player under WKWebView's bare user agent and shows
         // "not optimized for your browser" instead. Naming a Safari version makes the default
         // agent a complete Safari string, which is what this engine actually is.

@@ -300,6 +300,16 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// Pages a queue was started from, by the string the engine carries for each.
     private var queueSourceKeys: [String: CatalogKey] = [:]
     private let sharedQueue = SharedQueue()
+    /// Where the queue is kept between launches; `nil` for a fixture, which must not touch it.
+    private let savedQueueStore: SavedQueueStore?
+    /// What the file last said, as `queueSaveVersion` counts it. `nil` until last run's queue has
+    /// been restored, because writing before then would replace it with an empty one.
+    private var writtenQueueVersion: QueueSaveVersion?
+    /// The account the queue was built under, or `nil` for the guest. The queue is saved as its
+    /// builder's and not at all while another account is active, so one person's rows never
+    /// come back in another's queue.
+    private var queueOwner: String?
+    private var queueSaveTask: Task<Void, Never>?
     @Combine.Published var currentTrack: GoosicTrack?
     @Combine.Published var isPaused = true
     @Combine.Published var queueVisible = false
@@ -506,7 +516,8 @@ final class GoosicAppModel: Combine.ObservableObject {
         artwork.localFile(for: remote)
     }
 
-    init(debugSidebarFixture: Bool = false) {
+    init(debugSidebarFixture: Bool = false, savedQueueStore: SavedQueueStore? = nil) {
+        self.savedQueueStore = savedQueueStore ?? (debugSidebarFixture ? nil : SavedQueueStore())
         usesDebugSidebarFixture = debugSidebarFixture
         officialPlaybackHost = OfficialPlaybackHost()
         personalCatalogHost = PersonalCatalogHost()
@@ -562,7 +573,7 @@ final class GoosicAppModel: Combine.ObservableObject {
     func adoptFixtureQueue(_ tracks: [GoosicTrack], current: Int) {
         let command = QueueCommand.launch(tracks: tracks, start: current, kind: .ordered,
                                           sourceTitle: nil, sourceKey: nil, shuffle: nil)
-        applyQueue(sharedQueue.handle(command), carrying: tracks)
+        applyQueue(sharedQueue.handle(command), carrying: tracks, replacing: true)
     }
 
     private func installArtistFixture() {
@@ -847,6 +858,7 @@ final class GoosicAppModel: Combine.ObservableObject {
             loadRoute(route, force: true)
         }
         guard initial else { return }
+        restoreSavedQueue()
         // A persisted active account is startup state, not a user transition. Bind its profile
         // directly after accounts.get and do not manufacture a playback lease transition.
         if let profile = activeAccount?.webkitProfileId,
@@ -2885,12 +2897,23 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// Sends one command to the shared queue and carries out what it answers.
     private func dispatchQueue(_ command: QueueCommand) {
         let outcome = sharedQueue.handle(command)
-        applyQueue(outcome, carrying: command.carriedTracks)
+        let replacing: Bool
+        switch command {
+        case .launch, .startRadio, .restore: replacing = true
+        default: replacing = false
+        }
+        applyQueue(outcome, carrying: command.carriedTracks, replacing: replacing)
         for effect in outcome.effects { perform(effect) }
     }
 
     /// Redraws the queue from the engine's snapshot, keeping the full track behind each entry.
-    private func applyQueue(_ outcome: QueueOutcome, carrying tracks: [GoosicTrack]) {
+    private func applyQueue(_ outcome: QueueOutcome, carrying tracks: [GoosicTrack],
+                            replacing: Bool = false) {
+        // A queue that replaced the last one, or grew from nothing, belongs to whoever is active.
+        if !outcome.added.isEmpty, replacing || queueEntryIDs.isEmpty {
+            queueOwner = activeAccountId
+        }
+        defer { saveQueueSoon() }
         for added in outcome.added where tracks.indices.contains(added.input) {
             queueTracks[added.entry] = tracks[added.input]
         }
@@ -3607,4 +3630,68 @@ struct GoosicNotice: Equatable {
     let id: UInt64
     let text: String
     let isError: Bool
+}
+
+/// Changes whenever what a saved queue would hold changes: the queue's contents and order, which
+/// the engine's revision counts, or the entry it is on, which the revision does not.
+struct QueueSaveVersion: Equatable {
+    let revision: UInt64
+    let entry: UInt64?
+}
+
+// MARK: - The queue between launches
+
+extension GoosicAppModel {
+    private var queueSaveVersion: QueueSaveVersion {
+        let snapshot = queueSnapshot
+        let entry = snapshot.current.flatMap {
+            snapshot.entries.indices.contains($0) ? snapshot.entries[$0] : nil
+        }
+        return QueueSaveVersion(revision: snapshot.revision, entry: entry)
+    }
+
+    /// Whether Play has something to start: the loaded track, or the entry a restored queue is
+    /// on before anything has loaded, as Windows' `CanPlayOrResume` allows. Enabling the control
+    /// plays nothing; `togglePause` starts that entry only when the listener presses it.
+    var canPlayOrResume: Bool { currentTrack != nil || queue.current != nil }
+
+    /// Puts last run's queue back, once, when the accounts are first read, since a queue returns
+    /// only into the account it was built under. Nothing plays: Play starts the song it is on.
+    func restoreSavedQueue() {
+        guard let savedQueueStore, writtenQueueVersion == nil else { return }
+        if let text = savedQueueStore.read(),
+           let saved = SharedRules.savedQueueRestore(text: text, accountID: activeAccountId) {
+            dispatchQueue(.restore(tracks: saved.tracks.map(\.track), current: saved.current,
+                                   sourceTitle: saved.sourceTitle, sourceKey: saved.sourceKey))
+        }
+        // Whatever was read, this run's queue is now the one to keep. A file that was refused is
+        // replaced the next time the queue changes.
+        writtenQueueVersion = queueSaveVersion
+    }
+
+    /// Writes the queue a few seconds after the last change, so a burst of edits is one write.
+    fileprivate func saveQueueSoon() {
+        guard let written = writtenQueueVersion, written != queueSaveVersion else { return }
+        queueSaveTask?.cancel()
+        queueSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveQueueNow()
+        }
+    }
+
+    /// Writes the queue now if it changed since the last write, as on quit.
+    func saveQueueNow() {
+        guard let savedQueueStore, let written = writtenQueueVersion else { return }
+        let version = queueSaveVersion
+        guard version != written else { return }
+        var text: String?
+        if !queue.tracks.isEmpty {
+            guard activeAccountId == queueOwner else { return }
+            text = SharedRules.savedQueueText(
+                accountID: queueOwner, tracks: queue.tracks, index: queue.currentIndex,
+                sourceTitle: queueSnapshot.sourceTitle, sourceKey: queueSnapshot.sourceKey)
+        }
+        if savedQueueStore.write(text) { writtenQueueVersion = version }
+    }
 }

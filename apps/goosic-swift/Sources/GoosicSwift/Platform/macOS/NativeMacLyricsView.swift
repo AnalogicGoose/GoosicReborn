@@ -161,6 +161,7 @@ struct NativeMacLyricsView: View {
     var fontSize: CGFloat = 25
     var covered = false
     @Environment(\.goosicReduceMotion) private var reduceMotion
+    @Environment(\.goosicWindowHidden) private var windowHidden
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var followsPlayback = true
     @State private var position = DisplayPosition()
@@ -370,7 +371,8 @@ struct NativeMacLyricsView: View {
             // when a long document is open. Offscreen lines need no display ticks.
             let range = NativeMacLyricMotion.visibleLines(
                 center: activeIndex ?? 0, viewport: viewport, rowHeight: fontSize + spacing, count: lyrics.lines.count)
-            LyricPlaybackColumn(target: target, spacing: spacing, reduceMotion: reduceMotion || covered) {
+            LyricPlaybackColumn(target: target, spacing: spacing,
+                                reduceMotion: reduceMotion || covered || windowHidden) {
                 lyricRows(lyrics, indices: range, intro: intro)
             }
             .padding(.horizontal, inset)
@@ -461,8 +463,9 @@ struct NativeMacLyricsView: View {
     private func ticking<Content: View>(
         _ live: Bool, @ViewBuilder content: @escaping (Double) -> Content
     ) -> some View {
-        // Let the display schedule the active row, including on ProMotion screens.
-        TimelineView(.animation(paused: !live || clockFrozen)) { context in
+        // Let the display schedule the active row, including on ProMotion screens, for as long
+        // as the window can be seen; a hidden one would redraw the line for no one.
+        TimelineView(.animation(paused: !live || clockFrozen || windowHidden)) { context in
             let seconds = live ? LyricsTiming.displayPosition(
                 confirmed: position.base, elapsed: context.date.timeIntervalSince(position.sample),
                 frozen: clockFrozen, rate: position.rate) : model.lyricsPosition

@@ -5,9 +5,14 @@ There are two kinds of build here, and only one of them is a deployment.
 A **deployment** is `development` → `main`, described in [BRANCHING.md](BRANCHING.md). It is what
 "shipped" means, and it happens when the trunk is coherent on every platform it claims.
 
-A **test build** is a pre-release download for platform acceptance. A deployment can contain a
-stable Windows and macOS builds while Linux remains an explicitly labelled alpha.
-The native shells are now integrated on development; releases no longer tag a platform branch.
+A **test build** is a pre-release download for platform acceptance, such as a Linux-only
+`-linux-alpha.N` build published from `platform/linux`.
+
+Every release carries all three platforms under one tag: the macOS app, the Windows installer
+and portable ZIP, and the Linux Flatpak. The macOS and Windows shells are integrated on
+development. The Linux shell still lives on `platform/linux`, so the release is merged into that
+branch before it deploys, and the release workflow builds the Flatpak from there. A beta is
+experimental on all three, and its notes say what each platform's acceptance evidence is.
 
 ## Making one
 
@@ -22,16 +27,26 @@ short by a failed check or a closed laptop is resumed by running it again.
    identify it as experimental and retain the current stable version as the stable download.
 2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, cuts
    `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes, and merges the freeze pull request when CI
-   passes. It then opens the deploy pull request from development into main and comments
-   `@codex review` on it. macOS and Windows changes arrive directly on development through
+   passes. It then merges the frozen development into `platform/linux` through a
+   `release/linux-<version>` pull request, moving the Linux shell's lock to the new version with
+   `tools/align-linux-version.sh`, and merges that when its Linux and Flatpak checks pass. Last,
+   it opens the deploy pull request from development into main and comments `@codex review` on
+   it. If development does not merge cleanly into `platform/linux`, the script stops and says so;
+   merge it by hand on that branch and run the command again. macOS and Windows changes arrive directly on development through
    their regular pull requests.
 3. **`sh tools/release.sh ship <version>`**, once Codex's findings are dealt with, merges the deploy
    pull request when its CI is green. The release workflow sees a version on main that has no tag,
    tags the merge `v<version>` itself, tests the tagged tree on Windows and macOS, builds the
    Windows installer and portable ZIP and the universal macOS app, verifies the Mac bundle's
-   signature and architectures, and attaches both checksum files to a draft release.
+   signature and architectures, builds and tests the Linux Flatpak from `platform/linux`, and
+   attaches the three checksum files to a draft release. `ship` refuses to merge while
+   `platform/linux` is at another version, and the Linux job refuses too, because a Flatpak from
+   that branch would name a different release. The Linux job tags the commit it built
+   `linux/v<version>`, so a retried run builds the same source. The draft is made only when all
+   three platforms built: a release missing one of them would still read as the release for all
+   three.
 4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication makes
-   the Windows updater offer the version, and nothing undoes that quietly. Describe each
+   the Windows and Linux updaters offer the version, and nothing undoes that quietly. Describe each
    platform according to its actual release status and acceptance evidence.
 5. **`sh tools/release.sh feed <version>`** puts the release in front of installed Macs. Publishing
    does not reach a Mac: every installed copy reads `updates/macos-alpha.xml` from `development`.
@@ -102,7 +117,14 @@ new plain number. That rule existed because the macOS build number was derived f
 version, the Windows Setup file was named after it, and every installed copy compared plain
 triples; each of those now reads the beta too (the build number below, the Setup file
 `Goosic-0.4.7-beta.2-windows-x64-setup.exe`, and `updates::parse_release_version`). Any other
-suffix, such as `-linux-alpha.1`, still names a platform test build no updater installs.
+suffix, such as `-linux-alpha.1`, still names a platform test build that the Mac and Windows
+updaters never install.
+
+The Linux app checks the same release list. It is offered a release or a beta only when that
+release carries a `.flatpak`, by the same channel rule, and it reports the root workspace's
+version, so a Linux copy built for 0.4.8 beta 2 calls itself that. A copy of a Linux alpha is
+also offered later alphas whatever its channel; once it installs a beta or a release, it
+follows its channel like any other copy.
 
 0.4.7 itself shipped as an experimental release under the plain tag `v0.4.7`, before betas had
 numbers. The shared rule reads a plain tag marked as a pre-release as beta 1 of its version, so

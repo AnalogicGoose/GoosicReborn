@@ -7,6 +7,8 @@
 mod client;
 mod json;
 mod parse;
+#[cfg(test)]
+mod test_server;
 
 pub use client::{search_params, InnertubeClient};
 pub use parse::{
@@ -107,6 +109,11 @@ impl Catalog {
         Self {
             client: InnertubeClient::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_client(client: InnertubeClient) -> Self {
+        Self { client }
     }
 
     pub fn search(&self, query: &str, filter: &str) -> Result<CatalogPage, CatalogError> {
@@ -266,5 +273,250 @@ mod tests {
             CatalogError::Network("boom".into()).code(),
             "catalogUnavailable"
         );
+    }
+
+    // The facade, end to end over a loopback server: what it asks for, and what it refuses to
+    // call a page.
+
+    use crate::test_server::{Reply, TestServer};
+    use serde_json::{json, Value};
+
+    fn catalog(server: &TestServer) -> Catalog {
+        Catalog::with_client(InnertubeClient::with_origin(&server.origin))
+    }
+
+    /// A client pointed at a port nothing listens on: any request it makes fails as a network
+    /// error, so an `InvalidRequest` proves the request was refused before any I/O.
+    fn offline_catalog() -> Catalog {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        Catalog::with_client(InnertubeClient::with_origin(&format!(
+            "http://127.0.0.1:{port}"
+        )))
+    }
+
+    fn flex(text: Value) -> Value {
+        json!({"musicResponsiveListItemFlexColumnRenderer": {"text": text}})
+    }
+
+    fn row(title: &str, video_id: &str) -> Value {
+        json!({"musicResponsiveListItemRenderer": {"flexColumns": [
+            flex(json!({"runs": [{
+                "text": title,
+                "navigationEndpoint": {"watchEndpoint": {"videoId": video_id}}
+            }]})),
+            flex(json!({"runs": [{"text": "Song"}, {"text": " • "}, {"text": "Signal Fires"}]}))
+        ]}})
+    }
+
+    fn queue_row(video_id: &str, title: &str) -> Value {
+        json!({"playlistPanelVideoRenderer": {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "longBylineText": {"runs": [{"text": "Signal Fires"}]},
+            "lengthText": {"runs": [{"text": "3:42"}]}
+        }})
+    }
+
+    #[test]
+    fn an_unknown_route_is_refused_before_any_request() {
+        let error = offline_catalog()
+            .browse_route("library", "Library")
+            .unwrap_err();
+        assert!(
+            matches!(error, CatalogError::InvalidRequest(_)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_category_id_is_refused_before_any_request() {
+        let error = offline_catalog().category("no-separator").unwrap_err();
+        assert!(
+            matches!(error, CatalogError::InvalidRequest(_)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_upstream_is_a_network_error_the_shell_can_retry() {
+        let error = offline_catalog().album("MPREalbum").unwrap_err();
+        assert!(matches!(error, CatalogError::Network(_)), "{error:?}");
+        assert_eq!(error.code(), "catalogUnavailable");
+    }
+
+    #[test]
+    fn an_album_is_browsed_by_its_id_and_keeps_only_playable_rows() {
+        let server = TestServer::start(vec![Reply::ok(json!({
+            "header": {"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": "Night Windows"}]}}},
+            "contents": [row("Afterglow", "abcdefghijk")]
+        }))]);
+        let page = catalog(&server).album("MPREalbum").unwrap();
+        assert_eq!(page.title, "Night Windows");
+        assert_eq!(page.tracks.len(), 1);
+        let sent = server.finish();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]
+            .request_line
+            .starts_with("POST /youtubei/v1/browse?prettyPrint=false"));
+        assert_eq!(sent[0].json()["browseId"], "MPREalbum");
+    }
+
+    #[test]
+    fn an_album_with_no_playable_rows_is_empty_not_a_blank_page() {
+        let server = TestServer::start(vec![Reply::ok(json!({"contents": []}))]);
+        let error = catalog(&server).album("MPREalbum").unwrap_err();
+        assert!(matches!(error, CatalogError::Empty), "{error:?}");
+        server.finish();
+    }
+
+    #[test]
+    fn a_playlist_is_browsed_with_the_vl_prefix_and_keeps_it_as_its_id() {
+        let server = TestServer::start(vec![Reply::ok(json!({
+            "contents": [row("Afterglow", "abcdefghijk")]
+        }))]);
+        let page = catalog(&server).playlist("PLmix").unwrap();
+        assert_eq!(page.id, "VLPLmix");
+        assert_eq!(server.finish()[0].json()["browseId"], "VLPLmix");
+    }
+
+    #[test]
+    fn a_radio_asks_for_the_seeds_station_and_leaves_the_seed_out() {
+        let server = TestServer::start(vec![Reply::ok(json!({"contents": [
+            queue_row("seedvideoid", "The seed"),
+            queue_row("nextvideoid", "The next one")
+        ]}))]);
+        let page = catalog(&server).radio("seedvideoid").unwrap();
+        assert_eq!(
+            page.tracks
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            ["nextvideoid"]
+        );
+        let body = server.finish()[0].json();
+        assert_eq!(body["videoId"], "seedvideoid");
+        assert_eq!(body["playlistId"], "RDAMVMseedvideoid");
+        assert_eq!(body["isAudioOnly"], true);
+    }
+
+    #[test]
+    fn a_radio_of_only_its_seed_is_empty() {
+        let server = TestServer::start(vec![Reply::ok(
+            json!({"contents": [queue_row("seedvideoid", "Seed")]}),
+        )]);
+        let error = catalog(&server).radio("seedvideoid").unwrap_err();
+        assert!(matches!(error, CatalogError::Empty), "{error:?}");
+        server.finish();
+    }
+
+    #[test]
+    fn a_card_tab_drops_its_continuation_and_a_row_tab_keeps_it() {
+        let response = json!({
+            "contents": [row("Afterglow", "abcdefghijk")],
+            "continuations": [{"nextContinuationData": {"continuation": "more"}}]
+        });
+        let server = TestServer::start(vec![Reply::ok(response.clone()), Reply::ok(response)]);
+        let catalog = catalog(&server);
+        let albums = catalog.search("signal", "albums").unwrap();
+        assert_eq!(
+            albums.next_cursor, None,
+            "a tab of cards is never continued"
+        );
+        let songs = catalog.search("signal", "songs").unwrap();
+        assert!(
+            songs.next_cursor.is_some(),
+            "the songs tab is a list that continues"
+        );
+        let sent = server.finish();
+        assert_eq!(sent[0].json()["query"], "signal");
+        assert!(
+            sent[0].json()["params"].is_string(),
+            "a filtered search sends its params"
+        );
+    }
+
+    #[test]
+    fn a_search_with_nothing_usable_is_empty() {
+        let server = TestServer::start(vec![Reply::ok(json!({"contents": []}))]);
+        let error = catalog(&server).search("zzzz", "all").unwrap_err();
+        assert!(matches!(error, CatalogError::Empty), "{error:?}");
+        assert!(
+            server.finish()[0].json().get("params").is_none(),
+            "All sends no filter"
+        );
+    }
+
+    #[test]
+    fn a_category_is_browsed_with_its_params_and_titled_from_its_header() {
+        let id = format!(
+            "FEmusic_moods_and_genres_category{}ggMPOg1uX1",
+            parse::CATEGORY_SEPARATOR
+        );
+        let server = TestServer::start(vec![Reply::ok(json!({
+            "header": {"musicHeaderRenderer": {"title": {"runs": [{"text": "Chill"}]}}},
+            "contents": [{"musicShelfRenderer": {
+                "title": {"runs": [{"text": "Songs"}]},
+                "contents": [row("Afterglow", "abcdefghijk")]
+            }}]
+        }))]);
+        let page = catalog(&server).category(&id).unwrap();
+        assert_eq!(page.id, id, "the page keeps the id it was asked for");
+        assert_eq!(page.title, "Chill");
+        let body = server.finish()[0].json();
+        assert_eq!(body["browseId"], "FEmusic_moods_and_genres_category");
+        assert_eq!(body["params"], "ggMPOg1uX1");
+    }
+
+    #[test]
+    fn a_route_is_browsed_by_its_browse_id() {
+        let server = TestServer::start(vec![Reply::ok(
+            json!({"contents": [{"musicShelfRenderer": {
+                "title": {"runs": [{"text": "Quick picks"}]},
+                "contents": [row("Afterglow", "abcdefghijk")]
+            }}]}),
+        )]);
+        let page = catalog(&server).browse_route("charts", "Charts").unwrap();
+        assert!(!page.shelves.is_empty());
+        assert_eq!(server.finish()[0].json()["browseId"], CHARTS_BROWSE_ID);
+    }
+
+    #[test]
+    fn continuations_and_artists_with_nothing_usable_are_empty() {
+        let server = TestServer::start(vec![
+            Reply::ok(json!({})),
+            Reply::ok(json!({})),
+            Reply::ok(json!({})),
+            Reply::ok(json!({})),
+            Reply::ok(json!({})),
+        ]);
+        let catalog = catalog(&server);
+        for result in [
+            catalog.search_continuation("token", "songs", "Songs"),
+            catalog.browse_continuation("token"),
+            catalog.radio_continuation("seedvideoid", "token"),
+            catalog.artist("UCartist"),
+            catalog.browse_route("home", "Home"),
+        ] {
+            assert!(matches!(result, Err(CatalogError::Empty)), "{result:?}");
+        }
+        assert_eq!(server.finish().len(), 5);
+    }
+
+    #[test]
+    fn a_radio_continuation_keeps_its_seed_out_and_its_cursor() {
+        let server = TestServer::start(vec![Reply::ok(json!({"playlistPanelRenderer": {
+            "contents": [queue_row("seedvideoid", "Seed"), queue_row("nextvideoid", "Next")],
+            "continuations": [{"nextRadioContinuationData": {"continuation": "more"}}]
+        }}))]);
+        let page = catalog(&server)
+            .radio_continuation("seedvideoid", "token")
+            .unwrap();
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.next_cursor.as_deref(), Some("more"));
+        assert_eq!(server.finish()[0].json()["continuation"], "token");
     }
 }
