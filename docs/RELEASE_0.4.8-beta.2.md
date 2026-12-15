@@ -29,8 +29,10 @@ plain wording, and the technical ones show only with Debug mode on.
 
 ## Try the beta
 
-Choose Experimental in Settings to receive beta updates. That includes copies of the
-Linux alpha: choose Experimental there to move onto this beta.
+Choose Experimental in Settings to receive beta updates.
+
+**Testing the Linux alpha?** If your copy is on Stable, switch it to Experimental in
+Settings > Updates. On Stable, the alpha is not offered this beta.
 
 For a manual installation, use the Windows installer or portable ZIP, or unzip the
 universal Mac build and move Goosic to Applications. On Linux, install the x86_64
