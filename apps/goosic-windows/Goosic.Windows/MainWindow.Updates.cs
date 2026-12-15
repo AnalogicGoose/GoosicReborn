@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Goosic.Windows.Presentation;
 using Goosic.Windows.Service;
 using Microsoft.UI.Xaml;
 
@@ -30,10 +29,56 @@ public sealed partial class MainWindow : Window
         {
             _ = CheckForUpdatesAsync(announce: true, delay: TimeSpan.FromSeconds(8));
         }
+
+        UpdateReinstallRow.Visibility = UpdateReinstallSeparator.Visibility =
+            AppUpdater.CanInstall ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnCheckForUpdates(object sender, RoutedEventArgs e) =>
         await CheckForUpdatesAsync(announce: false, delay: TimeSpan.Zero);
+
+    /// <summary>
+    /// Installs the newest release again even when this copy believes it is current: the way out
+    /// when an installation is damaged, or when the updater itself has the version wrong.
+    /// </summary>
+    private async void OnReinstall(object sender, RoutedEventArgs e)
+    {
+        if (_updateBusy || !AppUpdater.CanInstall)
+        {
+            return;
+        }
+
+        SetUpdateBusy(true);
+        UpdateStatusText.Text = "Finding the latest release…";
+        AvailableUpdate? latest;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            latest = await AppUpdater.CheckAsync(Model.UpdateChannel, reinstall: true, timeout.Token);
+        }
+        catch (Exception error)
+        {
+            BridgeLog.Write($"reinstall check failed: {error.GetType().Name}: {error.Message}");
+            UpdateStatusText.Text = "Couldn’t reach GitHub to find the latest release. Try again later.";
+            SetUpdateBusy(false);
+            return;
+        }
+
+        SetUpdateBusy(false);
+        if (latest is null)
+        {
+            UpdateStatusText.Text = "This copy is newer than the latest release on your update channel, so there is nothing to reinstall.";
+            return;
+        }
+
+        await InstallAsync(latest);
+    }
+
+    private void SetUpdateBusy(bool busy)
+    {
+        _updateBusy = busy;
+        UpdateInstallButton.IsEnabled = UpdateCheckButton.IsEnabled = UpdateReinstallButton.IsEnabled = !busy;
+    }
 
     private async Task CheckForUpdatesAsync(bool announce, TimeSpan delay)
     {
@@ -43,8 +88,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _updateBusy = true;
-        UpdateCheckButton.IsEnabled = false;
+        SetUpdateBusy(true);
         if (!announce)
         {
             UpdateStatusText.Text = "Checking for updates…";
@@ -53,11 +97,11 @@ public sealed partial class MainWindow : Window
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            _update = await AppUpdater.CheckAsync(Model.UpdateChannel, timeout.Token);
+            _update = await AppUpdater.CheckAsync(Model.UpdateChannel, reinstall: false, timeout.Token);
             ShowUpdate();
             if (announce && _update is { } found)
             {
-                Model.ReportStatus($"Goosic {UpdateRules.Format(found.Version)} is available. Install it from Settings.");
+                Model.ReportStatus($"Goosic {found.Title} is available. Install it from Settings.");
             }
         }
         catch (Exception error)
@@ -71,8 +115,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            _updateBusy = false;
-            UpdateCheckButton.IsEnabled = true;
+            SetUpdateBusy(false);
         }
     }
 
@@ -87,7 +130,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var version = UpdateRules.Format(update.Version);
+        var version = update.Title;
         UpdateStatusText.Text = AppUpdater.CanInstall
             ? $"Goosic {version} is available. Installing closes Goosic and reopens it when Setup finishes."
             : $"Goosic {version} is available on GitHub.";
@@ -97,16 +140,18 @@ public sealed partial class MainWindow : Window
 
     private async void OnInstallUpdate(object sender, RoutedEventArgs e)
     {
-        if (_update is not { } update || _updateBusy || !AppUpdater.CanInstall)
+        if (_update is { } update && !_updateBusy && AppUpdater.CanInstall)
         {
-            return;
+            await InstallAsync(update);
         }
+    }
 
-        _updateBusy = true;
-        UpdateInstallButton.IsEnabled = UpdateCheckButton.IsEnabled = false;
+    private async Task InstallAsync(AvailableUpdate update)
+    {
+        SetUpdateBusy(true);
         UpdateProgress.Value = 0;
         UpdateProgress.Visibility = Visibility.Visible;
-        UpdateStatusText.Text = $"Downloading Goosic {UpdateRules.Format(update.Version)}…";
+        UpdateStatusText.Text = $"Downloading Goosic {update.Title}…";
         try
         {
             var progress = new Progress<double>(fraction => UpdateProgress.Value = fraction);
@@ -123,8 +168,7 @@ public sealed partial class MainWindow : Window
                 ? error.Message
                 : "The update couldn’t be downloaded. Check your connection and try again.";
             UpdateProgress.Visibility = Visibility.Collapsed;
-            UpdateInstallButton.IsEnabled = UpdateCheckButton.IsEnabled = true;
-            _updateBusy = false;
+            SetUpdateBusy(false);
         }
     }
 }

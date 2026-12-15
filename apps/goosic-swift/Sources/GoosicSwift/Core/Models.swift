@@ -3650,6 +3650,11 @@ extension GoosicAppModel {
         return QueueSaveVersion(revision: snapshot.revision, entry: entry)
     }
 
+    /// Whether Play has something to start: the loaded track, or the entry a restored queue is
+    /// on before anything has loaded, as Windows' `CanPlayOrResume` allows. Enabling the control
+    /// plays nothing; `togglePause` starts that entry only when the listener presses it.
+    var canPlayOrResume: Bool { currentTrack != nil || queue.current != nil }
+
     /// Puts last run's queue back, once, when the accounts are first read, since a queue returns
     /// only into the account it was built under. Nothing plays: Play starts the song it is on.
     func restoreSavedQueue() {

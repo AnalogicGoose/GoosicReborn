@@ -6,8 +6,7 @@
 //! shown as "0.4.7 beta 2". A beta comes before the release it leads to, so 0.4.7 beta 2 is
 //! older than 0.4.7 and newer than 0.4.6. Every build also carries a build number that only ever
 //! rises, `x.y.z` × 100 plus the beta number, or 99 for the release itself: 0.4.7 beta 2 is
-//! 40702 and 0.4.7 is 40799. The macOS bundle and the Sparkle feed compare that number, and the
-//! Windows updater compares the same order through [`ReleaseVersion`].
+//! 40702 and 0.4.7 is 40799. Every updater compares that number.
 //!
 //! 0.4.7 was published as an experimental release before beta numbers existed, under the plain
 //! tag `v0.4.7`. A plain tag marked as a pre-release therefore reads as beta 1 of its version, so
@@ -16,9 +15,9 @@
 //! Switching back from experimental to stable does not downgrade anything; the copy stays where
 //! it is until a stable release passes it.
 //!
-//! The Windows updater reads the release list and asks [`choose_release`]; the macOS updater
-//! reads the Sparkle feed, where an experimental item carries a `sparkle:channel`, and asks
-//! [`sparkle_channels`] which channels it may take. Neither shell decides this on its own.
+//! The Windows and Linux updaters ask [`crate::update_feed`], which compares build numbers.
+//! The macOS updater reads the Sparkle feed, where an experimental item carries a
+//! `sparkle:channel`, and asks [`sparkle_channels`] which channels it may take. Neither shell decides this on its own.
 
 use serde::{Deserialize, Serialize};
 
@@ -42,17 +41,6 @@ impl UpdateChannel {
             _ => UpdateChannel::Stable,
         }
     }
-}
-
-/// What the updater knows about one published release.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseInfo {
-    pub tag: String,
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default)]
-    pub prerelease: bool,
 }
 
 /// The beta number a release that is not a beta stands for: above every beta of its version.
@@ -166,31 +154,12 @@ pub fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
 
 /// A published release's place in the order: a plain tag marked as a pre-release is beta 1 of
 /// its version, which is how 0.4.7 was published before beta numbers existed.
-fn published_version(release: &ReleaseInfo) -> Option<ReleaseVersion> {
-    let mut version = parse_release_version(&release.tag)?;
-    if release.prerelease && version.beta.is_none() {
+pub(crate) fn published_version(tag: &str, prerelease: bool) -> Option<ReleaseVersion> {
+    let mut version = parse_release_version(tag)?;
+    if prerelease && version.beta.is_none() {
         version.beta = Some(1);
     }
     Some(version)
-}
-
-/// The release to offer, as an index into `releases`, or `None` when nothing is newer than
-/// `current`. A development build (`current` unknown) is never offered an update.
-pub fn choose_release(
-    current: Option<&str>,
-    channel: UpdateChannel,
-    releases: &[ReleaseInfo],
-) -> Option<usize> {
-    let current = parse_release_version(current?)?;
-    releases
-        .iter()
-        .enumerate()
-        .filter(|(_, release)| !release.draft)
-        .filter(|(_, release)| channel == UpdateChannel::Experimental || !release.prerelease)
-        .filter_map(|(index, release)| Some((published_version(release)?, index)))
-        .filter(|(version, _)| *version > current)
-        .max_by_key(|(version, _)| *version)
-        .map(|(_, index)| index)
 }
 
 /// The Sparkle channels, beyond the default one, a copy on `channel` may install from.
@@ -205,14 +174,6 @@ pub fn sparkle_channels(channel: UpdateChannel) -> &'static [&'static str] {
 mod tests {
     use super::*;
 
-    fn release(tag: &str, prerelease: bool) -> ReleaseInfo {
-        ReleaseInfo {
-            tag: tag.into(),
-            draft: false,
-            prerelease,
-        }
-    }
-
     #[test]
     fn versions_are_plain_triples() {
         assert_eq!(parse_version("v0.4.6"), Some((0, 4, 6)));
@@ -222,40 +183,6 @@ mod tests {
         assert_eq!(parse_version("v0.4"), None);
         assert_eq!(parse_version("v0.4.6.1"), None);
         assert_eq!(parse_version(""), None);
-    }
-
-    #[test]
-    fn stable_skips_pre_releases_and_experimental_takes_the_newest() {
-        let releases = [
-            release("v0.4.3-linux-alpha.1", true),
-            release("v0.4.6", true),
-            release("v0.4.5", false),
-        ];
-        assert_eq!(
-            choose_release(Some("0.4.4"), UpdateChannel::Stable, &releases),
-            Some(2)
-        );
-        assert_eq!(
-            choose_release(Some("0.4.4"), UpdateChannel::Experimental, &releases),
-            Some(1)
-        );
-        assert_eq!(
-            choose_release(Some("0.4.5"), UpdateChannel::Stable, &releases),
-            None
-        );
-    }
-
-    #[test]
-    fn nothing_older_drafted_or_unknown_is_offered() {
-        let mut draft = release("v9.0.0", false);
-        draft.draft = true;
-        let releases = [draft, release("v0.4.5", false)];
-        assert_eq!(
-            choose_release(Some("0.4.6"), UpdateChannel::Experimental, &releases),
-            None,
-            "leaving experimental never downgrades"
-        );
-        assert_eq!(choose_release(None, UpdateChannel::Stable, &releases), None);
     }
 
     fn beta(major: u64, minor: u64, patch: u64, beta: Option<u32>) -> ReleaseVersion {
@@ -313,26 +240,13 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_0_4_7_pre_release_is_beta_one() {
-        let releases = [release("v0.4.7", true), release("v0.4.7-beta.2", true)];
+    fn a_plain_pre_release_is_beta_one() {
+        let first = published_version("v0.4.7", true).unwrap();
+        assert_eq!(first, beta(0, 4, 7, Some(1)));
+        assert!(first < published_version("v0.4.7-beta.2", true).unwrap());
         assert_eq!(
-            choose_release(Some("0.4.7-beta.2"), UpdateChannel::Experimental, &releases),
-            None,
-            "beta 2 is never offered the older beta under the plain tag"
-        );
-        assert_eq!(
-            choose_release(Some("0.4.6"), UpdateChannel::Experimental, &releases),
-            Some(1)
-        );
-        assert_eq!(
-            choose_release(Some("0.4.6"), UpdateChannel::Stable, &releases),
-            None
-        );
-        let finished = [release("v0.4.7-beta.2", true), release("v0.4.7", false)];
-        assert_eq!(
-            choose_release(Some("0.4.7-beta.2"), UpdateChannel::Experimental, &finished),
-            Some(1),
-            "a stable 0.4.7 is newer than its betas"
+            published_version("v0.4.7", false),
+            Some(beta(0, 4, 7, None))
         );
     }
 

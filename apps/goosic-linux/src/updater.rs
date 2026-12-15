@@ -1,9 +1,15 @@
-//! Anonymous GitHub Releases update checker for the Linux shell.
+//! Anonymous update checker for the Linux shell.
+//!
+//! What is offered is `goosic_shell_support::update_feed`'s decision, the rule Windows asks too:
+//! the published feed lists releases by build number, and when it cannot be read the same rule
+//! writes one from GitHub's release list. A Linux alpha has no build number, so a copy of one
+//! compares tags here until it installs a beta or a release.
 //!
 //! Uses `soup3` without a cookie jar or credentials (never touching account profiles or
 //! `goosic-service`). Only HTTPS `github.com` release and `.flatpak` download URLs are accepted;
 //! opening a download delegates to the desktop's `gtk::UriLauncher` / XDG OpenURI portal.
 
+use goosic_shell_support::update_feed::{self, FeedError, Wanted};
 use goosic_shell_support::updates::UpdateChannel;
 use gtk::glib;
 use serde_json::Value;
@@ -20,6 +26,10 @@ pub const CURRENT_VERSION: &str = match LINUX_TEST_BUILD {
     None => env!("GOOSIC_RELEASE_VERSION"),
 };
 
+/// Every release by build number, written by `.github/workflows/update-feed.yml` when one is
+/// published.
+const FEED_URL: &str =
+    "https://raw.githubusercontent.com/AnalogicGoose/GoosicReborn/updates/releases.json";
 const RELEASES_URL: &str =
     "https://api.github.com/repos/AnalogicGoose/GoosicReborn/releases?per_page=15";
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
@@ -101,7 +111,36 @@ fn is_allowed_https_url(url: &str) -> bool {
     })
 }
 
-/// Evaluates the GitHub Releases JSON array against `current_version`.
+fn is_linux_alpha(version: &str) -> bool {
+    ParsedVersion::parse(version).is_some_and(|v| matches!(v.stage, Stage::LinuxAlpha(_)))
+}
+
+/// What an update feed offers a copy running `current_version`, or an error when the feed itself
+/// is unusable.
+fn evaluate_feed(
+    feed: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+    wanted: Wanted,
+) -> Result<UpdateStatus, FeedError> {
+    let platform = match std::env::consts::ARCH {
+        "x86_64" => update_feed::LINUX_X86_64,
+        // No Flatpak is published for any other machine.
+        _ => "linux-other",
+    };
+    let offer = update_feed::choose(feed, Some(current_version), platform, channel, wanted)?;
+    Ok(match offer {
+        Some(offer) => UpdateStatus::Available {
+            version: offer.title,
+            download_url: offer.url,
+            release_url: offer.page,
+        },
+        None => UpdateStatus::UpToDate,
+    })
+}
+
+/// Evaluates the GitHub Releases JSON array against `current_version`, for a copy of a Linux
+/// alpha.
 ///
 /// The channel decides as it does on the Mac and Windows: a release marked as a pre-release is
 /// offered only on the experimental channel. Linux alphas are test builds of the Linux shell
@@ -197,37 +236,66 @@ pub fn evaluate_releases(
     })
 }
 
-/// Checks GitHub Releases asynchronously on the GTK main loop and passes the result to `on_done`.
-pub fn check(channel: UpdateChannel, on_done: impl FnOnce(UpdateStatus) + 'static) {
+/// Looks for a release asynchronously on the GTK main loop and passes the result to `on_done`.
+///
+/// [`Wanted::Reinstall`] also finds the release this copy already reports. An alpha has none to
+/// find, so it is answered with the next release it could move to.
+pub fn check(channel: UpdateChannel, wanted: Wanted, on_done: impl FnOnce(UpdateStatus) + 'static) {
+    glib::spawn_future_local(async move {
+        on_done(
+            look(channel, wanted)
+                .await
+                .unwrap_or_else(UpdateStatus::Failed),
+        );
+    });
+}
+
+async fn look(channel: UpdateChannel, wanted: Wanted) -> Result<UpdateStatus, String> {
+    if is_linux_alpha(CURRENT_VERSION) {
+        return evaluate_releases(&fetch(RELEASES_URL).await?, CURRENT_VERSION, channel);
+    }
+    let published = fetch(FEED_URL).await.and_then(|feed| {
+        evaluate_feed(
+            &String::from_utf8_lossy(&feed),
+            CURRENT_VERSION,
+            channel,
+            wanted,
+        )
+        .map_err(|error| error.to_string())
+    });
+    match published {
+        Ok(status) => Ok(status),
+        Err(reason) => {
+            diag!("update feed unavailable: {reason}");
+            let list = fetch(RELEASES_URL).await?;
+            update_feed::build_feed(&String::from_utf8_lossy(&list))
+                .and_then(|feed| evaluate_feed(&feed, CURRENT_VERSION, channel, wanted))
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// One anonymous GET, refused when it is not a success or is larger than an update list can be.
+async fn fetch(url: &str) -> Result<glib::Bytes, String> {
     let session = soup::Session::new();
     session.set_timeout(TIMEOUT_SECONDS);
-    let Ok(message) = soup::Message::new("GET", RELEASES_URL) else {
-        on_done(UpdateStatus::Failed(
-            "Invalid update feed address.".to_owned(),
-        ));
-        return;
-    };
+    let message =
+        soup::Message::new("GET", url).map_err(|_| "Invalid update feed address.".to_owned())?;
     if let Some(headers) = message.request_headers() {
         headers.append("User-Agent", &format!("Goosic-Linux/{CURRENT_VERSION}"));
         headers.append("Accept", "application/vnd.github+json");
     }
-
-    let fetched = session.send_and_read_future(&message, glib::Priority::LOW);
-    glib::spawn_future_local(async move {
-        let status = match fetched.await {
-            Ok(bytes) if message.status() == soup::Status::Ok => {
-                match evaluate_releases(&bytes, CURRENT_VERSION, channel) {
-                    Ok(status) => status,
-                    Err(reason) => UpdateStatus::Failed(reason),
-                }
-            }
-            Ok(_) => {
-                UpdateStatus::Failed(format!("GitHub returned status {:?}.", message.status()))
-            }
-            Err(_) => UpdateStatus::Failed("Could not reach GitHub Releases.".to_owned()),
-        };
-        on_done(status);
-    });
+    let bytes = session
+        .send_and_read_future(&message, glib::Priority::LOW)
+        .await
+        .map_err(|_| "Could not reach GitHub.".to_owned())?;
+    if message.status() != soup::Status::Ok {
+        return Err(format!("GitHub returned status {:?}.", message.status()));
+    }
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err("The update list was too large.".to_owned());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -243,6 +311,48 @@ mod tests {
                 "a release reports the shared version, not a Linux alpha"
             );
         }
+    }
+
+    #[test]
+    fn the_feed_offers_the_flatpak_and_finds_the_installed_release_again() {
+        let list = r#"[{
+            "tag_name": "v0.4.8-beta.2",
+            "prerelease": true,
+            "html_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2",
+            "assets": [{
+                "name": "Goosic-0.4.8-beta.2-linux-x86_64.flatpak",
+                "browser_download_url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.2/Goosic-0.4.8-beta.2-linux-x86_64.flatpak",
+                "digest": "sha256:046134bb44f06173a6819e12a3f55924e65ad989ad389699ea2ad23873d1c9a2"
+            }]
+        }]"#;
+        let feed = update_feed::build_feed(list).unwrap();
+        let ask =
+            |current, wanted| evaluate_feed(&feed, current, UpdateChannel::Experimental, wanted);
+        let beta = UpdateStatus::Available {
+            version: "0.4.8 beta 2".into(),
+            download_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.2/Goosic-0.4.8-beta.2-linux-x86_64.flatpak".into(),
+            release_url: "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2".into(),
+        };
+        assert_eq!(ask("0.4.7", Wanted::Newer).unwrap(), beta);
+        assert_eq!(
+            ask("0.4.8-beta.2", Wanted::Newer).unwrap(),
+            UpdateStatus::UpToDate
+        );
+        assert_eq!(ask("0.4.8-beta.2", Wanted::Reinstall).unwrap(), beta);
+        assert!(evaluate_feed(
+            "404: Not Found",
+            "0.4.7",
+            UpdateChannel::Stable,
+            Wanted::Newer
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_an_alpha_compares_tags() {
+        assert!(is_linux_alpha("0.4.7-linux-alpha.2"));
+        assert!(!is_linux_alpha("0.4.8-beta.2"));
+        assert!(!is_linux_alpha("0.4.8"));
     }
 
     #[test]

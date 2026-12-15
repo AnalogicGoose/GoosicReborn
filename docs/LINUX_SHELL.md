@@ -585,24 +585,29 @@ from any new queue. The file holds catalog metadata only, never a cookie, a toke
 
 ## Update checks
 
-`updater.rs` checks GitHub Releases for a newer Linux build: once, quietly, a few seconds after
-launch, and on request from Settings → Updates. The request is anonymous, through libsoup with no
-cookie jar, and never touches an account profile or the service. Drafts are ignored. A
-`-linux-alpha.N` tag is compared with the running build's version, and a stable release sorts above
-any alpha of the same version, but a stable release is offered only when it carries a `.flatpak`
-asset, so a Linux listener is never pointed at a Mac or Windows download. Only HTTPS URLs on
-`github.com` and GitHub's download host are accepted. The shell does not install anything: it
-opens the `.flatpak` asset, or the release page when there is none, through the OpenURI portal, and
-the listener installs it as they installed the first. A failed check at launch stays silent; a
-failed check the listener asked for says so.
+`updater.rs` looks for a newer Linux build: once, quietly, a few seconds after launch, and on
+request from Settings → Updates. The request is anonymous, through libsoup with no cookie jar, and
+never touches an account profile or the service. It reads the update feed that
+[RELEASING.md](RELEASING.md#the-windows-and-linux-update-feed) describes, which lists releases by
+build number, and `goosic_shell_support::update_feed` decides what it offers, as it does on
+Windows. When the feed cannot be read, the same rule writes one from GitHub's release list, so a
+missing feed is never mistaken for being up to date. Only a release that carries a `.flatpak` is
+offered, and only from this repository's own downloads on `github.com`. The shell does not install
+anything: it opens the `.flatpak` through the OpenURI portal, and the listener installs it as they
+installed the first. A failed check at launch stays silent; a failed check the listener asked for
+says so.
+
+Reinstall Latest, below Check for Updates, opens the newest release's download even when this copy
+already reports that version. It is the way out when a copy is damaged, or when an updater has its
+own version wrong, which is how 0.4.7 beta 1 on Windows missed every beta after it.
 
 Settings → Updates has the same channel picker as the Mac and Windows apps, stored in the
 service's `updateChannel` preference so all three read one setting. Stable offers tested releases
 only; Experimental also offers releases marked as pre-releases on GitHub, such as `0.4.8-beta.1`.
-Versions follow the shared order in `goosic_shell_support::updates`, with a Linux alpha of a version
-before its betas and its betas before the release. Linux alphas are test builds of this shell, so
-they are offered only to a copy that is itself an alpha, whatever the channel. A release or beta is
-offered only when it carries a `.flatpak` asset. Switching back to Stable never downgrades: the copy
+Linux alphas are test builds of this shell with no build number of their own, so they are not in the
+feed. A copy that is itself an alpha compares the tags in GitHub's release list instead, with an
+alpha of a version before its betas and its betas before the release, and is offered later alphas
+whatever its channel. Switching back to Stable never downgrades: the copy
 stays as it is until a stable release passes it.
 
 The version the shell reports is the release's own. `build.rs` reads the root workspace's version,
@@ -926,7 +931,7 @@ apps/goosic-linux/
         web_profile.rs     profile and staging storage, and the main-frame navigation guard
         mpris.rs           org.mpris.MediaPlayer2 over gio
         discord.rs         Discord status over the desktop app's local IPC socket
-        updater.rs         the anonymous GitHub Releases update check
+        updater.rs         the anonymous update check
         status_icon.rs     StatusNotifierItem and its dbusmenu, where a watcher exists
         system_sleep.rs    pauses when logind announces that the computer is about to sleep
         background.rs      hiding on close, holding the app, Ctrl+Q, inhibit, the Background portal
