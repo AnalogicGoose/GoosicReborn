@@ -80,8 +80,9 @@ final class OfficialBridgeWireTests: XCTestCase {
         XCTAssertTrue(script.contains("media.seeking || media.readyState < 3"))
         XCTAssertTrue(script.contains("const sampledAt = Date.now();"))
         XCTAssertTrue(script.contains("buffering, sampledAt"))
-        for name in ["'waiting'", "'playing'", "'seeking'", "'stalled'", "'canplay'"] {
-            XCTAssertTrue(script.contains(name), name)
+        XCTAssertTrue(script.contains("const stateEvents = ["))
+        for name in ["waiting", "playing", "seeking", "stalled", "canplay"] {
+            XCTAssertTrue(script.contains("\"\(name)\""), name)
         }
     }
 
@@ -132,9 +133,15 @@ final class OfficialBridgeWireTests: XCTestCase {
         XCTAssertTrue(script.contains("\"xyz\""))
     }
 
+    /// The observer, the transport scripts and a host acting on the element directly must all
+    /// choose the same one, so the observer carries the standalone picker's body word for word.
     func testTheObserverPrefersTheMediaElementThatIsActuallyPlaying() {
         let script = OfficialBridge.observerScript(token: "t", generation: 1, videoID: "v")
-        XCTAssertTrue(script.contains("!candidate.paused && !candidate.ended && candidate.readyState > 0"))
+        let picker = OfficialBridge.activeMediaElementScript
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .dropFirst().dropLast().joined(separator: "\n")
+        XCTAssertTrue(picker.contains("if (!candidate.paused) return candidate;"))
+        XCTAssertTrue(script.contains(picker))
         XCTAssertTrue(script.contains("const activeMedia"))
     }
 }
