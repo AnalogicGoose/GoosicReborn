@@ -10,5 +10,11 @@ final class UpdateChannelTests: XCTestCase {
         XCTAssertEqual(SharedRules.updateChannels("experimental"), ["experimental"])
         XCTAssertEqual(SharedRules.updateChannels("nonsense"), [])
     }
+
+    func testEachChannelOpensThePageHoldingItsNewestRelease() {
+        let releases = "https://github.com/AnalogicGoose/GoosicReborn/releases"
+        XCTAssertEqual(SharedRules.releasesPage("stable")?.absoluteString, releases + "/latest")
+        XCTAssertEqual(SharedRules.releasesPage("experimental")?.absoluteString, releases)
+    }
 }
 #endif

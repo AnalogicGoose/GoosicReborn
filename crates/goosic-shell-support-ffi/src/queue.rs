@@ -134,10 +134,18 @@ struct Failure {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChooseRelease {
+struct ChooseUpdate {
+    feed: String,
     current: Option<String>,
+    platform: String,
     channel: String,
-    releases: Vec<goosic_shell_support::updates::ReleaseInfo>,
+    #[serde(default)]
+    reinstall: bool,
+}
+
+#[derive(Deserialize)]
+struct ReleaseList {
+    releases: String,
 }
 
 #[derive(Deserialize)]
@@ -250,17 +258,41 @@ pub fn call_rule(name: &str, input: &str) -> Result<Value, String> {
             let text = goosic_shell_support::catalog::failure_text(&code, &message, &subject);
             Ok(json!({ "title": text.title, "detail": text.detail }))
         }
-        "chooseRelease" => {
-            use goosic_shell_support::updates::{choose_release, UpdateChannel};
-            let ChooseRelease {
+        "chooseUpdate" => {
+            use goosic_shell_support::update_feed::{choose, Wanted};
+            let ChooseUpdate {
+                feed,
                 current,
+                platform,
                 channel,
-                releases,
+                reinstall,
             } = parse(input)?;
-            Ok(json!(choose_release(
+            let wanted = if reinstall {
+                Wanted::Reinstall
+            } else {
+                Wanted::Newer
+            };
+            choose(
+                &feed,
                 current.as_deref(),
-                UpdateChannel::parse(&channel),
-                &releases
+                &platform,
+                goosic_shell_support::updates::UpdateChannel::parse(&channel),
+                wanted,
+            )
+            // Wrapped, so "nothing to offer" and "the feed is unusable" stay different answers.
+            .map(|offer| json!({ "offer": offer }))
+            .map_err(|error| error.to_string())
+        }
+        "buildUpdateFeed" => {
+            let ReleaseList { releases } = parse(input)?;
+            goosic_shell_support::update_feed::build_feed(&releases)
+                .map(|feed| json!(feed))
+                .map_err(|error| error.to_string())
+        }
+        "releasesPage" => {
+            let Channel { channel } = parse(input)?;
+            Ok(json!(goosic_shell_support::update_feed::releases_page(
+                goosic_shell_support::updates::UpdateChannel::parse(&channel)
             )))
         }
         "updateChannels" => {
@@ -388,18 +420,49 @@ mod tests {
             )["ok"]["displayName"],
             "Ada"
         );
-        assert_eq!(
+        let sha = "ab".repeat(32);
+        let releases = "https://github.com/AnalogicGoose/GoosicReborn/releases";
+        let feed = json!({"items": [{
+            "build": 40802, "version": "0.4.8-beta.2", "title": "0.4.8 beta 2",
+            "channel": "experimental", "page": format!("{releases}/tag/v0.4.8-beta.2"),
+            "downloads": {"windows-x64": {
+                "name": "setup.exe", "url": format!("{releases}/download/v0.4.8-beta.2/setup.exe"),
+                "sha256": sha,
+            }},
+        }]})
+        .to_string();
+        let choose = |feed: &str, current: &str, reinstall: bool| {
             call(
-                "chooseRelease",
-                r#"{"current":"0.4.5","channel":"experimental","releases":[{"tag":"v0.4.6","prerelease":true},{"tag":"v0.4.5"}]}"#
-            )["ok"],
-            0
+                "chooseUpdate",
+                &json!({"feed": feed, "current": current, "platform": "windows-x64",
+                    "channel": "experimental", "reinstall": reinstall})
+                .to_string(),
+            )
+        };
+        let newer = choose(&feed, "0.4.7", false);
+        assert_eq!(newer["ok"]["offer"]["version"], "0.4.8-beta.2");
+        assert_eq!(newer["ok"]["offer"]["sha256"], sha);
+        let current = choose(&feed, "0.4.8-beta.2", false);
+        assert!(current["ok"].is_object() && current["ok"]["offer"].is_null());
+        assert!(choose(&feed, "0.4.8-beta.2", true)["ok"]["offer"].is_object());
+        assert!(choose("not a feed", "0.4.7", false)["error"].is_string());
+        let list = json!([{
+            "tag_name": "v0.4.9", "html_url": format!("{releases}/tag/v0.4.9"),
+            "assets": [{"name": "Goosic-0.4.9-windows-x64-setup.exe",
+                "browser_download_url": format!("{releases}/download/v0.4.9/Goosic-0.4.9-windows-x64-setup.exe"),
+                "digest": format!("sha256:{sha}")}],
+        }])
+        .to_string();
+        let built = call("buildUpdateFeed", &json!({ "releases": list }).to_string());
+        let built = built["ok"].as_str().expect("a feed is written from a list");
+        assert_eq!(
+            choose(built, "0.4.7", false)["ok"]["offer"]["version"],
+            "0.4.9"
         );
-        assert!(call(
-            "chooseRelease",
-            r#"{"current":"0.4.5","channel":"stable","releases":[{"tag":"v0.4.6","prerelease":true}]}"#
-        )["ok"]
-            .is_null());
+        assert_eq!(
+            call("releasesPage", r#"{"channel":"stable"}"#)["ok"],
+            format!("{releases}/latest")
+        );
         assert_eq!(
             call("updateChannels", r#"{"channel":"experimental"}"#)["ok"][0],
             "experimental"

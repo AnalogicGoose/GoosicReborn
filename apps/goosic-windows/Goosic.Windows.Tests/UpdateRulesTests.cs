@@ -50,32 +50,17 @@ public sealed class UpdateRulesTests
         Assert.False(UpdateRules.IsNewer(beta2, UpdateRules.ParseVersion("v0.4.7-beta.1")));
         Assert.Equal("0.4.7 beta 2", UpdateRules.Format(beta2));
         Assert.Equal("0.4.7", UpdateRules.Format(UpdateRules.ParseVersion("0.4.7")!));
-        Assert.Equal("Goosic-0.4.7-beta.2-windows-x64-setup.exe", UpdateRules.SetupAssetName(beta2, "x64"));
+        Assert.Equal("0.4.7-beta.2", UpdateRules.Spelled(beta2));
     }
 
-    [Fact]
-    public void SetupIsPublishedForX64Only()
-    {
-        Assert.Equal("Goosic-0.2.0-windows-x64-setup.exe", UpdateRules.SetupAssetName(new Version(0, 2, 0), "x64"));
-        Assert.Null(UpdateRules.SetupAssetName(new Version(0, 2, 0), "arm64"));
-    }
-
-    private const string Sums =
-        "3313fa36c1b946ed8f366e57757af0dba46dd6c6a0891b70e8522e34867d32af  Goosic-0.1.0-windows-x64-setup.exe\n"
-        + "CEA4DBAD9AC9027329E5FAB7B16AEA6D7DCDC825CE91E7E3CDE894CA6197B215 *Goosic-0.1.0-windows-x64.zip\r\n"
-        + "b18f26bf00dc670957a3693a16b093ca73dc6f6e401785302e9433a75906f423  Goosic-0.1.0-windows-x64/goosic-service.exe\n";
-
-    [Fact]
-    public void TheChecksumIsReadForExactlyTheNamedFile()
-    {
-        Assert.Equal("3313fa36c1b946ed8f366e57757af0dba46dd6c6a0891b70e8522e34867d32af",
-            UpdateRules.ChecksumFor(Sums, "Goosic-0.1.0-windows-x64-setup.exe"));
-        Assert.Equal("cea4dbad9ac9027329e5fab7b16aea6d7dcdc825ce91e7e3cde894ca6197b215",
-            UpdateRules.ChecksumFor(Sums, "Goosic-0.1.0-windows-x64.zip"));
-        Assert.Null(UpdateRules.ChecksumFor(Sums, "goosic-service.exe"));
-        Assert.Null(UpdateRules.ChecksumFor(Sums, "Goosic-0.1.0-windows-x64-setup"));
-        Assert.Null(UpdateRules.ChecksumFor("not-a-hash  Goosic-0.1.0-windows-x64-setup.exe", "Goosic-0.1.0-windows-x64-setup.exe"));
-    }
+    [Theory]
+    [InlineData("Goosic-0.4.8-beta.2-windows-x64-setup.exe", true)]
+    [InlineData("Goosic-0.4.8-windows-x64.zip", false)]
+    [InlineData("..\\..\\Goosic-0.4.8-windows-x64-setup.exe", false)]
+    [InlineData("C:/Goosic-0.4.8-windows-x64-setup.exe", false)]
+    [InlineData(null, false)]
+    public void OnlyAPlainSetupFileNameIsDownloaded(string? name, bool accepted) =>
+        Assert.Equal(accepted, UpdateRules.IsSetupName(name));
 
     [Theory]
     [InlineData("https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.2.0/Goosic-0.2.0-windows-x64-setup.exe", true)]

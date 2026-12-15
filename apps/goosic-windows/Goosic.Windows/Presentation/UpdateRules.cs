@@ -6,8 +6,7 @@ namespace Goosic.Windows.Presentation;
 
 /// <summary>
 /// The decisions the updater makes about a GitHub release, kept apart from the network so they
-/// can be tested: which version it is, whether it is newer, which file to install, and what that
-/// file's checksum must be.
+/// can be tested: which version it is, whether it is newer, and which download may be run.
 /// </summary>
 public static class UpdateRules
 {
@@ -73,9 +72,14 @@ public static class UpdateRules
     public static bool IsNewer(Version? current, Version? candidate) =>
         current is not null && candidate is not null && candidate > current;
 
-    /// <summary>The Setup file a release carries for this machine, or null where none is published.</summary>
-    public static string? SetupAssetName(Version version, string architecture) =>
-        architecture == "x64" ? $"Goosic-{Spelled(version)}-windows-x64-setup.exe" : null;
+    /// <summary>
+    /// Whether a feed names a Setup program, and only a file name: it becomes part of a path, so
+    /// one that reached out of the download folder would choose where the file is written.
+    /// </summary>
+    public static bool IsSetupName(string? name) =>
+        name is not null
+        && name.EndsWith("-windows-x64-setup.exe", StringComparison.Ordinal)
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
 
     /// <summary>What a person reads: "0.4.7" or "0.4.7 beta 2".</summary>
     public static string Format(Version version) =>
@@ -94,32 +98,6 @@ public static class UpdateRules
     private static bool IsDigits(string text) => text.Length > 0 && text.All(char.IsAsciiDigit);
 
     /// <summary>
-    /// The SHA-256 a <c>SHA256SUMS.txt</c> lists for one file, lower-cased, or null if it lists none.
-    /// </summary>
-    /// <remarks>Each line is a 64-digit hash, whitespace, and a file name; a binary-mode "*" before the name is accepted.</remarks>
-    public static string? ChecksumFor(string sums, string fileName)
-    {
-        foreach (var raw in sums.Split('\n'))
-        {
-            var line = raw.Trim();
-            var space = line.IndexOfAny([' ', '\t']);
-            if (space != 64)
-            {
-                continue;
-            }
-
-            var name = line[space..].TrimStart().TrimStart('*');
-            var hash = line[..64];
-            if (name == fileName && IsHex(hash))
-            {
-                return hash.ToLowerInvariant();
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
     /// Only HTTPS from GitHub itself. The release's own listing names the download, and this is
     /// what stops a changed listing from sending Setup somewhere else.
     /// </summary>
@@ -128,17 +106,4 @@ public static class UpdateRules
         && uri.Scheme == Uri.UriSchemeHttps
         && uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
         && uri.AbsolutePath.StartsWith("/AnalogicGoose/GoosicReborn/releases/download/", StringComparison.Ordinal);
-
-    private static bool IsHex(string text)
-    {
-        foreach (var c in text)
-        {
-            if (!Uri.IsHexDigit(c))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 }
