@@ -29,6 +29,7 @@
 //! | [`artwork`] | `ArtworkCache.swift`, `CoverShape.swift`, C# `CoverShape` | which hosts artwork may come from, its cache key, the playing cover's shape |
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
+//! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
 //! | [`page_swap`] | `TrackEnd.swift`, C# `PlaybackOrder.IsSameSong` | a page that switches video before the requested track plays |
 
@@ -53,6 +54,7 @@ pub mod queue_engine;
 pub mod response;
 pub mod saved_queue;
 mod text;
+pub mod update_feed;
 pub mod updates;
 
 pub use client::{ServiceClient, ServiceClientBuilder};
