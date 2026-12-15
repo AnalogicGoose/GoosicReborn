@@ -884,6 +884,9 @@ popover.goosic-popover button {
 popover.goosic-popover button:hover {
   background: alpha(white, 0.10);
 }
+.goosic-light popover.goosic-popover button:hover {
+  background: alpha(black, 0.06);
+}
 
 /* Light appearance (browser only — Full Player always stays dark). */
 window.goosic-shell.goosic-light { background: @goosic_light_page; color: #1d1d24; }

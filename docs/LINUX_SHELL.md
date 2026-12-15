@@ -164,8 +164,13 @@ GNOME application everywhere.
 Two costs come with that, and they are accepted knowingly. Libadwaita's adaptive widgets — split
 views, breakpoints, toasts, preference pages — are not available, so the equivalents are built from
 plain GTK. And following the system's light or dark preference needs GTK 4.20, whose
-`gtk-interface-color-scheme` setting reads the desktop settings portal by itself; before 4.20 only
-libadwaita did that. The Flatpak runtime makes 4.20 the floor, so this costs nothing in practice.
+`gtk-interface-color-scheme` setting can be told light or dark for one application; before 4.20
+only libadwaita did that. The Flatpak runtime makes 4.20 the floor, so this costs nothing in
+practice. On Auto, `theme.rs` reads the desktop's preference from the settings portal itself and
+tells GTK light or dark explicitly, rather than leaving GTK to read the desktop on its own: GTK's
+own reading could differ (a theme with no dark variant, a sandbox without the portal), and then
+GTK's menus, popovers and dialogs came out light in a dark window. Dialogs also take the main
+window's light and contrast classes, and a desktop change reapplies all of it.
 The choice is binary: initialising libadwaita replaces the stylesheet, so there is no taking a few
 of its widgets without taking its look.
 
@@ -298,7 +303,9 @@ shows nothing unless there is something the listener can act on: a stall such as
 the video, or a short notice ("Added to Library.", "Choose a lyrics file smaller than 2 MB.") that
 clears after five seconds. Failures read as one plain sentence ("Couldn't start the station.").
 What the player reports about itself, such as "Play requested; waiting for the player to confirm."
-or a refused lease, stays in `Player::status` and is shown only in Debug mode.
+or a refused lease, stays in `Player::status` and is shown only in Debug mode. So does an account
+change that went as asked (signed in, signed out, switched, sign-in cancelled), since the account
+menu already shows it; only a failed one is told on the bar.
 
 Debug mode is in Settings, Advanced, with the Mac's wording ("Show technical details, status
 messages, and full error text."). It is kept in `$XDG_CONFIG_HOME/goosic/debug_mode`, and

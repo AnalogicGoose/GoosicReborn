@@ -3039,6 +3039,7 @@ pub fn edit_sidebar_window(parent: &gtk::Window, actions: EditSidebarActions) ->
         .resizable(false)
         .child(&body)
         .build();
+    crate::theme::match_window(&window, parent);
     window.set_application(parent.application().as_ref());
     {
         let window = window.clone();
