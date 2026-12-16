@@ -19,6 +19,9 @@ struct ServiceFrameReader {
     static let maxFrameBytes = 256 * 1024
 
     private var buffer = Data()
+    /// How many bytes at the front of `buffer` are already known to hold no newline, so a large
+    /// response arriving in many reads is searched once, not from its first byte on every read.
+    private var scanned = 0
 
     mutating func append(_ chunk: Data) {
         buffer.append(chunk)
@@ -30,12 +33,15 @@ struct ServiceFrameReader {
     /// that one request failed. A response that reports a remote error is a perfectly well-formed
     /// frame and is returned, not thrown.
     mutating func next() throws -> GoosicResponse? {
-        guard let newline = buffer.firstIndex(of: 0x0A) else {
+        let searchFrom = buffer.index(buffer.startIndex, offsetBy: scanned)
+        guard let newline = buffer[searchFrom...].firstIndex(of: 0x0A) else {
             // No delimiter yet. Bytes may still be arriving, unless there are already more of
             // them than any legitimate frame could hold.
+            scanned = buffer.count
             if buffer.count > Self.maxFrameBytes { throw ServiceClientError.responseTooLarge }
             return nil
         }
+        scanned = 0
         // `firstIndex` is measured from the buffer's start index, which stays zero because whole
         // frames are removed rather than sliced around.
         let length = buffer.distance(from: buffer.startIndex, to: newline)
