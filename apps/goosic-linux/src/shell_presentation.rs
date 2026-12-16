@@ -66,28 +66,29 @@ impl Shell {
         } else {
             self.set_status("Sleep timer off.");
         }
+        self.keep_clocks();
     }
 
-    pub(super) fn wire_sleep_timer(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_seconds_local(1, move || {
-            let Some(shell) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            shell
-                .queue_panel
-                .set_undo_available(shell.player.borrow().can_undo_clear(Instant::now()));
-            if shell
-                .sleep_deadline
-                .get()
-                .is_some_and(|deadline| Instant::now() >= deadline)
-                && shell.player.borrow().transition() == PlaybackTransition::Idle
-            {
-                shell.sleep_deadline.set(None);
-                shell.pause_for_sleep();
-            }
-            glib::ControlFlow::Continue
-        });
+    /// Whether the once-a-second countdown has anything to watch: a sleep timer, or a Clear Up
+    /// Next that can still be undone.
+    pub(super) fn countdown_wanted(&self) -> bool {
+        self.sleep_deadline.get().is_some() || self.player.borrow().can_undo_clear(Instant::now())
+    }
+
+    /// One second of the countdown: hides Undo once its time is up, and pauses when the sleep
+    /// timer runs out.
+    pub(super) fn count_down(&self) {
+        self.queue_panel
+            .set_undo_available(self.player.borrow().can_undo_clear(Instant::now()));
+        if self
+            .sleep_deadline
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+            && self.player.borrow().transition() == PlaybackTransition::Idle
+        {
+            self.sleep_deadline.set(None);
+            self.pause_for_sleep();
+        }
     }
 
     pub(super) fn pause_for_sleep(&self) {
@@ -151,6 +152,8 @@ impl Shell {
         self.side_glass
             .set_margin_bottom(if geometry.stacked_player { 126 } else { 88 });
         self.side_glass.set_visible(panel);
+        // The lyric sweep runs only while its panel shows, so a panel that just appeared needs it.
+        self.keep_clocks();
         self.bar.set_stacked(geometry.stacked_player);
         self.bar_glass.set_kind(if geometry.stacked_player {
             GlassKind::PlayerStacked

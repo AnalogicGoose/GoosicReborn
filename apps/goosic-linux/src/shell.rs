@@ -147,6 +147,21 @@ pub struct Shell {
     theme_subscription: RefCell<Option<gio::SignalSubscription>>,
     sleep_deadline: Cell<Option<Instant>>,
     sleep_end_track: RefCell<Option<String>>,
+    /// The clocks that only run while they have something to do. An idle Goosic woke about 31
+    /// times a second for them before, with nothing on screen moving.
+    clocks: RefCell<Clocks>,
+}
+
+/// The timers [`Shell::keep_clocks`] starts on demand. Each one stops itself once it has nothing
+/// left to do, and clears its slot so the next change can start it again.
+#[derive(Default)]
+struct Clocks {
+    /// 30 frames a second for the lyric sweep, while lyrics show and a song plays.
+    lyrics: Option<glib::SourceId>,
+    /// Once a second while a sleep timer runs or Clear Up Next can still be undone.
+    countdown: Option<glib::SourceId>,
+    /// A queue write a few seconds after the queue last changed.
+    queue_save: Option<glib::SourceId>,
 }
 
 impl Shell {
@@ -595,6 +610,7 @@ impl Shell {
                 theme_subscription: RefCell::new(None),
                 sleep_deadline: Cell::new(None),
                 sleep_end_track: RefCell::new(None),
+                clocks: RefCell::default(),
             }
         });
         let weak = Rc::downgrade(&shell);
@@ -610,8 +626,6 @@ impl Shell {
         shell.wire_keyboard();
         shell.wire_window_menu();
         shell.wire_layout();
-        shell.wire_sleep_timer();
-        shell.wire_lyrics_clock();
         shell.render();
         shell.refresh_player();
         shell.connect();
@@ -1190,30 +1204,81 @@ impl Shell {
         self.move_queue(command, std::slice::from_ref(&track));
     }
 
-    /// Lightweight 30fps clock driving word-timed lyric sweeps, animated interlude dots,
-    /// and spring row scrolling ONLY while lyrics are visible and music is actively playing.
-    fn wire_lyrics_clock(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-            let Some(shell) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let lyrics = shell.lyrics.borrow();
-            if !lyrics.visible || lyrics.document().is_none() {
-                return glib::ControlFlow::Continue;
-            }
-            let player = shell.player.borrow();
-            if !player.confirmed || player.paused || player.advertisement {
-                return glib::ControlFlow::Continue;
-            }
-            let pos = player.interpolated_position(Instant::now());
-            if shell.full_open.get() {
-                shell.full_player.lyrics.update(&lyrics, pos);
-            } else if shell.side_glass.is_visible() {
-                shell.lyrics_panel.update(&lyrics, pos);
-            }
-            glib::ControlFlow::Continue
-        });
+    /// Whether the lyric sweep has anything to animate: lyrics on screen, with a document, while a
+    /// song is heard. Paused, hidden or between songs, nothing on screen moves.
+    fn lyrics_clock_wanted(&self) -> bool {
+        let lyrics = self.lyrics.borrow();
+        if !lyrics.visible || lyrics.document().is_none() {
+            return false;
+        }
+        let player = self.player.borrow();
+        player.confirmed
+            && !player.paused
+            && !player.advertisement
+            && (self.full_open.get() || self.side_glass.is_visible())
+    }
+
+    /// Starts the clocks that have work and leaves the rest stopped. Called whenever the player,
+    /// the panels or the page change, which is every moment one of them could start to matter.
+    ///
+    /// They used to run from launch to quit: the lyric clock 30 times a second, the countdown
+    /// once a second and the queue check every three seconds, about 31 wakeups a second for an
+    /// app sitting idle in the background. Each now starts when its work appears and stops
+    /// itself when the work is gone.
+    fn keep_clocks(&self) {
+        let mut clocks = self.clocks.borrow_mut();
+        if clocks.lyrics.is_none() && self.lyrics_clock_wanted() {
+            let weak = self.me.clone();
+            clocks.lyrics = Some(glib::timeout_add_local(
+                std::time::Duration::from_millis(33),
+                move || {
+                    let Some(shell) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if !shell.lyrics_clock_wanted() {
+                        shell.clocks.borrow_mut().lyrics = None;
+                        return glib::ControlFlow::Break;
+                    }
+                    let lyrics = shell.lyrics.borrow();
+                    let pos = shell.player.borrow().interpolated_position(Instant::now());
+                    if shell.full_open.get() {
+                        shell.full_player.lyrics.update(&lyrics, pos);
+                    } else {
+                        shell.lyrics_panel.update(&lyrics, pos);
+                    }
+                    glib::ControlFlow::Continue
+                },
+            ));
+        }
+        if clocks.countdown.is_none() && self.countdown_wanted() {
+            let weak = self.me.clone();
+            clocks.countdown = Some(glib::timeout_add_seconds_local(1, move || {
+                let Some(shell) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                shell.count_down();
+                if shell.countdown_wanted() {
+                    return glib::ControlFlow::Continue;
+                }
+                shell.clocks.borrow_mut().countdown = None;
+                glib::ControlFlow::Break
+            }));
+        }
+        let unsaved = self
+            .saved_queue_version
+            .get()
+            .is_some_and(|written| written != self.player.borrow().saved_queue_version());
+        if clocks.queue_save.is_none() && unsaved {
+            let weak = self.me.clone();
+            clocks.queue_save = Some(glib::timeout_add_seconds_local_once(3, move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.clocks.borrow_mut().queue_save = None;
+                    shell.save_queue();
+                    // Changed again while it waited, or the write failed: try once more later.
+                    shell.keep_clocks();
+                }
+            }));
+        }
     }
 
     /// Reads the previous Goosic's preferences. The service reads them without changing them and
@@ -1972,6 +2037,7 @@ impl Shell {
     }
 
     fn render(&self) {
+        self.keep_clocks();
         let facts = self.facts.borrow().clone();
         self.sidebar
             .account
@@ -3075,20 +3141,7 @@ impl Shell {
             self.refresh_player();
             self.render_soon();
         }
-        self.wire_queue_saving();
-    }
-
-    /// Writes the queue a few seconds after it changes, and again on quit. A burst of edits, such
-    /// as dragging a row along the queue, is one write.
-    fn wire_queue_saving(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_seconds_local(3, move || {
-            let Some(shell) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            shell.save_queue();
-            glib::ControlFlow::Continue
-        });
+        self.keep_clocks();
     }
 
     /// Writes the queue if it changed since the last write. It is saved under the active account:
@@ -3722,6 +3775,7 @@ impl Shell {
     }
 
     fn refresh_panels(&self) {
+        self.keep_clocks();
         let player = self.player.borrow();
         if self.queue_visible.get() {
             // The queue marks a row only when that row really is what plays.
@@ -3805,6 +3859,7 @@ impl Shell {
     }
 
     fn refresh_player(&self) {
+        self.keep_clocks();
         // A page whose own list starts, pauses or stops redraws its Play button.
         let playing_from = self.player.borrow().playing_from();
         if self.facts.borrow().playing_from != playing_from {
