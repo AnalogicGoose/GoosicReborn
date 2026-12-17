@@ -55,6 +55,13 @@ short by a failed check or a closed laptop is resumed by running it again.
    the feed, refuses if its build is not above the newest one there, and merges it into
    `development` when CI is green.
 
+   Publishing runs this step in the cloud as well. The Mac feed workflow
+   (`.github/workflows/mac-feed.yml`) starts when a release is published, runs the same command
+   on a macOS runner with the key from the `SPARKLE_ED_PRIVATE_KEY` secret, and merges the feed
+   item when its CI is green. Until that secret exists the workflow says so and does nothing,
+   and the command above is run from the release Mac as before. Running it by hand after the
+   workflow has merged the item finds the item already there and stops.
+
 The script merges only after every check on a pull request has passed, and waits for them
 itself. The branches have no required checks, so `gh pr merge --auto` would merge at once rather
 than wait, which is why it is not part of the release. It works in a temporary worktree and never
@@ -81,7 +88,25 @@ install it, and be offered it again. Skipping the feed looks like nothing at all
 one already running something newer. Because the feed is read live, a correction reaches copies
 already installed without anyone reinstalling. Without the private signing key, publish the manual
 download and leave the signed feed unchanged. Never replace the key merely to make CI able to
-sign.
+sign: every installed copy trusts only the public half in its `SUPublicEDKey`, so a new key
+would make them refuse every update signed with it.
+
+### The feed's key in the cloud
+
+The cloud signs with the same key the release Mac holds, exported once into a repository
+secret. On the release Mac, with Sparkle's tools from the Swift build:
+
+    tools=~/Library/Caches/goosic-swift-build/artifacts/sparkle/Sparkle/bin
+    "$tools/generate_keys" -x sparkle-private-key.txt
+    gh secret set SPARKLE_ED_PRIVATE_KEY --repo AnalogicGoose/GoosicReborn < sparkle-private-key.txt
+    rm -P sparkle-private-key.txt
+
+`generate_keys -x` writes the existing private key and never makes a new one while the keychain
+holds a key. Check that `"$tools/generate_keys" -p` prints the same public key as
+`SUPublicEDKey` in `tools/package-macos.sh` before saving it. The workflow writes the key to a
+file only for the length of the signing step and removes it afterwards. It opens and merges
+the feed pull request with `PROPAGATE_TOKEN`, because a pull request opened with the workflow's
+own token starts no CI, and the release script merges only after CI passes.
 
 The two halves are built by scripts that also work locally, which is how they are debugged:
 

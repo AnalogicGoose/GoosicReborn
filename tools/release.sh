@@ -9,7 +9,9 @@
 #   sh tools/release.sh ship <x.y.z>   merge the deploy pull request once CI is green; the
 #                                      release workflow then tags it and builds the draft
 #   sh tools/release.sh feed <x.y.z>   after the draft is published: sign the Mac ZIP and add it
-#                                      to updates/macos-alpha.xml on development
+#                                      to updates/macos-alpha.xml on development. The Mac feed
+#                                      workflow runs this by itself on publication when the
+#                                      repository holds the feed's key; see docs/RELEASING.md
 #
 # Every step can be run again: it finds what an earlier run already did and carries on from
 # there, so an interrupted release is resumed by repeating the same command. It never touches
@@ -262,7 +264,13 @@ feed() {
     (cd "$scratch" && unzip -q "$zip" Goosic.app/Contents/Info.plist)
     build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$scratch/Goosic.app/Contents/Info.plist")
     # Prints sparkle:edSignature="…" length="…", signed with the key in this Mac's keychain.
-    signature=$("$sign" "$scratch/$zip")
+    # On a Mac, sign_update finds the key in the login keychain. The cloud has no keychain, so
+    # the feed workflow writes the same key, exported once, to a file and names it here.
+    if [ -n "${SPARKLE_ED_KEY_FILE:-}" ]; then
+        signature=$("$sign" --ed-key-file "$SPARKLE_ED_KEY_FILE" "$scratch/$zip")
+    else
+        signature=$("$sign" "$scratch/$zip")
+    fi
     rm -rf "$scratch"
 
     branch="release/sparkle-$version"
