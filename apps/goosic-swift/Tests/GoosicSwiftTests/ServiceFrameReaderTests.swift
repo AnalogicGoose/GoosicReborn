@@ -55,6 +55,27 @@ final class ServiceFrameReaderTests: XCTestCase {
         XCTAssertEqual(try reader.next()?.requestId, "2")
     }
 
+    /// The reader remembers how far it has searched a frame that is still arriving. That has to
+    /// start over at each frame, or the next response would be cut at the wrong place.
+    func testAResponseInManyReadsAfterAnotherEndsAtItsOwnNewline() throws {
+        var reader = ServiceFrameReader()
+        let second = Array(data(line(id: "2") + "\n" + line(id: "3")))
+        reader.append(data(line(id: "1") + "\n"))
+        reader.append(Data(second.prefix(5)))
+        XCTAssertEqual(try reader.next()?.requestId, "1")
+        XCTAssertNil(try reader.next())
+        for start in stride(from: 5, to: second.count, by: 7) {
+            reader.append(Data(second[start..<min(start + 7, second.count)]))
+            if let response = try reader.next() {
+                XCTAssertEqual(response.requestId, "2")
+                XCTAssertNil(try reader.next(), "the third response has no newline yet")
+            }
+        }
+        reader.append(data("\n"))
+        XCTAssertEqual(try reader.next()?.requestId, "3")
+        XCTAssertNil(try reader.next())
+    }
+
     /// A remote failure is a well-formed frame. Throwing here would tear the process down over a
     /// request that simply did not succeed.
     func testAFailedResponseIsReturnedRatherThanThrown() throws {

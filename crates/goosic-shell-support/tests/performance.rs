@@ -151,9 +151,8 @@ fn read_frames(stream: &[u8], chunk: usize) -> usize {
 #[test]
 #[ignore = "performance: run optimised, see the module documentation"]
 fn performance_the_largest_frame_arriving_in_small_reads() {
-    // The largest response a shell accepts, delivered in 4 KB reads. The reader looks for the
-    // newline from the start of its buffer on every read, which is quadratic in the number of
-    // reads, but the frame limit caps it: this is the worst it can get.
+    // The largest response a shell accepts, delivered in 4 KB reads. The reader remembers how far
+    // it has searched, so each byte is looked at once however many reads the frame takes.
     let stream = ndjson_stream(1, goosic_shell_support::MAX_FRAME_BYTES - 64);
     let elapsed = best_of(3, || {
         (0..50).map(|_| read_frames(&stream, 4096)).sum::<usize>()
@@ -168,9 +167,8 @@ fn performance_the_largest_frame_arriving_in_small_reads() {
 #[test]
 #[ignore = "performance: run optimised, see the module documentation"]
 fn performance_a_full_pipe_of_small_frames() {
-    // A full 64 KB pipe of small responses read in one go. Taking each frame moves the rest of
-    // the buffer forward, so this too is quadratic in the frames per read, and the pipe's size
-    // bounds it.
+    // A full 64 KB pipe of small responses read in one go. Taking a frame moves nothing: the
+    // frames already taken are dropped once, when the next read arrives.
     let stream = ndjson_stream(600, 64);
     assert!(stream.len() <= 64 * 1024);
     let elapsed = best_of(3, || {
