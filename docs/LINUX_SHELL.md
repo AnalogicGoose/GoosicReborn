@@ -1120,6 +1120,13 @@ exploration suspends following and reveals Resume lyrics; no timing is inferred 
 The sleep timer pauses through the existing leased host after 15, 30, 45 or 60 minutes, or at the
 end of the chosen song, without advancing the queue or quitting.
 
+The shell's clocks run only while they have work. The lyric sweep ticks thirty times a second while
+synced lyrics are on screen and a song is heard, the countdown ticks once a second while a sleep
+timer runs or Clear upcoming can still be undone, and the saved queue is written once, three seconds
+after it last changed. Each starts when the player, the panels or the layout give it something to
+do and stops itself when that is gone, so an idle window does not wake the process. Before this the
+three ran from launch to quit, about 31 wakeups a second with nothing moving.
+
 The native desktop fixture exercises the actual shell at 1100 and 480 pixels with synthetic
 artwork and text in isolated XDG directories. It never signs in or produces sound. Captures cover
 browsing, search, light/dark settings, volume, queue, expanded cover and lyrics presentations;
