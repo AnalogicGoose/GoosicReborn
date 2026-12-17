@@ -1,0 +1,78 @@
+name: Mac feed
+
+# Puts a published release in front of installed Macs, which read updates/macos-alpha.xml from
+# development rather than the release list. It runs `sh tools/release.sh feed <version>`, the
+# same step the release Mac runs by hand, on a macOS runner: the script reads the published ZIP's
+# build number with PlistBuddy and signs it with Sparkle's sign_update, which are macOS tools.
+#
+# The feed's signature has to come from the private key whose public half every installed copy
+# carries, so the workflow signs with that same key, exported once into SPARKLE_ED_PRIVATE_KEY,
+# and never makes one. Until the secret exists it says so and stops, and the step is run from
+# the release Mac as before. docs/RELEASING.md says how the key is exported.
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Published release tag to add to the Mac feed, such as v0.4.8-beta.3
+                required: true
+permissions:
+    contents: read
+concurrency:
+    group: mac-feed
+    cancel-in-progress: false
+jobs:
+    feed:
+        name: Add the release to the Mac feed
+        runs-on: macos-latest
+        timeout-minutes: 90
+        env:
+            TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+            HAS_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+        steps:
+            # Only a release or a beta has a Mac download in the feed; a -linux- or -macos- test
+            # build is published by its own workflow and is not offered to installed Macs here.
+            - name: Decide whether this release belongs in the feed
+              id: decide
+              run: |
+                  set -euo pipefail
+                  if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$'; then
+                      echo "$TAG is not a release or a beta; the Mac feed is left as it is."
+                      echo "run=false" >> "$GITHUB_OUTPUT"
+                  elif [ "$HAS_KEY" != true ]; then
+                      echo "::notice::SPARKLE_ED_PRIVATE_KEY is not set, so $TAG was not added to the Mac feed. Run sh tools/release.sh feed ${TAG#v} on the release Mac, or save the key as docs/RELEASING.md says."
+                      echo "run=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run=true" >> "$GITHUB_OUTPUT"
+                  fi
+            # The feed pull request is opened and merged with the repository's CI token: one
+            # opened with the workflow's own token starts no CI, and the script merges only after
+            # CI has passed.
+            - uses: actions/checkout@v4
+              if: steps.decide.outputs.run == 'true'
+              with:
+                  ref: development
+                  fetch-depth: 0
+                  token: ${{ secrets.PROPAGATE_TOKEN }}
+            - name: Fetch Sparkle's signing tool
+              if: steps.decide.outputs.run == 'true'
+              run: |
+                  set -euo pipefail
+                  swift package resolve --package-path apps/goosic-swift
+                  sign=apps/goosic-swift/.build/artifacts/sparkle/Sparkle/bin/sign_update
+                  test -x "$sign"
+                  echo "SPARKLE_SIGN_UPDATE=$PWD/$sign" >> "$GITHUB_ENV"
+            - name: Sign the ZIP and merge the feed item
+              if: steps.decide.outputs.run == 'true'
+              env:
+                  GH_TOKEN: ${{ secrets.PROPAGATE_TOKEN }}
+                  SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+              run: |
+                  set -euo pipefail
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  key="$RUNNER_TEMP/sparkle-ed-key"
+                  trap 'rm -f "$key"' EXIT
+                  ( umask 077; printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" > "$key" )
+                  SPARKLE_ED_KEY_FILE="$key" sh tools/release.sh feed "${TAG#v}"
