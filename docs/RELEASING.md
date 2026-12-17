@@ -16,7 +16,7 @@ experimental on all three, and its notes say what each platform's acceptance evi
 
 ## Making one
 
-A release is three commands and one click, run from any clean checkout on the release Mac. Each
+A release is two commands and one click, run from any clean checkout on a Mac. Each
 command can be repeated: it finds what an earlier run already did and carries on, so a run cut
 short by a failed check or a closed laptop is resumed by running it again.
 
@@ -48,12 +48,16 @@ short by a failed check or a closed laptop is resumed by running it again.
 4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication makes
    the Windows and Linux updaters offer the version, and nothing undoes that quietly. Describe each
    platform according to its actual release status and acceptance evidence.
-5. **`sh tools/release.sh feed <version>`** puts the release in front of installed Macs. Publishing
-   does not reach a Mac: every installed copy reads `updates/macos-alpha.xml` from `development`.
-   The command downloads the published ZIP, reads the app's `CFBundleVersion`, signs the ZIP with
-   Sparkle's `sign_update` and the private key in this Mac's keychain, adds an item to the top of
-   the feed, refuses if its build is not above the newest one there, and merges it into
-   `development` when CI is green.
+5. **The Mac update feed workflow** puts the release in front of installed Macs, and publishing
+   starts it. Publishing alone does not reach a Mac: every installed copy reads
+   `updates/macos-alpha.xml` from `development`. The workflow runs `tools/release.sh feed`, which
+   downloads the published ZIP, reads the app's `CFBundleVersion`, signs the ZIP with Sparkle's
+   `sign_update` and the key in the `SPARKLE_PRIVATE_KEY` secret, checks the signature against
+   the public key inside the downloaded app, adds an item to the top of the feed, refuses if its
+   build is not above the newest one there, and merges it into `development` when CI is green.
+   Follow it with `gh run list --workflow "Mac update feed" --limit 1`. If it could not run, run
+   it again from the Actions tab with the tag, or run `sh tools/release.sh feed <version>` on a
+   Mac whose keychain holds the key; both do the same thing and both can be repeated.
 
 The script merges only after every check on a pull request has passed, and waits for them
 itself. The branches have no required checks, so `gh pr merge --auto` would merge at once rather
@@ -80,8 +84,8 @@ install it, and be offered it again. Skipping the feed looks like nothing at all
 0.2.4 through later releases, and every Mac went on reporting 0.2.4 as the newest version, even
 one already running something newer. Because the feed is read live, a correction reaches copies
 already installed without anyone reinstalling. Without the private signing key, publish the manual
-download and leave the signed feed unchanged. Never replace the key merely to make CI able to
-sign.
+download and leave the signed feed unchanged. Never replace the key to get a release out: every
+installed copy trusts only the public key it was built with, so a new key strands them all.
 
 The two halves are built by scripts that also work locally, which is how they are debugged:
 
@@ -101,6 +105,38 @@ The two halves are built by scripts that also work locally, which is how they ar
 Each carries its own copy of the service because that is how the shells find it. The macOS shell
 looks beside its executable when `GOOSIC_SERVICE_PATH` is unset, which is the case for anything
 opened from the Finder; the Windows shell has always looked beside its own executable first.
+
+## The Mac update key
+
+Sparkle's private key is the one thing that lets a Mac trust an update, because Goosic is signed
+ad hoc rather than with a Developer ID: its feed signature is the only proof of who published a
+build. It is kept in two places. The `SPARKLE_PRIVATE_KEY` repository secret is what the
+workflow signs with, so a release needs no particular Mac. The release Mac's keychain holds the
+original, under "Private key for signing Sparkle updates", for the manual `feed` step.
+
+Signing in CI was a deliberate trade. Windows and Linux updates are trusted on the strength of the
+GitHub release and its checksum file, so anyone able to publish a release could already reach
+those copies; keeping the Mac key off GitHub protected the Mac alone while tying every release to
+one machine. With the key in a secret, the repository's own access controls protect all three
+platforms equally, which makes two-factor sign-in on every account with write access the guard
+that matters. The workflow passes the key to `sign_update` on standard input, never in a file or
+an argument, and the secret reaches only the step that signs.
+
+The key must also exist outside both places. If it is lost, no installed Mac can ever accept
+another update, and every copy has to be downloaded again by hand. To put it in the secret, or to
+make that backup, export it on the release Mac with Sparkle's `generate_keys -x <file>` from the
+`bin` folder of `apps/goosic-swift/.build/artifacts/sparkle/Sparkle/`, save the file with
+`gh secret set SPARKLE_PRIVATE_KEY < <file>`, keep a copy in a password manager or on encrypted
+storage, and delete the exported file. Never paste the key into a chat, an issue or a log. A key
+that does not match the app's `SUPublicEDKey` is refused by `tools/verify-sparkle-signature.swift`
+before the feed changes, so a wrong secret fails the workflow instead of publishing an update no
+Mac will install.
+
+Publication starts the workflow from the copy inside the tag being published, so it signs
+automatically from the first release that contains it, which is also the release that puts it on
+`main`. GitHub offers a manual run only for a workflow on the default branch, so until that
+release the manual `feed` step is the only way; after it, a missed publication can be run again
+from the Actions tab with its tag.
 
 ## Stable and experimental releases
 
@@ -136,7 +172,7 @@ and is updated once by hand; Macs compare build numbers and are offered it norma
 To make one, start `docs/RELEASE_<version>.md` with the line `<!-- channel: experimental -->`. GitHub
 does not render the comment, and `tools/release.sh` refuses a beta whose notes lack it. The release
 workflow reads it (a beta tag counts as experimental on its own), creates the draft as a pre-release,
-and leaves the last stable release marked as latest. After publication, `tools/release.sh feed`
+and leaves the last stable release marked as latest. After publication, the feed step
 sees the pre-release flag and gives the Mac feed item `<sparkle:channel>experimental</sparkle:channel>`.
 
 Which release a copy is offered is one rule, `goosic_shell_support::updates`, asked by both shells.
