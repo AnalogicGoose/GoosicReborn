@@ -386,6 +386,7 @@ dependencies = [
  "gtk4",
  "serde_json",
  "soup3",
+ "spark_glass",
  "url",
  "uuid",
  "webkit6",
@@ -915,6 +916,15 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 7.0.8",
+]
+
+[[package]]
+name = "spark_glass"
+version = "0.1.0"
+source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=v0.1.0#0616bdf9d211b4c63204c99bff7a698cefba4b64"
+dependencies = [
+ "glam",
+ "glow",
 ]
 
 [[package]]

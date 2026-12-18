@@ -15,7 +15,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
 use crate::liquid_glass::{FrameGlass, Material};
-use crate::spark_glass::glass::GlassStyle;
+use spark_glass::GlassStyle;
 
 thread_local! {
     /// Prevents recursive glass snapshots if an underlay ever references a widget containing glass.

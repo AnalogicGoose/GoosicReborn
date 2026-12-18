@@ -1,11 +1,11 @@
 //! Liquid Glass: SparkGlass drawing Goosic's glass surfaces on the GPU.
 //!
-//! SparkGlass (`spark_glass/`) is the material: refraction through a curved bezel, dispersion,
-//! frost, the tint fills, the light band and the outline, tuned to the Figma "Liquid Glass -
-//! Regular" component (light at 0° and 25%, refraction 70, depth 30, dispersion 20, frost 16 and
-//! splay 20). This module is the host its architecture asks for: it owns a GDK GL context that
-//! shares with GTK's, hands SparkGlass the scene behind a glass frame as its backdrop texture, and
-//! gives the result back to GTK as a GL texture, so GSK composites it without copying.
+//! The `spark_glass` crate is the material: refraction through a curved bezel, dispersion, frost,
+//! the tint fills, the light band and the outline, tuned to the Figma "Liquid Glass - Regular"
+//! component (light at 0° and 25%, refraction 70, depth 30, dispersion 20, frost 16 and splay 20).
+//! This module is the host its architecture asks for: it owns a GDK GL context that shares with
+//! GTK's, hands SparkGlass the scene behind a glass frame as its backdrop texture, and gives the
+//! result back to GTK as a GL texture, so GSK composites it without copying.
 //!
 //! The backdrop is the one copy: GTK has no public way to hand a widget's rendering to another GL
 //! context, so the slice behind each frame is rendered with the window's own renderer and uploaded.
@@ -21,9 +21,10 @@ use glow::HasContext;
 use gtk::prelude::*;
 use gtk::{gdk, graphene};
 
-use crate::spark_glass::gl::GlGlassRenderer;
-use crate::spark_glass::glass::{
-    preset, GlassGeometry, GlassInteraction, GlassQuality, GlassScene, GlassStyle, GlassSurface,
+pub use spark_glass::toward_tinted;
+use spark_glass::{
+    preset_with_tint, GlGlassRenderer, GlassGeometry, GlassInteraction, GlassQuality, GlassScene,
+    GlassStyle, GlassSurface,
 };
 
 thread_local! {
@@ -76,11 +77,6 @@ pub(crate) use phase;
 
 /// How many spare renderers to keep; past this a dropped frame frees its GL objects.
 const SPARE_LIMIT: usize = 8;
-
-/// At the clear end of the Liquid Glass slider, the share of the Figma frost and fill glass keeps:
-/// enough frost that text on it stays readable, little enough fill that the backdrop's colour shows.
-const CLEAR_FROST: f32 = 0.4;
-const CLEAR_FILL: f32 = 0.15;
 
 const BENDING_FILE: &str = "glass_bending";
 const TINT_FILE: &str = "glass_tint";
@@ -156,11 +152,6 @@ pub fn set_glass_tint(value: f32) {
     write_preference(TINT_FILE, &format!("{value:.2}\n"));
 }
 
-/// How far `tint` takes a value from its clear end to the designed (tinted) value.
-pub fn toward_tinted(tint: f32, clear: f32, tinted: f32) -> f32 {
-    clear + (tinted - clear) * tint.clamp(0.0, 1.0)
-}
-
 /// False once this machine turned out not to give Goosic a GL context SparkGlass can draw in.
 pub fn available() -> bool {
     ENGINE.with(|engine| !matches!(*engine.borrow(), EngineState::Failed))
@@ -169,11 +160,8 @@ pub fn available() -> bool {
 /// The SparkGlass parameters for `material`, from the Figma component. Frost and the tint follow
 /// SparkGlass's size classes; refraction, depth, dispersion and light are the same on every glass.
 pub fn surface(material: Material, center: (f32, f32), size: (f32, f32)) -> GlassSurface {
-    let (mut glass, mut optics, mut lighting) = preset(material.style, material.dark);
-    let scale = material.scale.max(1.0);
-    glass.frost_radius *= scale * toward_tinted(material.tint, CLEAR_FROST, 1.0);
-    glass.tint_opacity *= toward_tinted(material.tint, CLEAR_FILL, 1.0);
-    optics.depth *= scale;
+    let (glass, optics, mut lighting) =
+        preset_with_tint(material.style, material.dark, material.tint, material.scale);
     // The drop shadow is drawn by GSK under the glass: SparkGlass's would be clipped with the
     // rest of what it draws outside the shape.
     lighting.shadow_strength = 0.0;
@@ -216,12 +204,12 @@ impl FrameGlass {
         }
         engine.context.make_current();
         let gl = &engine.gl;
-        let renderer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            GlGlassRenderer::new(gl, 1.0, 1.0)
-        }));
-        let Ok(renderer) = renderer else {
-            give_up("SparkGlass's shaders did not build");
-            return None;
+        let renderer = match GlGlassRenderer::try_new(gl, 1.0, 1.0) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                give_up(&format!("SparkGlass's shaders did not build ({err})"));
+                return None;
+            }
         };
         let backdrop = unsafe { gl.create_texture() }.ok()?;
         Some(FrameGlass {
@@ -599,8 +587,11 @@ mod tests {
             (1.0, 1.0),
         );
         assert_eq!(tinted.material.tint_opacity, 1.0);
-        assert_eq!(clear.material.tint_opacity, CLEAR_FILL);
-        assert_eq!(clear.material.frost_radius, 32.0 * CLEAR_FROST);
+        assert_eq!(clear.material.tint_opacity, spark_glass::CLEAR_TINT_FACTOR);
+        assert_eq!(
+            clear.material.frost_radius,
+            32.0 * spark_glass::CLEAR_FROST_FACTOR
+        );
         // Clear glass still bends light the same way.
         assert_eq!(
             clear.optics.refraction_strength,
@@ -649,8 +640,11 @@ mod tests {
         assert_eq!(parse_tint(Some("0.25\n")), 0.25);
         assert_eq!(parse_tint(Some("4")), 1.0);
         assert_eq!(parse_tint(Some("-1")), 0.0);
-        assert_eq!(toward_tinted(0.0, CLEAR_FILL, 1.0), CLEAR_FILL);
-        assert_eq!(toward_tinted(1.0, CLEAR_FILL, 1.0), 1.0);
+        assert_eq!(
+            toward_tinted(0.0, spark_glass::CLEAR_TINT_FACTOR, 1.0),
+            spark_glass::CLEAR_TINT_FACTOR
+        );
+        assert_eq!(toward_tinted(1.0, spark_glass::CLEAR_TINT_FACTOR, 1.0), 1.0);
         assert_eq!(toward_tinted(0.5, 0.0, 1.0), 0.5);
     }
 
@@ -659,24 +653,5 @@ mod tests {
         // Two rows of one pixel each, padded to a stride of eight bytes.
         let bytes = [1, 1, 1, 1, 9, 9, 9, 9, 2, 2, 2, 2, 9, 9, 9, 9];
         assert_eq!(bottom_up(&bytes, 8, 1, 2), vec![2, 2, 2, 2, 1, 1, 1, 1]);
-    }
-
-    #[test]
-    fn shaders_restate_for_desktop_gl() {
-        let fragment = crate::spark_glass::gl::desktop_glsl_for_tests(
-            false,
-            "#version 100\nprecision highp float;\nvarying vec2 v_uv;\nuniform sampler2D Texture;\n\
-             void main() { gl_FragColor = texture2D(Texture, v_uv); }\n",
-        );
-        assert!(fragment.starts_with("#version 150\nout vec4 goosic_frag_color;\n"));
-        assert!(fragment.contains("in vec2 v_uv;"));
-        assert!(fragment.contains("goosic_frag_color = texture(Texture, v_uv);"));
-        assert!(!fragment.contains("#version 100"));
-        let vertex = crate::spark_glass::gl::desktop_glsl_for_tests(
-            true,
-            "#version 100\nattribute vec2 a_uv;\nvarying vec2 v_uv;\n",
-        );
-        assert!(vertex.contains("in vec2 a_uv;"));
-        assert!(vertex.contains("out vec2 v_uv;"));
     }
 }
