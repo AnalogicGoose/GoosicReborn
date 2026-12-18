@@ -3,6 +3,11 @@
 //! Nothing leaves this machine from Goosic: the local Discord desktop app, already signed in,
 //! publishes the activity when enabled in Settings. All socket I/O runs on a dedicated background
 //! thread with >=4s coalescing so the GTK main loop never blocks.
+//!
+//! When Discord is not open yet, the worker keeps the song and offers it again every few seconds
+//! until Discord answers or a newer change replaces it, as the macOS and Windows shells do. The
+//! main thread already counts that song as sent, so without the retry a Discord opened after
+//! Goosic would show nothing until the next song.
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -18,6 +23,8 @@ pub const APPLICATION_ID: &str = "1526113133570293800";
 
 /// Discord ignores a client that updates presence faster than ~5 times per 20 seconds.
 const MIN_INTERVAL: Duration = Duration::from_secs(4);
+/// How long to wait before offering a song again to a Discord that did not answer.
+const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +103,14 @@ impl DiscordPresence {
         let (tx, rx) = mpsc::channel::<Command>();
         let spawned = std::thread::Builder::new()
             .name("goosic-discord-ipc".to_owned())
-            .spawn(move || worker_loop(rx))
+            .spawn(move || {
+                let mut socket: Option<UnixStream> = None;
+                let mut nonce: u64 = 0;
+                worker_loop(rx, MIN_INTERVAL, RETRY_INTERVAL, |activity| {
+                    nonce = nonce.wrapping_add(1);
+                    send_activity(&mut socket, activity, nonce)
+                })
+            })
             .is_ok();
         Self {
             enabled: Cell::new(enabled),
@@ -153,68 +167,80 @@ impl Drop for DiscordPresence {
     }
 }
 
-fn worker_loop(rx: mpsc::Receiver<Command>) {
-    let mut socket: Option<UnixStream> = None;
+/// Sends the latest change at most once per `min_interval`. A song Discord did not take is kept and
+/// offered again after `retry_interval`, unless a newer change replaces it first; a clear is not
+/// kept, because a Discord that is not running shows nothing anyway.
+fn worker_loop(
+    rx: mpsc::Receiver<Command>,
+    min_interval: Duration,
+    retry_interval: Duration,
+    mut send: impl FnMut(Option<&DiscordActivity>) -> bool,
+) {
     let mut pending: Option<Option<DiscordActivity>> = None;
-    let mut last_send = Instant::now() - MIN_INTERVAL;
-    let mut nonce: u64 = 0;
+    let mut next_allowed = Instant::now();
 
     loop {
         let wait = if pending.is_some() {
-            let elapsed = last_send.elapsed();
-            if elapsed >= MIN_INTERVAL {
-                Duration::ZERO
-            } else {
-                MIN_INTERVAL - elapsed
-            }
+            next_allowed.saturating_duration_since(Instant::now())
         } else {
             Duration::from_secs(60)
         };
 
         match rx.recv_timeout(wait) {
-            Ok(Command::Update(activity)) => {
-                pending = Some(activity);
-                if last_send.elapsed() >= MIN_INTERVAL {
-                    if let Some(next) = pending.take() {
-                        nonce = nonce.wrapping_add(1);
-                        send_activity(&mut socket, next.as_ref(), nonce);
-                        last_send = Instant::now();
-                    }
-                }
-            }
+            Ok(Command::Update(activity)) => pending = Some(activity),
             Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 if let Some(next) = pending.take() {
-                    nonce = nonce.wrapping_add(1);
-                    send_activity(&mut socket, next.as_ref(), nonce);
+                    send(next.as_ref());
                 }
                 break;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some(next) = pending.take() {
-                    nonce = nonce.wrapping_add(1);
-                    send_activity(&mut socket, next.as_ref(), nonce);
-                    last_send = Instant::now();
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        if Instant::now() < next_allowed {
+            continue;
+        }
+        let Some(next) = pending.take() else {
+            continue;
+        };
+        if send(next.as_ref()) || next.is_none() {
+            next_allowed = Instant::now() + min_interval;
+        } else {
+            pending = Some(next);
+            next_allowed = Instant::now() + retry_interval;
         }
     }
 }
 
-fn send_activity(socket: &mut Option<UnixStream>, activity: Option<&DiscordActivity>, nonce: u64) {
+/// Sends one status, and says whether Discord took it.
+fn send_activity(
+    socket: &mut Option<UnixStream>,
+    activity: Option<&DiscordActivity>,
+    nonce: u64,
+) -> bool {
     if activity.is_none() && socket.is_none() {
-        return;
+        return true;
     }
-    if socket.is_none() {
-        *socket = connect_and_handshake();
-    }
-    let Some(stream) = socket.as_mut() else {
-        return;
-    };
     let payload = set_activity_payload(activity, std::process::id(), nonce);
-    if write_frame(stream, 1, &payload).is_err() || read_frame(stream).is_err() {
-        // Discord closed or restarted; next update reconnects cleanly.
+    // A socket kept from earlier goes stale when Discord restarts, so a failure on one is tried
+    // once more on a fresh connection.
+    for _ in 0..2 {
+        let reused = socket.is_some();
+        if !reused {
+            *socket = connect_and_handshake();
+        }
+        let Some(stream) = socket.as_mut() else {
+            return false;
+        };
+        if write_frame(stream, 1, &payload).is_ok() && read_frame(stream).is_ok() {
+            return true;
+        }
         *socket = None;
+        if !reused {
+            return false;
+        }
     }
+    false
 }
 
 fn connect_and_handshake() -> Option<UnixStream> {
@@ -257,14 +283,24 @@ pub fn candidate_socket_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// Discord refuses a text field shorter than two or longer than 128 characters. A short one is
+/// padded with U+2800, a blank Discord does not trim away, as on macOS and Windows.
 pub fn clamp_field(text: &str) -> Option<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut out: String = trimmed.chars().take(128).collect();
-    if out.chars().count() < 2 {
-        out.push(' ');
+    let mut out: String = if trimmed.chars().count() > 128 {
+        trimmed
+            .chars()
+            .take(127)
+            .chain(std::iter::once('…'))
+            .collect()
+    } else {
+        trimmed.to_owned()
+    };
+    while out.chars().count() < 2 {
+        out.push('\u{2800}');
     }
     Some(out)
 }
@@ -278,9 +314,9 @@ pub fn set_activity_payload(activity: Option<&DiscordActivity>, pid: u32, nonce:
             if let Some(details) = clamp_field(&activity.title) {
                 obj.insert("details".to_owned(), json!(details));
             }
-            if let Some(state) = clamp_field(&activity.artist) {
-                obj.insert("state".to_owned(), json!(state));
-            }
+            // An empty artist reads "Goosic", as on macOS and Windows.
+            let state = clamp_field(&activity.artist).or_else(|| clamp_field("Goosic"));
+            obj.insert("state".to_owned(), json!(state));
             let mut timestamps = serde_json::Map::new();
             timestamps.insert("start".to_owned(), json!(activity.started_unix_ms));
             if let Some(end) = activity.ends_unix_ms {
@@ -296,10 +332,10 @@ pub fn set_activity_payload(activity: Option<&DiscordActivity>, pid: u32, nonce:
             {
                 assets.insert("large_image".to_owned(), json!(url));
             }
-            if let Some(album) = clamp_field(&activity.album) {
-                assets.insert("large_text".to_owned(), json!(album));
-            }
             if !assets.is_empty() {
+                // The cover's caption is the album, or the song when there is none.
+                let caption = clamp_field(&activity.album).or_else(|| clamp_field(&activity.title));
+                assets.insert("large_text".to_owned(), json!(caption));
                 obj.insert("assets".to_owned(), Value::Object(assets));
             }
             Value::Object(obj)
@@ -373,9 +409,90 @@ mod tests {
     #[test]
     fn fields_are_clamped_to_discords_length_bounds() {
         assert_eq!(clamp_field("   "), None);
-        assert_eq!(clamp_field("X").as_deref(), Some("X "));
+        assert_eq!(clamp_field("X").as_deref(), Some("X\u{2800}"));
         let long = "a".repeat(200);
-        assert_eq!(clamp_field(&long).unwrap().chars().count(), 128);
+        let clamped = clamp_field(&long).unwrap();
+        assert_eq!(clamped.chars().count(), 128);
+        assert!(clamped.ends_with('…'));
+    }
+
+    fn song(title: &str) -> DiscordActivity {
+        DiscordActivity {
+            title: title.into(),
+            artist: String::new(),
+            album: String::new(),
+            artwork_url: None,
+            started_unix_ms: 0,
+            ends_unix_ms: None,
+        }
+    }
+
+    #[test]
+    fn an_empty_artist_reads_goosic() {
+        let payload = set_activity_payload(Some(&song("Slide")), 42, 1);
+        assert_eq!(payload["args"]["activity"]["state"], "Goosic");
+    }
+
+    /// Runs the worker with millisecond intervals and a fake Discord that answers from the
+    /// `answers` list, and returns the titles of what it was asked to send, in order.
+    fn sends(commands: Vec<(u64, Command)>, answers: Vec<bool>, run_ms: u64) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let worker = std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            worker_loop(
+                rx,
+                Duration::from_millis(20),
+                Duration::from_millis(60),
+                |activity| {
+                    let title = activity.map_or("-".to_owned(), |a| a.title.clone());
+                    log.lock().unwrap().push(title);
+                    answers.next().unwrap_or(true)
+                },
+            );
+        });
+        let begun = Instant::now();
+        for (at_ms, command) in commands {
+            let at = Duration::from_millis(at_ms);
+            std::thread::sleep(at.saturating_sub(begun.elapsed()));
+            tx.send(command).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(run_ms).saturating_sub(begun.elapsed()));
+        drop(tx);
+        worker.join().unwrap();
+        let asked = asked.lock().unwrap().clone();
+        asked
+    }
+
+    #[test]
+    fn a_song_discord_did_not_take_is_offered_again() {
+        // Discord is closed for the first offer and open for the second.
+        let asked = sends(
+            vec![(0, Command::Update(Some(song("Slide"))))],
+            vec![false, true],
+            200,
+        );
+        assert_eq!(asked, ["Slide", "Slide"]);
+    }
+
+    #[test]
+    fn a_newer_song_replaces_one_waiting_to_be_offered_again() {
+        let asked = sends(
+            vec![
+                (0, Command::Update(Some(song("Slide")))),
+                (20, Command::Update(Some(song("Feels")))),
+            ],
+            vec![false, true],
+            200,
+        );
+        assert_eq!(asked, ["Slide", "Feels"]);
+    }
+
+    #[test]
+    fn a_clear_discord_did_not_take_is_not_offered_again() {
+        let asked = sends(vec![(0, Command::Update(None))], vec![false], 200);
+        assert_eq!(asked, ["-"]);
     }
 
     #[test]

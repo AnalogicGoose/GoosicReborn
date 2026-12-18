@@ -371,7 +371,10 @@ Windows. The shell looks for the socket under `$XDG_RUNTIME_DIR`, the Discord Fl
 `app/com.discordapp.Discord` directory, the Snap's `snap.discord`, `$TMPDIR` and `/tmp`. All socket
 work runs on its own thread, updates are coalesced to at most one every four seconds because Discord
 ignores a client that writes faster, and a write that does not finish in half a second is
-abandoned, so a stalled Discord never blocks the main loop.
+abandoned, so a stalled Discord never blocks the main loop. A song that Discord does not take,
+because Discord is not open yet or has just restarted, is kept and offered again every fifteen
+seconds until Discord answers or a newer change replaces it, so opening Discord after Goosic still
+shows the song; macOS and Windows do the same.
 
 ## Now-playing notifications
 
