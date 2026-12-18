@@ -100,13 +100,50 @@ impl Shell {
     /// resume on waking and a late playing report cannot undo it.
     pub(super) fn pause_for_system_sleep(&self) {
         let playing = {
-            let player = self.player.borrow();
+            let mut player = self.player.borrow_mut();
+            let has_track = player.current.is_some();
+            player.sleep_hold.sleeping(has_track);
             player.confirmed && !player.paused
         };
         diag!("goosic: system sleep: paused={playing}");
         self.pause_as_listener();
         if playing {
             self.set_status("Paused because the computer went to sleep.");
+        }
+    }
+
+    /// The computer woke. A song held at sleep stays paused through the grace that follows.
+    pub(super) fn system_woke(&self) {
+        let held = {
+            let mut player = self.player.borrow_mut();
+            player.sleep_hold.woke(hold_clock());
+            player.sleep_hold.held
+        };
+        diag!("goosic: system wake: held={held}");
+    }
+
+    /// Play from the desktop's media controls or a headset, over MPRIS. Turned down during the
+    /// grace after waking from a sleep that paused the song, since headsets that reconnect on wake
+    /// send it without anyone asking.
+    pub(super) fn system_play(self: &Rc<Self>) {
+        let allowed = {
+            let mut player = self.player.borrow_mut();
+            if !player.paused {
+                return;
+            }
+            player.sleep_hold.allows_system_play(hold_clock())
+        };
+        if !allowed {
+            diag!("goosic: sleep hold: turned down a Play from the media controls after waking");
+            return;
+        }
+        self.toggle_pause();
+    }
+
+    /// Pause from the desktop's media controls. Only ever pauses.
+    pub(super) fn system_pause(self: &Rc<Self>) {
+        if !self.player.borrow().paused {
+            self.toggle_pause();
         }
     }
 
