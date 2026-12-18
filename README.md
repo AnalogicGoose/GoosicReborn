@@ -37,16 +37,16 @@ access personal content, or browse the catalog without an account.
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
 The latest stable release is **0.4.7**.
-The experimental build **0.4.8 beta 3** ships on Mac, Windows and Linux. It lets Windows find
-every beta, adds a way to reinstall the newest release from Settings on all three platforms, and
-gives Linux the same update list as Windows. Find experimental builds on the
+The experimental build **0.4.8 beta 4** ships on Mac, Windows and Linux. It keeps a song paused
+when your computer wakes, and brings Discord status to the Mac with a retry on all three platforms.
+Find experimental builds on the
 [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
 
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
 | **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 3 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.3); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
+| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 4 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.4); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
 
 On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
 is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
