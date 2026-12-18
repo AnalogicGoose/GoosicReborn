@@ -613,7 +613,7 @@ struct NativeMacLyricsView: View {
         return NativeMacLyricEmphasis(
             opacity: opacity,
             blur: blur,
-            room: NativeMacLyricSweepRenderer.room(for: fontSize),
+            room: NativeMacLyricEmphasis.sweepRoom(for: fontSize),
             glow: active && contrast != .increased ? (immersive ? NativeMacLyricEmphasis.maxGlow : 5) : 0,
             // Lines below the current one follow it a beat apart, so a line change travels
             // down the column instead of every line moving at once.
@@ -666,6 +666,10 @@ private struct NativeMacLyricEmphasis: ViewModifier {
         room + CGFloat(3 * maxBlur + 2 * maxGlow)
     }
 
+    /// Room for the sung line's lift, swell and glow outside its text. It lives here, not on
+    /// the renderer, because the renderer needs macOS 15 and every line is baked.
+    static func sweepRoom(for size: CGFloat) -> CGFloat { ceil(size * 0.4) }
+
     /// The widest blur `emphasis` gives a line.
     static let maxBlur: Double = 3
     /// The widest glow `emphasis` gives the sung line.
@@ -700,7 +704,7 @@ private struct NativeMacLyricSweepRenderer: TextRenderer {
     private var unsung: Double { 1 - (1 - LyricsTiming.unsungOpacity) * min(1, max(0, level)) }
 
     /// Room for the lift, the swell and the glow outside the text's own bounds.
-    static func room(for size: CGFloat) -> CGFloat { ceil(size * 0.4) }
+    static func room(for size: CGFloat) -> CGFloat { NativeMacLyricEmphasis.sweepRoom(for: size) }
 
     var displayPadding: EdgeInsets {
         let room = Self.room(for: fontSize)
