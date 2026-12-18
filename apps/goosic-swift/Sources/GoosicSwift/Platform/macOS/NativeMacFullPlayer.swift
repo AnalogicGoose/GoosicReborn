@@ -351,7 +351,11 @@ private struct NativeMacFullPlayerCover: View {
         }
         .aspectRatio(aspect, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(paused ? 0.22 : 0.35), radius: paused ? 12 : 24, y: paused ? 6 : 12)
+        // The player column clips the cover to its frame, so while it plays at full size the
+        // whole shadow falls outside the clip and is never seen, yet it was still drawn, an
+        // offscreen pass under the artwork on every frame. Only the paused, shrunken cover has
+        // room to show one, so the shadow is fully transparent, and skipped, while it plays.
+        .shadow(color: .black.opacity(paused ? 0.22 : 0), radius: paused ? 12 : 24, y: paused ? 6 : 12)
         .scaleEffect(paused ? 0.74 : 1)
         .animation(reduceMotion ? nil : .snappy(duration: 0.5, extraBounce: 0.1), value: paused)
     }
