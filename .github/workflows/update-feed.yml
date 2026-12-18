@@ -6,8 +6,8 @@ name: Update feed
 #
 # The branch holds that one file and shares no history with the others. It is not development,
 # because a feed commit there would start CI and race the pull requests merging into it. The Mac
-# feed stays in updates/macos-alpha.xml: its items are signed with a key that never leaves the
-# release Mac. See docs/RELEASING.md.
+# feed stays in updates/macos-alpha.xml: Sparkle needs each item signed, which the Mac update
+# feed workflow does when a release is published. See docs/RELEASING.md.
 on:
     release:
         types: [published, unpublished, edited, deleted, released, prereleased]
