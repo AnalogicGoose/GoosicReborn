@@ -9,7 +9,12 @@
 #   sh tools/release.sh ship <x.y.z>   merge the deploy pull request once CI is green; the
 #                                      release workflow then tags it and builds the draft
 #   sh tools/release.sh feed <x.y.z>   after the draft is published: sign the Mac ZIP and add it
-#                                      to updates/macos-alpha.xml on development
+#                                      to updates/macos-alpha.xml on development. The Mac feed
+#                                      workflow runs this on publication; run it by hand only
+#                                      when that workflow could not.
+#
+# The feed step signs with the private key in SPARKLE_PRIVATE_KEY when that is set, which is how
+# the workflow passes its secret, and otherwise with the key in this Mac's keychain.
 #
 # Every step can be run again: it finds what an earlier run already did and carries on from
 # there, so an interrupted release is resumed by repeating the same command. It never touches
@@ -156,8 +161,24 @@ offline from its lock."
         || { echo "platform/linux is not at $version after the merge." >&2; exit 1; }
 }
 
+# A published release that never reached the Mac feed looks like nothing at all: every Mac just
+# reports itself up to date. Say so before another release is started on top of it.
+warn_about_mac_feed() {
+    last=$(gh release list --exclude-drafts --limit 30 --json tagName --jq '.[].tagName' \
+        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' | head -n 1) || true
+    [ -n "$last" ] && [ "$last" != "$tag" ] || return 0
+    last_label=$(printf '%s' "${last#v}" | sed 's/-beta\./ beta /')
+    git show origin/development:updates/macos-alpha.xml \
+        | grep -q "<sparkle:shortVersionString>$last_label</sparkle:shortVersionString>" \
+        || echo "Warning: installed Macs were never offered $last_label. Run: sh tools/release.sh feed ${last#v}" >&2
+}
+
 prepare() {
     notes="docs/RELEASE_$version.md"
+    warn_about_mac_feed
+    # Before the freeze, while the version's name can still change.
+    say "Asking earlier versions whether they would offer $version"
+    sh tools/check-updaters.sh "$version"
 
     # Freeze the version on development, with its notes.
     if [ "$(workspace_version origin/development)" = "$version" ]; then
@@ -226,8 +247,8 @@ ship() {
     merge_when_green "$deploy"
     say "Deployed. The release workflow tags $tag and builds the draft."
     echo "Follow it with: gh run list --workflow Release --limit 1"
-    echo "Inspect the downloads and publish the draft, then run:"
-    echo "    sh tools/release.sh feed $version"
+    echo "Inspect the downloads and publish the draft. Publishing starts the Mac feed workflow,"
+    echo "which offers $version to installed Macs: gh run list --workflow 'Mac update feed' --limit 1"
 }
 
 feed() {
@@ -261,8 +282,20 @@ feed() {
     gh release download "$tag" --pattern "$zip" --dir "$scratch"
     (cd "$scratch" && unzip -q "$zip" Goosic.app/Contents/Info.plist)
     build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$scratch/Goosic.app/Contents/Info.plist")
-    # Prints sparkle:edSignature="…" length="…", signed with the key in this Mac's keychain.
-    signature=$("$sign" "$scratch/$zip")
+    trusted=$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$scratch/Goosic.app/Contents/Info.plist")
+    # Prints sparkle:edSignature="…" length="…". The key goes to sign_update on standard input,
+    # so it is never written to a file or shown in a process list.
+    if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
+        signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign" --ed-key-file - "$scratch/$zip")
+    else
+        signature=$("$sign" "$scratch/$zip")
+    fi
+    # Sparkle installs an update only when its signature verifies against the public key inside
+    # the app, so a feed item signed with any other key is an update no Mac will ever install.
+    # Refuse it here, before it is merged and every Mac is offered it.
+    edsig=$(printf '%s' "$signature" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+    swift "$root/tools/verify-sparkle-signature.swift" "$scratch/$zip" "$edsig" "$trusted" \
+        || { echo "The signing key is not the one installed Macs trust; the feed is unchanged." >&2; exit 1; }
     rm -rf "$scratch"
 
     branch="release/sparkle-$version"

@@ -37,16 +37,16 @@ access personal content, or browse the catalog without an account.
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
 
 The latest stable release is **0.4.7**.
-The experimental build **0.4.8 beta 2** is the first to ship on Mac, Windows and Linux at once. It
-makes playback lighter on the processor, keeps your queue between launches on Mac and Windows, and
-brings the Linux app's screens in line with the Mac's. Find experimental builds on the
+The experimental build **0.4.8 beta 3** ships on Mac, Windows and Linux. It lets Windows find
+every beta, adds a way to reinstall the newest release from Settings on all three platforms, and
+gives Linux the same update list as Windows. Find experimental builds on the
 [releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
 
 | Platform | Availability | What to download |
 | :--- | :--- | :--- |
 | **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
 | **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 2 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.2); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
+| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 3 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.3); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
 
 On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
 is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
@@ -58,7 +58,8 @@ and download source before overriding a system warning.
 
 Installed Windows copies can update through Goosic. On macOS, use **Goosic → Check for Updates**.
 The portable Windows ZIP reports updates but does not install them. On Linux, Goosic finds new
-releases and opens the Flatpak download for you to install. All three apps offer stable and
+releases and opens the Flatpak download for you to install. If a copy is damaged or stops finding
+updates, Settings can fetch the newest release again. All three apps offer stable and
 experimental update channels; experimental releases may be less reliable. A Linux alpha copy
 left on Stable is not offered betas; choose Experimental in Settings to move onto them.
 

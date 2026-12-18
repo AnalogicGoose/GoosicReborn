@@ -144,7 +144,12 @@ private struct NativeMacGeneralSettings: SwiftUI.View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        SwiftUI.Button("Check for Updates…") { NativeMacUpdater.shared.check() }
+                        SwiftUI.HStack(spacing: 8) {
+                            SwiftUI.Button("Check for Updates…") { NativeMacUpdater.shared.check() }
+                            SwiftUI.Button("Download Latest…") { NativeMacUpdater.shared.openLatestRelease() }
+                                .help("Open the newest release on GitHub to install it again if something isn’t working")
+                                .accessibilityIdentifier("settings.downloadLatest")
+                        }
                     }
                 }
             }
