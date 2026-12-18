@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-protocol"
-version = "0.4.8-beta.4"
+version = "0.4.8-beta.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-shell-support"
-version = "0.4.8-beta.4"
+version = "0.4.8-beta.5"
 dependencies = [
  "goosic-protocol",
  "serde",
