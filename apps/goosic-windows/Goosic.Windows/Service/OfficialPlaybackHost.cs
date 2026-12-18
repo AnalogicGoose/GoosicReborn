@@ -740,6 +740,31 @@ internal sealed class OfficialPlaybackHost
     /// </summary>
     internal Task ResumeAfterAdvertisementAsync() => NudgePlayAsync("an advertisement left content paused");
 
+    /// <summary>
+    /// Pauses a song the page started by itself after the computer woke. Unlike
+    /// <see cref="TogglePauseAsync"/> it only ever pauses, so a sample that arrives after the page
+    /// has already stopped cannot turn it into a Play.
+    /// </summary>
+    internal async Task PauseAfterWakeAsync()
+    {
+        if (!HasLoadedTrack || _view.CoreWebView2 is null)
+        {
+            return;
+        }
+
+        _listenerTookOver = true;
+        _requestedPaused = true;
+        RefreshLoading();
+        try
+        {
+            await _view.CoreWebView2.ExecuteScriptAsync(ShellSupport.PauseScript);
+        }
+        catch (Exception error)
+        {
+            BridgeLog.Write($"pause after wake failed: {error.GetType().Name}");
+        }
+    }
+
     /// <summary>Asks the page to play a track it loaded and left paused.</summary>
     private async Task NudgePlayAsync(string reason = "the page loaded without starting")
     {

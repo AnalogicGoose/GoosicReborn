@@ -728,6 +728,43 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
 
     /// <summary>An advertisement's handoff left content paused; the page should be asked to play.</summary>
     internal event Action? ResumeAfterAdvertisement;
+
+    /// <summary>
+    /// Keeps a song paused for sleep paused after the computer wakes, until the listener plays it:
+    /// the shared <c>SleepHold</c>, the Mac's and Linux's rule too.
+    /// </summary>
+    /// <remarks>
+    /// The pause made as Windows suspends is queued on the dispatcher with only a moment to run, so
+    /// it can land after the page has already picked up again; and headphones that reconnect on
+    /// wake send Play through the media controls by themselves. While the hold stands, a sample
+    /// that says the song is playing is paused again, and a Play from outside Goosic waits out the
+    /// grace after waking.
+    /// </remarks>
+    private PlaybackRules.SleepHoldState _sleepHold;
+
+    /// <summary>The page started a song that was paused for sleep; it should be paused again.</summary>
+    internal event Action? RepauseAfterWake;
+
+    /// <summary>The computer is going to sleep.</summary>
+    internal void NoteSystemSleeping() => PlaybackRules.SleepHoldSleeping(ref _sleepHold, HasPlayback);
+
+    /// <summary>The computer woke.</summary>
+    internal void NoteSystemWoke() => PlaybackRules.SleepHoldWoke(ref _sleepHold);
+
+    /// <summary>The listener pressed Play or Pause in Goosic itself; a Play ends the hold.</summary>
+    internal void NoteListenerPlayback() => PlaybackRules.SleepHoldRelease(ref _sleepHold);
+
+    /// <summary>Whether a Play from the Windows media controls or a headset may start the song.</summary>
+    internal bool AllowsSystemPlay()
+    {
+        if (PlaybackRules.SleepHoldAllowsSystemPlay(ref _sleepHold))
+        {
+            return true;
+        }
+
+        BridgeLog.Write("sleep hold: a Play from the media controls was turned down after waking");
+        return false;
+    }
     private LyricsState _lyricsState = LyricsState.NothingPlaying;
     private int _lyricsRequestVersion;
     private PageState _pageState = PageState.Content;
@@ -1061,6 +1098,13 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         Volume = Math.Clamp(sample.Volume, 0, 1);
         IsMuted = sample.Muted;
         IsPlaying = sample.State == "playing";
+        if (PlaybackRules.SleepHoldShouldRepause(ref _sleepHold, sample.State))
+        {
+            // The page picked a song that was paused for sleep back up by itself.
+            _listenerPaused = true;
+            BridgeLog.Write("sleep hold: paused a song that started by itself after waking");
+            RepauseAfterWake?.Invoke();
+        }
         if (!sample.IsAdvertisement && _pendingTrack is { } pending && IsPendingVideo(sample.VideoId))
         {
             var changed = !ReferenceEquals(_confirmedTrack, pending);

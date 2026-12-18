@@ -37,9 +37,22 @@ public sealed partial class MainWindow : Window
         {
             switch (button)
             {
+                // Play and Pause each do only what they name. Both used to toggle, so a Play sent by
+                // headphones reconnecting could pause a song, and a Pause could start one. A Play
+                // right after the computer wakes from a sleep that paused the song is turned down.
                 case SystemMediaTransportControlsButton.Play:
+                    if (!Model.IsPlaying && Model.AllowsSystemPlay())
+                    {
+                        _ = TogglePauseAsync();
+                    }
+
+                    break;
                 case SystemMediaTransportControlsButton.Pause:
-                    _ = TogglePauseAsync();
+                    if (Model.IsPlaying)
+                    {
+                        _ = TogglePauseAsync();
+                    }
+
                     break;
                 case SystemMediaTransportControlsButton.Next:
                     _ = AdvanceAsync(forward: true, natural: false);

@@ -343,6 +343,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!Model.IsPlaying)
+        {
+            // Playing from Goosic, or a media key the sleep hold let through, ends that hold.
+            Model.NoteListenerPlayback();
+        }
+
         Model.NoteListenerToggle();
         await _playback.TogglePauseAsync();
     }

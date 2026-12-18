@@ -42,8 +42,11 @@ table is on the run's summary page, and `make coverage` prints the same. macOS b
 tests Swift against AppKit. Windows runs its presentation tests and builds WinUI. Where the GTK source is
 present, Linux checks the native shell and the Flatpak. GitHub records a `ci-passed/` tag
 when CI ran the complete set of applicable build suites and the workflow's success criteria
-were met. A later run for that exact Git tree can reuse the result. A full run is always
-available through manual dispatch.
+were met. A later run for that exact Git tree can reuse the result. A version freeze, a tree
+whose only change from a passed one is the release version, is stamped `ci-version-only/`
+instead and reuses its parent's result; the release workflow tests it in full (see
+[RELEASING.md](RELEASING.md#why-a-release-is-fast)). A full run is always available through
+manual dispatch.
 
 The default branch writes shared build caches and runs weekly to refresh them. Feature
 branches and pull requests restore those caches. Scheduled and manually dispatched builds

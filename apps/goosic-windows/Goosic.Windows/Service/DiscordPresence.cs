@@ -31,6 +31,8 @@ internal sealed record DiscordActivity(string Title, string Artist, string? Albu
 /// <para>
 /// Updates are coalesced: the latest one wins and is sent at most every few seconds, because
 /// Discord ignores a client that changes its status faster than about five times in twenty.
+/// When Discord is not open yet, the song is kept and offered again every few seconds until
+/// Discord answers or a newer change replaces it, so opening Discord after Goosic still shows it.
 /// </para>
 /// </remarks>
 internal sealed class DiscordPresence : IDisposable
@@ -41,6 +43,8 @@ internal sealed class DiscordPresence : IDisposable
     internal static bool Available => ApplicationId.Length > 0;
 
     private static readonly TimeSpan MinimumInterval = TimeSpan.FromSeconds(4);
+    /// <summary>How long to wait before offering a song again to a Discord that did not answer.</summary>
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(15);
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
@@ -69,18 +73,38 @@ internal sealed class DiscordPresence : IDisposable
     private async Task RunAsync()
     {
         var cancel = _stop.Token;
+        var retrying = false;
         while (!cancel.IsCancellationRequested)
         {
+            DiscordActivity? activity = null;
             try
             {
-                await _wake.WaitAsync(cancel).ConfigureAwait(false);
+                if (retrying)
+                {
+                    // Discord did not answer: offer the song again after a while, or sooner if a
+                    // newer change arrives.
+                    await _wake.WaitAsync(RetryInterval, cancel).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _wake.WaitAsync(cancel).ConfigureAwait(false);
+                }
+
                 // Let a burst of changes (skip, skip, skip) settle into the one that stays.
                 await Task.Delay(MinimumInterval, cancel).ConfigureAwait(false);
-                DiscordActivity? activity;
+
+                // Take the wake-ups before the change they announce, so a change that arrives
+                // after this point keeps its own wake-up and is sent on the next turn.
+                while (_wake.CurrentCount > 0)
+                {
+                    await _wake.WaitAsync(cancel).ConfigureAwait(false);
+                }
+
                 lock (_gate)
                 {
                     if (!_latest.Pending)
                     {
+                        retrying = false;
                         continue;
                     }
 
@@ -88,35 +112,75 @@ internal sealed class DiscordPresence : IDisposable
                     _latest = (false, null);
                 }
 
-                while (_wake.CurrentCount > 0)
-                {
-                    await _wake.WaitAsync(cancel).ConfigureAwait(false);
-                }
-
-                await SendAsync(activity, cancel).ConfigureAwait(false);
+                var sent = await SendAsync(activity, cancel).ConfigureAwait(false);
+                retrying = !sent && Keep(activity);
             }
             catch (OperationCanceledException)
             {
                 return;
             }
-            catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException)
+            catch (Exception error)
             {
-                // Discord is closed or restarted; the next update reconnects.
+                // Discord is closed or restarted, or refused the pipe. Nothing here may end the
+                // loop, or the status would stop for the rest of the session.
                 BridgeLog.Write($"discord status not sent: {error.GetType().Name}");
                 _pipe?.Dispose();
                 _pipe = null;
+                retrying = Keep(activity);
             }
         }
     }
 
-    private async Task SendAsync(DiscordActivity? activity, CancellationToken cancel)
+    /// <summary>Keeps a song that Discord did not take, unless a newer change already replaced it.</summary>
+    private bool Keep(DiscordActivity? activity)
     {
-        var pipe = _pipe ?? await ConnectAsync(cancel).ConfigureAwait(false);
-        if (pipe is null)
+        if (activity is null)
         {
-            return;
+            return false;
         }
 
+        lock (_gate)
+        {
+            if (!_latest.Pending)
+            {
+                _latest = (true, activity);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Sends one status, and says whether Discord took it.</summary>
+    private async Task<bool> SendAsync(DiscordActivity? activity, CancellationToken cancel)
+    {
+        if (_pipe is { } kept)
+        {
+            try
+            {
+                await SendOnAsync(kept, activity, cancel).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // A pipe kept from earlier goes stale when Discord restarts; try a fresh one once.
+                BridgeLog.Write($"discord pipe went stale: {error.GetType().Name}");
+                kept.Dispose();
+                _pipe = null;
+            }
+        }
+
+        var pipe = await ConnectAsync(cancel).ConfigureAwait(false);
+        if (pipe is null)
+        {
+            return false;
+        }
+
+        await SendOnAsync(pipe, activity, cancel).ConfigureAwait(false);
+        return true;
+    }
+
+    private static async Task SendOnAsync(Stream pipe, DiscordActivity? activity, CancellationToken cancel)
+    {
         var payload = new JsonObject
         {
             ["cmd"] = "SET_ACTIVITY",
@@ -189,8 +253,9 @@ internal sealed class DiscordPresence : IDisposable
                 _pipe = pipe;
                 return pipe;
             }
-            catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException)
+            catch (Exception error) when (error is not OperationCanceledException)
             {
+                // Not Discord's pipe, a Discord running as another user, or one that went away.
                 pipe.Dispose();
             }
         }

@@ -276,4 +276,59 @@ public static class PlaybackRules
     /// </summary>
     public static bool ShowsLoading(bool awaitingStart, bool buffering, bool listenerPaused) =>
         ShowsLoadingRaw(awaitingStart, buffering, listenerPaused);
+
+    // ---- Staying paused after the computer wakes -------------------------------------------
+
+    [DllImport(Library, EntryPoint = "goosic_sleep_hold_sleeping")]
+    private static extern void SleepHoldSleepingRaw(ref SleepHoldState hold, [MarshalAs(UnmanagedType.I1)] bool hasTrack);
+
+    [DllImport(Library, EntryPoint = "goosic_sleep_hold_woke")]
+    private static extern void SleepHoldWokeRaw(ref SleepHoldState hold, double now);
+
+    [DllImport(Library, EntryPoint = "goosic_sleep_hold_release")]
+    private static extern void SleepHoldReleaseRaw(ref SleepHoldState hold);
+
+    [DllImport(Library, EntryPoint = "goosic_sleep_hold_should_repause")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool SleepHoldShouldRepauseRaw(
+        ref SleepHoldState hold, [MarshalAs(UnmanagedType.LPUTF8Str)] string state, double now);
+
+    [DllImport(Library, EntryPoint = "goosic_sleep_hold_allows_system_play")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool SleepHoldAllowsSystemPlayRaw(ref SleepHoldState hold, double now);
+
+    /// <summary>
+    /// What the shared <c>SleepHold</c> remembers: a song paused for sleep that stays paused after
+    /// the computer wakes, until the listener plays it. The Mac and Linux ask the same rule.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SleepHoldState
+    {
+        [MarshalAs(UnmanagedType.I1)] public bool Held;
+        [MarshalAs(UnmanagedType.I1)] public bool Woke;
+        public double WokeAt;
+        [MarshalAs(UnmanagedType.I1)] public bool HasRepaused;
+        public double RepausedAt;
+    }
+
+    /// <summary>Seconds on a clock that only moves forward, as the rule wants.</summary>
+    public static double SleepHoldNow() => Environment.TickCount64 / 1000.0;
+
+    /// <summary>The computer is going to sleep; <paramref name="hasTrack"/> says a song is loaded.</summary>
+    public static void SleepHoldSleeping(ref SleepHoldState hold, bool hasTrack) =>
+        SleepHoldSleepingRaw(ref hold, hasTrack);
+
+    /// <summary>The computer woke.</summary>
+    public static void SleepHoldWoke(ref SleepHoldState hold) => SleepHoldWokeRaw(ref hold, SleepHoldNow());
+
+    /// <summary>The listener played through Goosic, or chose a song.</summary>
+    public static void SleepHoldRelease(ref SleepHoldState hold) => SleepHoldReleaseRaw(ref hold);
+
+    /// <summary>Whether a sample in <paramref name="state"/> shows the page playing on its own after a sleep.</summary>
+    public static bool SleepHoldShouldRepause(ref SleepHoldState hold, string state) =>
+        SleepHoldShouldRepauseRaw(ref hold, state, SleepHoldNow());
+
+    /// <summary>Whether a Play from the Windows media controls or a headset is honoured.</summary>
+    public static bool SleepHoldAllowsSystemPlay(ref SleepHoldState hold) =>
+        SleepHoldAllowsSystemPlayRaw(ref hold, SleepHoldNow());
 }

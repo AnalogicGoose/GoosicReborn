@@ -104,6 +104,7 @@ public sealed partial class MainWindow : Window
             _playback.PageRefused += Model.ReportRefused;
             _playback.LoadingChanged += Model.ReportLoading;
             Model.ResumeAfterAdvertisement += () => _ = _playback.ResumeAfterAdvertisementAsync();
+            Model.RepauseAfterWake += () => _ = _playback.PauseAfterWakeAsync();
             _playback.PageMovedOn += videoId =>
             {
                 // YouTube Music started a track of its own when the requested one finished; that is
