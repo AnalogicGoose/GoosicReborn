@@ -35,7 +35,7 @@ jobs:
             tag: ${{ steps.decide.outputs.tag }}
             build: ${{ steps.decide.outputs.build }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   fetch-depth: 0
             - id: decide
@@ -74,7 +74,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
             - uses: dtolnay/rust-toolchain@stable
@@ -90,7 +90,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
             - uses: maxim-lobanov/setup-xcode@v1
@@ -110,7 +110,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
             # Pinned, not latest-stable: actool from Xcode 26.4 through 26.6 throws on the
@@ -127,7 +127,7 @@ jobs:
               with:
                   key: release-universal
                   save-if: ${{ github.ref == 'refs/heads/main' }}
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               with:
                   path: ~/Library/Caches/goosic-swift-build
                   key: swift-release-${{ hashFiles('apps/goosic-swift/Package.resolved') }}
@@ -151,7 +151,7 @@ jobs:
                   test -f "$app/Contents/Resources/LICENSE-GPL-3.0"
                   cd dist
                   shasum -a 256 "Goosic-$version-macos-universal.zip" > SHA256SUMS-macos.txt
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7
               with:
                   name: macos
                   path: |
@@ -166,7 +166,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
             - uses: dtolnay/rust-toolchain@stable
@@ -174,7 +174,7 @@ jobs:
               with:
                   key: release-test
                   save-if: ${{ github.ref == 'refs/heads/main' }}
-            - uses: actions/setup-dotnet@v4
+            - uses: actions/setup-dotnet@v6
               with:
                   dotnet-version: '9.0.x'
             - run: cargo test --workspace
@@ -187,7 +187,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
             - uses: dtolnay/rust-toolchain@stable
@@ -197,7 +197,7 @@ jobs:
               with:
                   key: release-windows
                   save-if: ${{ github.ref == 'refs/heads/main' }}
-            - uses: actions/setup-dotnet@v4
+            - uses: actions/setup-dotnet@v6
               with:
                   dotnet-version: '9.0.x'
             - name: Install Inno Setup
@@ -206,7 +206,7 @@ jobs:
               run: |
                   $version = $env:RELEASE_TAG.Substring(1)
                   ./apps/goosic-windows/build-installer.ps1 -Version $version
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7
               with:
                   name: windows
                   path: |
@@ -222,7 +222,7 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: platform/linux
                   fetch-depth: 0
@@ -266,7 +266,7 @@ jobs:
                   version="${RELEASE_TAG#v}"
                   sh tools/package-linux-flatpak.sh "$version"
                   (cd dist && sha256sum -c SHA256SUMS-linux.txt)
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7
               with:
                   name: linux
                   path: |
@@ -288,10 +288,10 @@ jobs:
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   ref: ${{ env.RELEASE_TAG }}
-            - uses: actions/download-artifact@v4
+            - uses: actions/download-artifact@v8
               with:
                   path: downloads
             # The notes are named after the version, so no release has to edit this file.
@@ -321,13 +321,13 @@ jobs:
                   test "$result" = success
             - name: Reuse verified Windows artifacts for a Mac retry
               if: github.event_name == 'workflow_dispatch'
-              uses: actions/download-artifact@v4
+              uses: actions/download-artifact@v8
               with:
                   name: windows
                   run-id: ${{ inputs.windows_run_id }}
                   github-token: ${{ github.token }}
                   path: downloads/windows
-            - uses: softprops/action-gh-release@v2
+            - uses: softprops/action-gh-release@v3
               with:
                   draft: true
                   prerelease: ${{ env.PRERELEASE == 'true' }}
