@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 520" width="920" height="520" role="img" aria-label="GoosicReborn architecture diagram (dark theme)">
+  <defs>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent-dark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="pipe-fill-dark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="50%" stop-color="#1e3a5f"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="core-fill-dark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrow-muted-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6e7681"/>
+    </marker>
+  </defs>
+
+  <!-- Outer container -->
+  <rect x="1" y="1" width="918" height="518" rx="16" fill="url(#bg-dark)" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Header label -->
+  <text x="460" y="32" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="1.6">NATIVE DESKTOP SHELLS</text>
+
+  <!-- Row 1: Native Desktop Shells -->
+  <!-- macOS -->
+  <rect x="32" y="48" width="272" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <rect x="32" y="48" width="272" height="3.5" rx="1.75" fill="url(#accent-dark)"/>
+  <text x="52" y="77" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700">macOS</text>
+  <rect x="234" y="62" width="54" height="20" rx="10" fill="#172554" stroke="#2563EB" stroke-width="1"/>
+  <text x="261" y="76" text-anchor="middle" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600">Stable</text>
+  <text x="52" y="99" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">apps/goosic-swift</text>
+  <text x="52" y="119" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">SwiftUI · AppKit · WKWebView</text>
+
+  <!-- Windows -->
+  <rect x="324" y="48" width="272" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <rect x="324" y="48" width="272" height="3.5" rx="1.75" fill="url(#accent-dark)"/>
+  <text x="344" y="77" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Windows</text>
+  <rect x="526" y="62" width="54" height="20" rx="10" fill="#172554" stroke="#2563EB" stroke-width="1"/>
+  <text x="553" y="76" text-anchor="middle" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600">Stable</text>
+  <text x="344" y="99" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">apps/goosic-windows</text>
+  <text x="344" y="119" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">WinUI 3 · WebView2 · SMTC</text>
+
+  <!-- Linux -->
+  <rect x="616" y="48" width="272" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2" stroke-dasharray="5 3"/>
+  <rect x="616" y="48" width="272" height="3.5" rx="1.75" fill="#38BDF8" opacity="0.6"/>
+  <text x="636" y="77" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Linux</text>
+  <rect x="786" y="62" width="86" height="20" rx="10" fill="#1e293b" stroke="#38BDF8" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="829" y="76" text-anchor="middle" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600">Experimental</text>
+  <text x="636" y="99" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">apps/goosic-linux</text>
+  <text x="636" y="119" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">GTK 4 · WebKitGTK · SparkGlass</text>
+
+  <!-- Connectors Row 1 -> Row 2 -->
+  <line x1="168" y1="134" x2="168" y2="164" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-muted-dark)"/>
+  <line x1="460" y1="134" x2="460" y2="164" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-muted-dark)"/>
+  <line x1="752" y1="134" x2="752" y2="164" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-muted-dark)"/>
+
+  <!-- Row 2: Shared Shell Rules -->
+  <rect x="32" y="170" width="856" height="72" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="460" y="199" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">goosic-shell-support</text>
+  <rect x="572" y="184" width="218" height="20" rx="10" fill="#21262d" stroke="#30363d" stroke-width="1"/>
+  <text x="681" y="198" text-anchor="middle" fill="#93c5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">goosic-shell-support-ffi (C ABI)</text>
+  <text x="460" y="224" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">QueueEngine  ·  lyrics motion  ·  login &amp; bridge validation  ·  NDJSON client  ·  update rules</text>
+
+  <!-- Connector Row 2 -> Row 3 -->
+  <line x1="460" y1="242" x2="460" y2="270" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arrow-dark)"/>
+
+  <!-- Row 3: Private Process Pipe (accent pill) -->
+  <rect x="112" y="276" width="696" height="48" rx="24" fill="url(#pipe-fill-dark)" stroke="#2563EB" stroke-width="1.5"/>
+  <circle cx="144" cy="300" r="5" fill="#38BDF8"/>
+  <text x="160" y="305" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">goosic-service</text>
+  <text x="292" y="305" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Private single-client NDJSON stdio channel  ·  Zero telemetry  ·  No daemon</text>
+
+  <!-- Connectors Row 3 -> Row 4 (bus line + 4 drops) -->
+  <line x1="460" y1="324" x2="460" y2="338" stroke="#38BDF8" stroke-width="1.6"/>
+  <line x1="133" y1="338" x2="787" y2="338" stroke="#38BDF8" stroke-width="1.4" opacity="0.75"/>
+  <line x1="133" y1="338" x2="133" y2="354" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arrow-dark)"/>
+  <line x1="351" y1="338" x2="351" y2="354" stroke="#6e7681" stroke-width="1.4" marker-end="url(#arrow-muted-dark)"/>
+  <line x1="569" y1="338" x2="569" y2="354" stroke="#6e7681" stroke-width="1.4" marker-end="url(#arrow-muted-dark)"/>
+  <line x1="787" y1="338" x2="787" y2="354" stroke="#6e7681" stroke-width="1.4" marker-end="url(#arrow-muted-dark)"/>
+
+  <!-- Row 4: Rust Backend Crates -->
+  <!-- goosic-core -->
+  <rect x="32" y="360" width="202" height="86" rx="12" fill="url(#core-fill-dark)" stroke="#2563EB" stroke-width="1.5"/>
+  <text x="133" y="388" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">goosic-core</text>
+  <text x="133" y="409" text-anchor="middle" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Single Playback Authority</text>
+  <text x="133" y="429" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Leases · Generations · Sequences</text>
+
+  <!-- goosic-catalog -->
+  <rect x="250" y="360" width="202" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="351" y="388" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">goosic-catalog</text>
+  <text x="351" y="409" text-anchor="middle" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Anonymous YTM Client</text>
+  <text x="351" y="429" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Read-only · Zero cookies</text>
+
+  <!-- goosic-lyrics -->
+  <rect x="468" y="360" width="202" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="569" y="388" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">goosic-lyrics</text>
+  <text x="569" y="409" text-anchor="middle" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Synced Lyrics</text>
+  <text x="569" y="429" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">LRCLIB · LRC timing</text>
+
+  <!-- goosic-settings & accounts -->
+  <rect x="686" y="360" width="202" height="86" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="787" y="388" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">settings &amp; accounts</text>
+  <text x="787" y="409" text-anchor="middle" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Local Persistence</text>
+  <text x="787" y="429" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Prefs · Profile metadata</text>
+
+  <!-- Row 5: Security Boundary Footer Banner -->
+  <rect x="32" y="462" width="856" height="38" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="460" y="485" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">
+    <tspan fill="#38BDF8" font-weight="600">Security boundary:</tspan>
+    <tspan> cookies, tokens, and media URLs stay inside each platform&#x2019;s WebKit / WebView2 store &#x2014; never on the protocol.</tspan>
+  </text>
+</svg>
