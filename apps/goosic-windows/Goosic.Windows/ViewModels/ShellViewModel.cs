@@ -796,6 +796,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _pageArtwork, value))
             {
                 OnPropertyChanged(nameof(HasPageArtwork));
+                OnPropertyChanged(nameof(ShowsPageCover));
                 if (value is not null)
                 {
                     PresentTracks();
@@ -804,6 +805,12 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         }
     }
     public bool HasPageArtwork => PageArtwork is not null;
+
+    /// <summary>
+    /// Whether the header shows a cover square. Albums and playlists keep it, with a placeholder
+    /// glyph until their picture loads or when they have none, as macOS does.
+    /// </summary>
+    public bool ShowsPageCover => HasPageArtwork || _pageKind is DetailKind.Album or DetailKind.Playlist;
     public string AccountInitials { get => _accountInitials; private set => Set(ref _accountInitials, value); }
 
     public string Status
@@ -2046,6 +2053,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _pageKind, value))
             {
                 OnPropertyChanged(nameof(PageHeroCornerRadius));
+                OnPropertyChanged(nameof(ShowsPageCover));
                 OnPropertyChanged(nameof(HasArtistHero));
                 OnPropertyChanged(nameof(ShowsStandardHeader));
                 PresentTracks();
