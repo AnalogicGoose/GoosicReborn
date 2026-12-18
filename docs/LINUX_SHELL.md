@@ -243,23 +243,25 @@ On a GPU, glass is drawn by SparkGlass, Analogic Goose's Liquid Glass material, 
 GSK's blur. SparkGlass is a set of GLSL shaders that bend the scene through a curved bezel, split
 its colours slightly at the rim, frost it, lay the tint fills and the light band over it and draw
 the outline, matching the Figma "Liquid Glass - Regular" component: light at 0° and 25%,
-refraction 70, depth 30, dispersion 20, frost 16 and splay 20. Its files are vendored in
-`spark_glass/`, unchanged apart from the module paths and two marked additions, at the commit that
-module's header names; `#[rustfmt::skip]` keeps them byte-comparable with upstream. They are copied
-rather than taken as a crate because the crate also builds SparkGlass's Macroquad reference app.
+refraction 70, depth 30, dispersion 20, frost 16 and splay 20. `goosic-linux` depends directly on
+the `spark_glass` crate pinned to a stable release tag (`v0.1.0`, never `experimental`) using its
+default `gl` feature without `reference` or `test-features`, so Macroquad and the test windows
+stay out of the dependency graph. Desktop GLSL 1.50 restatement, `GlGlassRenderer::try_new` and
+`destroy`, and the non-stacking outline all live upstream in `spark_glass`.
 
 `liquid_glass.rs` is the host SparkGlass's architecture asks for. It makes one GDK GL context that
-shares with GTK's, finds GL's entry points through the libepoxy GTK already loaded, and restates
-the GLSL ES shaders as GLSL 1.50 when GDK hands out a desktop core context, as it does on most
-desktops. For each frame, `glass.rs` renders the slice of window behind the glass, 8 px wider than
-it on every side so refraction near the rim bends real content in, with the window's own renderer,
-uploads it as SparkGlass's backdrop, and gets the result back as a GL texture GSK composites
-without copying. The result is kept to the shape and its 1.5 px outline; the Figma drop shadow, 0 8
-48 at 25% on light glass and 0 18 48 at 45% on dark, is a GSK shadow under it, because anything
-SparkGlass drew further out would cover neighbouring glass with a copy of the page. Panels and the
-player use the large frost at full tint, the Full Player's clear chrome SparkGlass's clear style.
-Each frame keeps its own renderer, and up to eight renderers of frames that went away are kept for
-the next ones, so rebuilding a page's toolbar does not compile the shaders again.
+shares with GTK's and finds GL's entry points through the libepoxy GTK already loaded;
+`spark_glass` restates the GLSL ES shaders as GLSL 1.50 when GDK hands out a desktop core
+context, as it does on most desktops. For each frame, `glass.rs` renders the slice of window behind
+the glass, 8 px wider than it on every side so refraction near the rim bends real content in, with
+the window's own renderer, uploads it as SparkGlass's backdrop, and gets the result back as a GL
+texture GSK composites without copying. The result is kept to the shape and its 1.5 px outline;
+the Figma drop shadow, 0 8 48 at 25% on light glass and 0 18 48 at 45% on dark, is a GSK shadow
+under it, because anything SparkGlass drew further out would cover neighbouring glass with a copy
+of the page. Panels and the player use the large frost at full tint, the Full Player's clear chrome
+SparkGlass's clear style. Each frame keeps its own renderer, and up to eight renderers of frames
+that went away are kept for the next ones, so rebuilding a page's toolbar does not compile the
+shaders again.
 
 The upload is the one copy in the path, because GTK has no public way to give another GL context
 the texture it rendered, and it is why bending is a setting: Settings, Advanced, Bend light through
@@ -926,7 +928,6 @@ apps/goosic-linux/
         diagnostics.rs     Debug mode: whether status and terminal diagnostics are shown
         glass.rs           glass containers: SparkGlass on a GPU, or blurred in GSK's render graph
         liquid_glass.rs    hosts SparkGlass: its GL context, the backdrop upload and the hand-back to GSK
-        spark_glass/       SparkGlass's material and GL renderer, vendored at a pinned commit
         field.rs           the twisted, blurred cover backdrop behind the Full and Mini Player
         cover.rs           larger cover renders and artist banner tint sampling
         backdrop.rs        cropped artwork blur through GTK's render graph

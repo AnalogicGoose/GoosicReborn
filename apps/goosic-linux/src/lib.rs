@@ -38,8 +38,6 @@ pub mod service;
 pub mod shell;
 mod side_panels;
 pub mod sidebar_prefs;
-#[rustfmt::skip]
-mod spark_glass;
 mod status_icon;
 mod system_sleep;
 pub mod theme;
