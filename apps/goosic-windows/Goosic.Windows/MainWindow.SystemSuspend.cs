@@ -15,6 +15,13 @@ public sealed partial class MainWindow : Window
     /// the machine wakes. The pause is the listener's own, through the same path as the sleep
     /// timer, so a late playing sample cannot undo it.
     /// </summary>
+    /// <remarks>
+    /// The pause alone did not always hold: it runs on the dispatcher with only a moment before
+    /// the machine sleeps, so it can land after the page has picked up again, and headphones that
+    /// reconnect on wake send Play through the media controls. So the model also holds the song
+    /// after waking (<c>SleepHold</c>): a song the page starts on its own is paused again, and a
+    /// Play from the media controls waits out a short grace. Goosic's own Play always plays.
+    /// </remarks>
     private void WireSystemSuspend()
     {
         try
@@ -33,17 +40,26 @@ public sealed partial class MainWindow : Window
 
     private void OnSystemSuspendStatusChanged(object? sender, object args)
     {
-        if (PowerManager.SystemSuspendStatus != SystemSuspendStatus.Entering)
+        switch (PowerManager.SystemSuspendStatus)
         {
-            return;
+            case SystemSuspendStatus.Entering:
+                // Raised off the UI thread, with only a moment before the machine sleeps.
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    Model.NoteSystemSleeping();
+                    var wasPlaying = Model.IsPlaying;
+                    await PauseForSleepAsync();
+                    BridgeLog.Write($"system suspend: paused={wasPlaying}");
+                });
+                break;
+            case SystemSuspendStatus.AutoResume:
+            case SystemSuspendStatus.ManualResume:
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    Model.NoteSystemWoke();
+                    BridgeLog.Write($"system resume: {PowerManager.SystemSuspendStatus}");
+                });
+                break;
         }
-
-        // Raised off the UI thread, with only a moment before the machine sleeps.
-        DispatcherQueue.TryEnqueue(async () =>
-        {
-            var wasPlaying = Model.IsPlaying;
-            await PauseForSleepAsync();
-            BridgeLog.Write($"system suspend: paused={wasPlaying}");
-        });
     }
 }

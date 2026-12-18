@@ -542,6 +542,8 @@ public sealed partial class ShellViewModel
         // A new play has to be heard playing before its end counts; see MarkNaturalEnd.
         PlaybackRules.EndGuardBegin(ref _endGuard);
         _listenerPaused = false;
+        // A song chosen after waking is a fresh choice to play.
+        PlaybackRules.SleepHoldRelease(ref _sleepHold);
         _pendingAlias = null;
     }
 

@@ -4,8 +4,12 @@
 # A version is x.y.z, or x.y.z-beta.N for the Nth beta of it (Apple's scheme); a beta is always
 # published as an experimental release.
 #
-#   sh tools/release.sh <x.y.z>        freeze the version, merge it into platform/linux, open
-#                                      the deploy pull request and ask Codex to review it
+#   sh tools/release.sh <x.y.z>        the whole release up to its draft: freeze the version,
+#                                      bring it to platform/linux, open the deploy pull request,
+#                                      wait for Codex, and ship when Codex finds nothing. A
+#                                      finding stops it before shipping, with the review's link.
+#   sh tools/release.sh prepare <x.y.z>
+#                                      the same, but stop once the deploy pull request is open
 #   sh tools/release.sh ship <x.y.z>   merge the deploy pull request once CI is green; the
 #                                      release workflow then tags it and builds the draft
 #   sh tools/release.sh feed <x.y.z>   after the draft is published: sign the Mac ZIP and add it
@@ -25,13 +29,13 @@
 set -eu
 
 usage() {
-    echo "Usage: sh tools/release.sh [ship|feed] <x.y.z | x.y.z-beta.N>" >&2
+    echo "Usage: sh tools/release.sh [prepare|ship|feed] <x.y.z | x.y.z-beta.N>" >&2
     exit 2
 }
 
 case "${1:-}" in
-    ship | feed) step=$1; version=${2:-} ;;
-    *) step=prepare; version=${1:-} ;;
+    prepare | ship | feed) step=$1; version=${2:-} ;;
+    *) step=release; version=${1:-} ;;
 esac
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$' || usage
 tag="v$version"
@@ -128,7 +132,12 @@ work_on() {
 # into the same release as the Mac and Windows downloads. So the frozen release is merged into
 # platform/linux before the deployment, through a pull request whose CI builds that Flatpak, and
 # the shell's lock is moved to the new version, which the shell reports as its own.
-sync_linux() {
+#
+# It only opens that pull request, and sets linux_pr to it: its CI, the Flatpak build above all,
+# is the longest wait in a release, so it runs while the deploy pull request is opened and
+# reviewed, and finish_linux merges it after.
+linux_pr=""
+start_linux() {
     if [ "$(workspace_version origin/platform/linux)" = "$version" ]; then
         echo "platform/linux is already at $version."
         return 0
@@ -153,9 +162,13 @@ offline from its lock."
     )
     cleanup
     worktree=""
-    number=$(ensure_pr "$branch" platform/linux "Bring $version to Linux" \
+    linux_pr=$(ensure_pr "$branch" platform/linux "Bring $version to Linux" \
         "Merges the frozen $version into \`platform/linux\`, so the release workflow builds the Linux Flatpak into the same release as the Mac and Windows downloads. Opened by \`tools/release.sh\`.")
-    merge_when_green "$number"
+    say "Linux pull request #$linux_pr is building; the deployment is prepared meanwhile."
+}
+
+finish_linux() {
+    [ -z "$linux_pr" ] || merge_when_green "$linux_pr"
     git fetch --quiet origin
     [ "$(workspace_version origin/platform/linux)" = "$version" ] \
         || { echo "platform/linux is not at $version after the merge." >&2; exit 1; }
@@ -221,18 +234,79 @@ deploy pull request opens, so the deployment carries the final number."
 
     [ "$(workspace_version origin/development)" = "$version" ] \
         || { echo "development is not at $version yet." >&2; exit 1; }
-    sync_linux
+    start_linux
 
     # The deploy pull request is reviewed once by Codex. Its diff covers everything since
-    # the last release.
+    # the last release. Asked now, the review runs while Linux builds.
     deploy=$(ensure_pr development main "Deploy $version" \
-        "Deploys $version. Notes: \`docs/RELEASE_$version.md\`. Opened by \`tools/release.sh\`; merge with \`sh tools/release.sh ship $version\` once the Codex review is in.")
-    if ! gh pr view "$deploy" --json comments --jq '.comments[].body' | grep -q '^@codex review'; then
-        gh pr comment "$deploy" --body "@codex review" >/dev/null
-    fi
+        "Deploys $version. Notes: \`docs/RELEASE_$version.md\`. Opened by \`tools/release.sh\`, which ships it once CI is green and Codex finds nothing.")
+    ask_codex "$deploy"
     say "Deploy pull request: $(gh pr view "$deploy" --json url --jq .url)"
-    echo "Codex has been asked to review it. When its findings are dealt with, run:"
-    echo "    sh tools/release.sh ship $version"
+    finish_linux
+}
+
+# Codex keeps a machine-readable summary in a comment on the pull request: the commit it
+# reviewed, whether that review is complete, and whether any finding is unresolved. A clean
+# result is that comment and a receipt, never a pull request review, so waiting for a review
+# would wait forever. Prints clean, findings, or pending for pull request $1's head commit.
+codex_state() {
+    head=$(gh pr view "$1" --json headRefOid --jq .headRefOid)
+    state=$(gh api --paginate "repos/{owner}/{repo}/issues/$1/comments" --jq '.[]
+        | select(.user.login == "chatgpt-codex-connector[bot]")
+        | select(.body | test("codex-review-state:v1"))
+        | .body | capture("codex-review-state:v1 (?<j>\\{.*?\\}) -->").j | fromjson | .code_review
+        | "\(.commit_sha) \(.status) \(.has_unresolved_findings)"' | tail -n 1)
+    case "$state" in
+        "$head completed false") echo clean ;;
+        "$head completed true") echo findings ;;
+        *) echo pending ;;
+    esac
+}
+
+# Asks Codex to review pull request $1, unless it already reviewed the head commit or was asked
+# since that commit was made.
+ask_codex() {
+    [ "$(codex_state "$1")" = pending ] || return 0
+    head=$(gh pr view "$1" --json headRefOid --jq .headRefOid)
+    since=$(gh api "repos/{owner}/{repo}/commits/$head" --jq .commit.committer.date)
+    asked=$(gh api --paginate "repos/{owner}/{repo}/issues/$1/comments" \
+        --jq '.[] | select(.body | startswith("@codex review")) | .created_at' | tail -n 1)
+    if [ -z "$asked" ] || [ "$asked" \< "$since" ]; then
+        gh pr comment "$1" --body "@codex review" >/dev/null
+        echo "Codex has been asked to review #$1."
+    fi
+}
+
+# Waits for Codex's verdict on pull request $1. Codex usually answers in two to four minutes;
+# half an hour without one means it is not coming, and a person should look.
+wait_for_codex() {
+    say "Waiting for Codex on #$1"
+    waited=0
+    while :; do
+        verdict=$(codex_state "$1")
+        case $verdict in
+            clean) echo "Codex found no major issues."; return 0 ;;
+            findings)
+                echo "Codex has findings on #$1: $(gh pr view "$1" --json url --jq .url)" >&2
+                echo "Fix the ones that block the release on development, then run this again." >&2
+                exit 3
+                ;;
+        esac
+        [ "$waited" -lt 1800 ] || {
+            echo "No Codex verdict on #$1 after 30 minutes. Look at the pull request, then run:" >&2
+            echo "    sh tools/release.sh ship $version" >&2
+            exit 3
+        }
+        sleep 20
+        waited=$((waited + 20))
+    done
+}
+
+# The whole release up to its draft, in one command.
+release() {
+    prepare
+    wait_for_codex "$deploy"
+    ship
 }
 
 ship() {
