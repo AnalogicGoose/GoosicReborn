@@ -48,7 +48,7 @@ jobs:
             # The trunk's copy of the script, not the tag's, so a fix to the feed step reaches the
             # next publication without waiting for a release. The repository's CI token opens and
             # merges the feed pull request: one opened with GITHUB_TOKEN would start no CI.
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               if: steps.version.outputs.version != ''
               with:
                   ref: development
