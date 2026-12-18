@@ -716,6 +716,186 @@ pub fn shows_loading(awaiting_start: bool, buffering: bool, listener_paused: boo
     !listener_paused && (awaiting_start || buffering)
 }
 
+/// How long after the computer wakes a Play from outside Goosic's own window is turned down
+/// while [`SleepHold`] holds. Bluetooth headphones reconnect during this time and many send Play
+/// when they do; macOS and Windows hand that to whichever app last played.
+pub const WAKE_PLAY_GRACE_SECONDS: f64 = 15.0;
+
+/// The shortest gap, in seconds, between two pauses [`SleepHold`] asks for. The page reports
+/// twice a second, and a pause already on its way needs no second one.
+pub const WAKE_REPAUSE_GAP_SECONDS: f64 = 1.0;
+
+/// Keeps a song that was paused for sleep paused after the computer wakes, until the listener
+/// plays it.
+///
+/// Pausing as the computer goes to sleep was not enough on its own. The pause is a request the
+/// renderer handles later, and sleep does not wait for it, so the engine could still resume the
+/// song when the machine woke; and headphones reconnecting on wake send Play through the system's
+/// media controls, which reached the model as if the listener had pressed it. So a shell tells
+/// this when the computer sleeps and wakes, and asks it about two things: whether a sample that
+/// says the song is playing must be paused again, and whether a Play from the system's media
+/// controls is honoured. The listener's own Play in Goosic, or choosing a song, ends the hold at
+/// once. Times are seconds on any clock of the shell's that only moves forward.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SleepHold {
+    /// A song was loaded when the computer slept and nobody has played it since.
+    pub held: bool,
+    /// The computer has woken since it slept. Until it has, no outside Play is honoured: the
+    /// machine is still asleep, or in one of Power Nap's dark wakes with nobody at it.
+    pub woke: bool,
+    /// When it woke.
+    pub woke_at: f64,
+    /// When the last pause was asked for, so one is not asked for on every sample.
+    pub repaused_at: Option<f64>,
+}
+
+impl SleepHold {
+    /// The computer is going to sleep. `has_track` says a song is loaded, playing or not: one the
+    /// listener had already paused is held too, so headphones waking up cannot start it.
+    pub fn sleeping(&mut self, has_track: bool) {
+        self.held = self.held || has_track;
+        self.woke = false;
+        self.repaused_at = None;
+    }
+
+    /// The computer woke, with someone at it.
+    pub fn woke(&mut self, now: f64) {
+        if self.held {
+            self.woke = true;
+            self.woke_at = now;
+        }
+    }
+
+    /// The listener played through Goosic itself, or chose a song: the hold ends.
+    pub fn release(&mut self) {
+        *self = SleepHold::default();
+    }
+
+    /// A confirmed sample of the current song. Answers whether the renderer started it on its own
+    /// and it must be paused again; an advertisement is paused the same way, never skipped.
+    pub fn should_repause(&mut self, state: &str, now: f64) -> bool {
+        if !self.held || state != "playing" {
+            return false;
+        }
+        if let Some(at) = self.repaused_at {
+            if now >= at && now - at < WAKE_REPAUSE_GAP_SECONDS {
+                return false;
+            }
+        }
+        self.repaused_at = Some(now);
+        true
+    }
+
+    /// A Play from the system's media controls, a headset or another device. Answers whether to
+    /// honour it. Once the grace after waking has passed it is the listener's, and ends the hold.
+    pub fn allows_system_play(&mut self, now: f64) -> bool {
+        if !self.held {
+            return true;
+        }
+        // A clock that is not a number never passes the grace.
+        let grace_passed = (now - self.woke_at)
+            .partial_cmp(&WAKE_PLAY_GRACE_SECONDS)
+            .is_some_and(|order| order.is_ge());
+        if !self.woke || !grace_passed {
+            return false;
+        }
+        self.release();
+        true
+    }
+}
+
+#[cfg(test)]
+mod sleep_hold_tests {
+    use super::{SleepHold, WAKE_PLAY_GRACE_SECONDS};
+
+    fn slept_and_woke(has_track: bool) -> SleepHold {
+        let mut hold = SleepHold::default();
+        hold.sleeping(has_track);
+        hold.woke(100.0);
+        hold
+    }
+
+    #[test]
+    fn nothing_is_held_without_a_sleep() {
+        let mut hold = SleepHold::default();
+        assert!(!hold.should_repause("playing", 1.0));
+        assert!(hold.allows_system_play(1.0));
+    }
+
+    #[test]
+    fn nothing_is_held_when_no_song_was_loaded() {
+        let mut hold = slept_and_woke(false);
+        assert!(!hold.should_repause("playing", 101.0));
+        assert!(hold.allows_system_play(101.0));
+    }
+
+    #[test]
+    fn a_song_that_starts_by_itself_after_waking_is_paused_again() {
+        let mut hold = slept_and_woke(true);
+        assert!(hold.should_repause("playing", 100.5));
+        assert!(!hold.should_repause("paused", 100.6));
+    }
+
+    #[test]
+    fn a_pause_is_asked_for_at_most_once_a_second() {
+        let mut hold = slept_and_woke(true);
+        assert!(hold.should_repause("playing", 100.0));
+        assert!(!hold.should_repause("playing", 100.5));
+        assert!(hold.should_repause("playing", 101.0));
+    }
+
+    #[test]
+    fn it_keeps_pausing_a_renderer_that_starts_hours_later() {
+        let mut hold = SleepHold::default();
+        hold.sleeping(true);
+        // A dark wake: no wake with someone at the machine, and the engine resumes anyway.
+        assert!(hold.should_repause("playing", 5000.0));
+        hold.woke(9000.0);
+        assert!(hold.should_repause("playing", 9000.2));
+    }
+
+    #[test]
+    fn a_play_from_headphones_reconnecting_on_wake_is_turned_down() {
+        let mut hold = slept_and_woke(true);
+        assert!(!hold.allows_system_play(100.0));
+        assert!(!hold.allows_system_play(100.0 + WAKE_PLAY_GRACE_SECONDS - 0.1));
+        assert!(hold.held, "turning one down keeps the hold");
+    }
+
+    #[test]
+    fn no_outside_play_is_honoured_before_the_computer_wakes() {
+        let mut hold = SleepHold::default();
+        hold.sleeping(true);
+        assert!(!hold.allows_system_play(10_000.0));
+        assert!(!hold.allows_system_play(f64::NAN));
+    }
+
+    #[test]
+    fn a_media_key_after_the_grace_plays_and_ends_the_hold() {
+        let mut hold = slept_and_woke(true);
+        assert!(hold.allows_system_play(100.0 + WAKE_PLAY_GRACE_SECONDS));
+        assert!(!hold.held);
+        assert!(!hold.should_repause("playing", 200.0));
+    }
+
+    #[test]
+    fn the_listeners_own_play_ends_the_hold_at_once() {
+        let mut hold = slept_and_woke(true);
+        hold.release();
+        assert!(!hold.should_repause("playing", 100.5));
+        assert!(hold.allows_system_play(100.5));
+    }
+
+    #[test]
+    fn sleeping_again_keeps_a_hold_that_was_never_released() {
+        let mut hold = slept_and_woke(true);
+        hold.sleeping(false);
+        assert!(hold.held);
+        assert!(!hold.woke, "a play needs the next wake");
+        assert!(!hold.allows_system_play(1_000.0));
+    }
+}
+
 #[cfg(test)]
 mod start_watch_tests {
     use super::{start_watch, StartWatchAction::*};
