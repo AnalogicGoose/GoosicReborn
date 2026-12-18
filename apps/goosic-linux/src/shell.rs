@@ -3931,9 +3931,15 @@ impl Shell {
                 self.mini_player.update(&player, loaded);
             }
             self.sync_appearance();
+            // The full player paints its own opaque artwork field over the whole window, so the
+            // page's backdrop under it was never seen, yet GSK still drew it on every frame the
+            // field swayed: the full-resolution cover through a blur of 110 pixels, the costliest
+            // node in the window, and again inside each glass capsule that sampled it. It now
+            // steps aside while the full player is open and is back, already loaded, when it closes.
             self.backdrop.update(
                 player.current.as_ref().and_then(|t| t.thumbnail.as_deref()),
-                (self.facts.borrow().artwork_background || self.full_open.get())
+                self.facts.borrow().artwork_background
+                    && !self.full_open.get()
                     && !self.window.has_css_class("goosic-high-contrast"),
             );
             if player.confirmed && !player.paused && !player.advertisement {
@@ -4886,6 +4892,10 @@ mod presentation_tests {
         settle();
         capture(&shell.window, "full-from-light-narrow");
         assert!(shell.window.has_css_class("goosic-immersive"));
+        assert!(
+            !shell.backdrop.widget.is_visible(),
+            "the page's blurred backdrop is not drawn under the full player's opaque field"
+        );
         shell.window.add_css_class("goosic-high-contrast");
         shell.refresh_player();
         settle();
