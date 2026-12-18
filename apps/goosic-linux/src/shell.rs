@@ -66,7 +66,7 @@ use crate::player_bar::{BarActions, PlayerBar};
 use crate::side_panels::{LyricsPanel, PanelSwitch, QueueEdit, QueuePanel};
 use crate::sidebar_prefs::{Pin, SidebarPrefs};
 use crate::status_icon::{StatusIcon, TrayHandlers};
-use crate::system_sleep::SystemSleep;
+use crate::system_sleep::{hold_clock, SystemSleep};
 use crate::web_profile;
 use crate::{bridge, service, theme, ui};
 
@@ -342,7 +342,8 @@ impl Shell {
                         None => Player::new().snapshot(),
                     }
                 }),
-                toggle_pause: Box::new(forward_unit(weak, Shell::toggle_pause)),
+                play: Box::new(forward_unit(weak, Shell::system_play)),
+                pause: Box::new(forward_unit(weak, Shell::system_pause)),
                 next: Box::new(forward_unit(weak, Shell::next)),
                 previous: Box::new(forward_unit(weak, Shell::previous)),
                 stop: Box::new(forward_unit(weak, Shell::release_playback)),
@@ -527,9 +528,13 @@ impl Shell {
             let background = Background::start(app, &window);
             let system_sleep = SystemSleep::watch({
                 let weak = weak.clone();
-                move || {
+                move |entering| {
                     if let Some(shell) = weak.upgrade() {
-                        shell.pause_for_system_sleep();
+                        if entering {
+                            shell.pause_for_system_sleep();
+                        } else {
+                            shell.system_woke();
+                        }
                     }
                 }
             });
@@ -2617,7 +2622,7 @@ impl Shell {
     /// A report from the official page that passed the bridge's checks.
     fn receive_official(self: &Rc<Self>, event: BridgeEvent) {
         let loaded = self.official.loaded_video_id();
-        let (push, advance, sequence, nudge) = {
+        let (push, advance, sequence, nudge, repause) = {
             let mut player = self.player.borrow_mut();
             let sample = ReportedSample {
                 generation: event.generation,
@@ -2635,6 +2640,13 @@ impl Shell {
             }
             player.confirmed = true;
             player.paused = event.state != "playing";
+            // The page started the song on its own after the computer woke: pause it again, as
+            // the listener's pause, so the nudge and the end guard below treat it that way.
+            let repause = player.sleep_hold.should_repause(&event.state, hold_clock());
+            if repause {
+                player.listener_paused = true;
+                player.start_pending = false;
+            }
             player.advertisement = event.is_advertisement;
             player.current_time = event.current_time;
             player.duration = event.duration;
@@ -2748,9 +2760,14 @@ impl Shell {
                 push,
                 advance,
                 player.sample_sequence(event.sequence),
-                nudge || resume,
+                (nudge || resume) && !repause,
+                repause,
             )
         };
+        if repause {
+            diag!("goosic: sleep hold: paused a song the page restarted after waking");
+            self.official.pause();
+        }
         if let Some((volume, muted)) = push {
             self.official.set_volume(volume);
             self.official.set_muted(muted);
@@ -2850,6 +2867,10 @@ impl Shell {
                 let mut player = self.player.borrow_mut();
                 player.listener_paused = !paused;
                 player.listener_took_over = true;
+                if paused {
+                    // The listener's own Play ends any hold from the last sleep.
+                    player.sleep_hold.release();
+                }
             }
             if paused {
                 self.official.play(grant);

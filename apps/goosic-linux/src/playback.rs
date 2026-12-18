@@ -10,7 +10,7 @@ use goosic_shell_support::catalog::Track;
 use goosic_shell_support::media::MediaSnapshot;
 use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
 use goosic_shell_support::playback::{
-    clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackWatch,
+    clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackWatch, SleepHold,
 };
 use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrack, Snapshot};
 use goosic_shell_support::saved_queue::SavedQueue;
@@ -98,6 +98,8 @@ pub struct Player {
     pub paused: bool,
     /// A pause requested by the listener, distinct from the official page stopping at its end.
     pub listener_paused: bool,
+    /// Keeps a song paused after the computer wakes from a sleep that paused it.
+    pub sleep_hold: SleepHold,
     pub current_time: f64,
     pub duration: f64,
     pub volume: f64,
@@ -180,6 +182,7 @@ impl Player {
             transition_token: 0,
             paused: true,
             listener_paused: false,
+            sleep_hold: SleepHold::default(),
             current_time: 0.0,
             duration: 0.0,
             volume: 1.0,
@@ -299,6 +302,8 @@ impl Player {
     pub fn begin_track(&mut self) {
         self.paused = true;
         self.listener_paused = false;
+        // Choosing a song is the listener's own, so nothing from the last sleep holds it.
+        self.sleep_hold.release();
         self.current_time = 0.0;
         self.duration = 0.0;
         self.pending_seek = None;

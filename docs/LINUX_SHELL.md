@@ -725,6 +725,14 @@ silent until somebody presses Play. The Flatpak may talk to `org.freedesktop.log
 bus for this alone. Without a system bus the shell plays as before and the machine resumes where it
 left off.
 
+The pause alone did not hold, on any platform: it is a request to the page with only a moment before
+the machine sleeps, and a Bluetooth headset that reconnects on wake can send Play over MPRIS. So the
+shell also hears the `false` that logind sends after waking, and keeps a song that was loaded at
+sleep held (`playback::SleepHold`): a playing report from the page is answered with a pause, and a
+Play from MPRIS is turned down until the computer has been awake for 15 seconds. Pressing Play in
+Goosic, or choosing a song, ends the hold. Over MPRIS, Play and Pause each do only what they name;
+`PlayPause` pauses when the panel shows playing and plays otherwise.
+
 One of the two behaviours this section said had to be heard rather than argued has been: closing
 the window during playback left the page playing, with its stream uncorked. The other is still an
 expectation. WebKitGTK may throttle timers in a page whose view is hidden, which would slow the

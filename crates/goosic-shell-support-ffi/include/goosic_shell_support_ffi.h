@@ -107,6 +107,21 @@ bool goosic_end_guard_observe(GoosicEndGuard *guard, bool is_current, bool adver
                               bool listener_paused, bool *resume);
 bool goosic_end_guard_page_ended(GoosicEndGuard *guard, bool is_current);
 
+/* Keeping a song paused for sleep paused after the computer wakes. Hold one, zeroed, for the
+   shell's lifetime. Times are seconds on a clock of the shell's that only moves forward. */
+typedef struct GoosicSleepHold {
+    bool held;
+    bool woke;
+    double woke_at;
+    bool has_repaused;
+    double repaused_at;
+} GoosicSleepHold;
+void goosic_sleep_hold_sleeping(GoosicSleepHold *hold, bool has_track);
+void goosic_sleep_hold_woke(GoosicSleepHold *hold, double now);
+void goosic_sleep_hold_release(GoosicSleepHold *hold);
+bool goosic_sleep_hold_should_repause(GoosicSleepHold *hold, const char *state, double now);
+bool goosic_sleep_hold_allows_system_play(GoosicSleepHold *hold, double now);
+
 /* The system media controls, projected from confirmed state. */
 typedef struct GoosicMediaInput {
     bool has_track;

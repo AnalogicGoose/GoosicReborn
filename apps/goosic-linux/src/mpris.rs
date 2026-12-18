@@ -80,7 +80,10 @@ const INTROSPECTION: &str = r#"<node>
 /// What the bus may ask of the shell, and where it reads the state it rechecks against.
 pub struct MprisHandlers {
     pub snapshot: Box<dyn Fn() -> MediaSnapshot>,
-    pub toggle_pause: Box<dyn Fn()>,
+    /// Play and Pause each do only what they name, so a headset's Play can never pause and its
+    /// Pause can never play. The shell may still turn a Play down just after the computer wakes.
+    pub play: Box<dyn Fn()>,
+    pub pause: Box<dyn Fn()>,
     pub next: Box<dyn Fn()>,
     pub previous: Box<dyn Fn()>,
     pub stop: Box<dyn Fn()>,
@@ -341,7 +344,17 @@ impl Mpris {
                 .and_then(|value| value.get::<i64>())
         };
         match method {
-            "Play" | "Pause" | "PlayPause" => (self.handlers.toggle_pause)(),
+            "Play" => (self.handlers.play)(),
+            "Pause" => (self.handlers.pause)(),
+            "PlayPause" => {
+                let playing = NowPlaying::from_snapshot(&snapshot).playback_state
+                    == MediaPlaybackState::Playing;
+                if playing {
+                    (self.handlers.pause)();
+                } else {
+                    (self.handlers.play)();
+                }
+            }
             "Stop" => (self.handlers.stop)(),
             "Next" => (self.handlers.next)(),
             "Previous" => (self.handlers.previous)(),
