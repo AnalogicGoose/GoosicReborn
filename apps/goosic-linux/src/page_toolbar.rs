@@ -253,7 +253,7 @@ fn page_popover(menu: &PageMenu, actions: &Rc<Actions>) -> gtk::Popover {
             items.append(&choice);
             group.get_or_insert(choice);
         }
-        items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        ui::menu_separator(&items);
     }
     if !menu.tracks.is_empty() {
         {
@@ -305,7 +305,7 @@ fn page_popover(menu: &PageMenu, actions: &Rc<Actions>) -> gtk::Popover {
         }
     }
     if let Some(link) = ui::entity_link(&menu.entity) {
-        items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        ui::menu_separator(&items);
         ui::menu_item(&items, &popover, "Copy Link", move || ui::copy_text(&link));
     }
     popover

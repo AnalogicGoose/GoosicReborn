@@ -10,8 +10,9 @@ catalog, opens albums, artists and playlists, and plays through the official Web
 Rust's lease, with a queue, a now-playing bar, radio, and preferences that are saved and restored.
 It draws catalog artwork, follows a light, dark or system theme, shows the queue and synced lyrics
 beside the page, and has a settings screen that imports the previous Goosic's preferences. A page
-the service can continue — Home and the other editorial routes — fetches its next part when the list
-reaches the bottom, with a Load more row for a page too short to scroll, and a radio that runs out
+the service can continue — Home and the other editorial routes — fetches its next part when the end of the list
+comes into view, as the macOS continuation footer does, with only a small spinner while it loads and
+a retry glyph if it failed, and a radio that runs out
 follows its own station's cursor instead of seeding a new station from its last track. Only the rows
 after the last unchanged one are replaced when a page grows, so appending never moves what is on
 screen.

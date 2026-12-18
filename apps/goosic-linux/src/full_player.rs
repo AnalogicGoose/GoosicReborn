@@ -718,41 +718,51 @@ fn placeholder_cover(size: i32) -> gtk::Overlay {
 }
 
 fn build_full_more(actions: &Rc<BarActions>) -> gtk::MenuButton {
-    let popover = gtk::Popover::new();
-    popover.add_css_class("goosic-popover");
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    list.set_margin_top(6);
-    list.set_margin_bottom(6);
-    list.set_margin_start(6);
-    list.set_margin_end(6);
-    for (label, action) in [
-        ("Mini Player", 2),
-        ("Import Timed Lyrics…", 3),
-        ("Start radio", 0),
-        ("Stop playback", 1),
-        ("Sleep: 15 minutes", 15),
-        ("Sleep: 30 minutes", 30),
-        ("Sleep: 45 minutes", 45),
-        ("Sleep: 60 minutes", 60),
-        ("Sleep: End of this song", -1),
-        ("Turn off sleep timer", -2),
-    ] {
-        let button = gtk::Button::with_label(label);
-        let (actions, close) = (actions.clone(), popover.clone());
-        button.connect_clicked(move |_| {
-            close.popdown();
-            match action {
-                0 => (actions.radio)(),
-                1 => (actions.stop)(),
-                2 => (actions.mini_player)(),
-                3 => (actions.import_lyrics)(),
-                -2 => (actions.sleep)(0),
-                minutes => (actions.sleep)(minutes),
-            }
+    use crate::ui::{menu_entry, menu_separator};
+    let (popover, list) = crate::ui::menu_popover();
+    list.set_size_request(220, -1);
+    for (label, action) in [("Start Radio", 0), ("Stop Playback", 1)] {
+        let actions = actions.clone();
+        menu_entry(&list, &popover, label, move || match action {
+            0 => (actions.radio)(),
+            _ => (actions.stop)(),
         });
-        list.append(&button);
     }
-    popover.set_child(Some(&list));
+    menu_separator(&list);
+    let sleep_heading = gtk::Label::builder()
+        .label("Sleep Timer")
+        .xalign(0.0)
+        .margin_start(10)
+        .margin_top(4)
+        .margin_bottom(2)
+        .build();
+    sleep_heading.add_css_class("dim-label");
+    sleep_heading.add_css_class("goosic-menu-heading");
+    list.append(&sleep_heading);
+    for (label, minutes) in [
+        ("15 Minutes", 15),
+        ("30 Minutes", 30),
+        ("45 Minutes", 45),
+        ("1 Hour", 60),
+        ("End of Song", -1),
+        ("Turn Off Sleep Timer", 0),
+    ] {
+        let actions = actions.clone();
+        menu_entry(&list, &popover, label, move || (actions.sleep)(minutes));
+    }
+    menu_separator(&list);
+    {
+        let actions = actions.clone();
+        menu_entry(&list, &popover, "Import Timed Lyrics…", move || {
+            (actions.import_lyrics)()
+        });
+    }
+    {
+        let actions = actions.clone();
+        menu_entry(&list, &popover, "Mini Player", move || {
+            (actions.mini_player)()
+        });
+    }
     gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
         .tooltip_text("More playback actions")

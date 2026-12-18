@@ -5,6 +5,7 @@
 //! have widgets, so a 500-track album costs what a dozen rows cost, and a row's widgets are built
 //! when it is bound rather than kept for every row of every page.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use goosic_protocol::ArtistHeader;
@@ -356,16 +357,118 @@ pub(crate) fn context_click(
     widget.add_controller(keys);
 }
 
+/// A context menu as macOS draws one: a rounded glass panel of flat rows, each a symbolic glyph
+/// beside a left-aligned title, with thin separators between groups.
 pub(crate) fn menu_popover() -> (gtk::Popover, gtk::Box) {
-    let menu = column(4);
-    menu.set_margin_top(6);
-    menu.set_margin_bottom(6);
-    menu.set_margin_start(6);
-    menu.set_margin_end(6);
+    let menu = column(0);
+    menu.set_margin_top(5);
+    menu.set_margin_bottom(5);
+    menu.set_margin_start(5);
+    menu.set_margin_end(5);
+    menu.set_size_request(200, -1);
     let popover = gtk::Popover::new();
     popover.add_css_class("goosic-popover");
+    popover.set_has_arrow(false);
     popover.set_child(Some(&menu));
     (popover, menu)
+}
+
+/// The glyph a menu row shows beside its title, in the spirit of the Mac's menu symbols.
+fn menu_icon(label: &str) -> Option<&'static str> {
+    let label = label.trim_end_matches('…');
+    if label.starts_with("Pin ") || label.starts_with("Unpin ") {
+        return Some("view-pin-symbolic");
+    }
+    Some(match label {
+        "Play" => "media-playback-start-symbolic",
+        "Shuffle" => "media-playlist-shuffle-symbolic",
+        "Play Next" => "media-skip-forward-symbolic",
+        "Add to Queue" => "view-list-symbolic",
+        "Start Radio" => "network-wireless-symbolic",
+        "Like" => "emblem-favorite-symbolic",
+        "Go to Artist" => "avatar-default-symbolic",
+        "Go to Album" => "media-optical-symbolic",
+        "Add to Playlist" | "Add to Library" | "Subscribe" | "Add Account" | "New Playlist" => {
+            "list-add-symbolic"
+        }
+        "Remove from Liked Music"
+        | "Remove from Library"
+        | "Unsubscribe"
+        | "Remove from Up Next" => "list-remove-symbolic",
+        "Copy Link" => "edit-copy-symbolic",
+        "Open" => "document-open-symbolic",
+        "Edit Playlist" | "Manage Playlist" => "document-edit-symbolic",
+        "Move Up" => "go-up-symbolic",
+        "Move Down" => "go-down-symbolic",
+        "Sign Out" => "system-log-out-symbolic",
+        "Import Timed Lyrics" => "document-new-symbolic",
+        "Lyrics" => "chat-message-new-symbolic",
+        "Up Next" => "view-list-symbolic",
+        "Mini Player" => "view-restore-symbolic",
+        "Full-Screen Player" => "view-fullscreen-symbolic",
+        "Stop Playback" => "media-playback-stop-symbolic",
+        "Settings" => "emblem-system-symbolic",
+        _ => return None,
+    })
+}
+
+/// One menu row: a flat button holding a glyph and a left-aligned title. The glyph's space is
+/// kept even without one, so every title in a menu lines up as on the Mac.
+pub(crate) fn menu_entry(
+    menu: &gtk::Box,
+    popover: &gtk::Popover,
+    label: &str,
+    action: impl Fn() + 'static,
+) -> gtk::Button {
+    let button = menu_button(label, menu_icon(label));
+    let close = popover.clone();
+    button.connect_clicked(move |_| {
+        close.popdown();
+        action();
+    });
+    menu.append(&button);
+    button
+}
+
+/// A menu row's contents: the glyph's 16-pixel slot, then the title.
+pub(crate) fn menu_row(label: &str, icon: Option<&str>) -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let glyph = match icon {
+        Some(icon) => gtk::Image::from_icon_name(icon),
+        None => gtk::Image::new(),
+    };
+    glyph.set_pixel_size(16);
+    content.append(&glyph);
+    let title = gtk::Label::new(Some(label));
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    content.append(&title);
+    content
+}
+
+/// A flat menu-row button that is not yet in a menu, for controls a shell keeps updating.
+pub(crate) fn menu_button(label: &str, icon: Option<&str>) -> gtk::Button {
+    let button = gtk::Button::builder().child(&menu_row(label, icon)).build();
+    button.add_css_class("flat");
+    button.add_css_class("goosic-menu-item");
+    button
+}
+
+/// Changes a menu row's glyph and title in place.
+pub(crate) fn set_menu_row(button: &impl IsA<gtk::Button>, icon: &str, label: &str) {
+    let Some(content) = button.as_ref().child().and_downcast::<gtk::Box>() else {
+        return;
+    };
+    if let Some(glyph) = content.first_child().and_downcast::<gtk::Image>() {
+        if glyph.icon_name().as_deref() != Some(icon) {
+            glyph.set_icon_name(Some(icon));
+        }
+    }
+    if let Some(title) = content.last_child().and_downcast::<gtk::Label>() {
+        if title.label() != label {
+            title.set_label(label);
+        }
+    }
 }
 
 pub(crate) fn menu_item(
@@ -374,17 +477,14 @@ pub(crate) fn menu_item(
     label: &str,
     action: impl Fn() + 'static,
 ) {
-    let button = gtk::Button::with_label(label);
-    button.add_css_class("flat");
-    if let Some(child) = button.child().and_downcast::<gtk::Label>() {
-        child.set_xalign(0.0);
-    }
-    let close = popover.clone();
-    button.connect_clicked(move |_| {
-        close.popdown();
-        action();
-    });
-    menu.append(&button);
+    menu_entry(menu, popover, label, action);
+}
+
+/// A thin line between a menu's groups.
+pub(crate) fn menu_separator(menu: &gtk::Box) {
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    line.add_css_class("goosic-menu-separator");
+    menu.append(&line);
 }
 
 /// The docked translucent sidebar, matching the macOS screenshot: grouped routes with neutral
@@ -396,7 +496,7 @@ pub struct Sidebar {
     pub pins: gtk::Box,
     pub playlists: gtk::Box,
     pub account: gtk::Label,
-    pub avatar: gtk::Label,
+    pub avatar: AccountAvatar,
     pub connection: gtk::Label,
     pub status: gtk::Label,
     account_menu_box: gtk::Box,
@@ -413,73 +513,152 @@ impl Sidebar {
 }
 
 impl Sidebar {
+    /// Shows the signed-in account's name and picture, or Guest, at the foot of the sidebar.
+    pub fn show_account(&self, name: Option<&str>, avatar_url: Option<&str>) {
+        self.account.set_label(name.unwrap_or("Guest"));
+        self.avatar
+            .show(&self.actions.artwork, name.unwrap_or("Guest"), avatar_url);
+    }
+}
+
+/// The account's picture in a circle, as the Mac's `NativeMacAccountAvatar` draws it, with the
+/// name's initial underneath until the picture arrives, or for good when there is none.
+pub struct AccountAvatar {
+    pub root: gtk::Overlay,
+    initial: gtk::Label,
+    picture: gtk::Picture,
+    shown: RefCell<Option<String>>,
+}
+
+impl AccountAvatar {
+    pub fn new(size: i32) -> AccountAvatar {
+        let initial = gtk::Label::builder()
+            .label("G")
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .can_shrink(true)
+            .width_request(size)
+            .height_request(size)
+            .build();
+        let root = gtk::Overlay::builder()
+            .child(&initial)
+            .width_request(size)
+            .height_request(size)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        root.add_overlay(&picture);
+        root.set_overflow(gtk::Overflow::Hidden);
+        root.add_css_class("goosic-account-avatar");
+        if size < 28 {
+            root.add_css_class("goosic-account-avatar-small");
+        }
+        AccountAvatar {
+            root,
+            initial,
+            picture,
+            shown: RefCell::new(None),
+        }
+    }
+
+    /// Draws `name`'s initial and, once it has loaded, the picture at `url`. The same picture is
+    /// not fetched again on every redraw, and another account's picture never lingers.
+    pub fn show(&self, cache: &Rc<ArtworkCache>, name: &str, url: Option<&str>) {
+        let initial = name
+            .chars()
+            .next()
+            .unwrap_or('G')
+            .to_uppercase()
+            .to_string();
+        self.initial.set_label(&initial);
+        let url = url.filter(|url| !url.is_empty()).map(str::to_owned);
+        if *self.shown.borrow() == url {
+            return;
+        }
+        self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+        cache.show_picture(url.as_deref(), &self.picture);
+        self.shown.replace(url);
+    }
+}
+
+/// A one-off account picture for a menu or the Accounts settings.
+fn account_avatar(
+    cache: &Rc<ArtworkCache>,
+    name: &str,
+    url: Option<&str>,
+    size: i32,
+) -> gtk::Overlay {
+    let avatar = AccountAvatar::new(size);
+    avatar.show(cache, name, url);
+    avatar.root
+}
+
+impl Sidebar {
     pub fn update_account_menu(&self, facts: &ShellFacts) {
         while let Some(child) = self.account_menu_box.first_child() {
             self.account_menu_box.remove(&child);
         }
+        let (menu, popover) = (&self.account_menu_box, &self.account_popover);
         if !facts.accounts.is_empty() {
             let heading = dim("Accounts");
-            heading.set_margin_start(8);
-            heading.set_margin_top(2);
-            self.account_menu_box.append(&heading);
+            heading.add_css_class("goosic-menu-heading");
+            heading.set_margin_start(10);
+            heading.set_margin_top(4);
+            heading.set_margin_bottom(4);
+            menu.append(&heading);
             for account in &facts.accounts {
                 let active = facts.active_account_id.as_deref() == Some(account.id.as_str());
-                let label = if active {
-                    format!("●  {}", account.display_name)
-                } else {
-                    account.display_name.clone()
-                };
-                let button = gtk::Button::with_label(&label);
+                // The Mac's account rows: the account's picture beside its name, and a check
+                // on the one in use.
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                content.append(&account_avatar(
+                    &self.actions.artwork,
+                    &account.display_name,
+                    account.avatar_url.as_deref(),
+                    22,
+                ));
+                let name = gtk::Label::new(Some(&account.display_name));
+                name.set_xalign(0.0);
+                name.set_hexpand(true);
+                name.set_ellipsize(pango::EllipsizeMode::End);
+                content.append(&name);
+                if active {
+                    content.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+                }
+                let button = gtk::Button::builder().child(&content).build();
+                button.add_css_class("flat");
+                button.add_css_class("goosic-menu-item");
                 button.set_sensitive(!active && !facts.account_busy && facts.connected);
-                let (actions, close, id) = (
-                    self.actions.clone(),
-                    self.account_popover.clone(),
-                    account.id.clone(),
-                );
+                let (actions, close, id) =
+                    (self.actions.clone(), popover.clone(), account.id.clone());
                 button.connect_clicked(move |_| {
                     close.popdown();
                     (actions.switch_account)(id.clone());
                 });
-                self.account_menu_box.append(&button);
+                menu.append(&button);
             }
-            self.account_menu_box
-                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            menu_separator(menu);
         }
-        let add = gtk::Button::with_label("Add Account…");
+        let add = {
+            let actions = self.actions.clone();
+            menu_entry(menu, popover, "Add Account…", move || (actions.sign_in)())
+        };
         add.set_sensitive(facts.connected && !facts.account_busy);
-        {
-            let (actions, close) = (self.actions.clone(), self.account_popover.clone());
-            add.connect_clicked(move |_| {
-                close.popdown();
-                (actions.sign_in)();
-            });
-        }
-        self.account_menu_box.append(&add);
         if facts.active_account_id.is_some() {
-            let sign_out = gtk::Button::with_label("Sign Out");
+            let actions = self.actions.clone();
+            let sign_out = menu_entry(menu, popover, "Sign Out", move || (actions.sign_out)());
             sign_out.set_sensitive(!facts.account_busy);
-            {
-                let (actions, close) = (self.actions.clone(), self.account_popover.clone());
-                sign_out.connect_clicked(move |_| {
-                    close.popdown();
-                    (actions.sign_out)();
-                });
-            }
-            self.account_menu_box.append(&sign_out);
         }
-        self.account_menu_box
-            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let settings = gtk::Button::with_label("Settings…");
-        {
-            let (actions, close) = (self.actions.clone(), self.account_popover.clone());
-            settings.connect_clicked(move |_| {
-                close.popdown();
-                // The account menu opens Settings on Accounts, as the Mac's does.
-                set_settings_tab("accounts");
-                (actions.navigate)(Route::Settings);
-            });
-        }
-        self.account_menu_box.append(&settings);
+        menu_separator(menu);
+        let actions = self.actions.clone();
+        menu_entry(menu, popover, "Settings…", move || {
+            // The account menu opens Settings on Accounts, as the Mac's does.
+            set_settings_tab("accounts");
+            (actions.navigate)(Route::Settings);
+        });
     }
 
     /// Hides what the listener hid, with any heading left empty, and draws their pins.
@@ -549,7 +728,7 @@ impl Sidebar {
                         (actions.open_pin)(pin.clone())
                     });
                 }
-                menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                menu_separator(&menu);
                 if index > 0 {
                     let actions = actions.clone();
                     menu_item(&menu, &popover, "Move Up", move || {
@@ -571,7 +750,7 @@ impl Sidebar {
                         move || (actions.unpin)(pin.clone()),
                     );
                 }
-                menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                menu_separator(&menu);
                 {
                     let actions = actions.clone();
                     menu_item(&menu, &popover, "Edit Sidebar…", move || {
@@ -726,12 +905,7 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
     let account = single_line(plain("Guest"));
     account.set_max_width_chars(16);
     account.add_css_class("goosic-account-name");
-    let avatar = gtk::Label::builder()
-        .label("G")
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .build();
-    avatar.add_css_class("goosic-account-avatar");
+    let avatar = AccountAvatar::new(32);
     let account_text = column(1);
     account_text.set_valign(gtk::Align::Center);
     account_text.set_hexpand(true);
@@ -746,18 +920,12 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
 
     let account_contents = row(10);
     account_contents.set_valign(gtk::Align::Center);
-    account_contents.append(&avatar);
+    account_contents.append(&avatar.root);
     account_contents.append(&account_text);
     account_contents.append(&chevron);
 
-    let account_menu_box = column(4);
-    account_menu_box.set_margin_top(6);
-    account_menu_box.set_margin_bottom(6);
-    account_menu_box.set_margin_start(6);
-    account_menu_box.set_margin_end(6);
-    let account_popover = gtk::Popover::new();
-    account_popover.add_css_class("goosic-popover");
-    account_popover.set_child(Some(&account_menu_box));
+    let (account_popover, account_menu_box) = menu_popover();
+    account_menu_box.set_size_request(230, -1);
 
     let account_button = gtk::MenuButton::builder()
         .child(&account_contents)
@@ -1028,52 +1196,40 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             button.connect_clicked(move |_| (actions.create_playlist)());
             padded(&button, 4, 12)
         }
-        PageRow::PlaylistActions(id) => {
-            let controls = row(8);
-            let save = gtk::Button::with_label("Save to Library");
-            let remove = gtk::Button::with_label("Remove from Library");
-            let manage = gtk::Button::with_label("Manage Playlist");
-            for btn in [&save, &remove, &manage] {
-                btn.add_css_class("goosic-glass-pill-action");
-            }
-            let (id, actions) = (id.clone(), actions.clone());
-            let saved_id = id.clone();
-            let saved_actions = actions.clone();
-            save.connect_clicked(move |_| (saved_actions.save_playlist)(saved_id.clone(), true));
-            let removed_id = id.clone();
-            let removed_actions = actions.clone();
-            remove.connect_clicked(move |_| {
-                (removed_actions.save_playlist)(removed_id.clone(), false)
-            });
-            manage.connect_clicked(move |_| (actions.manage_playlist)(id.clone()));
-            controls.append(&save);
-            controls.append(&remove);
-            controls.append(&manage);
-            padded(&controls, 4, 10)
-        }
+        // Only a marker that hands the page's playlist to the toolbar's More menu, where macOS
+        // keeps Save to Library and Manage Playlist; it draws nothing of its own.
+        PageRow::PlaylistActions(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+        // macOS draws a page's loading, failure, empty and idle states centred in the content,
+        // a quiet glyph over a title and one line, not a left-aligned status line.
         PageRow::Loading { subject } => {
-            let loading = row(8);
+            let loading = page_state(None);
             loading.append(&gtk::Spinner::builder().spinning(true).build());
-            loading.append(&dim(&format!("Loading {subject}…")));
+            loading.append(&centered_dim(&format!("Loading {subject}…")));
             padded(&loading, 18, 18)
         }
         PageRow::Failure { title, detail } => {
-            let failure = column(6);
-            failure.append(&bold(title));
-            failure.append(&dim(detail));
-            failure.append(&retry_button("Try again", actions));
+            let failure = page_state(Some("dialog-warning-symbolic"));
+            failure.append(&centered_bold(title));
+            if !detail.is_empty() {
+                failure.append(&centered_dim(detail));
+            }
+            let retry = retry_button("Try Again", actions);
+            retry.set_halign(gtk::Align::Center);
+            failure.append(&retry);
             padded(&failure, 18, 18)
         }
         PageRow::Empty { title, message } => {
-            let empty = column(4);
-            empty.append(&bold(title));
-            empty.append(&dim(message));
+            let empty = page_state(Some("folder-music-symbolic"));
+            empty.append(&centered_bold(title));
+            empty.append(&centered_dim(message));
             padded(&empty, 18, 18)
         }
         PageRow::NotLoaded { subject } => {
-            let idle = column(6);
-            idle.append(&dim("Not loaded yet."));
-            idle.append(&retry_button(&format!("Load {subject}"), actions));
+            let idle = page_state(None);
+            idle.append(&centered_dim("Not loaded yet."));
+            let load = retry_button(&format!("Load {subject}"), actions);
+            load.set_halign(gtk::Align::Center);
+            idle.append(&load);
             padded(&idle, 18, 18)
         }
         PageRow::PlayAll(tracks) => {
@@ -1115,36 +1271,51 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
             button.connect_clicked(move |_| (actions.open)(EntityReference::Playlist(id.clone())));
             padded(&button, 6, 12)
         }
-        PageRow::Truncated => padded(
+        // macOS shows why a long page was cut only in debug mode; the count already says "100+".
+        PageRow::Truncated if crate::diagnostics::enabled() => padded(
             &dim("This page was long, so only the first part is shown."),
             4,
             18,
         ),
+        PageRow::Truncated => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         PageRow::Settings(facts) => padded(&settings_page(facts, actions), 8, 24),
+        // macOS `NativeMacCatalogSurface`'s continuation footer: the next part loads by itself
+        // as the end of the list comes into view, with a small spinner while it does and a
+        // quiet retry glyph when it failed. There is no Load more button.
         PageRow::More(more) => {
-            let line = row(8);
-            let action_button = |label: &str| {
-                let button = gtk::Button::with_label(label);
-                button.add_css_class("goosic-glass-pill-action");
-                let actions = actions.clone();
-                button.connect_clicked(move |_| (actions.load_more)());
-                button
-            };
+            let footer = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .halign(gtk::Align::Center)
+                .height_request(28)
+                .build();
+            footer.add_css_class("goosic-continuation");
             match more {
-                MoreRow::Available => line.append(&action_button("Load more")),
+                MoreRow::Available => {
+                    // The row is bound as it nears the viewport, which is the Mac's onAppear.
+                    let actions = actions.clone();
+                    glib::idle_add_local_once(move || (actions.load_more)());
+                }
                 MoreRow::Loading => {
-                    line.append(&gtk::Spinner::builder().spinning(true).build());
-                    line.append(&dim("Loading more…"));
+                    let spinner = gtk::Spinner::builder().spinning(true).build();
+                    spinner.update_property(&[gtk::accessible::Property::Label("Loading more")]);
+                    footer.append(&spinner);
                 }
                 MoreRow::Failed(message) => {
-                    line.append(&dim(&crate::diagnostics::failure(
+                    let retry = gtk::Button::from_icon_name("view-refresh-symbolic");
+                    retry.add_css_class("flat");
+                    retry.add_css_class("circular");
+                    retry.set_tooltip_text(Some(&crate::diagnostics::failure(
                         "Couldn't load more",
                         message,
                     )));
-                    line.append(&action_button("Try again"));
+                    retry
+                        .update_property(&[gtk::accessible::Property::Label("Retry loading more")]);
+                    let actions = actions.clone();
+                    retry.connect_clicked(move |_| (actions.load_more)());
+                    footer.append(&retry);
                 }
             }
-            padded(&line, 8, 24)
+            padded(&footer, 4, 20)
         }
     }
 }
@@ -1942,125 +2113,73 @@ fn track_menu(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gt
 /// A song's menu, from its More button or a right-click on it, in the order and with the names the
 /// Mac and Windows menus use.
 fn track_popover(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) -> gtk::Popover {
-    let popover = gtk::Popover::new();
-    popover.add_css_class("goosic-popover");
-    let menu = column(4);
-    menu.set_margin_start(6);
-    menu.set_margin_end(6);
-    menu.set_margin_top(6);
-    menu.set_margin_bottom(6);
-
-    let play_btn = gtk::Button::with_label("Play");
+    let (popover, menu) = menu_popover();
     {
-        let (track, context, action, close) = (
-            track.clone(),
-            context.clone(),
-            actions.clone(),
-            popover.clone(),
-        );
-        play_btn.connect_clicked(move |_| {
-            close.popdown();
-            (action.play)(track.clone(), context.clone());
+        let (track, context, action) = (track.clone(), context.clone(), actions.clone());
+        menu_item(&menu, &popover, "Play", move || {
+            (action.play)(track.clone(), context.clone())
         });
     }
-    menu.append(&play_btn);
-
     for (label, next) in [("Play Next", true), ("Add to Queue", false)] {
-        let button = gtk::Button::with_label(label);
-        let (track, action, close) = (track.clone(), actions.clone(), popover.clone());
-        button.connect_clicked(move |_| {
-            close.popdown();
-            (action.queue_track)(track.clone(), next);
+        let (track, action) = (track.clone(), actions.clone());
+        menu_item(&menu, &popover, label, move || {
+            (action.queue_track)(track.clone(), next)
         });
-        menu.append(&button);
     }
-
-    let radio_btn = gtk::Button::with_label("Start Radio");
     {
-        let (track, action, close) = (track.clone(), actions.clone(), popover.clone());
-        radio_btn.connect_clicked(move |_| {
-            close.popdown();
-            (action.start_radio_for)(track.clone());
+        let (track, action) = (track.clone(), actions.clone());
+        menu_item(&menu, &popover, "Start Radio", move || {
+            (action.start_radio_for)(track.clone())
         });
     }
-    menu.append(&radio_btn);
     if !track.video_id.is_empty() {
         let pin = Pin::song(track);
-        let pin_btn = gtk::Button::with_label(&pin_label(&pin, actions));
-        let (action, close) = (actions.clone(), popover.clone());
-        pin_btn.connect_clicked(move |_| {
-            close.popdown();
-            (action.toggle_pin)(pin.clone());
+        let label = pin_label(&pin, actions);
+        let action = actions.clone();
+        menu_item(&menu, &popover, &label, move || {
+            (action.toggle_pin)(pin.clone())
         });
-        menu.append(&pin_btn);
     }
-
     if (actions.can_edit_library)() {
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let like = gtk::Button::with_label("Like");
-        let id = track.video_id.clone();
-        let action = actions.clone();
-        let close = popover.clone();
-        like.connect_clicked(move |_| {
-            close.popdown();
-            (action.like_track)(id.clone());
-        });
-        let unlike = gtk::Button::with_label("Remove from Liked Music");
-        let id = track.video_id.clone();
-        let action = actions.clone();
-        let close = popover.clone();
-        unlike.connect_clicked(move |_| {
-            close.popdown();
-            (action.unlike_track)(id.clone());
-        });
-        menu.append(&like);
-        menu.append(&unlike);
+        menu_separator(&menu);
+        for (label, liked) in [("Like", true), ("Remove from Liked Music", false)] {
+            let (id, action) = (track.video_id.clone(), actions.clone());
+            menu_item(&menu, &popover, label, move || {
+                if liked {
+                    (action.like_track)(id.clone())
+                } else {
+                    (action.unlike_track)(id.clone())
+                }
+            });
+        }
     }
     if track.artist_id.is_some() || track.album_id.is_some() {
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        menu_separator(&menu);
         if let Some(artist_id) = &track.artist_id {
-            let button = gtk::Button::with_label("Go to Artist");
-            let (id, action, close) = (artist_id.clone(), actions.clone(), popover.clone());
-            button.connect_clicked(move |_| {
-                close.popdown();
-                (action.open)(EntityReference::Artist(id.clone()));
+            let (id, action) = (artist_id.clone(), actions.clone());
+            menu_item(&menu, &popover, "Go to Artist", move || {
+                (action.open)(EntityReference::Artist(id.clone()))
             });
-            menu.append(&button);
         }
         if let Some(album_id) = &track.album_id {
-            let button = gtk::Button::with_label("Go to Album");
-            let (id, action, close) = (album_id.clone(), actions.clone(), popover.clone());
-            button.connect_clicked(move |_| {
-                close.popdown();
-                (action.open)(EntityReference::Album(id.clone()));
+            let (id, action) = (album_id.clone(), actions.clone());
+            menu_item(&menu, &popover, "Go to Album", move || {
+                (action.open)(EntityReference::Album(id.clone()))
             });
-            menu.append(&button);
         }
     }
     if (actions.can_edit_library)() {
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let add = gtk::Button::with_label("Add to Playlist…");
-        let id = track.video_id.clone();
-        let action = actions.clone();
-        let close = popover.clone();
-        add.connect_clicked(move |_| {
-            close.popdown();
-            (action.add_to_playlist)(id.clone());
+        menu_separator(&menu);
+        let (id, action) = (track.video_id.clone(), actions.clone());
+        menu_item(&menu, &popover, "Add to Playlist…", move || {
+            (action.add_to_playlist)(id.clone())
         });
-        menu.append(&add);
     }
     if !track.video_id.is_empty() {
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let copy = gtk::Button::with_label("Copy Link");
+        menu_separator(&menu);
         let url = format!("https://music.youtube.com/watch?v={}", track.video_id);
-        let close = popover.clone();
-        copy.connect_clicked(move |btn| {
-            close.popdown();
-            btn.clipboard().set_text(&url);
-        });
-        menu.append(&copy);
+        menu_item(&menu, &popover, "Copy Link", move || copy_text(&url));
     }
-    popover.set_child(Some(&menu));
     popover
 }
 
@@ -2114,7 +2233,7 @@ pub(crate) fn entity_popover(
             (actions.play_entity)(entity.clone(), shuffle)
         });
     }
-    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    menu_separator(&menu);
     let id = match entity {
         EntityReference::Album(id)
         | EntityReference::Artist(id)
@@ -2157,7 +2276,7 @@ pub(crate) fn entity_popover(
         }
     }
     if let Some(link) = entity_link(entity) {
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        menu_separator(&menu);
         menu_item(&menu, &popover, "Copy Link", move || copy_text(&link));
     }
     popover
@@ -2457,34 +2576,22 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     content.append(&dim(
         "Leave songs marked explicit out of lists and shelves.",
     ));
-    let start = column(8);
-    start.append(&plain("Start page"));
-    let start_row = row(4);
-    start_row.add_css_class("goosic-search-segments");
-    start_row.set_halign(gtk::Align::Start);
-    let mut first_start: Option<gtk::ToggleButton> = None;
-    for (value, label) in [
-        ("home", "Home"),
-        ("library", "Library"),
-        ("liked", "Liked songs"),
-        ("last", "Last page"),
-    ] {
-        let button = gtk::ToggleButton::with_label(label);
-        button.add_css_class("goosic-segment-button");
-        match &first_start {
-            Some(first) => button.set_group(Some(first)),
-            None => first_start = Some(button.clone()),
-        }
-        button.set_active(facts.start_page == value);
+    // The Mac's "Open Goosic to:" pop-up button.
+    let start = row(10);
+    start.append(&plain("Open Goosic to:"));
+    {
         let actions = actions.clone();
-        button.connect_toggled(move |button| {
-            if button.is_active() {
-                (actions.set_start_page)(value.to_owned());
-            }
-        });
-        start_row.append(&button);
+        start.append(&choice_menu(
+            &[
+                ("last", "Where I Left Off"),
+                ("home", "Home"),
+                ("library", "Library"),
+                ("liked", "Liked Music"),
+            ],
+            &facts.start_page,
+            move |value| (actions.set_start_page)(value.to_owned()),
+        ));
     }
-    start.append(&start_row);
     content.append(&start);
     general.append(&content);
 
@@ -2544,7 +2651,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     }
     playback_tab.append(&playback_group);
 
-    let motion = settings_group("Motion & Diagnostics");
+    let motion = settings_group("Motion & Debugging");
     let reduce = wrapped_check("Reduce motion");
     reduce.set_active(facts.reduce_motion);
     {
@@ -2555,6 +2662,8 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     motion.append(&dim(
         "Skip decorative animation, on top of the system setting.",
     ));
+    // A tuning switch for the glass renderer, kept with the other technical controls: macOS has
+    // no such setting, so it shows only in debug mode.
     let bending = wrapped_check("Bend light through glass");
     let can_bend = crate::glass::blur_enabled() && crate::liquid_glass::available();
     bending.set_active(can_bend && crate::liquid_glass::bending_enabled());
@@ -2563,13 +2672,15 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         crate::liquid_glass::set_bending_enabled(button.is_active());
         crate::glass::redraw_all();
     });
-    motion.append(&bending);
-    motion.append(&dim(if can_bend {
-        "Liquid Glass refracts what is behind it. Turn this off for smoother scrolling on slower \
-         graphics; glass stays frosted."
-    } else {
-        "This graphics setup cannot bend light, so glass stays frosted."
-    }));
+    if facts.debug_mode {
+        motion.append(&bending);
+        motion.append(&dim(if can_bend {
+            "Liquid Glass refracts what is behind it. Turn this off for smoother scrolling on \
+             slower graphics; glass stays frosted."
+        } else {
+            "This graphics setup cannot bend light, so glass stays frosted."
+        }));
+    }
     let debug = wrapped_check("Debug mode");
     debug.set_active(facts.debug_mode);
     {
@@ -2591,20 +2702,23 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         use goosic_shell_support::updates::UpdateChannel;
         let channel_row = row(10);
         channel_row.append(&plain("Updates:"));
-        let channel = gtk::DropDown::from_strings(&["Stable", "Experimental"]);
-        channel.set_selected(match facts.update_channel {
-            UpdateChannel::Stable => 0,
-            UpdateChannel::Experimental => 1,
-        });
-        channel.set_tooltip_text(Some("Which releases Goosic offers"));
+        let current = match facts.update_channel {
+            UpdateChannel::Stable => "stable",
+            UpdateChannel::Experimental => "experimental",
+        };
         let actions = actions.clone();
-        channel.connect_selected_notify(move |dropdown| {
-            (actions.set_update_channel)(if dropdown.selected() == 1 {
-                UpdateChannel::Experimental
-            } else {
-                UpdateChannel::Stable
-            });
-        });
+        let channel = choice_menu(
+            &[("stable", "Stable"), ("experimental", "Experimental")],
+            current,
+            move |value| {
+                (actions.set_update_channel)(if value == "experimental" {
+                    UpdateChannel::Experimental
+                } else {
+                    UpdateChannel::Stable
+                })
+            },
+        );
+        channel.set_tooltip_text(Some("Which releases Goosic offers"));
         channel_row.append(&channel);
         updates.append(&channel_row);
         updates.append(&dim(match facts.update_channel {
@@ -2702,47 +2816,48 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
     shortcuts.set_child(Some(&keys));
     advanced.append(&shortcuts);
 
+    // The Mac's Accounts list: each account's picture and name, "In use" on the one playing,
+    // Use on the others, and Sign Out or Remove beside it.
     let accounts = settings_group("Accounts");
-    accounts.append(&dim(if facts.accounts.is_empty() {
-        "Sign in to use your YouTube Music account."
-    } else {
-        "Choose the account Goosic uses for playback."
-    }));
-    let add = gtk::Button::builder()
-        .label("Add account")
-        .halign(gtk::Align::Start)
-        .sensitive(facts.connected && !facts.account_busy)
-        .build();
-    add.add_css_class("goosic-glass-pill-action");
-    {
-        let actions = actions.clone();
-        add.connect_clicked(move |_| (actions.sign_in)());
+    if facts.accounts.is_empty() {
+        accounts.append(&dim("Sign in to use your YouTube Music account."));
     }
-    accounts.append(&add);
     for account in &facts.accounts {
         let active = facts.active_account_id.as_deref() == Some(account.id.as_str());
-        let line = row(8);
+        let line = row(10);
+        line.add_css_class("goosic-account-line");
+        line.append(&account_avatar(
+            &actions.artwork,
+            &account.display_name,
+            account.avatar_url.as_deref(),
+            34,
+        ));
         let text = column(2);
         text.set_hexpand(true);
-        text.append(&plain(&account.display_name));
-        text.append(&dim(account
-            .email
-            .as_deref()
-            .or(account.channel.as_deref())
-            .unwrap_or("YouTube Music account")));
-        line.append(&text);
-        if active {
-            let label = dim("Active");
-            label.set_valign(gtk::Align::Center);
-            line.append(&label);
+        text.set_valign(gtk::Align::Center);
+        text.append(&single_line(plain(&account.display_name)));
+        text.append(&single_line(dim(if active {
+            "In use"
         } else {
-            let switch = gtk::Button::with_label("Switch");
-            switch.set_sensitive(!facts.account_busy);
+            account
+                .email
+                .as_deref()
+                .or(account.channel.as_deref())
+                .unwrap_or("YouTube Music account")
+        })));
+        line.append(&text);
+        if !active {
+            let switch = gtk::Button::with_label("Use");
+            switch.add_css_class("goosic-glass-pill-action");
+            switch.set_valign(gtk::Align::Center);
+            switch.set_sensitive(!facts.account_busy && facts.connected);
             let (actions, id) = (actions.clone(), account.id.clone());
             switch.connect_clicked(move |_| (actions.switch_account)(id.clone()));
             line.append(&switch);
         }
-        let leave = gtk::Button::with_label(if active { "Sign out" } else { "Remove" });
+        let leave = gtk::Button::with_label(if active { "Sign Out" } else { "Remove" });
+        leave.add_css_class("goosic-glass-pill-action");
+        leave.set_valign(gtk::Align::Center);
         leave.set_sensitive(!facts.account_busy);
         let (actions, id) = (actions.clone(), account.id.clone());
         leave.connect_clicked(move |_| {
@@ -2755,16 +2870,22 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         line.append(&leave);
         accounts.append(&line);
     }
-    accounts.append(&dim(
-        "Sign-in data stays in each account's local web profile.",
-    ));
+    let add = gtk::Button::builder()
+        .label(if facts.accounts.is_empty() {
+            "Sign In with Google…"
+        } else {
+            "Add Account…"
+        })
+        .halign(gtk::Align::Start)
+        .sensitive(facts.connected && !facts.account_busy)
+        .build();
+    add.add_css_class("goosic-glass-pill-action");
+    {
+        let actions = actions.clone();
+        add.connect_clicked(move |_| (actions.sign_in)());
+    }
+    accounts.append(&add);
     accounts_tab.append(&accounts);
-
-    let playback = settings_group("Playback");
-    playback.append(&plain(
-        "Volume, shuffle, repeat and autoplay are available in the player controls.",
-    ));
-    playback_tab.append(&playback);
 
     let migration = settings_group("Previous Goosic install");
     if facts.legacy_imported {
@@ -2781,16 +2902,17 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         let actions = actions.clone();
         import.connect_clicked(move |_| (actions.import_legacy)());
         migration.append(&import);
-    } else {
-        migration.append(&dim("No previous install was found."));
     }
-    accounts_tab.append(&migration);
+    // With nothing to import there is nothing to say, so the group is left out.
+    if facts.legacy_imported || facts.legacy_available {
+        accounts_tab.append(&migration);
+    }
 
-    let connection = settings_group("Connection");
+    let connection = settings_group("Service Status");
     connection.append(&plain(if facts.connected {
         "Connected"
     } else {
-        "Unavailable. Restart Goosic to reconnect."
+        "Offline. Restart Goosic to reconnect."
     }));
     advanced.append(&connection);
     settings_tabs([
@@ -2858,6 +2980,46 @@ fn settings_tabs(tabs: [(&str, &str, gtk::Box); 4]) -> gtk::Box {
     outer
 }
 
+/// A pop-up button as macOS draws one in a form: the current choice and a small chevron, opening
+/// a menu with a tick beside the chosen row. GTK's own drop-down looks out of place beside it.
+fn choice_menu(
+    choices: &[(&'static str, &'static str)],
+    current: &str,
+    on_pick: impl Fn(&'static str) + 'static,
+) -> gtk::MenuButton {
+    let shown = choices
+        .iter()
+        .find(|(value, _)| *value == current)
+        .or(choices.first())
+        .map_or("", |(_, label)| *label);
+    let face = row(6);
+    face.append(&plain(shown));
+    let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+    chevron.set_pixel_size(12);
+    chevron.add_css_class("dim-label");
+    face.append(&chevron);
+    let (popover, menu) = menu_popover();
+    let on_pick = Rc::new(on_pick);
+    for (value, label) in choices.iter().copied() {
+        let tick = (value == current).then_some("object-select-symbolic");
+        let button = menu_button(label, tick);
+        let (close, on_pick) = (popover.clone(), on_pick.clone());
+        button.connect_clicked(move |_| {
+            close.popdown();
+            on_pick(value);
+        });
+        menu.append(&button);
+    }
+    let picker = gtk::MenuButton::builder()
+        .child(&face)
+        .popover(&popover)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .build();
+    picker.add_css_class("goosic-choice-menu");
+    picker
+}
+
 fn settings_group(title: &str) -> gtk::Box {
     let group = column(10);
     group.add_css_class("goosic-settings-group");
@@ -2920,6 +3082,42 @@ fn artwork_picture(
         "goosic-artwork"
     });
     frame
+}
+
+/// A centred page state as macOS draws it: an optional glyph, then the lines the caller adds.
+fn page_state(icon: Option<&str>) -> gtk::Box {
+    let state = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .margin_top(72)
+        .margin_bottom(72)
+        .build();
+    state.add_css_class("goosic-page-state");
+    if let Some(icon) = icon {
+        let glyph = gtk::Image::from_icon_name(icon);
+        glyph.set_pixel_size(40);
+        glyph.add_css_class("dim-label");
+        state.append(&glyph);
+    }
+    state
+}
+
+fn centered_bold(text: &str) -> gtk::Label {
+    let label = bold(text);
+    label.set_xalign(0.5);
+    label.set_justify(gtk::Justification::Center);
+    label.set_halign(gtk::Align::Center);
+    label
+}
+
+fn centered_dim(text: &str) -> gtk::Label {
+    let label = dim(text);
+    label.set_xalign(0.5);
+    label.set_justify(gtk::Justification::Center);
+    label.set_halign(gtk::Align::Center);
+    label.set_max_width_chars(60);
+    label
 }
 
 fn padded(widget: &impl IsA<gtk::Widget>, top: i32, bottom: i32) -> gtk::Widget {

@@ -134,19 +134,33 @@ impl PlayerBar {
         let previous = icon_button("media-skip-backward-symbolic", "Previous");
         let play_pause = icon_button("media-playback-start-symbolic", "Play");
         let next = icon_button("media-skip-forward-symbolic", "Next");
-        let mute = icon_button("audio-volume-high-symbolic", "Mute");
+        let mute = crate::ui::menu_button("Mute", Some("audio-volume-muted-symbolic"));
         let repeat = icon_button("media-playlist-repeat-symbolic", "Repeat off");
         repeat.add_css_class("goosic-subtle-control");
-        let stop = gtk::Button::with_label("Stop playback");
-        let radio = gtk::Button::with_label("Start radio");
+        let stop = crate::ui::menu_button("Stop Playback", Some("media-playback-stop-symbolic"));
+        let radio = crate::ui::menu_button("Start Radio", Some("network-wireless-symbolic"));
         let shuffle = gtk::ToggleButton::builder()
             .icon_name("media-playlist-shuffle-symbolic")
             .tooltip_text("Shuffle")
             .valign(gtk::Align::Center)
             .build();
         shuffle.add_css_class("goosic-subtle-control");
-        let autoplay = gtk::ToggleButton::with_label("Autoplay");
-        autoplay.set_tooltip_text(Some("Keep playing when the queue runs out"));
+        // A check row, as the Mac's menus draw a setting: the tick shows while it is on.
+        let autoplay = gtk::ToggleButton::builder()
+            .child(&crate::ui::menu_row(
+                "Autoplay",
+                Some("object-select-symbolic"),
+            ))
+            .tooltip_text("Keep playing when the queue runs out")
+            .build();
+        autoplay.add_css_class("flat");
+        autoplay.add_css_class("goosic-menu-item");
+        if let Some(tick) = autoplay.child().and_then(|content| content.first_child()) {
+            tick.set_opacity(0.0);
+            autoplay.connect_toggled(move |toggle| {
+                tick.set_opacity(if toggle.is_active() { 1.0 } else { 0.0 });
+            });
+        }
         let lyrics = gtk::ToggleButton::builder()
             .icon_name("chat-message-new-symbolic")
             .tooltip_text("Show lyrics")
@@ -471,7 +485,16 @@ impl PlayerBar {
         } else {
             "audio-volume-high-symbolic"
         };
-        set_icon(&self.mute, speaker_icon);
+        let muted = player.muted || player.volume <= 0.001;
+        crate::ui::set_menu_row(
+            &self.mute,
+            if muted {
+                "audio-volume-high-symbolic"
+            } else {
+                "audio-volume-muted-symbolic"
+            },
+            if muted { "Unmute" } else { "Mute" },
+        );
         self.mute.set_sensitive(!player.advertisement);
         set_icon(&self.volume_button, speaker_icon);
         set_icon(&self.volume_close, speaker_icon);
@@ -547,85 +570,70 @@ pub fn build_more_menu(
     stop: &gtk::Button,
     mute: &gtk::Button,
 ) -> gtk::MenuButton {
-    let popover = gtk::Popover::new();
-    popover.add_css_class("goosic-popover");
-    let extra = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    extra.set_margin_top(6);
-    extra.set_margin_bottom(6);
-    extra.set_margin_start(6);
-    extra.set_margin_end(6);
-
-    let full = gtk::Button::with_label("Full-Screen Player");
+    use crate::ui::{menu_entry, menu_separator};
+    // The Mac's player More menu, in its order: what plays, the sleep timer and mute, then the
+    // lyrics, Up Next and player windows.
+    let (popover, menu) = crate::ui::menu_popover();
+    menu.set_size_request(220, -1);
+    for control in [radio, stop, mute] {
+        let close = popover.clone();
+        control.connect_clicked(move |_| close.popdown());
+    }
+    menu.append(radio);
+    menu.append(autoplay);
+    menu.append(stop);
+    menu_separator(&menu);
+    let sleep_heading = gtk::Label::builder()
+        .label("Sleep Timer")
+        .xalign(0.0)
+        .margin_start(10)
+        .margin_top(4)
+        .margin_bottom(2)
+        .build();
+    sleep_heading.add_css_class("dim-label");
+    sleep_heading.add_css_class("goosic-menu-heading");
+    menu.append(&sleep_heading);
+    for (label, minutes) in [
+        ("15 Minutes", 15),
+        ("30 Minutes", 30),
+        ("45 Minutes", 45),
+        ("1 Hour", 60),
+        ("End of Song", -1),
+        ("Turn Off Sleep Timer", 0),
+    ] {
+        let actions = actions.clone();
+        menu_entry(&menu, &popover, label, move || (actions.sleep)(minutes));
+    }
+    menu_separator(&menu);
+    menu.append(mute);
     {
-        let (actions, close) = (actions.clone(), popover.clone());
-        full.connect_clicked(move |_| {
-            close.popdown();
-            (actions.expand)();
+        let actions = actions.clone();
+        menu_entry(&menu, &popover, "Import Timed Lyrics…", move || {
+            (actions.import_lyrics)()
         });
     }
-    extra.append(&full);
-    let mini = gtk::Button::with_label("Mini Player");
-    {
-        let (actions, close) = (actions.clone(), popover.clone());
-        mini.connect_clicked(move |_| {
-            close.popdown();
-            (actions.mini_player)();
-        });
-    }
-    extra.append(&mini);
-    let import = gtk::Button::with_label("Import Timed Lyrics…");
-    {
-        let (actions, close) = (actions.clone(), popover.clone());
-        import.connect_clicked(move |_| {
-            close.popdown();
-            (actions.import_lyrics)();
-        });
-    }
-    extra.append(&import);
     for (label, is_lyrics) in [("Lyrics", true), ("Up Next", false)] {
-        let button = gtk::Button::with_label(label);
-        let (actions, close) = (actions.clone(), popover.clone());
-        button.connect_clicked(move |_| {
-            close.popdown();
+        let actions = actions.clone();
+        menu_entry(&menu, &popover, label, move || {
             if is_lyrics {
                 (actions.lyrics)();
             } else {
                 (actions.queue)();
             }
         });
-        extra.append(&button);
     }
-    extra.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    extra.append(radio);
-    extra.append(autoplay);
-    extra.append(mute);
-    extra.append(stop);
-    extra.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let sleep_label = gtk::Label::builder()
-        .label("Sleep timer")
-        .xalign(0.0)
-        .margin_start(8)
-        .margin_top(4)
-        .build();
-    sleep_label.add_css_class("dim-label");
-    extra.append(&sleep_label);
-    for (label, minutes) in [
-        ("15 minutes", 15),
-        ("30 minutes", 30),
-        ("45 minutes", 45),
-        ("60 minutes", 60),
-        ("End of this song", -1),
-        ("Turn off sleep timer", 0),
-    ] {
-        let button = gtk::Button::with_label(label);
-        let (actions, close) = (actions.clone(), popover.clone());
-        button.connect_clicked(move |_| {
-            close.popdown();
-            (actions.sleep)(minutes);
+    {
+        let actions = actions.clone();
+        menu_entry(&menu, &popover, "Mini Player", move || {
+            (actions.mini_player)()
         });
-        extra.append(&button);
     }
-    popover.set_child(Some(&extra));
+    {
+        let actions = actions.clone();
+        menu_entry(&menu, &popover, "Full-Screen Player", move || {
+            (actions.expand)()
+        });
+    }
     gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
         .tooltip_text("More playback controls")

@@ -810,9 +810,8 @@ impl Browser {
             Route::Library => match facts.account {
                 None => rows.push(PageRow::Empty {
                     title: "Not connected to an account".to_owned(),
-                    message: "The catalog is browsed as a guest, so there is no personal \
-                              library to read. Sign in from Settings to create an isolated \
-                              account profile."
+                    message: "Sign in from the account menu to load your playlists, liked \
+                              songs, albums, and artists."
                         .to_owned(),
                 }),
                 Some(_) => {
@@ -833,8 +832,8 @@ impl Browser {
                 ));
             }
             _ => rows.push(PageRow::Empty {
-                title: "Not in the Linux shell yet".to_owned(),
-                message: "This screen arrives in a later slice.".to_owned(),
+                title: "Nothing to show".to_owned(),
+                message: "This page has nothing to show yet.".to_owned(),
             }),
         }
         rows
@@ -917,7 +916,7 @@ impl Browser {
             _ => {
                 rows.push(PageRow::Header {
                     title: kind.to_owned(),
-                    subtitle: "Loading from YouTube Music".to_owned(),
+                    subtitle: String::new(),
                 });
                 if let (EntityReference::Playlist(id), Some(_)) = (entity, &facts.account) {
                     rows.push(PageRow::PlaylistActions(id.clone()));

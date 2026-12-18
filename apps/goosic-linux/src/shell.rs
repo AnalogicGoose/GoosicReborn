@@ -2086,9 +2086,13 @@ impl Shell {
     fn render(&self) {
         self.keep_clocks();
         let facts = self.facts.borrow().clone();
+        let avatar_url = facts
+            .active_account_id
+            .as_deref()
+            .and_then(|id| facts.accounts.iter().find(|account| account.id == id))
+            .and_then(|account| account.avatar_url.as_deref());
         self.sidebar
-            .account
-            .set_label(facts.account.as_deref().unwrap_or("Guest"));
+            .show_account(facts.account.as_deref(), avatar_url);
         let detail = if !facts.connected {
             "Offline"
         } else if facts.account.is_some() {
@@ -2097,15 +2101,6 @@ impl Shell {
             "Browsing as a guest"
         };
         self.sidebar.connection.set_label(detail);
-        self.sidebar.avatar.set_label(
-            &facts
-                .account
-                .as_deref()
-                .and_then(|name| name.chars().next())
-                .unwrap_or('G')
-                .to_uppercase()
-                .to_string(),
-        );
         self.sidebar.update_account_menu(&facts);
         let (rows, searching, menu) = {
             let browser = self.browser.borrow();
