@@ -13,7 +13,7 @@ use goosic_shell_support::media::{
     CommandAvailability, MediaPlaybackState, MediaSnapshot, NowPlaying,
 };
 use goosic_shell_support::navigation::PlaybackTransition;
-use goosic_shell_support::playback::{AdPlaybackRecovery, EndGuard};
+use goosic_shell_support::playback::{AdPlaybackRecovery, EndGuard, SleepHold};
 use goosic_shell_support::{artwork, bridge, hero, login};
 
 use crate::{borrow, hand_over};
@@ -338,6 +338,119 @@ pub unsafe extern "C" fn goosic_end_guard_page_ended(
     advance
 }
 
+// ---- Staying paused after the computer wakes -------------------------------------------------
+
+/// What [`SleepHold`] remembers. A shell holds one for its lifetime, zeroed to begin with.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GoosicSleepHold {
+    pub held: bool,
+    pub woke: bool,
+    pub woke_at: f64,
+    pub has_repaused: bool,
+    pub repaused_at: f64,
+}
+
+impl GoosicSleepHold {
+    fn rule(&self) -> SleepHold {
+        SleepHold {
+            held: self.held,
+            woke: self.woke,
+            woke_at: self.woke_at,
+            repaused_at: self.has_repaused.then_some(self.repaused_at),
+        }
+    }
+
+    fn keep(&mut self, rule: SleepHold) {
+        self.held = rule.held;
+        self.woke = rule.woke;
+        self.woke_at = rule.woke_at;
+        self.has_repaused = rule.repaused_at.is_some();
+        self.repaused_at = rule.repaused_at.unwrap_or(0.0);
+    }
+
+    /// Runs `act` on the rule and keeps what it changed.
+    ///
+    /// # Safety
+    ///
+    /// `hold` must point to a live [`GoosicSleepHold`] or be null.
+    unsafe fn with<T: Default>(
+        hold: *mut GoosicSleepHold,
+        act: impl FnOnce(&mut SleepHold) -> T,
+    ) -> T {
+        if hold.is_null() {
+            return T::default();
+        }
+        let held = unsafe { &mut *hold };
+        let mut rule = held.rule();
+        let answer = act(&mut rule);
+        held.keep(rule);
+        answer
+    }
+}
+
+/// The computer is going to sleep; `has_track` says a song is loaded.
+///
+/// # Safety
+///
+/// `hold` must point to a live [`GoosicSleepHold`] or be null.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_sleep_hold_sleeping(hold: *mut GoosicSleepHold, has_track: bool) {
+    unsafe { GoosicSleepHold::with(hold, |rule| rule.sleeping(has_track)) }
+}
+
+/// The computer woke, at `now` seconds on the shell's forward-only clock.
+///
+/// # Safety
+///
+/// `hold` must point to a live [`GoosicSleepHold`] or be null.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_sleep_hold_woke(hold: *mut GoosicSleepHold, now: f64) {
+    unsafe { GoosicSleepHold::with(hold, |rule| rule.woke(now)) }
+}
+
+/// The listener played through Goosic, or chose a song.
+///
+/// # Safety
+///
+/// `hold` must point to a live [`GoosicSleepHold`] or be null.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_sleep_hold_release(hold: *mut GoosicSleepHold) {
+    unsafe { GoosicSleepHold::with(hold, |rule| rule.release()) }
+}
+
+/// Answers whether a confirmed sample in `state` must be paused again.
+///
+/// # Safety
+///
+/// `hold` must point to a live [`GoosicSleepHold`] or be null; `state` must be NUL-terminated or
+/// null.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_sleep_hold_should_repause(
+    hold: *mut GoosicSleepHold,
+    state: *const c_char,
+    now: f64,
+) -> bool {
+    let state = unsafe { borrow(state) }.unwrap_or("");
+    unsafe { GoosicSleepHold::with(hold, |rule| rule.should_repause(state, now)) }
+}
+
+/// Answers whether a Play from the system's media controls is honoured. A null hold honours it.
+///
+/// # Safety
+///
+/// `hold` must point to a live [`GoosicSleepHold`] or be null.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_sleep_hold_allows_system_play(
+    hold: *mut GoosicSleepHold,
+    now: f64,
+) -> bool {
+    if hold.is_null() {
+        return true;
+    }
+    unsafe { GoosicSleepHold::with(hold, |rule| rule.allows_system_play(now)) }
+}
+
 // ---- System media controls -------------------------------------------------------------------
 
 /// The confirmed state the system media controls are computed from.
@@ -621,6 +734,46 @@ mod tests {
                 &mut resume
             ));
             assert!(!goosic_end_guard_page_ended(&mut guard, true));
+        }
+    }
+
+    #[test]
+    fn the_sleep_hold_crosses_as_the_rule_decides() {
+        let mut hold = GoosicSleepHold::default();
+        let state = CString::new("playing").unwrap();
+        unsafe {
+            assert!(goosic_sleep_hold_allows_system_play(&mut hold, 0.0));
+            goosic_sleep_hold_sleeping(&mut hold, true);
+            goosic_sleep_hold_woke(&mut hold, 50.0);
+            assert!(goosic_sleep_hold_should_repause(
+                &mut hold,
+                state.as_ptr(),
+                50.5
+            ));
+            assert!(!goosic_sleep_hold_should_repause(
+                &mut hold,
+                state.as_ptr(),
+                50.9
+            ));
+            assert!(!goosic_sleep_hold_allows_system_play(&mut hold, 51.0));
+            assert!(goosic_sleep_hold_allows_system_play(&mut hold, 70.0));
+            assert!(!hold.held);
+            goosic_sleep_hold_sleeping(&mut hold, true);
+            goosic_sleep_hold_release(&mut hold);
+            assert!(!goosic_sleep_hold_should_repause(
+                &mut hold,
+                state.as_ptr(),
+                80.0
+            ));
+            assert!(goosic_sleep_hold_allows_system_play(
+                std::ptr::null_mut(),
+                0.0
+            ));
+            assert!(!goosic_sleep_hold_should_repause(
+                std::ptr::null_mut(),
+                state.as_ptr(),
+                0.0
+            ));
         }
     }
 }
