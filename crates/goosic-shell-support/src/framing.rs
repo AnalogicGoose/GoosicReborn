@@ -11,6 +11,12 @@ use crate::{TransportError, MAX_FRAME_BYTES};
 #[derive(Debug)]
 pub struct FrameReader {
     buffer: Vec<u8>,
+    /// Where the next frame begins. Frames already handed back stay in front of it until the
+    /// buffer is compacted, so taking a frame never moves the rest.
+    start: usize,
+    /// How far past `start` is already known to hold no newline, so a frame arriving in many
+    /// reads is searched once rather than from its first byte on every read.
+    scanned: usize,
     max_frame_bytes: usize,
 }
 
@@ -24,18 +30,26 @@ impl FrameReader {
     pub fn new(max_frame_bytes: usize) -> Self {
         Self {
             buffer: Vec::new(),
+            start: 0,
+            scanned: 0,
             max_frame_bytes,
         }
     }
 
     /// Adds whatever a read produced. Chunk boundaries carry no meaning.
     pub fn push(&mut self, chunk: &[u8]) {
+        // Drop the frames already taken before growing, so the buffer holds at most one partial
+        // frame and the bytes of this read.
+        if self.start > 0 {
+            self.buffer.drain(..self.start);
+            self.start = 0;
+        }
         self.buffer.extend_from_slice(chunk);
     }
 
     /// How much is held without a terminator yet, which is only useful for diagnostics.
     pub fn buffered(&self) -> usize {
-        self.buffer.len()
+        self.buffer.len() - self.start
     }
 
     /// Takes the next complete frame, or `None` when one has not arrived yet.
@@ -49,16 +63,28 @@ impl FrameReader {
     /// second implementation gets wrong by one; it is written down here and pinned by a test
     /// because the macOS shell already made this choice and the shells have to agree.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
-        match self.buffer.iter().position(|byte| *byte == b'\n') {
-            Some(newline) => {
+        let pending = &self.buffer[self.start..];
+        match pending[self.scanned..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            Some(offset) => {
+                let newline = self.scanned + offset;
                 if newline >= self.max_frame_bytes {
                     return Err(TransportError::ResponseTooLarge);
                 }
-                let frame: Vec<u8> = self.buffer.drain(..=newline).take(newline).collect();
+                let frame = pending[..newline].to_vec();
+                self.start += newline + 1;
+                self.scanned = 0;
+                if self.start == self.buffer.len() {
+                    self.buffer.clear();
+                    self.start = 0;
+                }
                 Ok(Some(frame))
             }
             None => {
-                if self.buffer.len() > self.max_frame_bytes {
+                self.scanned = pending.len();
+                if pending.len() > self.max_frame_bytes {
                     return Err(TransportError::ResponseTooLarge);
                 }
                 Ok(None)
@@ -145,6 +171,33 @@ mod tests {
         let mut reader = FrameReader::new(8);
         reader.push(b"1234567\n");
         assert_eq!(frame(&mut reader).as_deref(), Some("1234567"));
+    }
+
+    #[test]
+    fn a_frame_in_many_reads_after_earlier_frames_is_found_where_it_ends() {
+        // The reader remembers how far it has searched; that memory has to start over for each
+        // frame, or a newline in a frame taken earlier would end the next one too soon.
+        let mut reader = FrameReader::default();
+        reader.push(b"one\ntw");
+        assert_eq!(frame(&mut reader).as_deref(), Some("one"));
+        assert_eq!(frame(&mut reader), None);
+        reader.push(b"o and");
+        assert_eq!(frame(&mut reader), None);
+        reader.push(b" more\nthree");
+        assert_eq!(frame(&mut reader).as_deref(), Some("two and more"));
+        assert_eq!(frame(&mut reader), None);
+        assert_eq!(reader.buffered(), 5);
+        reader.push(b"\n");
+        assert_eq!(frame(&mut reader).as_deref(), Some("three"));
+        assert_eq!(reader.buffered(), 0);
+    }
+
+    #[test]
+    fn a_partial_frame_over_the_limit_is_refused_even_after_frames_were_taken() {
+        let mut reader = FrameReader::new(8);
+        reader.push(b"ok\n123456789");
+        assert_eq!(frame(&mut reader).as_deref(), Some("ok"));
+        assert_eq!(reader.next_frame(), Err(TransportError::ResponseTooLarge));
     }
 
     #[test]
