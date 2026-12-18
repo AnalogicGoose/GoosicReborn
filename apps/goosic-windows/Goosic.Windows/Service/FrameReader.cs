@@ -23,34 +23,49 @@ internal sealed class FrameReader
     /// <remarks>Matches the Rust reader's limit, so both refuse the same stream.</remarks>
     internal const int MaxFrameBytes = 8 * 1024 * 1024;
 
+    /// <summary>The start of a frame whose newline has not arrived yet.</summary>
     private readonly StringBuilder _pending = new();
 
     /// <summary>Adds what a read produced and returns every frame now complete.</summary>
+    /// <remarks>
+    /// Only the new read is searched for newlines; what was held back is known to have none.
+    /// This used to copy everything held into a new string on every read, so a large page
+    /// arriving in many reads was copied over and over, and each copy past 85 KB landed on the
+    /// large-object heap.
+    /// </remarks>
     /// <exception cref="ServiceUnavailableException">The stream grew past <see cref="MaxFrameBytes"/>.</exception>
     internal IReadOnlyList<string> Append(string chunk)
     {
-        _pending.Append(chunk);
-        if (_pending.Length > MaxFrameBytes)
-        {
-            _pending.Clear();
-            throw new ServiceUnavailableException(
-                "the service sent a frame larger than the protocol allows; the stream is out of step");
-        }
-
         var frames = new List<string>();
-        var buffered = _pending.ToString();
         var start = 0;
         while (true)
         {
-            var newline = buffered.IndexOf('\n', start);
+            var newline = chunk.IndexOf('\n', start);
             if (newline < 0)
             {
                 break;
             }
 
-            // A frame is the bytes before the newline. Trailing '\r' is tolerated so a stream
+            if (_pending.Length + (newline - start) > MaxFrameBytes)
+            {
+                Desynchronised();
+            }
+
+            string frame;
+            if (_pending.Length == 0)
+            {
+                frame = chunk[start..newline];
+            }
+            else
+            {
+                _pending.Append(chunk, start, newline - start);
+                frame = _pending.ToString();
+                _pending.Clear();
+            }
+
+            // A frame is the text before the newline. Trailing '\r' is tolerated so a stream
             // that has been through a Windows text layer somewhere is still readable.
-            var frame = buffered[start..newline].TrimEnd('\r');
+            frame = frame.TrimEnd('\r');
             if (frame.Length > 0)
             {
                 frames.Add(frame);
@@ -59,8 +74,19 @@ internal sealed class FrameReader
             start = newline + 1;
         }
 
-        _pending.Clear();
-        _pending.Append(buffered[start..]);
+        _pending.Append(chunk, start, chunk.Length - start);
+        if (_pending.Length > MaxFrameBytes)
+        {
+            Desynchronised();
+        }
+
         return frames;
+    }
+
+    private void Desynchronised()
+    {
+        _pending.Clear();
+        throw new ServiceUnavailableException(
+            "the service sent a frame larger than the protocol allows; the stream is out of step");
     }
 }
