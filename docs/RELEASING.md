@@ -16,37 +16,43 @@ experimental on all three, and its notes say what each platform's acceptance evi
 
 ## Making one
 
-A release is two commands and one click, run from any clean checkout on a Mac. Each
-command can be repeated: it finds what an earlier run already did and carries on, so a run cut
-short by a failed check or a closed laptop is resumed by running it again.
+A release is one command and one click, run from any clean checkout on a Mac. The command can be
+repeated: it finds what an earlier run already did and carries on, so a run cut short by a failed
+check or a closed laptop is resumed by running it again.
 
 1. **Write `docs/RELEASE_<version>.md`**, in the style described in AGENTS.md. It can sit
    uncommitted in the checkout; the next step commits it. Before freezing the release, update
    the README on `development` for the version being shipped. Check its platform availability,
    downloads, installation instructions and features against the release. For a pre-release,
    identify it as experimental and retain the current stable version as the stable download.
-2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, first asks
-   the updaters already published whether they would offer it (see *Asking installed copies first*)
-   and warns if the last release never reached the Mac feed. Then it cuts
-   `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes, and merges the freeze pull request when CI
-   passes. It then merges the frozen development into `platform/linux` through a
-   `release/linux-<version>` pull request, moving the Linux shell's lock to the new version with
-   `tools/align-linux-version.sh`, and merges that when its Linux and Flatpak checks pass. Last,
-   it opens the deploy pull request from development into main and comments `@codex review` on
-   it. If development does not merge cleanly into `platform/linux`, the script stops and says so;
-   merge it by hand on that branch and run the command again. macOS and Windows changes arrive directly on development through
-   their regular pull requests.
-3. **`sh tools/release.sh ship <version>`**, once Codex's findings are dealt with, merges the deploy
-   pull request when its CI is green. The release workflow sees a version on main that has no tag,
-   tags the merge `v<version>` itself, tests the tagged tree on Windows and macOS, builds the
-   Windows installer and portable ZIP and the universal macOS app, verifies the Mac bundle's
-   signature and architectures, builds and tests the Linux Flatpak from `platform/linux`, and
-   attaches the three checksum files to a draft release. `ship` refuses to merge while
+2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, carries the
+   release to its draft. It first asks the updaters already published whether they would offer it
+   (see *Asking installed copies first*) and warns if the last release never reached the Mac feed.
+   It cuts `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes,
+   and merges the freeze pull request when CI passes, which takes seconds when nothing but the
+   version and documentation changed (see *Why a release is fast* below). It then opens a
+   `release/linux-<version>` pull request merging the frozen development into `platform/linux`,
+   with the Linux shell's lock moved by `tools/align-linux-version.sh`, and while its Linux and
+   Flatpak checks run, opens the deploy pull request from development into main and asks Codex to
+   review it. It merges the Linux pull request when its checks pass, waits for Codex's verdict, and
+   ships when Codex found nothing: it merges the deploy pull request once its CI is green. A Codex
+   finding stops it before shipping, with the review's link; fix what blocks the release, as
+   *Codex reviews the release* says, and run the command again. If development does not merge
+   cleanly into `platform/linux`, the script stops and says so; merge it by hand on that branch
+   and run the command again. `sh tools/release.sh prepare <version>` stops once the deploy pull
+   request is open, and `sh tools/release.sh ship <version>` ships it after a person has read the
+   review. macOS and Windows changes arrive directly on development through their regular pull
+   requests.
+3. **The release workflow builds the draft.** It sees a version on main that has no tag, tags the
+   merge `v<version>` itself, and then works on everything at once: it tests the tagged tree on
+   macOS and Windows, builds the Windows installer and portable ZIP and the universal macOS app,
+   verifies the Mac bundle's signature and architectures, builds and tests the Linux Flatpak from
+   `platform/linux`, and asks the published updaters again. The draft, with the three checksum
+   files, is made only when every one of those passed. `ship` refuses to merge while
    `platform/linux` is at another version, and the Linux job refuses too, because a Flatpak from
    that branch would name a different release. The Linux job tags the commit it built
-   `linux/v<version>`, so a retried run builds the same source. The draft is made only when all
-   three platforms built: a release missing one of them would still read as the release for all
-   three.
+   `linux/v<version>`, so a retried run builds the same source. A release missing one platform
+   would still read as the release for all three, so there is no draft without all of them.
 4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication starts
    the `Update feed` workflow, which makes the Windows and Linux updaters offer the version, and
    nothing undoes that quietly. Describe each
@@ -108,6 +114,33 @@ The two halves are built by scripts that also work locally, which is how they ar
 Each carries its own copy of the service because that is how the shells find it. The macOS shell
 looks beside its executable when `GOOSIC_SERVICE_PATH` is unset, which is the case for anything
 opened from the Finder; the Windows shell has always looked beside its own executable first.
+
+## Why a release is fast
+
+A release used to take about forty minutes of waiting for ten minutes of work, and most of the
+wait was not tests. Measured on 0.4.8 beta 3, the freeze pull request spent ten of its thirteen
+minutes queued for a Mac runner before a two-minute job; the Linux pull request waited for the
+freeze before it began; the release workflow tested the tree for three minutes before it started
+building it; and the Mac feed's one-line XML change ran the whole suite. Each of those is now
+gone, without any check that decides whether a release is sound being skipped.
+
+A freeze moves a version string over a tree that already passed. CI recognises one with
+`tools/version-only-change.sh`, which accepts the change only if every changed line outside
+documentation is a line of the passed tree with the old version replaced by the new, in the files
+`bump-version.sh` writes. Such a tree skips the build jobs and is stamped `ci-version-only/<tree>`
+rather than `ci-passed/<tree>`, because CI did not compile it, and the deployment's push to main,
+which carries the same tree, skips them too. The tree is still tested in full: the release
+workflow runs `make test` on macOS and the Rust and presentation tests on Windows in jobs of their
+own beside packaging, and the draft waits for them. Files under `updates/`, the Mac feed, never
+start a build.
+
+The Linux pull request's checks, the Flatpak build above all, are the longest wait left, so the
+script opens it first and prepares the deployment while it builds. Codex usually answers within
+four minutes, inside that wait. The script reads Codex's verdict from the summary comment it keeps
+on the pull request, whose hidden state names the reviewed commit, whether the review is complete,
+and whether a finding is unresolved; a clean review leaves only that comment and a receipt, so a
+wait for a pull request review would never end. The release workflow's packaging jobs restore Rust
+and Swift build caches that each deployment, a push to main, refreshes.
 
 ## The Mac update key
 
@@ -266,8 +299,9 @@ what changed since the last release, every platform together, so one review sees
 what is about to ship and nothing that already has. `tools/release.sh` asks for the review when it
 opens the deploy pull request, by commenting `@codex review` through `gh`, which posts as the
 person running it. It has to come from a person's account linked to Codex: a comment written by a
-workflow is not acted on, which is why this runs from the release Mac and not in CI. Run `ship`
-only once the review has arrived. A
+workflow is not acted on, which is why this runs from the release Mac and not in CI. The script
+waits for the verdict and ships only a clean one, reviewed at the deploy pull request's current
+commit; when that commit moves after a review, it asks again. A
 finding that blocks the release — it breaks what the release notes promise, loses data, or
 crosses one of the invariants in AGENTS.md — is fixed on a `fix/` branch into `development`,
 which updates the open deploy pull request; ask for another review of the new commits if the fix
