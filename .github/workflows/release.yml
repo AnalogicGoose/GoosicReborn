@@ -64,6 +64,21 @@ jobs:
                   fi
                   echo "tag=$tag" >> "$GITHUB_OUTPUT"
                   echo "build=true" >> "$GITHUB_OUTPUT"
+    # An installed copy that cannot see this release cannot be fixed by it, so the updaters
+    # already published are asked first. tools/release.sh runs the same check before the freeze.
+    updaters:
+        name: Installed copies will be offered it
+        needs: tag
+        if: needs.tag.outputs.build == 'true'
+        runs-on: ubuntu-latest
+        env:
+            RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ env.RELEASE_TAG }}
+            - uses: dtolnay/rust-toolchain@stable
+            - run: sh tools/check-updaters.sh "${RELEASE_TAG#v}"
     macos:
         name: Goosic.app (macOS, universal alpha)
         needs: tag
@@ -206,11 +221,11 @@ jobs:
                   if-no-files-found: error
     draft:
         name: Create the release draft
-        needs: [tag, macos, windows, linux]
+        needs: [tag, updaters, macos, windows, linux]
         # Every platform ships in the release or none does: a draft without one of them would be
         # published as the release for all three.
         if: >-
-            always() && needs.macos.result == 'success' && needs.linux.result == 'success'
+            always() && needs.updaters.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success'
             && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
         runs-on: ubuntu-latest
         env:

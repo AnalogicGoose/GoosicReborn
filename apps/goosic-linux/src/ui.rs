@@ -67,6 +67,8 @@ pub struct Actions {
     pub submit_search: Box<dyn Fn(String)>,
     pub clear_recent_searches: Box<dyn Fn()>,
     pub check_for_updates: Box<dyn Fn()>,
+    /// Opens the newest release's download, even when this copy already reports that version.
+    pub reinstall_latest: Box<dyn Fn()>,
     pub open_url: Box<dyn Fn(String)>,
     /// Opens an album, playlist or artist and plays it, shuffled or in order, once it is there.
     pub play_entity: Box<dyn Fn(EntityReference, bool)>,
@@ -2645,6 +2647,17 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         dl_btn.connect_clicked(move |_| (actions.open_url)(url.clone()));
         update_row.append(&dl_btn);
     }
+    let reinstall_btn = gtk::Button::builder()
+        .label("Reinstall Latest…")
+        .tooltip_text("Download the newest release again if something isn’t working")
+        .sensitive(check_btn.is_sensitive())
+        .halign(gtk::Align::Start)
+        .build();
+    reinstall_btn.add_css_class("goosic-glass-pill-action");
+    {
+        let actions = actions.clone();
+        reinstall_btn.connect_clicked(move |_| (actions.reinstall_latest)());
+    }
     updates.append(&update_row);
     let update_note = match &facts.update_status {
         crate::updater::UpdateStatus::Idle => {
@@ -2660,6 +2673,7 @@ fn settings_page(facts: &ShellFacts, actions: &Rc<Actions>) -> gtk::Box {
         }
     };
     updates.append(&dim(&update_note));
+    updates.append(&reinstall_btn);
     general.append(&updates);
     let shortcuts = gtk::Expander::builder().label("Keyboard shortcuts").build();
     let keys = column(6);

@@ -104,6 +104,11 @@ enum SharedRules {
     static func updateChannels(_ channel: String) -> [String] {
         call("updateChannels", ["channel": channel]) ?? []
     }
+
+    /// The page holding the newest release of `channel`, for installing one by hand.
+    static func releasesPage(_ channel: String) -> URL? {
+        call("releasesPage", ["channel": channel]).flatMap { (page: String) in URL(string: page) }
+    }
 }
 
 private struct SharedEnvelope<Value: Decodable>: Decodable {

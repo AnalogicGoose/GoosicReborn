@@ -13,6 +13,7 @@
 //! `RefCell` borrow is open. Hosts report back synchronously, and a report that finds the state
 //! already borrowed is a panic rather than a bug report.
 
+use goosic_shell_support::update_feed::Wanted;
 use goosic_shell_support::updates::UpdateChannel;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -285,6 +286,7 @@ impl Shell {
                         }
                     }
                 }),
+                reinstall_latest: Box::new(forward_unit(weak, Shell::reinstall_latest)),
                 open_url: Box::new(forward(weak, Shell::open_url)),
                 sort_tracks: Box::new(forward(weak, Shell::sort_tracks)),
                 set_update_channel: Box::new(forward(weak, Shell::set_update_channel)),
@@ -1049,7 +1051,7 @@ impl Shell {
         }
         let weak = Rc::downgrade(self);
         let channel = self.facts.borrow().update_channel;
-        crate::updater::check(channel, move |status| {
+        crate::updater::check(channel, Wanted::Newer, move |status| {
             let Some(shell) = weak.upgrade() else {
                 return;
             };
@@ -1062,6 +1064,46 @@ impl Shell {
                 ));
             }
             shell.facts.borrow_mut().update_status = status;
+            shell.render_soon();
+        });
+    }
+
+    /// Opens the newest release's download even when this copy already reports that version, for a
+    /// copy that is damaged or wrong about itself.
+    fn reinstall_latest(self: &Rc<Self>) {
+        use crate::updater::UpdateStatus;
+        if matches!(self.facts.borrow().update_status, UpdateStatus::Checking) {
+            return;
+        }
+        self.facts.borrow_mut().update_status = UpdateStatus::Checking;
+        self.render_soon();
+        let weak = Rc::downgrade(self);
+        let channel = self.facts.borrow().update_channel;
+        crate::updater::check(channel, Wanted::Reinstall, move |status| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let next = match status {
+                UpdateStatus::Available {
+                    version,
+                    download_url,
+                    ..
+                } => {
+                    shell.notify(&format!(
+                        "Opening the Goosic {version} download. Install it over this copy."
+                    ));
+                    shell.open_url(download_url);
+                    UpdateStatus::Idle
+                }
+                UpdateStatus::Failed(reason) => UpdateStatus::Failed(reason),
+                _ => {
+                    shell.notify(
+                        "This copy is newer than the latest release on your update channel.",
+                    );
+                    UpdateStatus::Idle
+                }
+            };
+            shell.facts.borrow_mut().update_status = next;
             shell.render_soon();
         });
     }
@@ -4727,9 +4769,16 @@ mod presentation_tests {
         shell.set_update_channel(UpdateChannel::Experimental);
         settle();
         for _ in 0..4 {
+            // Found again each time: changing the channel redraws the page.
+            let reinstall = labelled_descendant(&shell.scroller, "Reinstall Latest…")
+                .expect("Updates offers the newest release again");
+            let content = shell.scroller.child().expect("settings content");
+            let top = reinstall
+                .compute_point(&content, &gtk::graphene::Point::new(0.0, 0.0))
+                .map_or(0.0, |point| f64::from(point.y()));
+            // The point is measured in the viewport, so it already has the scroll taken off.
             let adjustment = shell.scroller.vadjustment();
-            // The Updates section sits above Keyboard shortcuts and the account sections.
-            adjustment.set_value(adjustment.upper() - adjustment.page_size() - 620.0);
+            adjustment.set_value(adjustment.value() + top - 300.0);
             settle();
         }
         capture(&shell.window, "settings-updates-narrow");
