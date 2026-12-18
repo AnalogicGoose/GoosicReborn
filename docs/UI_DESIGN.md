@@ -356,8 +356,16 @@ When the computer goes to sleep, Goosic pauses as though the listener had presse
 waking it stays silent until they press Play. Without this the renderer resumes on its own: WebKit
 treats sleep as an interruption and restarts what was playing when the Mac wakes, Power Nap's
 dark wakes included, and nobody expects music from a laptop they just opened. macOS hears it from
-`NSWorkspace.willSleepNotification` and Windows from the App SDK's `PowerManager`. A pause the
-listener already chose is left alone.
+`NSWorkspace.willSleepNotification`, Windows from the App SDK's `PowerManager` and Linux from
+logind's `PrepareForSleep`. A pause the listener already chose is left alone.
+
+That pause alone did not hold. It is a request to the page with only a moment before the machine
+sleeps, so the page can pick up again after waking, and headphones that reconnect on wake send
+Play through the system's media controls. So a song loaded when the computer slept stays held
+after it wakes (`playback::SleepHold` in `goosic-shell-support`): if the page starts it on its
+own, Goosic pauses it again, and a Play from the media controls or a headset is turned down until
+the computer has been awake for 15 seconds. Pressing Play in Goosic, or choosing a song, always
+plays and ends the hold.
 
 The timeline is restrained during listening. Hover or scrubbing can reveal elapsed/remaining
 time and a thicker track without enlarging the whole bar. Drag sends a bounded seek operation;
