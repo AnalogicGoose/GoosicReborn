@@ -58,7 +58,8 @@ and download source before overriding a system warning.
 
 Installed Windows copies can update through Goosic. On macOS, use **Goosic → Check for Updates**.
 The portable Windows ZIP reports updates but does not install them. On Linux, Goosic finds new
-releases and opens the Flatpak download for you to install. All three apps offer stable and
+releases and opens the Flatpak download for you to install. If a copy is damaged or stops finding
+updates, Settings can fetch the newest release again. All three apps offer stable and
 experimental update channels; experimental releases may be less reliable. A Linux alpha copy
 left on Stable is not offered betas; choose Experimental in Settings to move onto them.
 

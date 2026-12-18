@@ -161,8 +161,24 @@ offline from its lock."
         || { echo "platform/linux is not at $version after the merge." >&2; exit 1; }
 }
 
+# A published release that never reached the Mac feed looks like nothing at all: every Mac just
+# reports itself up to date. Say so before another release is started on top of it.
+warn_about_mac_feed() {
+    last=$(gh release list --exclude-drafts --limit 30 --json tagName --jq '.[].tagName' \
+        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' | head -n 1) || true
+    [ -n "$last" ] && [ "$last" != "$tag" ] || return 0
+    last_label=$(printf '%s' "${last#v}" | sed 's/-beta\./ beta /')
+    git show origin/development:updates/macos-alpha.xml \
+        | grep -q "<sparkle:shortVersionString>$last_label</sparkle:shortVersionString>" \
+        || echo "Warning: installed Macs were never offered $last_label. Run: sh tools/release.sh feed ${last#v}" >&2
+}
+
 prepare() {
     notes="docs/RELEASE_$version.md"
+    warn_about_mac_feed
+    # Before the freeze, while the version's name can still change.
+    say "Asking earlier versions whether they would offer $version"
+    sh tools/check-updaters.sh "$version"
 
     # Freeze the version on development, with its notes.
     if [ "$(workspace_version origin/development)" = "$version" ]; then

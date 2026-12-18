@@ -25,7 +25,9 @@ short by a failed check or a closed laptop is resumed by running it again.
    the README on `development` for the version being shipped. Check its platform availability,
    downloads, installation instructions and features against the release. For a pre-release,
    identify it as experimental and retain the current stable version as the stable download.
-2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, cuts
+2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, first asks
+   the updaters already published whether they would offer it (see *Asking installed copies first*)
+   and warns if the last release never reached the Mac feed. Then it cuts
    `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes, and merges the freeze pull request when CI
    passes. It then merges the frozen development into `platform/linux` through a
    `release/linux-<version>` pull request, moving the Linux shell's lock to the new version with
@@ -45,8 +47,9 @@ short by a failed check or a closed laptop is resumed by running it again.
    `linux/v<version>`, so a retried run builds the same source. The draft is made only when all
    three platforms built: a release missing one of them would still read as the release for all
    three.
-4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication makes
-   the Windows and Linux updaters offer the version, and nothing undoes that quietly. Describe each
+4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication starts
+   the `Update feed` workflow, which makes the Windows and Linux updaters offer the version, and
+   nothing undoes that quietly. Describe each
    platform according to its actual release status and acceptance evidence.
 5. **The Mac update feed workflow** puts the release in front of installed Macs, and publishing
    starts it. Publishing alone does not reach a Mac: every installed copy reads
@@ -156,18 +159,19 @@ triples; each of those now reads the beta too (the build number below, the Setup
 suffix, such as `-linux-alpha.1`, still names a platform test build that the Mac and Windows
 updaters never install.
 
-The Linux app checks the same release list. It is offered a release or a beta only when that
-release carries a `.flatpak`, by the same channel rule, and it reports the root workspace's
-version, so a Linux copy built for 0.4.8 beta 2 calls itself that. A copy of a Linux alpha is
-also offered later alphas whatever its channel; once it installs a beta or a release, it
-follows its channel like any other copy.
+The Linux app reads the same feed as Windows and is offered a release or a beta only when that
+release carries a `.flatpak`. It reports the root workspace's version, so a Linux copy built for
+0.4.8 beta 2 calls itself that. A copy of a Linux alpha has no build number to compare, so it reads
+GitHub's release list instead and is offered later alphas whatever its channel; once it installs a
+beta or a release, it follows its channel like any other copy.
 
 0.4.7 itself shipped as an experimental release under the plain tag `v0.4.7`, before betas had
 numbers. The shared rule reads a plain tag marked as a pre-release as beta 1 of its version, so
 a copy on 0.4.7 beta 2 is never offered it as the finished 0.4.7. The finished 0.4.7 needs that
 tag, so before releasing it, move the beta's release to `v0.4.7-beta.1`. Windows copies installed
-before betas existed compare plain triples only, so a copy on 0.4.7 is not offered 0.4.7 beta 2
-and is updated once by hand; Macs compare build numbers and are offered it normally.
+before betas existed compare plain triples only, so a copy of 0.4.7 beta 1, which calls itself
+0.4.7, is offered no beta at all. It is updated once by hand, or by the next plain release after
+0.4.7. Macs compare build numbers and were offered each beta normally.
 
 To make one, start `docs/RELEASE_<version>.md` with the line `<!-- channel: experimental -->`. GitHub
 does not render the comment, and `tools/release.sh` refuses a beta whose notes lack it. The release
@@ -175,14 +179,51 @@ workflow reads it (a beta tag counts as experimental on its own), creates the dr
 and leaves the last stable release marked as latest. After publication, the feed step
 sees the pre-release flag and gives the Mac feed item `<sparkle:channel>experimental</sparkle:channel>`.
 
-Which release a copy is offered is one rule, `goosic_shell_support::updates`, asked by both shells.
-Windows reads the release list and lets `choose_release` pick the newest release its channel
-allows; macOS tells Sparkle which channels it may install from through `sparkle_channels`, and
-Sparkle skips any item whose channel is not allowed. (0.4.6's Mac app does not link the rules
-library yet, so it keeps a one-line Swift copy of `sparkle_channels` held to the same cases; the
-release after it asks Rust.) Copies older than 0.4.6 allow no channel, read
+Which release a copy is offered is decided in `goosic-shell-support` and nowhere else. Windows and
+Linux ask `update_feed::choose`, over the feed described next. macOS tells Sparkle which channels it
+may install from through `updates::sparkle_channels`, and Sparkle skips any item whose channel is not
+allowed. Copies older than 0.4.6 allow no channel, read
 `releases/latest`, and so stay on stable without any change. Leaving the experimental channel never
 downgrades: the copy keeps what it has until a stable release passes it.
+
+## The Windows and Linux update feed
+
+Windows and Linux read
+[`releases.json` on the `updates` branch](https://raw.githubusercontent.com/AnalogicGoose/GoosicReborn/updates/releases.json),
+which lists published releases by build number with each platform's download and its SHA-256. A copy
+compares its own build number with the ones there and never interprets a version name it was sent.
+That is the lesson of 0.4.7 beta 1: its Windows updater could read only `x.y.z`, so when releases
+began to be called `x.y.z-beta.N` it reported itself up to date, and no release could correct it,
+because the part that was wrong was the part that fetches releases.
+
+Nobody writes the feed. `.github/workflows/update-feed.yml` builds it from GitHub's release list with
+`update_feed::build_feed` whenever a release is published, edited, withdrawn or deleted, and once a
+day in case a run failed. A draft is never in it, and a release whose files have no checksum from
+GitHub is left out. It has a branch to itself because a commit to `development` would start CI and
+race the pull requests merging there. Run the workflow by hand from the Actions page to rebuild the
+feed at any time; withdrawing a bad release is enough to stop it being offered.
+
+When the feed cannot be read, a copy fetches GitHub's release list and runs the same `build_feed` over
+it, so a missing branch or an outage never looks like being up to date. The fields a copy reads are
+frozen by the test `the_published_format_is_frozen`: add fields, but never rename one or change what
+it means, because copies that learned the old meaning are out of reach.
+
+Settings also offers a way out that does not depend on any comparison being right. Windows has
+Reinstall latest, which installs the newest release of the chosen channel even when the copy already
+reports it, and Linux opens that release's Flatpak. The Mac has Download Latest, which opens the
+release page, because Sparkle will not install a build that is not above the running one. None of
+them offers an older release.
+
+## Asking installed copies first
+
+`sh tools/check-updaters.sh <version>` takes the update rules out of the last three published
+versions, exactly as they were shipped, compiles each one, and asks whether it would offer the new
+version: from the release list for versions up to 0.4.8 beta 2, and from the feed for later ones.
+`tools/release.sh` runs it before the freeze, while the version's name can still change, and the
+release workflow runs it again before making the draft. A failure means that people already running
+Goosic would not hear of the release. Change the release so that they do, rather than skipping the
+check; a fix to the updater reaches only those who can already see it. `GOOSIC_UPDATERS=6` asks
+further back, where versions up to 0.4.7 beta 1 are known to miss every beta.
 
 ## The macOS build number
 
@@ -203,8 +244,8 @@ produces an identical app, and every number is above the 1 to 407 the feed carri
 existed (the earlier rule had no trailing two digits, so 0.4.7 was build 407). The scheme holds
 while minor and patch stay below 100 and a beta is numbered 1 to 98, and the script refuses
 anything else rather than producing a number that could go backwards. The same rule is
-`updates::ReleaseVersion::build_number` in `goosic-shell-support`, and the Windows updater orders
-versions by the same four fields. A commit count was the alternative, but it depends on how much
+`updates::ReleaseVersion::build_number` in `goosic-shell-support`, which the Windows and Linux feed
+is built with. A commit count was the alternative, but it depends on how much
 history a checkout has and says nothing a person can read back to a release.
 
 The release workflow then compares the packaged app's `CFBundleVersion` with the highest

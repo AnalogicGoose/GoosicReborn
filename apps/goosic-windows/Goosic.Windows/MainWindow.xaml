@@ -643,6 +643,13 @@
                                                     Visibility="Collapsed" Click="OnInstallUpdate" />
                                         </StackPanel>
                                     </views:SettingsRow>
+                                    <Rectangle x:Name="UpdateReinstallSeparator" Style="{StaticResource SettingsSeparatorStyle}" />
+                                    <views:SettingsRow x:Name="UpdateReinstallRow" Glyph="&#xE90F;" Tile="#FF8E8E93" Title="Reinstall latest"
+                                                       Description="Install the newest release again if something isn’t working. Goosic closes and reopens.">
+                                        <Button x:Name="UpdateReinstallButton" Content="Reinstall"
+                                                AutomationProperties.Name="Reinstall latest release"
+                                                Click="OnReinstall" />
+                                    </views:SettingsRow>
                                     <StackPanel Padding="56,8,16,4" Spacing="6">
                                         <TextBlock x:Name="UpdateVersionText" FontSize="12"
                                                    Foreground="{ThemeResource GoosicSecondaryTextBrush}" />

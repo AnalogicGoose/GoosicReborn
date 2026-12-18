@@ -7,8 +7,7 @@ import Sparkle
 /// Sparkle is active only in a packaged app carrying a signed alpha feed and public key.
 ///
 /// The feed holds stable items and experimental ones, which carry a `sparkle:channel`. Which
-/// channels this copy may install from is `goosic-shell-support`'s `updates` rule, the one the
-/// Windows updater asks too; Sparkle skips every item on a channel that is not allowed.
+/// channels this copy may install from is `goosic-shell-support`'s `updates` rule; Sparkle skips every item on a channel that is not allowed.
 @MainActor
 final class NativeMacUpdater: NSObject {
     static let shared = NativeMacUpdater()
@@ -57,6 +56,14 @@ final class NativeMacUpdater: NSObject {
         guard isAvailable else { return }
         controller?.updater.checkForUpdates()
         #endif
+    }
+
+    /// Opens the newest release on the listener's channel, to install it again by hand: the way out
+    /// when this copy is damaged or believes it is current. Sparkle installs only a build above
+    /// the running one, so it cannot put the same one back.
+    func openLatestRelease() {
+        guard let page = SharedRules.releasesPage(channel) else { return }
+        NSWorkspace.shared.open(page)
     }
 
     /// Follows the listener's choice. Joining the experimental channel looks for its newest
