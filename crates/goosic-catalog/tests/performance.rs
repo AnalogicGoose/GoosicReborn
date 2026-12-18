@@ -32,8 +32,14 @@ fn check<T>(
     parse: impl Fn(&T) -> usize,
 ) {
     let took = best_of(3, || parse(realistic));
-    let small = best_of(3, || parse(rows));
-    let large = best_of(3, || parse(larger));
+    // The two sizes are timed in alternation, keeping the best of each. Timed one after the
+    // other, a runner that slowed down for a few seconds slowed only the second size, and a
+    // linear parser read as x10 for x4 input; alternating spreads any slow patch over both.
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(best_of(1, || parse(rows)));
+        large = large.min(best_of(1, || parse(larger)));
+    }
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
     eprintln!("perf {name}: {took:?} (budget {budget:?}), x4 input took x{ratio:.1}");
     assert!(took <= budget, "{name} took {took:?}, over {budget:?}");

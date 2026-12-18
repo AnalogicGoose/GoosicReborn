@@ -79,6 +79,29 @@ jobs:
                   ref: ${{ env.RELEASE_TAG }}
             - uses: dtolnay/rust-toolchain@stable
             - run: sh tools/check-updaters.sh "${RELEASE_TAG#v}"
+    # The tests run beside packaging rather than before it, in jobs of their own, and the draft
+    # waits for them: a release is still made only from a tree that passed, without the build
+    # waiting minutes for tests that do not change what it builds.
+    macos-test:
+        name: Test the release tree (macOS)
+        needs: tag
+        if: needs.tag.outputs.build == 'true'
+        runs-on: macos-latest
+        env:
+            RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ env.RELEASE_TAG }}
+            - uses: maxim-lobanov/setup-xcode@v1
+              with:
+                  xcode-version: '26.3'
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: release-test
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
+            - run: make test
     macos:
         name: Goosic.app (macOS, universal alpha)
         needs: tag
@@ -98,8 +121,16 @@ jobs:
             - uses: dtolnay/rust-toolchain@stable
               with:
                   targets: aarch64-apple-darwin,x86_64-apple-darwin
-            - name: Test the release tree
-              run: make test
+            # A deployment is a push to main, which may write the caches every later release
+            # reads; a tag pushed by hand only reads them.
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: release-universal
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
+            - uses: actions/cache@v4
+              with:
+                  path: ~/Library/Caches/goosic-swift-build
+                  key: swift-release-${{ hashFiles('apps/goosic-swift/Package.resolved') }}
             - name: Package and verify the app
               run: |
                   version="${RELEASE_TAG#v}"
@@ -127,6 +158,27 @@ jobs:
                       dist/*.zip
                       dist/SHA256SUMS-macos.txt
                   if-no-files-found: error
+    windows-test:
+        name: Test the release tree (Windows)
+        needs: tag
+        if: needs.tag.outputs.build == 'true' && github.event_name != 'workflow_dispatch'
+        runs-on: windows-latest
+        env:
+            RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ env.RELEASE_TAG }}
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: release-test
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
+            - uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: '9.0.x'
+            - run: cargo test --workspace
+            - run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
     windows:
         needs: tag
         if: needs.tag.outputs.build == 'true' && github.event_name != 'workflow_dispatch'
@@ -141,11 +193,13 @@ jobs:
             - uses: dtolnay/rust-toolchain@stable
               with:
                   targets: x86_64-pc-windows-msvc
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: release-windows
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
             - uses: actions/setup-dotnet@v4
               with:
                   dotnet-version: '9.0.x'
-            - run: cargo test --workspace
-            - run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
             - name: Install Inno Setup
               run: choco install innosetup --no-progress -y
             - name: Build installer and portable archive
@@ -221,12 +275,15 @@ jobs:
                   if-no-files-found: error
     draft:
         name: Create the release draft
-        needs: [tag, updaters, macos, windows, linux]
+        needs: [tag, updaters, macos-test, macos, windows-test, windows, linux]
         # Every platform ships in the release or none does: a draft without one of them would be
-        # published as the release for all three.
+        # published as the release for all three. Nor is one made from a tree whose tests failed.
         if: >-
-            always() && needs.updaters.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success'
+            always() && needs.updaters.result == 'success'
+            && needs.macos-test.result == 'success' && needs.macos.result == 'success'
+            && needs.linux.result == 'success'
             && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+            && (needs.windows-test.result == 'success' || needs.windows-test.result == 'skipped')
         runs-on: ubuntu-latest
         env:
             RELEASE_TAG: ${{ needs.tag.outputs.tag }}

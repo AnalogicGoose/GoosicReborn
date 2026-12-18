@@ -35,7 +35,8 @@ jobs:
         name: Decide what to build
         runs-on: ubuntu-latest
         outputs:
-            known-good: ${{ steps.tree.outputs.known-good }}
+            known-good: ${{ steps.tree.outputs.known-good == 'true' || steps.version.outputs.only == 'true' }}
+            version-only: ${{ steps.version.outputs.only }}
             tree: ${{ steps.tree.outputs.tree }}
             rust: ${{ steps.paths.outputs.rust }}
             swift: ${{ steps.paths.outputs.swift }}
@@ -67,6 +68,9 @@ jobs:
                     if git ls-remote --exit-code --tags origin "refs/tags/ci-passed/$TREE" >/dev/null 2>&1; then
                         echo "known-good=true" >> "$GITHUB_OUTPUT"
                         echo "Tree $TREE already passed. Skipping the heavy jobs."
+                    elif git ls-remote --exit-code --tags origin "refs/tags/ci-version-only/$TREE" >/dev/null 2>&1; then
+                        echo "known-good=true" >> "$GITHUB_OUTPUT"
+                        echo "Tree $TREE is a passed tree with only its version moved. Skipping the heavy jobs."
                     else
                         echo "known-good=false" >> "$GITHUB_OUTPUT"
                         echo "Tree $TREE is new."
@@ -101,8 +105,10 @@ jobs:
                         trap 'rm -f "$CHANGED"' EXIT
                         git diff --name-only --no-renames -z "$BEFORE" HEAD > "$CHANGED"
                         while IFS= read -r -d '' FILE; do
+                            # updates/ holds the Mac update feed, an XML file no build reads; a feed
+                            # item merging after a release must not cost a full run.
                             case "$FILE" in
-                                docs/*|.claude/*) continue ;;
+                                docs/*|.claude/*|updates/*) continue ;;
                             esac
                             if [[ "$FILE" != */* && "$FILE" == *.md ]]; then
                                 continue
@@ -130,6 +136,34 @@ jobs:
                     echo "swift=$SWIFT" >> "$GITHUB_OUTPUT"
                     echo "linux=$LINUX" >> "$GITHUB_OUTPUT"
                     echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
+                    echo "before=$BEFORE" >> "$GITHUB_OUTPUT"
+
+            # A version freeze moves a version string over a tree that already passed, and that
+            # cannot break a build; rebuilding it cost a release over ten minutes, most of it
+            # waiting for a Mac runner. tools/version-only-change.sh checks it line by line. The
+            # tree gets its own stamp, never ci-passed, because it was not compiled here, and the
+            # release workflow tests it in full beside packaging.
+            -   name: Recognise a version freeze over a passed tree
+                id: version
+                if: steps.tree.outputs.known-good == 'false'
+                env:
+                    BEFORE: ${{ steps.paths.outputs.before }}
+                run: |
+                    set -euo pipefail
+                    # A branch from before the check existed has no script to run it.
+                    if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                        || [ ! -f tools/version-only-change.sh ]; then
+                        echo "only=false" >> "$GITHUB_OUTPUT"
+                        exit 0
+                    fi
+                    BASE_TREE=$(git rev-parse "$BEFORE^{tree}")
+                    if git ls-remote --exit-code --tags origin "refs/tags/ci-passed/$BASE_TREE" >/dev/null 2>&1 \
+                        && sh tools/version-only-change.sh "$BEFORE" HEAD; then
+                        echo "only=true" >> "$GITHUB_OUTPUT"
+                        echo "A version freeze over passed tree $BASE_TREE. Skipping the heavy jobs."
+                    else
+                        echo "only=false" >> "$GITHUB_OUTPUT"
+                    fi
 
     # The Rust workspace is portable by design: rusqlite is bundled and ureq uses rustls,
     # so there is no system SQLite or OpenSSL to install on any of the three.
@@ -349,3 +383,22 @@ jobs:
                     TREE="${{ needs.guard.outputs.tree }}"
                     git tag "ci-passed/$TREE" || exit 0
                     git push origin "refs/tags/ci-passed/$TREE" || true
+
+    # A version freeze is stamped apart from ci-passed, so the deployment's push to main, which
+    # carries the same tree, skips the heavy jobs too, while ci-passed still means "compiled".
+    seal-version:
+        name: Stamp this tree as a version freeze
+        needs: guard
+        if: >-
+            (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+            && needs.guard.outputs.version-only == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v4
+                with:
+                    token: ${{ secrets.PROPAGATE_TOKEN }}
+            -   name: Tag the tree
+                run: |
+                    TREE="${{ needs.guard.outputs.tree }}"
+                    git tag "ci-version-only/$TREE" || exit 0
+                    git push origin "refs/tags/ci-version-only/$TREE" || true
