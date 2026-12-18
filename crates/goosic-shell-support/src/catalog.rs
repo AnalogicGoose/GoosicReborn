@@ -176,6 +176,8 @@ pub struct PageView {
     pub truncated: bool,
     /// An artist page's header: its banner or portrait and the facts shown under the name.
     pub artist: Option<ArtistHeader>,
+    /// The page's own cover, such as an album's, a playlist's or Liked Music's. See `cover`.
+    pub thumbnail: Option<String>,
 }
 
 impl PageView {
@@ -210,7 +212,32 @@ impl PageView {
             all_tracks_id: page.all_tracks_id.clone().filter(|id| !id.is_empty()),
             truncated: page.truncated,
             artist: page.artist.clone(),
+            thumbnail: page.thumbnail.clone().filter(|url| !url.is_empty()),
         }
+    }
+
+    /// The picture at the top of an album or playlist: the page's own cover, then its first
+    /// song's, then its first card's.
+    ///
+    /// The page's own cover comes first because borrowing a song's made a playlist look like that
+    /// song's album, and a screen that dropped it showed the first song's art on every playlist.
+    /// The song's is the fallback for a page whose header has no picture. Each shell draws a
+    /// placeholder in the same place when this is `None`, so the header never loses its artwork.
+    pub fn cover(&self) -> Option<&str> {
+        self.thumbnail
+            .as_deref()
+            .or_else(|| {
+                self.tracks
+                    .iter()
+                    .find_map(|track| track.thumbnail.as_deref())
+            })
+            .or_else(|| {
+                self.shelves
+                    .first()
+                    .and_then(|shelf| shelf.cards.first())
+                    .and_then(|card| card.thumbnail.as_deref())
+            })
+            .filter(|url| !url.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -255,6 +282,10 @@ impl PageView {
                 .collect(),
             truncated: self.truncated || continuation.truncated,
             artist: self.artist.clone().or_else(|| continuation.artist.clone()),
+            thumbnail: self
+                .thumbnail
+                .clone()
+                .or_else(|| continuation.thumbnail.clone()),
             ..self.clone()
         }
     }
@@ -775,6 +806,50 @@ mod tests {
             page.tracks[1].thumbnail, None,
             "artwork is optional on a queue row"
         );
+    }
+
+    #[test]
+    fn a_playlists_own_cover_is_kept_and_wins_over_its_songs() {
+        let wire = r#"{"id":"VLPLx","title":"Road trip","thumbnail":"https://yt3.googleusercontent.com/cover",
+            "tracks":[{"kind":"song","id":"qXI87eMP-bs","title":"Face to Face","subtitle":"Daft Punk",
+             "videoId":"qXI87eMP-bs","thumbnail":"https://lh3.googleusercontent.com/song"}]}"#;
+        let page = PageView::from_wire(&serde_json::from_str(wire).unwrap());
+        assert_eq!(
+            page.thumbnail.as_deref(),
+            Some("https://yt3.googleusercontent.com/cover")
+        );
+        assert_eq!(
+            page.cover(),
+            Some("https://yt3.googleusercontent.com/cover")
+        );
+        let more = PageView::from_wire(
+            &serde_json::from_str(r#"{"id":"VLPLx","title":"Road trip"}"#).unwrap(),
+        );
+        assert_eq!(
+            page.appending(&more).cover(),
+            Some("https://yt3.googleusercontent.com/cover"),
+            "the next part of a playlist carries no header, and the cover stays"
+        );
+    }
+
+    #[test]
+    fn a_page_without_a_cover_falls_back_to_its_first_song_with_art_then_its_first_card() {
+        let wire = r#"{"id":"VLPLx","title":"Mix","thumbnail":"","tracks":[
+            {"kind":"song","id":"a1","title":"A","subtitle":"","videoId":"a1"},
+            {"kind":"song","id":"b2","title":"B","subtitle":"","videoId":"b2","thumbnail":"https://lh3.googleusercontent.com/b"}]}"#;
+        let page = PageView::from_wire(&serde_json::from_str(wire).unwrap());
+        assert_eq!(page.thumbnail, None, "an empty cover is no cover");
+        assert_eq!(page.cover(), Some("https://lh3.googleusercontent.com/b"));
+
+        let shelves = r#"{"id":"x","title":"x","shelves":[{"id":"s","title":"s","items":[
+            {"kind":"album","id":"MPREa","title":"A","subtitle":"","thumbnail":"https://lh3.googleusercontent.com/card"}]}]}"#;
+        let page = PageView::from_wire(&serde_json::from_str(shelves).unwrap());
+        assert_eq!(page.cover(), Some("https://lh3.googleusercontent.com/card"));
+
+        let bare = PageView::from_wire(
+            &serde_json::from_str(r#"{"id":"VLPLx","title":"New playlist"}"#).unwrap(),
+        );
+        assert_eq!(bare.cover(), None, "the screen draws its placeholder");
     }
 
     #[test]
