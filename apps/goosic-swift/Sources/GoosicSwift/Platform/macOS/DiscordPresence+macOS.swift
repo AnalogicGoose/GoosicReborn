@@ -23,10 +23,14 @@ struct DiscordActivity: Equatable, Sendable {
 ///
 /// Updates are coalesced: the latest one wins and is sent at most every few seconds, because
 /// Discord ignores a client that changes its status faster than about five times in twenty.
+/// When Discord is not open yet, the song is kept and offered again every few seconds until
+/// Discord answers or a newer change replaces it, so opening Discord after Goosic still shows it.
 actor DiscordPresence {
     /// The Goosic application on Discord's developer portal.
     static let applicationID = "1526113133570293800"
     private static let minimumInterval: Duration = .seconds(4)
+    /// How long to wait before offering a song again to a Discord that did not answer.
+    private static let retryInterval: Duration = .seconds(15)
 
     private var socket: Int32 = -1
     private var latest: DiscordActivity??
@@ -45,23 +49,36 @@ actor DiscordPresence {
         try? await Task.sleep(for: Self.minimumInterval)
         while let pending = latest {
             latest = nil
-            send(pending)
-            if latest != nil { try? await Task.sleep(for: Self.minimumInterval) }
+            if send(pending) || pending == nil {
+                if latest != nil { try? await Task.sleep(for: Self.minimumInterval) }
+                continue
+            }
+            // Discord is not open, or quit: keep the song for when it is, unless a newer change
+            // has already taken its place.
+            if latest == nil { latest = .some(pending) }
+            try? await Task.sleep(for: Self.retryInterval)
         }
         sending = false
     }
 
-    private func send(_ activity: DiscordActivity?) {
-        if socket < 0 { connect() }
-        guard socket >= 0 else { return }
-        var args: [String: Any] = ["pid": Int(getpid())]
-        args["activity"] = activity.map(Self.describe) ?? NSNull()
-        let payload: [String: Any] = ["cmd": "SET_ACTIVITY", "nonce": UUID().uuidString, "args": args]
-        guard write(opcode: 1, payload), readFrame(step: activity == nil ? "cleared" : "status") else {
-            // Discord is closed or restarted; the next update reconnects.
+    /// Sends one status, and says whether Discord took it.
+    private func send(_ activity: DiscordActivity?) -> Bool {
+        // A socket kept from earlier goes stale when Discord restarts, so a failure on one is
+        // tried once more on a fresh connection.
+        for _ in 0..<2 {
+            let reused = socket >= 0
+            if !reused { connect() }
+            guard socket >= 0 else { return false }
+            var args: [String: Any] = ["pid": Int(getpid())]
+            args["activity"] = activity.map(Self.describe) ?? NSNull()
+            let payload: [String: Any] = ["cmd": "SET_ACTIVITY", "nonce": UUID().uuidString, "args": args]
+            if write(opcode: 1, payload), readFrame(step: activity == nil ? "cleared" : "status") {
+                return true
+            }
             disconnect()
-            return
+            if !reused { return false }
         }
+        return false
     }
 
     private static func describe(_ activity: DiscordActivity) -> [String: Any] {
@@ -162,10 +179,16 @@ actor DiscordPresence {
     private func readFrame(step: String) -> Bool {
         guard let header = readExactly(8) else { return false }
         let length = header.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: Int32.self)) }
-        guard length >= 0, length <= 64 * 1024, readExactly(Int(length)) != nil else { return false }
-        // Only the step is logged: Discord's READY answer also describes the signed-in Discord
-        // user, which has no business in Goosic's log.
-        Diagnostics.note(.shell, "discord.\(step)")
+        guard length >= 0, length <= 64 * 1024, let body = readExactly(Int(length)) else { return false }
+        // Only the event name and an error's message are logged, as on Windows: Discord's READY
+        // answer also describes the signed-in Discord user, which has no business in Goosic's log.
+        let reply = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let event = reply?["evt"] as? String ?? "reply"
+        var fields = ["event": event]
+        if event == "ERROR", let message = (reply?["data"] as? [String: Any])?["message"] as? String {
+            fields["message"] = message
+        }
+        Diagnostics.note(.shell, "discord.\(step)", fields)
         return true
     }
 }
