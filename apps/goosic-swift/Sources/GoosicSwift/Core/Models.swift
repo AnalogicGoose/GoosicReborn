@@ -470,6 +470,8 @@ final class GoosicAppModel: Combine.ObservableObject {
     }
     /// The listener paused the current track; a pause at its last second is theirs, not its end.
     private var listenerPaused = false
+    /// Keeps a song paused for sleep paused after the Mac wakes, until the listener plays it.
+    private var sleepHold = SleepHold()
     /// The next track the queue starts should load paused: a swapped song the listener paused was
     /// refused, and the queue is moving past it. Consumed by that load, inside `play`.
     private var pauseNextLoad = false
@@ -3179,6 +3181,7 @@ final class GoosicAppModel: Combine.ObservableObject {
             return
         }
         listenerPaused = false
+        sleepHold.release()
         officialPlaybackHost.play()
         status = "Play requested; waiting for a validated official-player event."
     }
@@ -3206,11 +3209,30 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// Returns whether a pause was requested.
     @discardableResult
     func pauseForSystemSleep() -> Bool {
+        // A song the listener had already paused is held too, so nothing starts it on wake.
+        sleepHold.sleeping(hasTrack: officialPlaybackHost.loadedVideoID != nil)
         guard playbackState.owner == .officialWebView,
               officialPlaybackHost.loadedVideoID != nil,
               !listenerPaused else { return false }
         pauseOfficialVideo()
         return listenerPaused
+    }
+
+    /// The Mac woke with someone at it. Until the hold ends, a song the renderer starts on its
+    /// own is paused again, and a Play from outside Goosic waits out the grace after waking.
+    func systemDidWake() {
+        sleepHold.woke()
+    }
+
+    /// Whether a Play from Now Playing, a media key or headphones may start the song. Turned
+    /// down for a few seconds after waking from a sleep that paused it, because headphones that
+    /// reconnect on wake send Play by themselves.
+    func allowsSystemPlay() -> Bool {
+        guard sleepHold.allowsSystemPlay() else {
+            Diagnostics.note(.officialPlayback, "sleep-hold-refused-play")
+            return false
+        }
+        return true
     }
 
     func stopOfficialVideo() {
@@ -3321,6 +3343,7 @@ final class GoosicAppModel: Combine.ObservableObject {
         pendingSeek = nil
         endGuard.begin()
         listenerPaused = false
+        sleepHold.release()
         isAdvertisement = false
         hasConfirmedPlaybackSample = false
         volumeAppliedForLoad = false
@@ -3364,6 +3387,13 @@ final class GoosicAppModel: Combine.ObservableObject {
             if lyricsClock.position != event.currentTime { lyricsClock.position = event.currentTime }
         }
         loadLyricsIfNeeded()
+        if sleepHold.shouldRepause(state: event.state) {
+            // The renderer started a song that was paused for sleep: WebKit resuming its media on
+            // wake, or the page picking up after the network came back. It stays paused until
+            // the listener plays it.
+            Diagnostics.note(.officialPlayback, "sleep-hold-repause")
+            pauseOfficialVideo()
+        }
         let nextPaused = event.state != "playing"
         let pausedChanged = isPaused != nextPaused
         if isPaused != nextPaused {
