@@ -243,6 +243,7 @@ final class NativeMacModelStore: Combine.ObservableObject {
     private var termination: NSObjectProtocol?
     /// Tells Discord what is playing while the listener has that turned on.
     private let discord = DiscordPresenceBridge()
+    private var discordRefreshQueued = false
 
     init() {
         model = GoosicAppModel(
@@ -250,11 +251,26 @@ final class NativeMacModelStore: Combine.ObservableObject {
         )
         observation = model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+            MainActor.assumeIsolated { self?.scheduleDiscordRefresh() }
         }
         termination = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.model.saveQueueNow() }
+        }
+    }
+
+    /// Hands the model to the Discord bridge after a change. `objectWillChange` fires before the
+    /// new value is stored, so the bridge reads the model on the next main-actor turn, and a burst
+    /// of changes in one turn is read once. Without this the bridge was built but never asked, so
+    /// the Discord switch in Settings did nothing on the Mac.
+    private func scheduleDiscordRefresh() {
+        guard !discordRefreshQueued else { return }
+        discordRefreshQueued = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.discordRefreshQueued = false
+            self.discord.refresh(from: self.model)
         }
     }
 }

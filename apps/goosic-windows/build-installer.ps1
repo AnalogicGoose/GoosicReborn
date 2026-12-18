@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.4.8-beta.3',
+    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.4.8-beta.4',
     [switch]$SkipPublish
 )
 $ErrorActionPreference = 'Stop'
