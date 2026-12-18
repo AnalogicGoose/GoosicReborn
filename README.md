@@ -1,146 +1,230 @@
 <p align="center">
-  <img src="assets/logo.png" alt="GoosicReborn Logo" width="128" height="128" />
+  <img src="assets/logo.png" alt="GoosicReborn" width="128" height="128" />
 </p>
 
 <h1 align="center">GoosicReborn</h1>
 
 <p align="center">
   <strong>Your YouTube Music, at home on your desktop.</strong><br />
-  A native, open-source music player for Windows and macOS, with a Linux alpha.
+  A native, open-source YouTube Music player powered by one Rust playback authority &#x2014; SwiftUI on macOS, WinUI 3 on Windows, and an experimental GTK 4 shell on Linux.
 </p>
 
 <p align="center">
-  <a href="https://github.com/AnalogicGoose/GoosicReborn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AnalogicGoose/GoosicReborn/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?style=flat-square&color=blue" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Supported Platforms" />
-  <a href="LICENSE-GPL-3.0"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AnalogicGoose/GoosicReborn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?style=flat-square&amp;label=stable&amp;color=2563EB" alt="Latest Stable Release" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?include_prereleases&amp;style=flat-square&amp;label=experimental&amp;color=0EA5E9" alt="Latest Experimental Release" /></a>
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20(exp)-475569?style=flat-square" alt="Platforms: macOS, Windows, Linux experimental" />
+  <a href="LICENSE-GPL-3.0"><img src="https://img.shields.io/badge/license-GPL--3.0-2563EB?style=flat-square" alt="License: GPL-3.0" /></a>
 </p>
 
----
+<p align="center">
+  <a href="#preview">Preview</a> &middot;
+  <a href="#downloads">Downloads</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#building-and-testing">Building and Testing</a> &middot;
+  <a href="#licensing">Licensing</a>
+</p>
 
-Listen to YouTube Music with a player designed for your desktop. Browse and search the catalog,
-follow synchronized lyrics, manage your queue, and use your system's media controls. Sign in to
-access personal content, or browse the catalog without an account.
+<br />
 
----
+## Preview
 
-## A look at Goosic on macOS
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/macos-artist.jpg" alt="Goosic on macOS showing an artist page and floating playback controls" /><br />
+      <sub><strong>Artist pages &amp; floating controls</strong> &#x2014; full-bleed artist hero, top songs, and compact player pill on macOS.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/macos-player.jpg" alt="Goosic on macOS showing the full player with cover-art backdrop and synchronized lyrics" /><br />
+      <sub><strong>Full player &amp; kinetic lyrics</strong> &#x2014; blurred cover-art backdrop, clear glass controls, and synced LRCLIB lyrics.</sub>
+    </td>
+  </tr>
+</table>
 
-![Goosic on macOS showing an artist page and playback controls](assets/screenshots/macos-artist.jpg)
+<br />
 
-![Goosic on macOS showing the full player and synchronized lyrics](assets/screenshots/macos-player.jpg)
+> **Why GoosicReborn?** Desktop music shouldn't live inside a sluggish browser tab that breaks your media keys and lets upstream autoplay hijack your queue. GoosicReborn pairs native OS toolkits with one Rust playback authority (`goosic-core`) &#x2014; online-only playback via the official YouTube Music player, anonymous catalog browsing without an account, zero telemetry, and credentials that never leave your OS WebKit or WebView2 store.
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg" />
+    <img alt="" src="assets/readme/divider-light.svg" width="100%" />
+  </picture>
+</p>
 
 ## Downloads
 
-**[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)**
+**[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
-The latest stable release is **0.4.7**.
-The experimental build **0.4.8 beta 5** ships on Mac, Windows and Linux. It moves the Linux
-shell onto the published SparkGlass v0.1.0 release crate, alongside beta 4's wake-pause and
-Discord status updates. Find experimental builds on the
-[releases page](https://github.com/AnalogicGoose/GoosicReborn/releases).
+- **Latest stable:** **0.4.7** (macOS and Windows)
+- **Latest experimental:** **0.4.8 beta 5** (macOS, Windows, and Linux) &#x2014; moves the Linux shell onto the published `spark_glass` v0.1.0 release crate, alongside beta 4's wake-pause protection and Discord status updates.
 
-| Platform | Availability | What to download |
+| Platform | Status | What to download |
 | :--- | :--- | :--- |
-| **Windows** (x64) | Stable | The Windows setup executable, or the portable ZIP. |
-| **macOS** (Apple silicon and Intel) | Stable; macOS 14 or later | The universal macOS ZIP. |
-| **Linux** (x86_64) | Experimental only | The x86_64 Flatpak bundle in the [0.4.8 beta 5 release](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.5); stable releases do not include Linux yet. See the [Linux shell notes](docs/LINUX_SHELL.md) for development status. |
+| **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
+| **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
+| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 5](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.5) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
-On Windows, run the setup executable, or extract the portable ZIP before launching. The installer
-is unsigned, so Windows SmartScreen may show an unknown-publisher warning. On macOS, extract the
-ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
-On Linux, install the Flatpak bundle with `flatpak install --user`; it is unsigned and not on
-Flathub, and the release lists its checksum in `SHA256SUMS-linux.txt`.
-Check the release notes for first-launch instructions and SHA-256 checksums. Verify the publisher
-and download source before overriding a system warning.
+To install the experimental Linux Flatpak bundle:
 
-Installed Windows copies can update through Goosic. On macOS, use **Goosic → Check for Updates**.
-The portable Windows ZIP reports updates but does not install them. On Linux, Goosic finds new
-releases and opens the Flatpak download for you to install. If a copy is damaged or stops finding
-updates, Settings can fetch the newest release again. All three apps offer stable and
-experimental update channels; experimental releases may be less reliable. A Linux alpha copy
-left on Stable is not offered betas; choose Experimental in Settings to move onto them.
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user Goosic-0.4.8-beta.5-linux-x86_64.flatpak
+flatpak run io.github.analogicgoose.Goosic
+```
 
----
+<details>
+<summary><strong>First-launch notes, checksums &amp; update channels</strong></summary>
+<br />
+
+- **Windows:** Run the setup executable, or extract the portable ZIP before launching. The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning.
+- **macOS:** Extract the ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
+- **Linux:** The Flatpak bundle is unsigned and not on Flathub; install it with `flatpak install --user`, and verify its checksum in `SHA256SUMS-linux.txt` on the release page.
+- **Verification:** Check the release notes for first-launch instructions and SHA-256 checksums, and verify the publisher and download source before overriding a system warning.
+- **In-app updates:** Installed Windows copies update through Goosic (the portable ZIP reports updates but does not install them). On macOS, use **Goosic &rarr; Check for Updates** (Sparkle). On Linux, Goosic finds new releases and opens the Flatpak download for you to install. If a copy is damaged or stops finding updates, Settings can fetch the newest release again.
+- **Update channels:** All three apps offer **Stable** and **Experimental** channels; experimental releases may be less reliable. A Linux alpha copy left on Stable is not offered betas &#x2014; choose Experimental in Settings to move onto them.
+
+</details>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg" />
+    <img alt="" src="assets/readme/divider-light.svg" width="100%" />
+  </picture>
+</p>
 
 ## Features
 
-- **Native desktop design:** SwiftUI and AppKit on macOS, and WinUI on Windows.
-- **Live Catalog & Search:** Home shelves, Explore, Charts, Moods & genres, New releases, and instant search results backed directly by YouTube Music.
-- **Synchronized Lyrics & Motion:** Live lyrics powered by LRCLIB with line-by-line timing, end timestamp tracking, and fluid kinetic scrolling.
-- **Personal Content & Accounts:** Authenticated sessions run inside platform-isolated WebKit stores. Cookies and credentials never touch the service protocol or network stdout.
-- **System Media Integration:** Native macOS Now Playing and media keys, Windows System Media Transport Controls (SMTC), and Linux MPRIS support.
-- **Smart Queue & Radio:** Replaces automated web autoplay with a strict local queue that respects what you chose to play, falling back smoothly to infinite auto-radio when your queue ends.
-- **Persistent Preferences:** Volume curves (with natural audio tapers), shuffle, repeat, muted states, and window placements survive relaunches.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Native Desktop Craft</h3>
+      <p>Built with each OS's own toolkit: SwiftUI and AppKit on macOS (Liquid Glass on macOS 26+, vibrancy on macOS 14&#x2013;25), WinUI 3 on Windows, and an experimental GTK 4 shell using SparkGlass on Linux.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Live Catalog &amp; Instant Search</h3>
+      <p>Browse Home shelves, Explore, Charts, Moods &amp; genres, New releases, artist hero pages, and paginated search backed directly by YouTube Music &#x2014; works anonymously without signing in.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Synchronized Kinetic Lyrics</h3>
+      <p>LRCLIB-powered lyrics with line- and word-timing support, end-timestamp tracking, kinetic scrolling, and a blurred cover-art backdrop that respects Reduce Motion.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Strict Queue &amp; Smart Radio</h3>
+      <p>One shared Rust <code>QueueEngine</code> across shells: albums and playlists play in order, search and shelf picks seed a radio, Clear is undoable, and your queue survives relaunches.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>System Media &amp; Discord Status</h3>
+      <p>Native macOS Now Playing and media keys, Windows SMTC, and Linux MPRIS. Includes stay-paused-on-wake protection and opt-in Discord Rich Presence with automatic reconnect.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Isolated Accounts &amp; Zero Telemetry</h3>
+      <p>Signed-in sessions live inside platform WebKit / WebView2 profiles. Cookies and tokens never touch the service protocol or stdout. Online-only playback; ads are reported, never bypassed.</p>
+    </td>
+  </tr>
+</table>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg" />
+    <img alt="" src="assets/readme/divider-light.svg" width="100%" />
+  </picture>
+</p>
 
-## Shell Architecture
+## Architecture
 
-```
-                  ┌───────────────────────────────────────────────┐
-                  │                 goosic-core                   │
-                  │ (Single Playback Authority, Lease Generation) │
-                  └───────────────────────▲───────────────────────┘
-                                          │
-                                   goosic-service
-                           (Private NDJSON stdio channel)
-                                          │
-       ┌──────────────────────────────────┼──────────────────────────────────┐
-       │                                  │                                  │
-apps/goosic-swift                 apps/goosic-windows                 apps/goosic-linux
- (macOS: SwiftUI)                   (Windows: WinUI 3)                 (Linux: GTK 4)
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/architecture-light.svg" />
+    <img alt="GoosicReborn architecture diagram showing macOS, Windows, and Linux shells communicating with goosic-service over NDJSON stdio to goosic-core, goosic-catalog, goosic-lyrics, and goosic-settings/accounts" src="assets/readme/architecture-light.svg" width="100%" />
+  </picture>
+</p>
 
-- `goosic-core` — The playback authority: one owner, lease generations, increasing sample sequences.
-- `goosic-catalog` — Anonymous, read-only YouTube Music client and parser. Answers what exists, never who may play.
-- `goosic-lyrics` — LRCLIB lyric lookups and LRC timestamp parsing.
-- `goosic-settings` & `goosic-accounts` — Durable local configuration and profile metadata.
-- `goosic-service` — Private, single-client stdio service. Requests in, responses out, zero telemetry.
-- `goosic-shell-support` — Platform-neutral translation rules, lyrics motion curves, and NDJSON client.
+| Crate | Role |
+| :--- | :--- |
+| `goosic-core` | Single playback authority: one active owner at a time, lease generations, strictly increasing sample sequences. No UI, WebView, network, cookie, or audio dependencies. |
+| `goosic-service` | Private, single-client NDJSON stdio child process. One request in, one response out; diagnostics stay on stderr. |
+| `goosic-protocol` | Versioned wire contract (protocol `0.5.0`) shared by the service and every shell. |
+| `goosic-catalog` | Anonymous, read-only YouTube Music client and parser. Zero cookies, zero `Authorization` headers. |
+| `goosic-lyrics` | LRCLIB lyric lookups and LRC timestamp parsing. |
+| `goosic-settings` | Durable local preferences and safe, read-only legacy SQLite preference import (never carries credentials over). |
+| `goosic-accounts` | Account profile metadata only &#x2014; no cookies or credentials. |
+| `goosic-shell-support` | Platform-neutral shell rules: `QueueEngine`, lyrics motion, login/bridge validation, NDJSON client, media projection, and update rules. |
+| `goosic-shell-support-ffi` | C ABI wrapper exposing `goosic-shell-support` as a static library (macOS) and DLL (Windows). |
 
-For full architectural invariants, contracts, and boundaries, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/UI_DESIGN.md](docs/UI_DESIGN.md), and [docs/SHELL_CONTRACT.md](docs/SHELL_CONTRACT.md).
+<details>
+<summary><strong>Core invariants &amp; technical documentation</strong></summary>
+<br />
 
----
+- **Online only, no downloads:** Goosic plays exclusively through the official YouTube Music web player embedded in each platform's web view. There is no downloader, no offline library, no `yt-dlp`, and no local-file playback owner.
+- **Anonymous catalog reads:** `goosic-catalog` answers *what exists*, never *who may play*. Authenticated library reads stay inside the OS web profile.
+- **Ads are reported, never bypassed:** Advertisement markers are informational metadata passed through the authority without tearing down playback.
+- **A clamped page says so:** Oversized catalog pages are paged or explicitly marked partial rather than presented as complete.
+- **Deep dives:** [Architecture](docs/ARCHITECTURE.md) &middot; [UI Design Contract](docs/UI_DESIGN.md) &middot; [Shell Contract](docs/SHELL_CONTRACT.md) &middot; [Linux Shell Notes](docs/LINUX_SHELL.md) &middot; [Legacy Compatibility](docs/LEGACY_COMPATIBILITY.md) &middot; [Branching Model](docs/BRANCHING.md)
+
+</details>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg" />
+    <img alt="" src="assets/readme/divider-light.svg" width="100%" />
+  </picture>
+</p>
 
 ## Building and Testing
 
-Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md) for reporting issues, making a first
-contribution, and the project’s development workflow.
+Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md) for reporting bugs, sending your first PR, and how work branches flow through `development`, `main`, and `platform/linux`.
 
-### Prerequisites
-
-- **Rust:** 1.88+ with `rust-src`, `rustfmt`, and `clippy`.
-- **macOS:** Xcode with Swift 6 (macOS 14+ target).
-- **Windows:** .NET 8 / Windows App SDK (see [Windows Build Instructions](apps/goosic-windows/HANDOFF.md)).
-- **Linux:** GTK 4.20+, WebKitGTK 6, and GStreamer (or GNOME Flatpak SDK).
-
-### Commands
+| Environment | Requirements |
+| :--- | :--- |
+| **Rust workspace** | Rust `1.88+` with `rust-src`, `rustfmt`, and `clippy` (`1.92+` for `apps/goosic-linux`) |
+| **macOS** | Xcode with Swift 6 (macOS 14+ target) |
+| **Windows** | .NET 9 &amp; Windows App SDK (see [Windows build notes](apps/goosic-windows/HANDOFF.md)) |
+| **Linux** | GTK 4.20+, WebKitGTK 6, and GStreamer (or GNOME Flatpak SDK; see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
 ```sh
-make test           # Run Rust tests and native Swift tests on macOS
-make test-rust      # Run Rust tests across crates
-make test-swift     # Run Swift tests only
-make test-performance  # Time the Rust hot paths, optimised (CI runs this too)
-make coverage       # Rust line coverage (needs cargo-llvm-cov)
-make build-swift    # Build native macOS shell
-make run-swift      # Build service and launch macOS shell
-make build-linux    # Build service and native GTK 4 shell on Linux
-make run-linux      # Launch GTK 4 shell against local service
+make test           # Run Rust tests everywhere + native Swift tests on macOS
+make run-swift      # Build service, FFI archive, and launch the macOS shell
+make run-linux      # Build service and launch the experimental GTK 4 shell
 make package-macos  # Package Goosic.app for macOS
 ```
 
----
+<details>
+<summary><strong>More Makefile targets</strong></summary>
+<br />
 
-## Release Notes & History
+```sh
+make test-rust         # Run Rust tests across the workspace
+make test-swift        # Run native Swift tests only
+make test-performance  # Time the Rust hot paths in release mode (CI runs this too)
+make coverage          # Rust line coverage (requires cargo-llvm-cov)
+make build-swift       # Build the native macOS shell
+make build-linux       # Build service and native GTK 4 shell on Linux
+make test-linux        # Run Linux shell tests
+make test-ui-macos     # Run macOS UI tests via XcodeGen + xcodebuild
+```
 
-See [GitHub Releases](https://github.com/AnalogicGoose/GoosicReborn/releases) for current
-downloads, release notes, and previous versions.
+</details>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/divider-light.svg" />
+    <img alt="" src="assets/readme/divider-light.svg" width="100%" />
+  </picture>
+</p>
 
 ## Licensing
 
-GoosicReborn is distributed under the GNU General Public License v3.0 ([LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Core components and original GoosicReborn code are licensed under the MIT License ([LICENSE](LICENSE)), while components ported from the legacy Goosic codebase retain their original GPL-3.0 licensing.
+GoosicReborn is distributed under the **GNU General Public License v3.0** ([LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Original GoosicReborn code and the root Rust workspace are licensed under the **MIT License** ([LICENSE](LICENSE)), while components ported from the legacy Goosic codebase retain their GPL-3.0 headers and original authors' copyright &#x2014; making the combined program GPL-3.0. See [docs/LEGACY_COMPATIBILITY.md](docs/LEGACY_COMPATIBILITY.md) for the exact migration boundary and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party MIT notices (including Kaset and SparkGlass).
