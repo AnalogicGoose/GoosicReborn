@@ -604,16 +604,17 @@ struct NativeMacLyricsView: View {
         } else if upcoming {
             // What is about to be sung stays readable, and sharp while nothing is lit.
             opacity = idle ? 0.62 : max(0.3, 0.6 - (distance - 1) * 0.07)
-            blur = idle ? 0 : min(3, distance * 0.5)
+            blur = idle ? 0 : min(NativeMacLyricEmphasis.maxBlur, distance * 0.5)
         } else {
             // What has been sung falls back further.
             opacity = max(0.16, 0.34 - (distance - 1) * 0.06)
-            blur = min(3, 0.8 + distance * 0.6)
+            blur = min(NativeMacLyricEmphasis.maxBlur, 0.8 + distance * 0.6)
         }
         return NativeMacLyricEmphasis(
             opacity: opacity,
             blur: blur,
-            glow: active && contrast != .increased ? (immersive ? 8 : 5) : 0,
+            room: NativeMacLyricSweepRenderer.room(for: fontSize),
+            glow: active && contrast != .increased ? (immersive ? NativeMacLyricEmphasis.maxGlow : 5) : 0,
             // Lines below the current one follow it a beat apart, so a line change travels
             // down the column instead of every line moving at once.
             stagger: reduceMotion ? nil : NativeMacLyricMotion.delay(rowsBelow: min(offset, 6)),
@@ -625,6 +626,8 @@ struct NativeMacLyricsView: View {
 private struct NativeMacLyricEmphasis: ViewModifier {
     let opacity: Double
     let blur: Double
+    /// How far the sung line's lift, swell and glow reach outside its text.
+    let room: CGFloat
     let glow: Double
     /// `nil` when motion is reduced.
     let stagger: Double?
@@ -638,6 +641,16 @@ private struct NativeMacLyricEmphasis: ViewModifier {
             .opacity(opacity)
             .blur(radius: blur)
             .shadow(color: glow > 0 ? Color.white.opacity(0.2) : .clear, radius: glow)
+            // Bakes the line, its blur and its glow into one picture. Left live, the blur and
+            // the glow are filters that Core Animation runs again on every frame the window
+            // draws, for each of the ten or more softened lines on screen, even though they only
+            // change on a line change. Baked, the column is a stack of finished pictures until
+            // the next line change, and the sung line, which changes anyway, costs the same.
+            // The padding gives the blur, the glow and the sung line's lift room inside the
+            // picture so nothing is cut off, and the negative padding gives the layout back.
+            .padding(Self.bleed(room: room))
+            .drawingGroup()
+            .padding(-Self.bleed(room: room))
             // Opacity and blur must not overshoot, so they settle without a bounce.
             .animation(stagger.map { .smooth(duration: 0.4).delay($0) }, value: trigger)
             .animation(stagger == nil ? nil : .easeOut(duration: 0.2), value: revealed)
@@ -646,6 +659,17 @@ private struct NativeMacLyricEmphasis: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
     }
+
+    /// Room around a baked line: the sung line's own room, three times the widest blur and
+    /// twice the widest glow, the distance at which each has faded out.
+    static func bleed(room: CGFloat) -> CGFloat {
+        room + CGFloat(3 * maxBlur + 2 * maxGlow)
+    }
+
+    /// The widest blur `emphasis` gives a line.
+    static let maxBlur: Double = 3
+    /// The widest glow `emphasis` gives the sung line.
+    static let maxGlow: Double = 8
 }
 
 @available(macOS 15, *)
