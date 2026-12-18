@@ -8,6 +8,22 @@ enum NativeMacLyricMotion {
     static let anchor: CGFloat = 0.36
     static let lifetime = 1.1
 
+    /// The shortest time between two redraws of the line being sung: sixty a second, on any
+    /// display. Every redraw makes the window composite again, and the full player's window
+    /// is expensive to composite: the softened lines, the column's fade, the glow and every
+    /// Liquid Glass control over the moving backdrop are all redone. Left to the display, the
+    /// sweep ran at 120 a second on a ProMotion screen for nearly the whole song, which also
+    /// undid the backdrop's 30 fps cap, because the window composites at the fastest rate
+    /// anything in it asks for. At sixty it looks as it does on every 60 Hz display, and the
+    /// backdrop's thirty divide into it, so the two share frames instead of adding their own.
+    ///
+    /// The interval is a little under 1/60 on purpose: display frames arrive with some jitter,
+    /// and two 120 Hz frames measured at 16.6 ms against a 16.67 ms minimum would wait for a
+    /// third, stuttering at 40 a second. Anything above 1/120 still skips every other 120 Hz
+    /// frame, and a 60 Hz display still redraws on every frame. `FullPlayerCadenceTests`
+    /// checks both.
+    static let sweepInterval: TimeInterval = 1.0 / 64
+
     /// Keep a single-row step close to 96 pt as smaller windows wrap more words.
     static func fullPlayerSize(height: CGFloat) -> CGFloat {
         min(48, max(36, (height * 0.048).rounded()))
@@ -463,9 +479,13 @@ struct NativeMacLyricsView: View {
     private func ticking<Content: View>(
         _ live: Bool, @ViewBuilder content: @escaping (Double) -> Content
     ) -> some View {
-        // Let the display schedule the active row, including on ProMotion screens, for as long
-        // as the window can be seen; a hidden one would redraw the line for no one.
-        TimelineView(.animation(paused: !live || clockFrozen || windowHidden)) { context in
+        // Let the display schedule the active row, at most sixty times a second (see
+        // `NativeMacLyricMotion.sweepInterval`), for as long as the window can be seen; a hidden
+        // one would redraw the line for no one.
+        TimelineView(.animation(
+            minimumInterval: NativeMacLyricMotion.sweepInterval,
+            paused: !live || clockFrozen || windowHidden
+        )) { context in
             let seconds = live ? LyricsTiming.displayPosition(
                 confirmed: position.base, elapsed: context.date.timeIntervalSince(position.sample),
                 frozen: clockFrozen, rate: position.rate) : model.lyricsPosition
