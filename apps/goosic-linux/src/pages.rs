@@ -872,15 +872,9 @@ impl Browser {
                     entity,
                     EntityReference::Album(_) | EntityReference::Playlist(_)
                 ) {
-                    let cover = tracks
-                        .first()
-                        .and_then(|t| t.thumbnail.clone())
-                        .or_else(|| {
-                            page.shelves
-                                .first()
-                                .and_then(|s| s.cards.first())
-                                .and_then(|c| c.thumbnail.clone())
-                        });
+                    // The page's own cover first, as on macOS and Windows: borrowing the first
+                    // song's made a playlist look like that song's album.
+                    let cover = page.cover().map(str::to_owned);
                     let playlist_id = match (entity, &facts.account) {
                         (EntityReference::Playlist(id), Some(_)) => Some(id.clone()),
                         _ => None,
