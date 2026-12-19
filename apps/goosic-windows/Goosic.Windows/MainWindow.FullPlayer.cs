@@ -273,14 +273,6 @@ public sealed partial class MainWindow : Window
             .ShowAt(FullPlayerMoreButton, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight });
     }
 
-    private void OnNowPlayingDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
-    {
-        if (Model.HasPlayback)
-        {
-            SetFullPlayerOpen(true);
-        }
-    }
-
     /// <summary>
     /// Opens or closes the full-screen player, taking the window to full screen with it.
     /// </summary>
@@ -306,6 +298,7 @@ public sealed partial class MainWindow : Window
         }
 
         FullPlayer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        CoverShellUnderFullPlayer(open);
         UpdateFullPlayerBackdrop();
         _fullLyrics?.SetVisible(open && FullPlayerLyrics.Visibility == Visibility.Visible);
         _panelLyrics?.SetVisible(!open && _sidePanel.Content == SidePanelContent.Lyrics);
@@ -328,6 +321,54 @@ public sealed partial class MainWindow : Window
     }
 
     private Control? _focusBeforeFullPlayer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _shellCover;
+
+    /// <summary>
+    /// Takes the page out of the picture while the opaque full player covers it, and puts it back
+    /// before the player starts to leave.
+    /// </summary>
+    /// <remarks>
+    /// The page, the sidebar and the player bar stay loaded under the player so closing it is
+    /// instant, and the compositor kept drawing all of them, in-app acrylic included, on every frame
+    /// the player's backdrop turned, though none of it could be seen. A fully transparent element is
+    /// skipped. The page fades only once the player's own fade-in has finished, so it is there for
+    /// the whole of that fade, and comes back at once on close, before the player fades out.
+    /// </remarks>
+    private void CoverShellUnderFullPlayer(bool open)
+    {
+        _shellCover?.Stop();
+        if (!open)
+        {
+            Shell.Opacity = 1;
+            ArtworkBackdrop.Opacity = 1;
+            return;
+        }
+
+        if (!_motionAttached)
+        {
+            Shell.Opacity = 0;
+            ArtworkBackdrop.Opacity = 0;
+            return;
+        }
+
+        if (_shellCover is null)
+        {
+            _shellCover = DispatcherQueue.CreateTimer();
+            _shellCover.IsRepeating = false;
+            _shellCover.Tick += (_, _) =>
+            {
+                if (FullPlayer.Visibility == Visibility.Visible)
+                {
+                    Shell.Opacity = 0;
+                    ArtworkBackdrop.Opacity = 0;
+                }
+            };
+        }
+
+        // A little past the player's show animation, so its last frame is drawn over the page.
+        _shellCover.Interval = ShowDuration + TimeSpan.FromMilliseconds(60);
+        _shellCover.Start();
+    }
 
     /// <summary>
     /// Hands focus back to what had it before the player opened, or to the control that opens the
