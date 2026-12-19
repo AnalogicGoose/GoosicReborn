@@ -101,7 +101,7 @@ pub fn install() {
         }
     }
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(include_str!("ui.css"));
+    provider.load_from_string(&format!("{}\n{}", include_str!("ui.css"), glass_menu_css()));
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
@@ -150,6 +150,71 @@ pub fn apply(theme: Theme) {
 }
 
 /// Lets a test stand in for the desktop's settings portal.
+/// The glass menu rules (shadow, text, the blue selection highlight, row and separator spacing),
+/// built from SparkGlass's menu tokens so every app on SparkGlass draws the same menu. Appended
+/// after `ui.css`, with the same selectors it used to hard-code.
+fn glass_menu_css() -> String {
+    use spark_glass::{css_rgba, MenuShadow, MenuStyle};
+
+    fn shadows(list: &[MenuShadow]) -> String {
+        list.iter()
+            .map(|s| {
+                format!(
+                    "{}px {}px {}px {}px {}",
+                    s.offset_x,
+                    s.offset_y,
+                    s.blur,
+                    s.spread,
+                    css_rgba(s.color)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    let dark = MenuStyle::new(true);
+    let light = MenuStyle::new(false);
+    let m = dark.metrics;
+    format!(
+        "popover.goosic-glass-menu > contents {{ border-radius: {radius}px; box-shadow: {dark_shadow}; }}
+.goosic-light popover.goosic-glass-menu > contents {{ box-shadow: {light_shadow}; }}
+popover.goosic-glass-menu goosic-glass label {{ color: {dark_text}; }}
+.goosic-light popover.goosic-glass-menu goosic-glass label {{ color: {light_text}; }}
+popover.goosic-glass-menu button.goosic-menu-item:hover {{ background: {dark_fill}; }}
+.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover {{ background: {light_fill}; }}
+popover.goosic-glass-menu button.goosic-menu-item:hover label,
+popover.goosic-glass-menu button.goosic-menu-item:hover image {{ color: {dark_on_fill}; }}
+.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover label,
+.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover image {{ color: {light_on_fill}; }}
+popover.goosic-popover button.goosic-menu-item {{ padding: {pad_y}px {pad_x}px; min-height: {row_min}px; border-radius: {hl_radius}px; font-weight: normal; }}
+popover.goosic-popover button.goosic-menu-item image {{ opacity: {glyph}; }}
+popover.goosic-popover button.goosic-menu-item:disabled {{ opacity: {disabled}; }}
+popover.goosic-popover separator.goosic-menu-separator {{ margin: {sep_y}px {sep_x}px; min-height: {sep_h}px; background: {dark_sep}; }}
+.goosic-light popover.goosic-popover separator.goosic-menu-separator {{ background: {light_sep}; }}
+",
+        radius = m.panel_radius,
+        dark_shadow = shadows(&dark.shadows),
+        light_shadow = shadows(&light.shadows),
+        dark_text = css_rgba(dark.text),
+        light_text = css_rgba(light.text),
+        dark_fill = css_rgba(dark.highlight.fill),
+        light_fill = css_rgba(light.highlight.fill),
+        dark_on_fill = css_rgba(dark.highlight.text),
+        light_on_fill = css_rgba(light.highlight.text),
+        pad_y = m.row_padding_y,
+        pad_x = m.row_padding_x,
+        row_min = m.row_min_height,
+        hl_radius = dark.highlight.radius,
+        glyph = dark.glyph_opacity,
+        disabled = dark.disabled_opacity,
+        sep_y = m.separator_inset_y,
+        sep_x = m.separator_inset_x,
+        sep_h = m.separator_thickness,
+        dark_sep = css_rgba(dark.separator),
+        light_sep = css_rgba(light.separator),
+    )
+}
+
 #[cfg(test)]
 pub fn set_system_dark(dark: Option<bool>) {
     SYSTEM_DARK.set(dark);
