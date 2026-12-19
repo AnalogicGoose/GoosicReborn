@@ -75,6 +75,19 @@ final class OfficialPlaybackHost: NSObject {
     var onPageSwappedBeforePlaying: ((OfficialPageSwap) -> Void)?
     /// The requested track never started; the shell treats it as a track the page refused.
     var onNeverStarted: ((String) -> Void)?
+    /// The song stalled and a seek in place did not bring it back: the shell loads the same video
+    /// again, with these adoptions, under the lease it holds. `StallWatch` decides when.
+    var onStallReload: ((_ videoID: String, _ adoptions: Int) -> Void)?
+    /// The sentence to show while the page has stopped delivering the song, or nil once it is back.
+    var onPlaybackStopped: ((String?) -> Void)?
+    /// Notices a song the page stopped delivering and brings it back; shared with Windows and Linux.
+    private let stallWatch = StallWatch()
+    /// The next load is the reload `stallWatch` asked for, so it keeps the song's recovery.
+    private var reloadingForStall = false
+    /// Where a reloaded song seeks back to once it plays.
+    private var resumeAfterStall: Double?
+    /// The page has stopped delivering the song and recovery has given up, so it is not loading.
+    private var playbackStopped = false
     /// Whether the requested track has been heard playing under this load.
     private var heardRequested = false
     /// Whether this load's switch to another video has been acted on already.
@@ -195,6 +208,13 @@ final class OfficialPlaybackHost: NSObject {
         requestedPaused = startPaused
         startWatchEnded = false
         lastBuffering = false
+        stallWatch.beginLoad(newSong: !reloadingForStall)
+        if !reloadingForStall { resumeAfterStall = nil }
+        reloadingForStall = false
+        if playbackStopped {
+            playbackStopped = false
+            onPlaybackStopped?(nil)
+        }
         let token = UUID().uuidString
         expectedToken = token
         expectedGeneration = generation
@@ -467,7 +487,8 @@ final class OfficialPlaybackHost: NSObject {
     private func refreshLoading() {
         let shows = PlayerLoading.shows(
             awaitingStart: expectedToken != nil && !heardPlaying && !startWatchEnded,
-            buffering: lastBuffering,
+            // A song recovery gave up on is stopped, not loading: the spinner must not turn forever.
+            buffering: lastBuffering && !playbackStopped,
             listenerPaused: requestedPaused
         )
         guard shows != loadingShown else { return }
@@ -772,6 +793,7 @@ final class OfficialPlaybackHost: NSObject {
         }
         lastSampleState = event.state
         lastBuffering = event.buffering ?? false
+        watchForStall(event)
         refreshLoading()
         if PageSwap.heardPlaying(
             state: event.state, duration: event.duration, isAdvertisement: event.isAdvertisement
@@ -795,9 +817,57 @@ final class OfficialPlaybackHost: NSObject {
             isAdvertisement: event.isAdvertisement,
             volume: event.volume,
             isMuted: event.muted,
-            isBuffering: event.buffering ?? false,
+            isBuffering: (event.buffering ?? false) && !playbackStopped,
             sampledAtMs: event.sampledAt
         ))
+    }
+
+    /// Feeds `stallWatch` and does what it says: seek in place, reload the song where it stopped,
+    /// or say it stopped. A reloaded song seeks back once it is heard playing.
+    private func watchForStall(_ event: OfficialBridge.Event) {
+        if let resume = resumeAfterStall, event.state == "playing", !event.isAdvertisement {
+            resumeAfterStall = nil
+            Diagnostics.note(.officialPlayback, "stall-resume", ["position": "\(Int(resume))"])
+            seek(to: resume)
+        }
+        let action = stallWatch.observe(
+            state: event.state, position: event.currentTime, duration: event.duration,
+            isAdvertisement: event.isAdvertisement, listenerPaused: requestedPaused,
+            pauseRequested: false)
+        switch action {
+        case .nothing:
+            return
+        case .reseek(let position):
+            Diagnostics.note(.officialPlayback, "stall-reseek", ["position": "\(Int(position))"])
+            seek(to: position)
+        case .reload(let resumeAt):
+            guard let videoID = expectedVideoID else { return }
+            Diagnostics.note(.officialPlayback, "stall-reload", ["position": "\(Int(resumeAt ?? 0))"])
+            let adoptions = adoptions
+            // The load replaces this document, so it waits until this message is handled.
+            Task { @MainActor [weak self] in
+                guard let self, self.expectedVideoID == videoID else { return }
+                self.reloadingForStall = true
+                self.resumeAfterStall = resumeAt
+                self.onStallReload?(videoID, adoptions)
+                // A shell that could not reload leaves the flag for the next load to forget.
+                self.reloadingForStall = false
+            }
+        case .sayStopped:
+            playbackStopped = true
+            let message = stallWatch.message(isAdvertisement: event.isAdvertisement)
+            Diagnostics.note(.officialPlayback, "playback-stopped", [
+                "position": "\(Int(event.currentTime))", "state": event.state,
+            ])
+            probePage()
+            if let message { onPlaybackStopped?(message) }
+        case .recovered:
+            Diagnostics.note(.officialPlayback, "playback-recovered")
+            if playbackStopped {
+                playbackStopped = false
+                onPlaybackStopped?(nil)
+            }
+        }
     }
 
     /// Reads the title of the video the page switched to, and hands the decision to the shell.

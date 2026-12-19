@@ -60,6 +60,19 @@ uint8_t goosic_start_watch(double since_loaded_seconds, bool heard_playing,
                            bool listener_took_over, bool nudged);
 bool goosic_player_shows_loading(bool awaiting_start, bool buffering, bool listener_paused);
 
+/* A song's stall watch and its recovery. Feed it every believed sample. observe answers
+   0 nothing, 1 seek to *position_out, 2 load the song again and seek back to *position_out once
+   it plays (0 starts over), 3 say it stopped (goosic_stall_watch_message) and stop showing it as
+   loading, 4 it is back. begin_load with new_song false is the reload it asked for. */
+typedef struct GoosicStallWatch GoosicStallWatch;
+GoosicStallWatch *goosic_stall_watch_new(void);
+void goosic_stall_watch_free(GoosicStallWatch *watch);
+void goosic_stall_watch_begin_load(GoosicStallWatch *watch, bool new_song);
+uint8_t goosic_stall_watch_observe(GoosicStallWatch *watch, const char *state, double position,
+                                   double duration, bool is_advertisement, bool listener_paused,
+                                   bool pause_requested, double *position_out);
+char *goosic_stall_watch_message(const GoosicStallWatch *watch, bool is_advertisement);
+
 /* Page scripts and limits a host injects or obeys. */
 char *goosic_bridge_active_media_element_script(void);
 char *goosic_bridge_automix_off_script(void);
