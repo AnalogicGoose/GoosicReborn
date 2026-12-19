@@ -126,6 +126,7 @@ impl FullPlayer {
         let leading_glass = glass.wrap(&leading_capsule, GlassKind::ClearCapsule, Some(&underlay));
 
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+        crate::player_bar::connect_volume_scroll(&volume, &actions);
         volume.set_draw_value(false);
         volume.set_width_request(126);
         volume.set_valign(gtk::Align::Center);
@@ -651,7 +652,7 @@ impl FullPlayer {
             volume_position(player.volume)
         };
         self.volume.set_value(pos);
-        self.volume.set_sensitive(!player.advertisement);
+        self.volume.set_sensitive(idle);
         set_icon(
             &self.mute,
             if player.muted || player.volume <= 0.001 {
@@ -660,7 +661,7 @@ impl FullPlayer {
                 "audio-volume-high-symbolic"
             },
         );
-        self.mute.set_sensitive(!player.advertisement);
+        self.mute.set_sensitive(idle);
 
         self.shuffle.set_active(player.shuffle);
         let (icon, tip) = match player.repeat {

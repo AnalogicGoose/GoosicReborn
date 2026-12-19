@@ -90,6 +90,23 @@ impl TrackLinks {
     }
 }
 
+pub(crate) fn connect_volume_scroll(volume: &gtk::Scale, actions: &Rc<BarActions>) {
+    let scroll = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let actions = actions.clone();
+    let scale = volume.downgrade();
+    scroll.connect_scroll(move |_, _, dy| {
+        let Some(scale) = scale.upgrade().filter(|v| v.is_sensitive() && dy != 0.0) else {
+            return glib::Propagation::Proceed;
+        };
+        (actions.volume)(volume_gain((scale.value() - dy * 0.05).clamp(0.0, 1.0)));
+        glib::Propagation::Stop
+    });
+    volume.add_controller(scroll);
+}
+
 /// What the bar and full player can ask the shell to do.
 pub struct BarActions {
     pub open_link: Box<dyn Fn(EntityReference)>,
@@ -277,6 +294,7 @@ impl PlayerBar {
 
         // Slider works in audio-taper positions [0, 1]; gain is position^3 via goosic-shell-support.
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+        crate::player_bar::connect_volume_scroll(&volume, &actions);
         volume.set_draw_value(false);
         volume.set_width_request(104);
         volume.set_valign(gtk::Align::Center);
@@ -549,7 +567,7 @@ impl PlayerBar {
             volume_position(player.volume)
         };
         self.volume.set_value(pos);
-        self.volume.set_sensitive(!player.advertisement);
+        self.volume.set_sensitive(idle);
         let speaker_icon = if player.muted || player.volume <= 0.001 {
             "audio-volume-muted-symbolic"
         } else {
@@ -565,11 +583,19 @@ impl PlayerBar {
             },
             if muted { "Unmute" } else { "Mute" },
         );
-        self.mute.set_sensitive(!player.advertisement);
+        self.mute.set_sensitive(idle);
         set_icon(&self.volume_button, speaker_icon);
         set_icon(&self.volume_close, speaker_icon);
 
         self.shuffle.set_active(player.shuffle);
+        set_tip(
+            &self.shuffle,
+            if player.shuffle {
+                "Shuffle on"
+            } else {
+                "Shuffle off"
+            },
+        );
         let (icon, tip) = match player.repeat {
             RepeatMode::Off => ("media-playlist-repeat-symbolic", "Repeat off"),
             RepeatMode::All => ("media-playlist-repeat-symbolic", "Repeat all"),

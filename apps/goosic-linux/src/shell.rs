@@ -2962,9 +2962,6 @@ impl Shell {
     }
 
     fn set_volume(self: &Rc<Self>, volume: f64) {
-        if self.player.borrow().advertisement {
-            return self.notify("Volume can't be changed during an ad.");
-        }
         let Some(volume) = clamp_volume(volume) else {
             return;
         };
@@ -2987,16 +2984,9 @@ impl Shell {
     fn toggle_muted(self: &Rc<Self>) {
         let muted = {
             let mut player = self.player.borrow_mut();
-            if player.advertisement {
-                None
-            } else {
-                player.muted = !player.muted;
-                player.volume_applied_for_load = true;
-                Some(player.muted)
-            }
-        };
-        let Some(muted) = muted else {
-            return self.notify("Sound can't be muted during an ad.");
+            player.muted = !player.muted;
+            player.volume_applied_for_load = true;
+            player.muted
         };
         self.official.set_muted(muted);
         self.save_preferences(PreferencesPatch {
