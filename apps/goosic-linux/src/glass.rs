@@ -15,7 +15,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
 use crate::liquid_glass::{FrameGlass, Material};
-use spark_glass::GlassStyle;
+use spark_glass::{GlassStyle, MenuStyle};
 
 thread_local! {
     /// Prevents recursive glass snapshots if an underlay ever references a widget containing glass.
@@ -184,7 +184,8 @@ impl GlassKind {
             Self::SegmentedPill => 24.0,
             Self::Capsule | Self::ClearCapsule => 26.0,
             Self::Circle | Self::ClearCircle => 22.0,
-            Self::Card | Self::Menu => 24.0,
+            Self::Card => 24.0,
+            Self::Menu => MenuStyle::new(true).fallback_blur_radius,
         }
     }
 
@@ -200,7 +201,7 @@ impl GlassKind {
             | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
-            Self::Menu => 12.0_f32.min(height / 2.0),
+            Self::Menu => MenuStyle::new(true).metrics.panel_radius.min(height / 2.0),
         }
     }
 
@@ -225,8 +226,10 @@ impl GlassKind {
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
             (Self::Card, false) => gdk::RGBA::new(0.157, 0.157, 0.157, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
-            (Self::Menu, false) => gdk::RGBA::new(0.157, 0.157, 0.165, 0.74),
-            (Self::Menu, true) => gdk::RGBA::new(0.976, 0.976, 0.984, 0.80),
+            (Self::Menu, light) => {
+                let tint = MenuStyle::new(!light).fallback_tint;
+                gdk::RGBA::new(tint.x, tint.y, tint.z, tint.w)
+            }
         }
     }
 
@@ -282,10 +285,11 @@ impl GlassKind {
         }
     }
 
-    /// The Figma drop shadow under floating Liquid Glass, as SparkGlass's shader draws it: 0 8 48
-    /// at 25% on light glass, 0 18 48 at 45% on dark. Docked panels and clear glass have none.
+    /// The drop shadow under floating Liquid Glass, as SparkGlass's shader draws it: 0 8 48 at
+    /// 25% on light glass, 0 18 48 at 20% on dark (Apple's dark glass casts a softer shadow than
+    /// Figma's 45%). Docked panels and clear glass have none.
     fn liquid_shadow(self, light: bool) -> Option<(f32, f32, f32, gdk::RGBA)> {
-        let (dy, alpha) = if light { (8.0, 0.25) } else { (18.0, 0.45) };
+        let (dy, alpha) = if light { (8.0, 0.25) } else { (18.0, 0.20) };
         match self {
             Self::Sidebar
             | Self::SidePanel

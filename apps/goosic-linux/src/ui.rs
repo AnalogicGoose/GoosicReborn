@@ -360,12 +360,14 @@ pub(crate) fn context_click(
 /// A context menu as macOS draws one: a rounded glass panel of flat rows, each a symbolic glyph
 /// beside a left-aligned title, with thin separators between groups.
 pub(crate) fn menu_popover() -> (gtk::Popover, gtk::Box) {
+    let metrics = spark_glass::MenuMetrics::DEFAULT;
+    let inset = metrics.panel_inset.round() as i32;
     let menu = column(0);
-    menu.set_margin_top(5);
-    menu.set_margin_bottom(5);
-    menu.set_margin_start(5);
-    menu.set_margin_end(5);
-    menu.set_size_request(200, -1);
+    menu.set_margin_top(inset);
+    menu.set_margin_bottom(inset);
+    menu.set_margin_start(inset);
+    menu.set_margin_end(inset);
+    menu.set_size_request(metrics.min_width.round() as i32, -1);
     let popover = glass_popover(&menu);
     (popover, menu)
 }
@@ -469,12 +471,16 @@ pub(crate) fn menu_entry(
 
 /// A menu row's contents: the glyph's 16-pixel slot, then the title.
 pub(crate) fn menu_row(label: &str, icon: Option<&str>) -> gtk::Box {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let metrics = spark_glass::MenuMetrics::DEFAULT;
+    let content = gtk::Box::new(
+        gtk::Orientation::Horizontal,
+        metrics.glyph_gap.round() as i32,
+    );
     let glyph = match icon {
         Some(icon) => gtk::Image::from_icon_name(icon),
         None => gtk::Image::new(),
     };
-    glyph.set_pixel_size(16);
+    glyph.set_pixel_size(metrics.glyph_size.round() as i32);
     content.append(&glyph);
     let title = gtk::Label::new(Some(label));
     title.set_xalign(0.0);
