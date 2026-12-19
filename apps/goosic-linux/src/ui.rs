@@ -568,12 +568,13 @@ pub(crate) enum AlertButton {
 /// its buttons side by side at the bottom right, the default one last. Returns the window and the
 /// buttons in the order given; Escape closes it.
 pub(crate) fn alert_window(
-    parent: &gtk::Window,
+    parent: &impl IsA<gtk::Window>,
     title: &str,
     message: Option<&str>,
     body: Option<&gtk::Widget>,
     buttons: &[(&str, AlertButton)],
 ) -> (gtk::Window, Vec<gtk::Button>) {
+    let parent: &gtk::Window = parent.upcast_ref();
     let content = column(10);
     content.set_margin_start(22);
     content.set_margin_end(22);
