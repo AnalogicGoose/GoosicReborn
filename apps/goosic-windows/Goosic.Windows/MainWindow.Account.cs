@@ -83,6 +83,13 @@ public sealed partial class MainWindow : Window
         if (sender is FrameworkElement { Tag: string tag } && tag.Split(ShellViewModel.KeySeparator) is { Length: 3 } parts)
         {
             DismissOverlaySidebar();
+            // Open the playlist with the cover its sidebar row shows, as a card does, rather
+            // than borrowing its first song's picture.
+            if (sender is FrameworkElement { DataContext: PlaylistSummaryViewModel playlist })
+            {
+                Model.RememberEntityThumbnail(parts[0], parts[1], playlist.Thumbnail);
+            }
+
             await OpenAsync(parts[0], parts[1], parts[2]);
         }
     }
