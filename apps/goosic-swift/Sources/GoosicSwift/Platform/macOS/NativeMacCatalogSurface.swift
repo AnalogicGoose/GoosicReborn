@@ -417,8 +417,14 @@ private struct NativeMacCollectionHeader: SwiftUI.View {
     let source: QueueSource
     let model: GoosicAppModel
 
+    /// The copy of `goosic_shell_support::catalog::PageView::cover`, held to its cases: the
+    /// page's own cover, then the first song that has one, then the first card's. An empty
+    /// address counts as none, so a first song without art no longer leaves the header blank.
     private var cover: String? {
-        page.thumbnail ?? page.tracks.first?.thumbnail ?? page.shelves.first?.cards.first?.thumbnail
+        let songCover = page.tracks.lazy.compactMap(\.thumbnail).first { !$0.isEmpty }
+        return [page.thumbnail, songCover, page.shelves.first?.cards.first?.thumbnail]
+            .compactMap { $0 }
+            .first { !$0.isEmpty }
     }
 
     /// While the list this page queued is playing, its Play button pauses and resumes it
@@ -1288,18 +1294,6 @@ struct NativeMacTrackMenuItems: SwiftUI.View {
     var container: GoosicEntityReference? = nil
     /// The row's position in the queue, when the menu belongs to a queue row.
     var queueIndex: Int? = nil
-    /// Runs after Go to Artist or Go to Album, for a menu outside the main window -- the mini
-    /// player's brings the main window forward so the page is seen.
-    var onNavigate: (() -> Void)? = nil
-
-    /// Opens a page from the menu. The full player covers the page it would open, so it slides
-    /// away first, as Music's does.
-    private func go(to entity: GoosicEntityReference) {
-        model.setFullPlayerOpen(false)
-        model.show(entity)
-        onNavigate?()
-    }
-
     // Menus are built from their own content, so the icon style is set here rather than
     // inherited from the window; without it macOS drops every menu icon.
     var body: some SwiftUI.View {
@@ -1338,19 +1332,6 @@ struct NativeMacTrackMenuItems: SwiftUI.View {
                            systemImage: "hand.thumbsdown") {
                 model.toggleDislike(track)
             }
-        }
-        // Both stay in the menu whenever the song names an artist or album, and are only dimmed
-        // when the catalog gave no link, so the menu keeps its shape from song to song.
-        if !track.artist.isEmpty || !track.album.isEmpty || track.artistID != nil || track.albumID != nil {
-            SwiftUI.Divider()
-            SwiftUI.Button("Go to Artist", systemImage: "music.mic") {
-                if let id = track.artistID { go(to: .artist(id)) }
-            }
-            .disabled(track.artistID == nil)
-            SwiftUI.Button("Go to Album", systemImage: "square.stack") {
-                if let id = track.albumID { go(to: .album(id)) }
-            }
-            .disabled(track.albumID == nil)
         }
         if model.activeAccount != nil {
             SwiftUI.Divider()

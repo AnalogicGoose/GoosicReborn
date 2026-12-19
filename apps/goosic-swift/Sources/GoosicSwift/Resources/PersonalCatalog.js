@@ -509,18 +509,22 @@ const GoosicPersonalCatalog = (() => {
     return `${names.slice(0, -1).join(", ")} & ${names.at(-1)}`;
   }
 
+  // Library Artists points at the listener's saved songs. Navigation, sharing and
+  // subscriptions all need the channel, including before its page has loaded.
+  const artistChannel = (id) => id?.startsWith("MPLAUC") && id.length > 6 ? id.slice(4) : id;
+
   function toWireItem(item) {
     if (!item) return null;
     const playable = item.kind === "song" || item.kind === "video";
     return {
       kind: item.kind,
-      id: item.id,
+      id: item.kind === "artist" ? artistChannel(item.id) : item.id,
       title: item.title,
       subtitle: item.subtitle ?? "",
       // Every artist of a collaboration, joined the way YouTube Music writes them, as
       // "A & B" or "A, B & C"; the id stays the first artist's, where its button leads.
       artist: artistLine(item.artists),
-      artistId: item.artists?.[0]?.id ?? null,
+      artistId: artistChannel(item.artists?.[0]?.id) ?? null,
       album: item.album ?? null,
       albumId: item.albumId ?? null,
       duration: item.duration || null,
