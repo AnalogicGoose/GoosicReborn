@@ -497,6 +497,16 @@ private struct NativeMacRootView: SwiftUI.View {
                     .background(.regularMaterial)
             }
         }
+        // Once the full player covers the window, nothing here can be seen, but every layer of
+        // it was still composited under the opaque panel on each of the player's frames: the
+        // page, the player bar's glass, an open Lyrics or Up Next panel. Fully transparent
+        // layers are skipped, so the page costs nothing while it waits, and stays mounted with
+        // its scroll position. This follows `fullPlayerCoversWindow`, which turns on only once
+        // the slide has finished and off before the closing slide starts, so the page is always
+        // there while the panel moves over it. Never animated: it changes only out of sight.
+        // This modifier sits before `.toolbar`, so the full player's title-bar items stay.
+        .opacity(fullPlayerCoversWindow ? 0 : 1)
+        .animation(nil, value: fullPlayerCoversWindow)
         // The catalog stays mounted behind the player. Disable just the covered
         // content so the native player toolbar remains interactive.
         .allowsHitTesting(!fullPlayerShowing)
