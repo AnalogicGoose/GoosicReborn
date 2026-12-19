@@ -25,6 +25,18 @@ thread_local! {
     static BLUR: Cell<bool> = const { Cell::new(true) };
     /// Every glass frame, so a change of material can redraw them all.
     static FRAMES: RefCell<Vec<glib::WeakRef<GlassFrame>>> = const { RefCell::new(Vec::new()) };
+    /// The main window's page scene, which menus bend and blur as the window's own glass does.
+    static WINDOW_SCENE: glib::WeakRef<gtk::Widget> = glib::WeakRef::new();
+}
+
+/// Records the main window's page scene, the backdrop menus draw their glass over.
+pub fn set_window_scene(scene: &impl IsA<gtk::Widget>) {
+    WINDOW_SCENE.with(|weak| weak.set(Some(scene.upcast_ref())));
+}
+
+/// The main window's page scene, once the shell has built it.
+pub fn window_scene() -> Option<gtk::Widget> {
+    WINDOW_SCENE.with(|weak| weak.upgrade())
 }
 
 /// How far past its own edges a Liquid Glass frame reads the window behind it, in logical pixels,
@@ -156,6 +168,10 @@ pub enum GlassKind {
     ClearCircle,
     /// Rounded glass card (Find bar, inline notices, settings card).
     Card,
+    /// A menu or pop-up list in its own popover surface, as macOS draws its menus: rounded
+    /// Liquid Glass a little more tinted than a card, so its rows stay legible over anything.
+    /// The popover's CSS draws its shadow, since the shadow decides the popover surface's size.
+    Menu,
 }
 
 impl GlassKind {
@@ -168,7 +184,7 @@ impl GlassKind {
             Self::SegmentedPill => 24.0,
             Self::Capsule | Self::ClearCapsule => 26.0,
             Self::Circle | Self::ClearCircle => 22.0,
-            Self::Card => 24.0,
+            Self::Card | Self::Menu => 24.0,
         }
     }
 
@@ -184,6 +200,7 @@ impl GlassKind {
             | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
+            Self::Menu => 12.0_f32.min(height / 2.0),
         }
     }
 
@@ -208,6 +225,8 @@ impl GlassKind {
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
             (Self::Card, false) => gdk::RGBA::new(0.157, 0.157, 0.157, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
+            (Self::Menu, false) => gdk::RGBA::new(0.157, 0.157, 0.165, 0.74),
+            (Self::Menu, true) => gdk::RGBA::new(0.976, 0.976, 0.984, 0.80),
         }
     }
 
@@ -258,7 +277,7 @@ impl GlassKind {
     /// flattens the round ends into a squircle, which reads as a cut edge.
     fn liquid_smoothing(self) -> f32 {
         match self {
-            Self::PlayerStacked | Self::Card => 0.6,
+            Self::PlayerStacked | Self::Card | Self::Menu => 0.6,
             _ => 0.0,
         }
     }
@@ -268,7 +287,11 @@ impl GlassKind {
     fn liquid_shadow(self, light: bool) -> Option<(f32, f32, f32, gdk::RGBA)> {
         let (dy, alpha) = if light { (8.0, 0.25) } else { (18.0, 0.45) };
         match self {
-            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle => None,
+            Self::Sidebar
+            | Self::SidePanel
+            | Self::ClearCapsule
+            | Self::ClearCircle
+            | Self::Menu => None,
             Self::SidebarOverlay => Some((dy, 0.0, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
             _ => Some((0.0, dy, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
         }
@@ -300,7 +323,11 @@ impl GlassKind {
                 Some((0.0, 5.0, 16.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.72)))
             }
             Self::SidebarOverlay => Some((8.0, 0.0, 28.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
-            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle => None,
+            Self::Sidebar
+            | Self::SidePanel
+            | Self::ClearCapsule
+            | Self::ClearCircle
+            | Self::Menu => None,
         }
     }
 }
@@ -344,6 +371,39 @@ mod imp {
     }
 
     impl GlassFrame {
+        /// Where this frame sits in `underlay`'s coordinates. Within one window that is plain
+        /// layout. A menu is a popover with its own surface, which GTK places relative to the
+        /// window's surface, so its place over the page goes through GDK's popup position.
+        /// `None` when the popover hangs off another window, which has no view of this scene.
+        pub(super) fn underlay_bounds(&self, underlay: &gtk::Widget) -> Option<graphene::Rect> {
+            let obj = self.obj();
+            let native = obj.native()?;
+            let underlay_native = underlay.native()?;
+            if native == underlay_native {
+                return obj.compute_bounds(underlay);
+            }
+            let surface = native.surface()?;
+            let popup = surface.dynamic_cast_ref::<gdk::Popup>()?;
+            if popup.parent() != underlay_native.surface() {
+                return None;
+            }
+            let origin = graphene::Point::new(0.0, 0.0);
+            let in_popover = obj.compute_point(&native, &origin)?;
+            let in_window = underlay.compute_point(&underlay_native, &origin)?;
+            let (popover_x, popover_y) = native.surface_transform();
+            let (window_x, window_y) = underlay_native.surface_transform();
+            Some(graphene::Rect::new(
+                popup.position_x() as f32 + popover_x as f32 + in_popover.x()
+                    - window_x as f32
+                    - in_window.x(),
+                popup.position_y() as f32 + popover_y as f32 + in_popover.y()
+                    - window_y as f32
+                    - in_window.y(),
+                obj.width() as f32,
+                obj.height() as f32,
+            ))
+        }
+
         /// Draws this frame as Liquid Glass with SparkGlass, when glass may bend light here, and
         /// says whether it did. The slice of window behind the frame becomes SparkGlass's
         /// backdrop; the result is kept to the shape and its outline, over GSK's drop shadow.
@@ -399,7 +459,7 @@ mod imp {
             };
             let (Some(underlay_parent), Some(rel), Some(native)) = (
                 underlay.parent(),
-                obj.compute_bounds(&underlay),
+                self.underlay_bounds(&underlay),
                 obj.native(),
             ) else {
                 return false;
@@ -545,7 +605,7 @@ mod imp {
                     if should_blur {
                         if let Some(underlay) = self.underlay.upgrade() {
                             if let Some(underlay_parent) = underlay.parent() {
-                                if let Some(rel) = obj.compute_bounds(&underlay) {
+                                if let Some(rel) = self.underlay_bounds(&underlay) {
                                     let blur_r = kind.blur_radius()
                                         * crate::liquid_glass::toward_tinted(
                                             crate::liquid_glass::glass_tint(),

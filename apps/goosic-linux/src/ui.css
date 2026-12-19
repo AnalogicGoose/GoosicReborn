@@ -91,16 +91,20 @@ frame.goosic-sidebar-thumb { border-radius: 4px; }
   box-shadow: none;
 }
 .goosic-account-row > button:hover { background: alpha(white, 0.08); }
+/* The Mac's NativeMacAccountAvatar: the account's picture in a circle with a faint rim, its
+   initial on a light disc until the picture arrives. */
 .goosic-account-avatar {
-  min-width: 32px;
-  min-height: 32px;
   border-radius: 999px;
   background: #f6f6f9;
+  box-shadow: inset 0 0 0 1px alpha(white, 0.18);
+}
+.goosic-account-avatar label {
   color: #1d1d24;
   font-size: 13px;
   font-weight: 700;
 }
-.goosic-sidebar label.goosic-account-avatar { color: #1d1d24; }
+.goosic-account-avatar.goosic-account-avatar-small label { font-size: 10px; }
+.goosic-sidebar .goosic-account-avatar label { color: #1d1d24; }
 .goosic-account-name { font-size: 13px; font-weight: 600; }
 .goosic-sidebar .goosic-account-connection { font-size: 11px; color: alpha(#f6f6f9, 0.58); }
 
@@ -192,6 +196,16 @@ popover.goosic-popover label.goosic-menu-heading {
   border-radius: 6px;
   background: alpha(white, 0.12);
   box-shadow: none;
+}
+menubutton.goosic-track-links > button,
+.goosic-player-pill menubutton.goosic-track-links > button {
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
 }
 .goosic-player-title { font-size: 13px; font-weight: 600; }
 .goosic-player-subtitle { font-size: 11.5px; }
@@ -600,6 +614,32 @@ stackswitcher.goosic-settings-tabs > button:checked {
   padding: 18px;
 }
 
+/* The Mac's pop-up button: the choice and a small chevron on a quiet rounded fill. */
+menubutton.goosic-choice-menu > button {
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 7px;
+  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.12);
+  box-shadow: 0 1px 1px alpha(black, 0.18);
+}
+menubutton.goosic-choice-menu > button:hover { background: alpha(white, 0.16); }
+.goosic-light menubutton.goosic-choice-menu > button {
+  background: #ffffff;
+  border-color: alpha(black, 0.12);
+  box-shadow: 0 1px 1px alpha(black, 0.08);
+}
+.goosic-light menubutton.goosic-choice-menu > button:hover { background: alpha(black, 0.04); }
+/* An account in the Accounts list, on the Mac's bordered rows. */
+.goosic-account-line {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: alpha(white, 0.04);
+}
+.goosic-light .goosic-account-line { background: alpha(black, 0.03); }
+/* A page's loading, failure and empty states, centred as on the Mac. */
+.goosic-page-state image.dim-label { opacity: 0.55; }
+
 /* The Mac's Appearance and Liquid Glass rows: name on the left, control on the right. */
 .goosic-form-row { padding: 4px 0 14px 0; }
 .goosic-form-hairline + .goosic-form-row { padding-top: 14px; }
@@ -874,12 +914,46 @@ popover.goosic-popover > contents {
   border-radius: 12px;
   padding: 4px;
 }
+/* A glass menu: SparkGlass draws the material inside, so the popover keeps only its shape and the
+   soft drop shadow that also sizes its surface, as a macOS menu floats. */
+popover.goosic-glass-menu > contents {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px alpha(black, 0.38), 0 0 0 1px alpha(black, 0.10);
+}
+.goosic-light popover.goosic-glass-menu > contents {
+  box-shadow: 0 8px 28px alpha(black, 0.18), 0 0 0 1px alpha(black, 0.06);
+}
+popover.goosic-glass-menu goosic-glass label { color: #f6f6f9; }
+.goosic-light popover.goosic-glass-menu goosic-glass label { color: #1d1d24; }
+popover.goosic-glass-menu button.goosic-menu-item:hover { background: #0a84ff; }
+.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover { background: #007aff; }
+popover.goosic-glass-menu button.goosic-menu-item:hover label,
+popover.goosic-glass-menu button.goosic-menu-item:hover image { color: #ffffff; }
 popover.goosic-popover button {
   background: transparent;
   border: 0;
   border-radius: 7px;
   padding: 6px 10px;
   box-shadow: none;
+}
+/* A menu row as macOS draws one: glyph and title on the left, a short rounded highlight. */
+popover.goosic-popover button.goosic-menu-item {
+  padding: 5px 10px;
+  min-height: 22px;
+  font-weight: normal;
+}
+popover.goosic-popover button.goosic-menu-item image { opacity: 0.85; }
+popover.goosic-popover button.goosic-menu-item:disabled { opacity: 0.45; }
+popover.goosic-popover separator.goosic-menu-separator {
+  margin: 4px 10px;
+  min-height: 1px;
+  background: alpha(white, 0.10);
+}
+.goosic-light popover.goosic-popover separator.goosic-menu-separator {
+  background: alpha(black, 0.10);
 }
 popover.goosic-popover button:hover {
   background: alpha(white, 0.10);
@@ -912,7 +986,8 @@ window.goosic-shell.goosic-light { background: @goosic_light_page; color: #1d1d2
 .goosic-light .goosic-sidebar-section { color: alpha(#1d1d24, 0.48); }
 .goosic-light .goosic-sidebar-divider { background: alpha(black, 0.08); }
 .goosic-light .goosic-account-avatar { background: #1d1d24; }
-.goosic-light .goosic-sidebar label.goosic-account-avatar { color: #f6f6f9; }
+.goosic-light .goosic-account-avatar label,
+.goosic-light .goosic-sidebar .goosic-account-avatar label { color: #f6f6f9; }
 .goosic-light button.goosic-sidebar-toggle { color: #1d1d24; }
 .goosic-light separator.goosic-track-hairline { background: alpha(black, 0.12); }
 .goosic-light .goosic-page .goosic-track-row:hover { background: alpha(black, 0.05); }
@@ -1040,3 +1115,24 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 }
 .goosic-light .goosic-page button.goosic-recent-search-card { background: alpha(black, 0.05); }
 .goosic-light .goosic-page button.goosic-recent-search-card:hover { background: alpha(black, 0.08); }
+
+/* The library's card grid: each cell is only a slot for its card. */
+flowbox.goosic-card-grid > flowboxchild { padding: 0; background: none; border: 0; outline: none; }
+
+/* Small alerts (new playlist, edit playlist, delete), with macOS's compact rounded buttons. */
+window.goosic-alert { background: #2a2a2c; color: #f6f6f9; }
+window.goosic-alert.goosic-light { background: #f5f5f7; color: #1d1d24; }
+window.goosic-alert button.goosic-alert-button {
+  border-radius: 7px;
+  padding: 4px 14px;
+  min-height: 22px;
+  background: alpha(white, 0.12);
+  border: 0;
+  box-shadow: none;
+}
+window.goosic-alert.goosic-light button.goosic-alert-button { background: alpha(black, 0.07); }
+window.goosic-alert button.goosic-alert-button.suggested-action { background: #0a84ff; color: #ffffff; }
+window.goosic-alert.goosic-light button.goosic-alert-button.suggested-action { background: #007aff; }
+window.goosic-alert button.goosic-alert-button.destructive-action { background: #ff453a; color: #ffffff; }
+window.goosic-alert.goosic-light button.goosic-alert-button.destructive-action { background: #ff3b30; }
+window.goosic-alert entry { border-radius: 7px; min-height: 28px; }

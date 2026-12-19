@@ -407,6 +407,11 @@ impl OfficialHost {
             host.status("Official host is ready; waiting for a validated player event.");
             host.sync_volume_guard();
             host.probe_page();
+            let token = host.expected.borrow().as_ref().map(|e| e.token.clone());
+            if let Some(token) = token {
+                host.turn_off_automix(token.clone(), 0);
+                host.prefer_song_version(token, 0);
+            }
         });
 
         let weak = Rc::downgrade(self);
@@ -645,10 +650,6 @@ impl OfficialHost {
     }
 
     pub fn set_volume(self: &Rc<Self>, volume: f64) {
-        if self.advertisement.get() {
-            self.status("Volume is unchanged while the official player shows an advertisement.");
-            return;
-        }
         let Some(volume) = clamp_volume(volume) else {
             return;
         };
@@ -657,10 +658,6 @@ impl OfficialHost {
     }
 
     pub fn set_muted(self: &Rc<Self>, muted: bool) {
-        if self.advertisement.get() {
-            self.status("Mute is unavailable while the official player shows an advertisement.");
-            return;
-        }
         self.desired_muted.set(muted);
         self.sync_volume_guard();
     }
@@ -819,6 +816,66 @@ impl OfficialHost {
                     "The official player refused the command: {failure}."
                 ));
             }
+        });
+    }
+
+    /// Whether `token` still names the load that is expected, so a retry for a replaced page stops.
+    fn expects_token(&self, token: &str) -> bool {
+        self.expected
+            .borrow()
+            .as_ref()
+            .is_some_and(|expected| expected.token == token)
+    }
+
+    /// Turns the page's Automix off for this load, as macOS and Windows do, so a song plays to its
+    /// end and Goosic's queue (and its autoplay) decides what follows. With Automix on, YouTube
+    /// Music fades into a track of its own choosing before the requested one ends, and the queue
+    /// never hears a real end. The switch renders after the player, so it is looked for for a
+    /// while. It runs in the page's own world: the switch's `checked` property is the page's.
+    fn turn_off_automix(self: &Rc<Self>, token: String, attempt: u32) {
+        if attempt >= bridge::AUTOMIX_ATTEMPTS || !self.expects_token(&token) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.evaluate_in_world(bridge::AUTOMIX_OFF_SCRIPT, None, move |result| {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            let answer = script_answer(result);
+            if answer != "absent" {
+                diag!("goosic: automix {answer}");
+                return;
+            }
+            glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                host.turn_off_automix(token, attempt + 1);
+            });
+        });
+    }
+
+    /// Sets the page's Song/Video switch to Song for this load, as macOS and Windows do, so a
+    /// song plays as the song and the page does not swap it for its music video. It stops once
+    /// the requested track has been heard: switching then would read as the page moving on.
+    fn prefer_song_version(self: &Rc<Self>, token: String, attempt: u32) {
+        if attempt >= bridge::SONG_VERSION_ATTEMPTS || !self.expects_token(&token) {
+            return;
+        }
+        if self.heard_requested.get() {
+            diag!("goosic: song version: already playing");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.evaluate_in_world(bridge::SONG_VERSION_SCRIPT, None, move |result| {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            let answer = script_answer(result);
+            if bridge::song_version_settled(&answer) {
+                diag!("goosic: song version {answer}");
+                return;
+            }
+            glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                host.prefer_song_version(token, attempt + 1);
+            });
         });
     }
 
@@ -1069,11 +1126,31 @@ pub(crate) fn is_official_page(uri: &str) -> bool {
         })
 }
 
+/// The string a page script answered, or `absent` when it failed or answered something else.
+fn script_answer(result: Result<Option<String>, String>) -> String {
+    result
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str::<String>(&json).ok())
+        .unwrap_or_else(|| "absent".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::playback::Player;
     use goosic_protocol::{Owner, PlaybackState};
+
+    #[test]
+    fn a_page_script_answer_is_read_from_its_json_and_a_failure_counts_as_absent() {
+        assert_eq!(
+            script_answer(Ok(Some("\"turned off\"".to_owned()))),
+            "turned off"
+        );
+        assert_eq!(script_answer(Ok(Some("null".to_owned()))), "absent");
+        assert_eq!(script_answer(Ok(None)), "absent");
+        assert_eq!(script_answer(Err("detached".to_owned())), "absent");
+    }
 
     fn leased(generation: u64) -> Player {
         let mut player = Player::new();
