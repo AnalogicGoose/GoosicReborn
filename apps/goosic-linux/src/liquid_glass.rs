@@ -1,8 +1,9 @@
 //! Liquid Glass: SparkGlass drawing Goosic's glass surfaces on the GPU.
 //!
 //! The `spark_glass` crate is the material: refraction through a curved bezel, dispersion, frost,
-//! the tint fills, the light band and the outline, tuned to the Figma "Liquid Glass - Regular"
-//! component (light at 0° and 25%, refraction 70, depth 30, dispersion 20, frost 16 and splay 20).
+//! the tint fills, the light band and the outline. Since SparkGlass 0.2.0 the shader is calibrated
+//! to native macOS `.glassEffect()` captures (refraction 70, depth 30, dispersion 20, frost 28 on
+//! Regular and 4.5 on Clear, light at 0° and 25%, splay 20).
 //! This module is the host its architecture asks for: it owns a GDK GL context that shares with
 //! GTK's, hands SparkGlass the scene behind a glass frame as its backdrop texture, and gives the
 //! result back to GTK as a GL texture, so GSK composites it without copying.
@@ -590,7 +591,7 @@ mod tests {
         assert_eq!(clear.material.tint_opacity, spark_glass::CLEAR_TINT_FACTOR);
         assert_eq!(
             clear.material.frost_radius,
-            32.0 * spark_glass::CLEAR_FROST_FACTOR
+            56.0 * spark_glass::CLEAR_FROST_FACTOR
         );
         // Clear glass still bends light the same way.
         assert_eq!(
@@ -611,9 +612,9 @@ mod tests {
         assert_eq!(glass.lighting.intensity, 0.25);
         assert_eq!(glass.lighting.splay, 0.2);
         assert_eq!(glass.optics.dispersion, 0.2);
-        // Depth 30 and frost 16 are logical pixels; the scene is drawn in device pixels.
+        // Depth 30 and frost 28 are logical pixels; the scene is drawn in device pixels.
         assert_eq!(glass.optics.depth, 60.0);
-        assert_eq!(glass.material.frost_radius, 32.0);
+        assert_eq!(glass.material.frost_radius, 56.0);
         assert!(!glass.material.dark_tint);
         assert_eq!(glass.lighting.shadow_strength, 0.0);
     }
