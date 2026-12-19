@@ -103,6 +103,7 @@ internal sealed class LyricsEffects
     private CompositionEasingFunction? _ease;
     private bool _blurUnavailable;
     private bool _rendering;
+    private readonly LyricsCadence _cadence = new();
     private bool _visible;
     private int _followed = int.MinValue;
     private Line? _swept;
@@ -842,6 +843,7 @@ internal sealed class LyricsEffects
         _rendering = live;
         if (live)
         {
+            _cadence.Reset();
             CompositionTarget.Rendering += OnRendering;
             Draw(DateTimeOffset.Now);
         }
@@ -852,10 +854,20 @@ internal sealed class LyricsEffects
     }
 
     /// <summary>
-    /// Every display frame, not a timed sixtieth: on a 144 Hz screen a 60-a-second cap drew on an
-    /// uneven two-or-three-frame cadence, which showed as the sweep stuttering.
+    /// On display frames, not a timed sixtieth: on a 144 Hz screen a 60-a-second cap drew on an
+    /// uneven two-or-three-frame cadence, which showed as the sweep stuttering. Every frame up to
+    /// about a hundred a second, and on faster screens every second or third frame, an even
+    /// whole number of frames apart; see <see cref="LyricsCadence"/>.
     /// </summary>
-    private void OnRendering(object? sender, object e) => Draw(DateTimeOffset.Now);
+    private void OnRendering(object? sender, object e)
+    {
+        if (e is RenderingEventArgs frame && !_cadence.Next(frame.RenderingTime))
+        {
+            return;
+        }
+
+        Draw(DateTimeOffset.Now);
+    }
 
     private void Draw(DateTimeOffset now)
     {

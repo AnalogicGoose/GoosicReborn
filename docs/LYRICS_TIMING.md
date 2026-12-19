@@ -57,14 +57,18 @@ Context depth now depends on distance from the active line; nearby text remains 
 segment on macOS and Windows.
 Only the active line redraws at display cadence on macOS. Its presentation position may
 interpolate at most one second beyond the last displayed playback position, then freezes until
-another update arrives. The current line follows that same interpolated position. The page
-confirms the position several times a second, and the lyrics take every confirmation, even
-where a progress bar takes only one a second to save redraws: anchored on a value up to a second
-old, the sweep stalled once a second and the highlight jumped back on pause. A seek holds its
-target for the lyrics until the page confirms it or a second passes, and is not re-confirmed from
-each sample while held, which made the clock snap back repeatedly. While the listener drags the
-progress bar the lyrics keep following the reported position, because the audio plays on. Pausing, advertisements, disconnection and pending playback transitions
-stop that interpolation. It never writes a position, makes a seek or changes Rust authority.
+another update arrives. The current line follows that same interpolated position, and the shared
+follower adjusts each non-frozen confirmation by the bridge sample's clamped delivery age (up to
+500 ms from `sampledAt`) so IPC latency does not systematically lag the lyrics. The page
+confirms the position several times a second, and the lyrics take every confirmation without
+rebuilding the whole lyric list between line changes: anchored on a value up to a second old, the
+sweep stalled once a second and the highlight jumped back on pause. A seek jumps the lyrics to its
+target at once and holds frozen until the page confirms it (using a tighter landed tolerance for
+short seeks such as clicking an adjacent lyric line) or a second passes, rather than sweeping ahead
+while the renderer buffers and snapping back. While the listener drags the progress bar the lyrics
+keep following the reported position, because the audio plays on. Pausing, buffering or seeking,
+advertisements, disconnection and pending playback transitions stop that interpolation. It never
+writes a position, makes a seek or changes Rust authority.
 Manual scrolling, hovered/focused text and increased contrast reveal readable text; reduced
 motion disables the sweeping and movement, retaining a static active-line emphasis.
 
@@ -248,6 +252,10 @@ When changes overlap, the new step starts with the previous step's remaining mot
 Reduced Motion positions the target immediately. A distant seek outside the measured
 window also goes directly to its target.
 
+A hidden presentation pauses its display timers and ignores scroll input (for example, the
+inspector behind the full player), and wheel or trackpad momentum left over from manual scrolling
+cannot cancel following once the listener clicks Resume lyrics or chooses a line.
+
 Only automatic following uses this layout. Browsing opens a native scroll view at the
 same anchor, and unsynced documents always use native scrolling. The word renderer and
 interlude dots follow the system animation cadence. The playback clock updates a small
@@ -288,13 +296,16 @@ motion disables the sweep, lift and animated transitions, keeping a static activ
 focus and semantic labels must remain available when decorative effects are disabled.
 
 The display clock may interpolate no more than one second beyond the displayed playback
-position. A newly confirmed position never lands exactly where the clock had got to, and
-stepping to it made every sweep hitch about once a second. When the two are within 0.3 seconds
-the clock keeps the position it was showing and runs up to a few percent fast or slow, closing
-60% of the gap over the next second; it never runs backwards. A larger difference, such as a
-seek or a stall, is taken at once. This is `LyricsTiming.reanchor`. Reset its sample time on a confirmed position update, pause-state change and track
-change, and use the pending seek's displayed position when present. Freeze interpolation on
-pause, advertisement, service disconnection or a non-idle playback transition, and after the
+position, and upcoming line starts or rests are scheduled only across the span reachable before
+that one-second freeze at the clock's current slew rate. A newly confirmed position never lands
+exactly where the clock had got to, and stepping to it made every sweep hitch about once a second.
+When the two are within 0.3 seconds the clock keeps the position it was showing and runs up to a
+few percent fast or slow, closing 60% of the gap over the next second; it never runs backwards.
+When resuming from a frozen state the predicted position stays at the frozen base rather than
+advancing across the pause. A larger difference, such as a seek or a stall, is taken at once, and
+an explicit seek bypasses lead and rest preservation so clicking any line lands on it directly.
+This is `LyricsTiming.reanchor` and `LyricsFollower`. Freeze interpolation on pause, buffering,
+seeking, advertisement, service disconnection or a non-idle playback transition, and after the
 one-second limit until another update arrives. Render ticks never publish playback samples,
 change queue state or advance the authority's clock. Stop timers when their presentation is
 hidden or detached; do not rebuild the complete lyric list, catalog or shell on every frame.
@@ -412,10 +423,11 @@ swell or glow. The panel keeps its native 22-point type, the full player its 30-
 active text uses the accent in the panel and white in the full player. The Windows backdrop
 already used a black veil. These are native adaptations, not evidence of visual acceptance.
 
-Each row starts a critically damped 0.4-second composition spring after its 50 ms stagger.
-The scroller jumps to its final offset while row translations hold the old appearance, then
-release it. No one has run this port on Windows during this work. Check line changes for a
-one-frame flash if the scroll and translation land in different frames; replace following
-with an offset-positioned column if reproduced. Also inspect wrapped and bidirectional text,
-manual scrolling and Resume, pause/resume, seeks, track changes and accessibility settings
-on a real Windows desktop.
+Each row starts a critically damped 0.4-second composition spring after its 50 ms stagger, driven
+by a branchless expression against the scroller's live manipulation offset
+(`(-s.Translation.Y - old) - shift * p.c + residual * (1 - p.r)`) so the row's screen position
+cancels the asynchronous scroll jump continuously even at fractional DPI or across back-to-back
+line changes. Initial lyrics loads snap to the current line without animating from the top, and
+right-to-left swept lines brighten each word as a whole instead of re-measuring every frame.
+Inspect wrapped and bidirectional text, manual scrolling and Resume, pause/resume, seeks, track
+changes and accessibility settings on a real Windows desktop.

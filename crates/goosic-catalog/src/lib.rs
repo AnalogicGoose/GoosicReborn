@@ -228,6 +228,12 @@ impl Catalog {
     }
 
     pub fn artist(&self, browse_id: &str) -> Result<CatalogPage, CatalogError> {
+        // Library Artists links to the account's saved tracks (MPLA + channel ID).
+        // The anonymous endpoint and inherited track links need the public channel.
+        let browse_id = browse_id
+            .strip_prefix("MPLA")
+            .filter(|id| id.starts_with("UC") && id.len() > 2)
+            .unwrap_or(browse_id);
         let response = self.client.browse(browse_id)?;
         let page = parse::artist_page(browse_id, &response);
         if page.tracks.is_empty() && page.shelves.is_empty() {
@@ -482,6 +488,22 @@ mod tests {
         let page = catalog(&server).browse_route("charts", "Charts").unwrap();
         assert!(!page.shelves.is_empty());
         assert_eq!(server.finish()[0].json()["browseId"], CHARTS_BROWSE_ID);
+    }
+
+    #[test]
+    fn library_artists_open_the_public_channel_without_rewriting_other_ids() {
+        for (input, expected) in [
+            ("MPLAUCartist", "UCartist"),
+            ("UCartist", "UCartist"),
+            ("MPLAother", "MPLAother"),
+        ] {
+            let server = TestServer::start(vec![Reply::ok(json!({
+                "contents": [row("Afterglow", "abcdefghijk")]
+            }))]);
+            let page = catalog(&server).artist(input).unwrap();
+            assert_eq!(server.finish()[0].json()["browseId"], expected);
+            assert_eq!(page.id, expected);
+        }
     }
 
     #[test]

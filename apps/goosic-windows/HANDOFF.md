@@ -57,7 +57,7 @@ account.
 
 The player bar's "⋯" menu used the queue entry's menu, which had no like, dislike or Save to
 playlist. It now has its own: full-screen player, start radio, the account's track actions,
-go to artist or album, and copy link.
+and copy link. Clicking the song title or byline opens Go to Album and Go to Artist.
 
 ## Settings and the Home feed
 

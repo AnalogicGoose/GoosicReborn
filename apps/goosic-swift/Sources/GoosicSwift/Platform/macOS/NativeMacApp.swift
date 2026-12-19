@@ -22,7 +22,6 @@ struct GoosicMacApp: SwiftUI.App {
         // activation policy during development. Packaged builds already receive this behavior.
         NSApplication.shared.setActivationPolicy(.regular)
         NativeMacApplicationIcon.install()
-        NativeMacUpdater.shared.start()
     }
 
     var body: some SwiftUI.Scene {
@@ -32,6 +31,13 @@ struct GoosicMacApp: SwiftUI.App {
                 .frame(minWidth: 920, minHeight: 680)
                 .onAppear {
                     NSApplication.shared.activate(ignoringOtherApps: true)
+                    store.model.onUpdateChannelLoaded = { channel in
+                        if let channel {
+                            NativeMacUpdater.shared.syncPersistedChannel(channel)
+                        } else {
+                            NativeMacUpdater.shared.start()
+                        }
+                    }
                     store.model.onUpdateChannelChanged = { NativeMacUpdater.shared.setChannel($0) }
                     if !store.model.usesDebugSidebarFixture { store.model.connect() }
                     NativeMacScrollBenchmark.startIfRequested()
@@ -497,6 +503,16 @@ private struct NativeMacRootView: SwiftUI.View {
                     .background(.regularMaterial)
             }
         }
+        // Once the full player covers the window, nothing here can be seen, but every layer of
+        // it was still composited under the opaque panel on each of the player's frames: the
+        // page, the player bar's glass, an open Lyrics or Up Next panel. Fully transparent
+        // layers are skipped, so the page costs nothing while it waits, and stays mounted with
+        // its scroll position. This follows `fullPlayerCoversWindow`, which turns on only once
+        // the slide has finished and off before the closing slide starts, so the page is always
+        // there while the panel moves over it. Never animated: it changes only out of sight.
+        // This modifier sits before `.toolbar`, so the full player's title-bar items stay.
+        .opacity(fullPlayerCoversWindow ? 0 : 1)
+        .animation(nil, value: fullPlayerCoversWindow)
         // The catalog stays mounted behind the player. Disable just the covered
         // content so the native player toolbar remains interactive.
         .allowsHitTesting(!fullPlayerShowing)
@@ -1390,6 +1406,40 @@ struct NativeMacPlaybackMenu<Content: View>: View, Equatable {
     var body: some View { content }
 }
 
+struct NativeMacTrackNameMenu<Label: View>: View {
+    let model: GoosicAppModel
+    var onNavigate: (() -> Void)? = nil
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        let album = model.currentTrack?.albumID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artist = model.currentTrack?.artistID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !model.isAdvertisement && (!album.isEmpty || !artist.isEmpty) {
+            Menu {
+                Button("Go to Album", systemImage: "square.stack") { go(to: .album(album)) }
+                    .disabled(album.isEmpty)
+                Button("Go to Artist", systemImage: "music.mic") { go(to: .artist(artist)) }
+                    .disabled(artist.isEmpty)
+            } label: {
+                label().contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .menuOrder(.fixed)
+            .help("Show album and artist")
+        } else {
+            label()
+        }
+    }
+
+    private func go(to entity: GoosicEntityReference) {
+        model.setFullPlayerOpen(false)
+        model.show(entity)
+        onNavigate?()
+    }
+}
+
 /// The compact now-playing capsule, laid out like Music's: transport, the current song over a
 /// hairline progress bar, then More, Lyrics, Queue, and a volume slider that unfolds out of the
 /// speaker button. Panel toggles remain visible as the controls wrap in a narrow window.
@@ -1536,13 +1586,15 @@ private struct NativeMacPlayerBar: SwiftUI.View {
                         enabled: model.currentTrack != nil
                     ) { model.setFullPlayerOpen(true) }
                 }
-                SwiftUI.VStack(alignment: .leading, spacing: 1) {
-                    SwiftUI.Text(model.currentTrack?.title ?? "Nothing playing")
-                        .font(.body.weight(.semibold)).lineLimit(1)
-                    SwiftUI.Text(busy ? "Preparing playback…" : model.nowPlayingSubtitle)
-                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                NativeMacTrackNameMenu(model: model) {
+                    SwiftUI.VStack(alignment: .leading, spacing: 1) {
+                        SwiftUI.Text(model.currentTrack?.title ?? "Nothing playing")
+                            .font(.body.weight(.semibold)).lineLimit(1)
+                        SwiftUI.Text(busy ? "Preparing playback…" : model.nowPlayingSubtitle)
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             progress
         }
@@ -2357,7 +2409,7 @@ private struct NativeMacNowPlayingInspector: SwiftUI.View {
             .padding(.top, 8)
 
             if model.lyricsVisible {
-                NativeMacLyricsView(store: store, immersive: false, covered: covered)
+                NativeMacLyricsView(store: store, clock: store.model.lyricsClock, immersive: false, covered: covered)
             } else {
                 NativeMacQueuePanel(store: store)
             }
