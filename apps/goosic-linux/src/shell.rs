@@ -353,6 +353,7 @@ impl Shell {
                 quit: Box::new(forward_unit(weak, Shell::quit)),
             });
             let bar_actions = Rc::new(BarActions {
+                open_link: Box::new(forward(weak, Shell::open_player_link)),
                 toggle_pause: Box::new(forward_unit(weak, Shell::toggle_pause)),
                 previous: Box::new(forward_unit(weak, Shell::previous)),
                 next: Box::new(forward_unit(weak, Shell::next)),
@@ -1372,6 +1373,15 @@ impl Shell {
             last_route: Some(route.raw_value().to_owned()),
             ..Default::default()
         });
+    }
+
+    fn open_player_link(self: &Rc<Self>, entity: EntityReference) {
+        if self.full_open.get() {
+            self.close_full_player();
+        }
+        self.mini_player.window.set_visible(false);
+        self.raise();
+        self.open(entity);
     }
 
     fn open(self: &Rc<Self>, entity: EntityReference) {

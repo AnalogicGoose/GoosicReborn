@@ -2307,21 +2307,6 @@ fn track_popover(track: &Track, context: &Rc<[Track]>, actions: &Rc<Actions>) ->
             });
         }
     }
-    if track.artist_id.is_some() || track.album_id.is_some() {
-        menu_separator(&menu);
-        if let Some(artist_id) = &track.artist_id {
-            let (id, action) = (artist_id.clone(), actions.clone());
-            menu_item(&menu, &popover, "Go to Artist", move || {
-                (action.open)(EntityReference::Artist(id.clone()))
-            });
-        }
-        if let Some(album_id) = &track.album_id {
-            let (id, action) = (album_id.clone(), actions.clone());
-            menu_item(&menu, &popover, "Go to Album", move || {
-                (action.open)(EntityReference::Album(id.clone()))
-            });
-        }
-    }
     if (actions.can_edit_library)() {
         menu_separator(&menu);
         let (id, action) = (track.video_id.clone(), actions.clone());

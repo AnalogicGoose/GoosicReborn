@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use goosic_protocol::Owner;
-use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
+use goosic_shell_support::navigation::{EntityReference, PlaybackTransition, RepeatMode};
 use goosic_shell_support::playback::{
     displayed_position, is_seekable, now_playing_subtitle, time_text, volume_gain, volume_position,
 };
@@ -25,8 +25,74 @@ const SEEK_SETTLE: Duration = Duration::from_millis(200);
 
 const ARTWORK_SIZE: i32 = 36;
 
+/// Keep the name and byline in one keyboard-accessible menu button. Playback ticks
+/// must not rebuild an open menu or change the destination under the pointer.
+pub(crate) struct TrackLinks {
+    pub button: gtk::MenuButton,
+    album: gtk::Button,
+    artist: gtk::Button,
+    ids: Rc<RefCell<[Option<String>; 2]>>,
+}
+
+impl TrackLinks {
+    pub fn new(text: &gtk::Box, actions: &Rc<BarActions>) -> Self {
+        let (popover, menu) = crate::ui::menu_popover();
+        let button = gtk::MenuButton::builder()
+            .child(text)
+            .hexpand(true)
+            .direction(gtk::ArrowType::Up)
+            .popover(&popover)
+            .has_frame(false)
+            .sensitive(false)
+            .build();
+        button.add_css_class("goosic-track-links");
+        let ids = Rc::new(RefCell::new([None::<String>, None]));
+        let entry = |label, index: usize, destination: fn(String) -> EntityReference| {
+            let ids = ids.clone();
+            let actions = actions.clone();
+            crate::ui::menu_entry(&menu, &popover, label, move || {
+                let id = ids.borrow()[index].clone();
+                if let Some(id) = id {
+                    (actions.open_link)(destination(id));
+                }
+            })
+        };
+        let album = entry("Go to Album", 0, EntityReference::Album);
+        let artist = entry("Go to Artist", 1, EntityReference::Artist);
+        Self {
+            button,
+            album,
+            artist,
+            ids,
+        }
+    }
+
+    pub fn update(&self, player: &Player) {
+        let track = player.current.as_ref().filter(|_| !player.advertisement);
+        let album = track
+            .and_then(|t| t.album_id.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let artist = track
+            .and_then(|t| t.artist_id.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let mut ids = self.ids.borrow_mut();
+        if ids[0].as_deref() == album && ids[1].as_deref() == artist {
+            return;
+        }
+        self.button.popdown();
+        *ids = [album.map(str::to_owned), artist.map(str::to_owned)];
+        self.album.set_sensitive(album.is_some());
+        self.artist.set_sensitive(artist.is_some());
+        let enabled = album.is_some() || artist.is_some();
+        self.button.set_sensitive(enabled);
+        self.button
+            .set_tooltip_text(enabled.then_some("Show album and artist"));
+    }
+}
+
 /// What the bar and full player can ask the shell to do.
 pub struct BarActions {
+    pub open_link: Box<dyn Fn(EntityReference)>,
     pub toggle_pause: Box<dyn Fn()>,
     pub previous: Box<dyn Fn()>,
     pub next: Box<dyn Fn()>,
@@ -89,6 +155,7 @@ pub struct PlayerBar {
     artwork_slot: gtk::Box,
     /// The thumbnail the artwork shows, so it is replaced only when the track changes.
     artwork_shown: RefCell<Option<String>>,
+    links: TrackLinks,
     title: gtk::Label,
     subtitle: gtk::Label,
     status: gtk::Label,
@@ -263,7 +330,8 @@ impl PlayerBar {
         track_row.set_hexpand(true);
         track_row.set_valign(gtk::Align::Center);
         track_row.append(&cover_button);
-        track_row.append(&text);
+        let links = TrackLinks::new(&text, &actions);
+        track_row.append(&links.button);
 
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         timeline.add_css_class("goosic-player-timeline");
@@ -367,6 +435,7 @@ impl PlayerBar {
             artwork_cache,
             artwork_slot,
             artwork_shown: RefCell::new(None),
+            links,
             title,
             subtitle,
             status,
@@ -422,6 +491,7 @@ impl PlayerBar {
     /// Redraws the bar from the player's state.
     pub fn update(&self, player: &Player, official_loaded: bool) {
         self.updating.set(true);
+        self.links.update(player);
         let track = player.current.as_ref();
         let title = format!(
             "<b>{}</b>",

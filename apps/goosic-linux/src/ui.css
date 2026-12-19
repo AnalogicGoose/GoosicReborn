@@ -197,6 +197,16 @@ popover.goosic-popover label.goosic-menu-heading {
   background: alpha(white, 0.12);
   box-shadow: none;
 }
+menubutton.goosic-track-links > button,
+.goosic-player-pill menubutton.goosic-track-links > button {
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+}
 .goosic-player-title { font-size: 13px; font-weight: 600; }
 .goosic-player-subtitle { font-size: 11.5px; }
 .goosic-player-timeline { min-height: 10px; }

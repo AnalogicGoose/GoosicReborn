@@ -43,6 +43,7 @@ pub struct FullPlayer {
     volume_glass: GlassFrame,
     cover_slot: gtk::Box,
     cover_button: gtk::Button,
+    links: crate::player_bar::TrackLinks,
     title: gtk::Label,
     subtitle: gtk::Label,
     like_button: gtk::Button,
@@ -228,7 +229,8 @@ impl FullPlayer {
 
         let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         meta_row.set_hexpand(true);
-        meta_row.append(&text_col);
+        let links = crate::player_bar::TrackLinks::new(&text_col, &actions);
+        meta_row.append(&links.button);
         meta_row.append(&like_glass);
         meta_row.append(&more_glass);
 
@@ -446,6 +448,7 @@ impl FullPlayer {
             volume_glass,
             cover_slot,
             cover_button,
+            links,
             title,
             subtitle,
             like_button,
@@ -587,6 +590,7 @@ impl FullPlayer {
 
     pub fn update(&self, player: &Player, loaded: bool) {
         self.updating.set(true);
+        self.links.update(player);
         let track = player.current.as_ref();
         set_text(
             &self.title,

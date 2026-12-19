@@ -28,6 +28,7 @@ pub struct MiniPlayer {
     glass: GlassGroup,
     stack: gtk::Stack,
     cover_slot: gtk::Box,
+    links: crate::player_bar::TrackLinks,
     title: gtk::Label,
     subtitle: gtk::Label,
     like_button: gtk::Button,
@@ -161,7 +162,8 @@ impl MiniPlayer {
         like_glass.set_valign(gtk::Align::Center);
 
         let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        meta_row.append(&text_col);
+        let links = crate::player_bar::TrackLinks::new(&text_col, &actions);
+        meta_row.append(&links.button);
         meta_row.append(&like_glass);
 
         // Timeline.
@@ -332,6 +334,7 @@ impl MiniPlayer {
             glass,
             stack,
             cover_slot,
+            links,
             title,
             subtitle,
             like_button,
@@ -368,6 +371,7 @@ impl MiniPlayer {
 
     pub fn update(&self, player: &Player, loaded: bool) {
         self.updating.set(true);
+        self.links.update(player);
         let track = player.current.as_ref();
         let page = if track.is_some() { "playing" } else { "empty" };
         if self.stack.visible_child_name().as_deref() != Some(page) {
