@@ -28,6 +28,7 @@ pub struct MiniPlayer {
     glass: GlassGroup,
     stack: gtk::Stack,
     cover_slot: gtk::Box,
+    links: crate::player_bar::TrackLinks,
     title: gtk::Label,
     subtitle: gtk::Label,
     like_button: gtk::Button,
@@ -161,7 +162,8 @@ impl MiniPlayer {
         like_glass.set_valign(gtk::Align::Center);
 
         let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        meta_row.append(&text_col);
+        let links = crate::player_bar::TrackLinks::new(&text_col, &actions);
+        meta_row.append(&links.button);
         meta_row.append(&like_glass);
 
         // Timeline.
@@ -253,6 +255,7 @@ impl MiniPlayer {
 
         // Frosted audio-taper volume capsule.
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+        crate::player_bar::connect_volume_scroll(&volume, &actions);
         volume.set_draw_value(false);
         volume.set_hexpand(true);
         volume.add_css_class("goosic-volume");
@@ -332,6 +335,7 @@ impl MiniPlayer {
             glass,
             stack,
             cover_slot,
+            links,
             title,
             subtitle,
             like_button,
@@ -368,6 +372,7 @@ impl MiniPlayer {
 
     pub fn update(&self, player: &Player, loaded: bool) {
         self.updating.set(true);
+        self.links.update(player);
         let track = player.current.as_ref();
         let page = if track.is_some() { "playing" } else { "empty" };
         if self.stack.visible_child_name().as_deref() != Some(page) {
@@ -427,7 +432,7 @@ impl MiniPlayer {
             volume_position(player.volume)
         };
         self.volume.set_value(pos);
-        self.volume.set_sensitive(!player.advertisement);
+        self.volume.set_sensitive(idle);
         set_icon(
             &self.mute,
             if player.muted || player.volume <= 0.001 {
@@ -436,7 +441,7 @@ impl MiniPlayer {
                 "audio-volume-high-symbolic"
             },
         );
-        self.mute.set_sensitive(!player.advertisement);
+        self.mute.set_sensitive(idle);
 
         let remote = track.and_then(|t| t.thumbnail.as_deref());
         self.field.update(remote);

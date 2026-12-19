@@ -936,12 +936,38 @@ pub fn track_list_page(id: &str, response: &Value) -> CatalogPage {
         subtitle,
         shelves: Vec::new(),
         tracks,
-        thumbnail: json::thumbnail(response, THUMBNAIL_BUDGET),
+        thumbnail: collection_cover(response),
         next_cursor: None,
         truncated: false,
         all_tracks_id: None,
         artist: None,
     }
+}
+
+/// The header renderers an album or playlist page carries its own cover in, newest layout
+/// first. An owned playlist wraps one of them in `musicEditablePlaylistDetailHeaderRenderer`,
+/// and a two-column page keeps it inside the selected tab rather than under `header`, so each
+/// is looked for anywhere in the response.
+const COLLECTION_HEADERS: [&str; 2] =
+    ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"];
+
+/// A collection's cover is drawn at up to 270 points; this is enough for that on a 2x display,
+/// and it is the size YouTube Music lists an album's own cover at.
+const COVER_BUDGET: u64 = 600;
+
+/// The album's or playlist's own cover, read from its header's picture and from nowhere else.
+///
+/// Searching the whole response picked whichever thumbnail came nearest the budget, and when the
+/// header listed only pictures larger than that, the nearest was a song's 120-pixel cover: the
+/// playlist then showed one of its songs' art, blurred to the size of the hero. The header's
+/// `facepile` holds the owner's avatar, so only its `thumbnail` is read. A header with no picture
+/// gives none, and the screen falls back to its first song's cover, as it says.
+fn collection_cover(response: &Value) -> Option<String> {
+    COLLECTION_HEADERS
+        .iter()
+        .filter_map(|key| json::first(response, key))
+        .filter_map(|header| header.get("thumbnail"))
+        .find_map(|picture| json::thumbnail(picture, COVER_BUDGET))
 }
 
 /// Builds an artist page: its header, its top tracks, and its carousels.
@@ -1781,6 +1807,92 @@ mod tests {
         assert_eq!(page.tracks[0].artist_id.as_deref(), Some("UCartist"));
         assert_eq!(page.tracks[0].artist.as_deref(), Some("Signal Fires"));
         assert_eq!(page.tracks[1].album_id.as_deref(), Some("MPREalbum"));
+    }
+
+    fn sized_thumbnails(base: &str, widths: &[u64]) -> Value {
+        json!({"thumbnails": widths.iter().map(|width| json!({
+            "url": format!("{base}=w{width}-h{width}"),
+            "width": width,
+            "height": width
+        })).collect::<Vec<_>>()})
+    }
+
+    fn row_with_cover(video_id: &str) -> Value {
+        let mut row = bare_row("Afterglow", video_id);
+        row["thumbnail"] = json!({"musicThumbnailRenderer": {
+            "thumbnail": sized_thumbnails("https://lh3.googleusercontent.com/song", &[60, 120])
+        }});
+        row
+    }
+
+    #[test]
+    fn a_playlists_cover_is_its_headers_picture_not_a_songs() {
+        // The header lists only pictures larger than a card's budget, which made the nearest
+        // match a song's 120-pixel cover.
+        let response = json!({"contents": {"twoColumnBrowseResultsRenderer": {
+            "tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+                {"musicEditablePlaylistDetailHeaderRenderer": {"header": {
+                    "musicResponsiveHeaderRenderer": {
+                        "title": {"runs": [{"text": "Road trip"}]},
+                        "thumbnail": {"musicThumbnailRenderer": {
+                            "thumbnail": sized_thumbnails(
+                                "https://yt3.googleusercontent.com/cover",
+                                &[576, 1200]
+                            )
+                        }},
+                        "facepile": {"avatarStackViewModel": {"avatars": [{"avatarViewModel": {
+                            "image": {"sources": []},
+                            "thumbnails": sized_thumbnails("https://yt3.ggpht.com/owner", &[88])
+                        }}]}}
+                    }
+                }}}
+            ]}}}}],
+            "secondaryContents": {"sectionListRenderer": {"contents": [
+                {"musicPlaylistShelfRenderer": {"contents": [
+                    {"musicResponsiveListItemRenderer": row_with_cover("abcdefghijk")}
+                ]}}
+            ]}}
+        }}});
+        let page = track_list_page("VLPLplaylist", &response);
+        assert_eq!(
+            page.thumbnail.as_deref(),
+            Some("https://yt3.googleusercontent.com/cover=w576-h576")
+        );
+    }
+
+    #[test]
+    fn an_albums_cover_is_asked_for_large_enough_for_its_hero() {
+        let response = json!({
+            "header": {"musicResponsiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Night Windows"}]},
+                "thumbnail": {"musicThumbnailRenderer": {
+                    "thumbnail": sized_thumbnails(
+                        "https://lh3.googleusercontent.com/album",
+                        &[60, 120, 226, 544]
+                    )
+                }}
+            }},
+            "contents": [{"musicResponsiveListItemRenderer": row_with_cover("abcdefghijk")}]
+        });
+        let page = track_list_page("MPREalbum", &response);
+        assert_eq!(
+            page.thumbnail.as_deref(),
+            Some("https://lh3.googleusercontent.com/album=w544-h544")
+        );
+    }
+
+    #[test]
+    fn a_collection_without_a_header_picture_has_no_cover_of_its_own() {
+        let response = json!({
+            "header": {"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": "Mix"}]}}},
+            "contents": [{"musicResponsiveListItemRenderer": row_with_cover("abcdefghijk")}]
+        });
+        let page = track_list_page("VLPLplaylist", &response);
+        assert_eq!(
+            page.thumbnail, None,
+            "a song's art is not the playlist's cover"
+        );
+        assert!(page.tracks[0].thumbnail.is_some());
     }
 
     /// The header of a real artist page, trimmed to the fields that matter.

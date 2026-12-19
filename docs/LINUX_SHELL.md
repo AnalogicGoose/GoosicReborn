@@ -10,8 +10,9 @@ catalog, opens albums, artists and playlists, and plays through the official Web
 Rust's lease, with a queue, a now-playing bar, radio, and preferences that are saved and restored.
 It draws catalog artwork, follows a light, dark or system theme, shows the queue and synced lyrics
 beside the page, and has a settings screen that imports the previous Goosic's preferences. A page
-the service can continue — Home and the other editorial routes — fetches its next part when the list
-reaches the bottom, with a Load more row for a page too short to scroll, and a radio that runs out
+the service can continue — Home and the other editorial routes — fetches its next part when the end of the list
+comes into view, as the macOS continuation footer does, with only a small spinner while it loads and
+a retry glyph if it failed, and a radio that runs out
 follows its own station's cursor instead of seeding a new station from its last track. Only the rows
 after the last unchanged one are replaced when a page grows, so appending never moves what is on
 screen.
@@ -171,6 +172,12 @@ tells GTK light or dark explicitly, rather than leaving GTK to read the desktop 
 own reading could differ (a theme with no dark variant, a sandbox without the portal), and then
 GTK's menus, popovers and dialogs came out light in a dark window. Dialogs also take the main
 window's light and contrast classes, and a desktop change reapplies all of it.
+Menus are not GTK's `PopoverMenu`s. `ui::glass_popover` puts every menu, the window menu and
+the artist's About card on a `GlassKind::Menu` SparkGlass surface, as the macOS menus sit on
+material. A popover is a surface of its own, so `glass.rs` places it over the window scene from the
+popup's position before it samples what lies under it; a popover over another window keeps the
+tinted glass without that backdrop. New playlist, Edit Playlist and the delete confirmation are
+Mac-style alert windows rather than GTK dialogs.
 The choice is binary: initialising libadwaita replaces the stylesheet, so there is no taking a few
 of its widgets without taking its look.
 
