@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Goosic.Windows.Presentation;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Goosic.Windows.Service;
 
@@ -104,6 +105,58 @@ internal sealed class ArtworkLoader
         return _inFlight.GetOrAdd(remote, key => FetchAsync(key, name, destination));
     }
 
+    /// <summary>
+    /// The picture for <paramref name="remote"/>, decoded, or <c>null</c> when there is none.
+    /// </summary>
+    /// <remarks>
+    /// Every view that shows artwork comes here rather than decoding the file itself, because a
+    /// picture that will not decode has to cost nothing more than a placeholder. Decoded
+    /// separately, the exception ended the caller instead: a playlist whose cover failed lost
+    /// the first song's cover it falls back to as well, and its header showed no picture at all.
+    /// A cached file that does not decode is deleted, as the Linux shell does, so the next visit
+    /// fetches it again instead of failing on the same bytes forever. Call it on the UI thread.
+    /// </remarks>
+    internal async Task<BitmapImage?> ImageAsync(string? remote)
+    {
+        var file = await LocalFileAsync(remote).ConfigureAwait(true);
+        if (file is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var image = new BitmapImage();
+            using var stream = File.OpenRead(file);
+            await image.SetSourceAsync(stream.AsRandomAccessStream());
+            return image;
+        }
+        catch (Exception error)
+        {
+            BridgeLog.Write($"artwork dropped, it did not decode ({error.GetType().Name}): {BridgeLog.Describe(remote!)}");
+            Forget(file);
+            return null;
+        }
+    }
+
+    /// <summary>Deletes a cached file that turned out not to be a usable picture.</summary>
+    private void Forget(string file)
+    {
+        lock (_onDisk)
+        {
+            _onDisk.Remove(Path.GetFileName(file));
+        }
+
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception)
+        {
+            // Still in use or already gone; the next fetch overwrites it either way.
+        }
+    }
+
     private async Task<string?> FetchAsync(string remote, string name, string destination)
     {
         await _slots.WaitAsync().ConfigureAwait(false);
@@ -116,8 +169,10 @@ internal sealed class ArtworkLoader
             }
 
             var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-            if (bytes.Length == 0 || bytes.Length > MaxBytes)
+            if (bytes.Length == 0 || bytes.Length > MaxBytes || !ArtworkSignature.LooksLikeImage(bytes))
             {
+                // Kept, a body that is not a picture, such as an error page served with a success
+                // status, would be the card's "artwork" on every visit from then on.
                 return null;
             }
 

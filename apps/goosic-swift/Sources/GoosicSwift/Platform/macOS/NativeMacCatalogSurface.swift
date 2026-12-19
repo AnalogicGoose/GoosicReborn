@@ -417,8 +417,14 @@ private struct NativeMacCollectionHeader: SwiftUI.View {
     let source: QueueSource
     let model: GoosicAppModel
 
+    /// The copy of `goosic_shell_support::catalog::PageView::cover`, held to its cases: the
+    /// page's own cover, then the first song that has one, then the first card's. An empty
+    /// address counts as none, so a first song without art no longer leaves the header blank.
     private var cover: String? {
-        page.thumbnail ?? page.tracks.first?.thumbnail ?? page.shelves.first?.cards.first?.thumbnail
+        let songCover = page.tracks.lazy.compactMap(\.thumbnail).first { !$0.isEmpty }
+        return [page.thumbnail, songCover, page.shelves.first?.cards.first?.thumbnail]
+            .compactMap { $0 }
+            .first { !$0.isEmpty }
     }
 
     /// While the list this page queued is playing, its Play button pauses and resumes it

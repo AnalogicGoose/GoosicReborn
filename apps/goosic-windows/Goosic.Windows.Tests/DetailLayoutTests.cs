@@ -81,4 +81,43 @@ public class DetailLayoutTests
     [InlineData(0.4, "1 min")]
     public void TotalsReadNaturally(double minutes, string expected) =>
         Assert.Equal(expected, DetailLayout.FormatTotal(TimeSpan.FromMinutes(minutes)));
+
+    [Theory]
+    [InlineData(DetailKind.Album)]
+    [InlineData(DetailKind.Playlist)]
+    public void AlbumsAndPlaylistsKeepTheirCoverSquareWhileItHasNoPicture(DetailKind kind) =>
+        Assert.True(DetailLayout.ShowsHeroArtwork(kind, hasArtwork: false));
+
+    [Theory]
+    [InlineData(DetailKind.Artist)]
+    [InlineData(DetailKind.Search)]
+    [InlineData(DetailKind.Browse)]
+    public void OtherPagesShowAPictureOnlyWhenTheyHaveOne(DetailKind kind)
+    {
+        Assert.False(DetailLayout.ShowsHeroArtwork(kind, hasArtwork: false));
+        Assert.True(DetailLayout.ShowsHeroArtwork(kind, hasArtwork: true));
+    }
+
+    [Fact]
+    public void APlaylistsOwnCoverComesFirstThenItsFirstSongWithArtThenItsFirstCard()
+    {
+        var candidates = DetailLayout.CoverCandidates(
+            DetailKind.Playlist,
+            "https://lh3.googleusercontent.com/cover",
+            new string?[] { null, "", "https://i.ytimg.com/song", "https://i.ytimg.com/later" },
+            "https://lh3.googleusercontent.com/card");
+
+        Assert.Equal(
+            new[] { "https://lh3.googleusercontent.com/cover", "https://i.ytimg.com/song", "https://lh3.googleusercontent.com/card" },
+            candidates);
+    }
+
+    [Fact]
+    public void AnEmptyCoverAndRepeatsAreLeftOutAndOnlyCollectionsBorrowACard()
+    {
+        Assert.Equal(
+            new[] { "https://i.ytimg.com/song" },
+            DetailLayout.CoverCandidates(DetailKind.Playlist, " ", new string?[] { "https://i.ytimg.com/song" }, "https://i.ytimg.com/song"));
+        Assert.Empty(DetailLayout.CoverCandidates(DetailKind.Artist, null, Array.Empty<string?>(), "https://i.ytimg.com/card"));
+    }
 }

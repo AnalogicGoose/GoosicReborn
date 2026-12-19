@@ -155,8 +155,12 @@
                             <Border x:Name="PageHeroArtwork" Width="148" Height="148" Margin="0,0,22,0"
                                     CornerRadius="{x:Bind Model.PageHeroCornerRadius, Mode=OneWay}"
                                     VerticalAlignment="Bottom" Background="{ThemeResource GoosicRaisedBrush}"
-                                    Visibility="{x:Bind Model.HasPageArtwork, Mode=OneWay}">
-                                <Image Source="{x:Bind Model.PageArtwork, Mode=OneWay}" Stretch="UniformToFill" />
+                                    Visibility="{x:Bind Model.ShowsPageHeroArtwork, Mode=OneWay}">
+                                <!-- An album or playlist keeps its square with a note, as on the Mac and Linux, until its cover loads. -->
+                                <Grid>
+                                    <FontIcon Glyph="&#xE8D6;" FontSize="48" Opacity="0.5" AutomationProperties.AccessibilityView="Raw" />
+                                    <Image Source="{x:Bind Model.PageArtwork, Mode=OneWay}" Stretch="UniformToFill" />
+                                </Grid>
                             </Border>
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Bottom">
                             <!-- Two lines before trimming: long album titles are common and the first line alone often cuts the name. -->
@@ -1722,7 +1726,12 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Border Width="24" Height="24" CornerRadius="4"
                                                         Background="{ThemeResource GoosicRaisedStrongBrush}">
-                                                    <Image Source="{x:Bind Artwork, Mode=OneWay}" Stretch="UniformToFill" />
+                                                    <Grid>
+                                                        <FontIcon Glyph="&#xE8D6;" FontSize="12" Opacity="0.6"
+                                                                  Visibility="{x:Bind PlaceholderVisibility, Mode=OneWay}"
+                                                                  AutomationProperties.AccessibilityView="Raw" />
+                                                        <Image Source="{x:Bind Artwork, Mode=OneWay}" Stretch="UniformToFill" />
+                                                    </Grid>
                                                 </Border>
                                                 <TextBlock Grid.Column="1" Text="{x:Bind Title}" VerticalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis" />
