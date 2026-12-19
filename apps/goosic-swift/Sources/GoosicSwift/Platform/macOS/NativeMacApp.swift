@@ -2409,7 +2409,7 @@ private struct NativeMacNowPlayingInspector: SwiftUI.View {
             .padding(.top, 8)
 
             if model.lyricsVisible {
-                NativeMacLyricsView(store: store, immersive: false, covered: covered)
+                NativeMacLyricsView(store: store, clock: store.model.lyricsClock, immersive: false, covered: covered)
             } else {
                 NativeMacQueuePanel(store: store)
             }
