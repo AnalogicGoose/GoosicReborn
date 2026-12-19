@@ -361,6 +361,8 @@ feed() {
     # so it is never written to a file or shown in a process list.
     if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
         signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign" --ed-key-file - "$scratch/$zip")
+    elif [ -n "${SPARKLE_ED_KEY_FILE:-}" ]; then
+        signature=$("$sign" --ed-key-file "$SPARKLE_ED_KEY_FILE" "$scratch/$zip")
     else
         signature=$("$sign" "$scratch/$zip")
     fi

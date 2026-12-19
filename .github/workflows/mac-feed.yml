@@ -68,7 +68,7 @@ jobs:
               if: steps.version.outputs.version != ''
               env:
                   GH_TOKEN: ${{ secrets.PROPAGATE_TOKEN }}
-                  SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+                  SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY || secrets.SPARKLE_ED_PRIVATE_KEY }}
                   VERSION: ${{ steps.version.outputs.version }}
               run: |
                   set -euo pipefail

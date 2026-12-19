@@ -8,6 +8,22 @@ enum NativeMacLyricMotion {
     static let anchor: CGFloat = 0.36
     static let lifetime = 1.1
 
+    /// The shortest time between two redraws of the line being sung: sixty a second, on any
+    /// display. Every redraw makes the window composite again, and the full player's window
+    /// is expensive to composite: the softened lines, the column's fade, the glow and every
+    /// Liquid Glass control over the moving backdrop are all redone. Left to the display, the
+    /// sweep ran at 120 a second on a ProMotion screen for nearly the whole song, which also
+    /// undid the backdrop's 30 fps cap, because the window composites at the fastest rate
+    /// anything in it asks for. At sixty it looks as it does on every 60 Hz display, and the
+    /// backdrop's thirty divide into it, so the two share frames instead of adding their own.
+    ///
+    /// The interval is a little under 1/60 on purpose: display frames arrive with some jitter,
+    /// and two 120 Hz frames measured at 16.6 ms against a 16.67 ms minimum would wait for a
+    /// third, stuttering at 40 a second. Anything above 1/120 still skips every other 120 Hz
+    /// frame, and a 60 Hz display still redraws on every frame. `FullPlayerCadenceTests`
+    /// checks both.
+    static let sweepInterval: TimeInterval = 1.0 / 64
+
     /// Keep a single-row step close to 96 pt as smaller windows wrap more words.
     static func fullPlayerSize(height: CGFloat) -> CGFloat {
         min(48, max(36, (height * 0.048).rounded()))
@@ -157,6 +173,7 @@ private struct LyricPlaybackColumn<Rows: View>: View {
 /// Both listening presentations keep lyric navigation, readability and following in step.
 struct NativeMacLyricsView: View {
     @ObservedObject var store: NativeMacModelStore
+    @ObservedObject var clock: LyricsClock
     let immersive: Bool
     var fontSize: CGFloat = 25
     var covered = false
@@ -164,22 +181,8 @@ struct NativeMacLyricsView: View {
     @Environment(\.goosicWindowHidden) private var windowHidden
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var followsPlayback = true
-    @State private var position = DisplayPosition()
-
-    @Observable @MainActor
-    fileprivate final class DisplayPosition {
-        var sample = Date()
-        var base: Double = 0
-        var rate: Double = 1
-    }
-    /// The line being sung. It follows the interpolated position, not only the confirmed one,
-    /// which arrives about once a second and would make every line change late.
-    @State private var presentedIndex: Int?
-    @State private var hasSample = false
-    private var activeIndex: Int? { hasSample ? presentedIndex : model.activeLyricIndex }
-    /// The current line has reached its supplied end and the next has not begun. Nothing is
-    /// lit then, as in Music, and a long enough rest shows the interlude dots.
-    @State private var resting = false
+    private var activeIndex: Int? { clock.activeIndex }
+    private var resting: Bool { clock.resting }
     @State private var viewport: CGFloat = 0
     @State private var hoveredLine: String?
     @FocusState private var focusedLine: String?
@@ -189,11 +192,7 @@ struct NativeMacLyricsView: View {
         model.isSeekable && model.serviceConnected && !model.accountOperationInProgress
             && model.playbackTransition == .idle
     }
-    /// Nothing may be interpolated while the position is not actually advancing.
-    private var clockFrozen: Bool {
-        covered || model.isPaused || model.isAdvertisement || !model.serviceConnected
-            || model.playbackTransition != .idle
-    }
+    private var clockFrozen: Bool { covered || !clock.isRunning }
 
     var body: some View {
         if let lyrics = model.lyrics {
@@ -239,108 +238,47 @@ struct NativeMacLyricsView: View {
                         .padding(12)
                     }
                 }
-                .onAppear {
-                    position.base = model.lyricsPosition
-                    position.sample = Date()
-                    position.rate = 1
-                    let current = model.activeLyricIndex
-                    presentedIndex = current
-                    hasSample = true
-                    resting = LyricsTiming.rests(
-                        lines: lyrics.lines, index: current,
-                        positionMs: Int64(model.lyricsPosition * 1_000))
+                .id(clock.documentRevision)
+                .onChange(of: clock.documentRevision) { _, _ in followsPlayback = true }
+                .onChange(of: clock.seekRevision) { _, _ in followsPlayback = true }
+        } else {
+            placeholderBody
+        }
+    }
+
+    @ViewBuilder
+    private var placeholderBody: some View {
+        Group {
+            if model.isLoadingLyrics {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text(model.lyricsStatus)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .background {
-                    if lyrics.synced && !covered {
-                        Follower(clock: model.lyricsClock, model: model, lyrics: lyrics, frozen: clockFrozen) {
-                            await follow(lyrics)
-                        }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Lyrics", systemImage: "quote.bubble")
+                } description: {
+                    Text(model.lyricsStatus)
+                } actions: {
+                    if model.lyricsFailed {
+                        Button("Try Again") { model.retryLyrics() }
+                            .buttonStyle(.bordered)
                     }
                 }
-                .onChange(of: model.currentTrack?.id) { _, _ in
-                    followsPlayback = true
-                    presentedIndex = nil
-                    hasSample = false
-                    resting = false
-                }
-        } else {
-            ContentUnavailableView(
-                "Lyrics", systemImage: "quote.bubble", description: Text(model.lyricsStatus)
-            )
-        }
-    }
-
-    /// Keep frequent position notifications out of the column. Only a line or
-    /// rest change needs to rebuild rows. The active sweep reads DisplayPosition.
-    private struct Follower: View {
-        @ObservedObject var clock: LyricsClock
-        let model: GoosicAppModel
-        let lyrics: GoosicLyrics
-        let frozen: Bool
-        let update: @MainActor () async -> Void
-
-        var body: some View {
-            Color.clear
-                .allowsHitTesting(false)
-                .task(id: FollowSample(position: model.lyricsPosition, frozen: frozen,
-                                       track: model.currentTrack?.id, lyrics: lyrics)) {
-                    await update()
-                }
-        }
-    }
-
-    /// What restarts the following: a newly confirmed position, a pause or resume, another
-    /// track, or different lyrics for the same one.
-    private struct FollowSample: Equatable {
-        let position: Double
-        let frozen: Bool
-        let track: String?
-        let lyrics: GoosicLyrics
-    }
-
-    /// Takes the confirmed position, then changes line on time for every line that begins
-    /// before the next confirmation is due. It only ever draws; it never moves playback.
-    private func follow(_ lyrics: GoosicLyrics) async {
-        let sample = Date()
-        let anchor = LyricsTiming.reanchor(
-            predicted: LyricsTiming.displayPosition(
-                confirmed: position.base, elapsed: sample.timeIntervalSince(position.sample),
-                frozen: false, rate: position.rate),
-            confirmed: model.lyricsPosition, frozen: clockFrozen)
-        let confirmed = anchor.base
-        position.base = anchor.base
-        position.rate = anchor.rate
-        position.sample = sample
-        let positionMs = Int64(confirmed * 1_000)
-        let lines = lyrics.lines
-        let current = GoosicAppModel.activeLyricIndex(
-            lines: lines, synced: lyrics.synced, positionMs: positionMs)
-        if !hasSample { hasSample = true }
-        if LyricsTiming.keepsPresented(activeIndex, confirmed: current, lines: lines, positionMs: positionMs) {
-            // The line already shown is about to start; it is neither stepped back nor at rest.
-            resting = false
-        } else {
-            var rests = LyricsTiming.rests(lines: lines, index: current, positionMs: positionMs)
-            // A rest already shown survives a confirmation just short of the line's end.
-            if !rests, resting, current == activeIndex, let current, let end = lines[current].endMs,
-               (1...250).contains(end - positionMs) {
-                rests = true
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if presentedIndex != current { presentedIndex = current }
-            if resting != rests { resting = rests }
         }
-        guard !clockFrozen else { return }
-        for moment in LyricsTiming.upcomingChanges(
-            lines: lines, synced: lyrics.synced, afterMs: positionMs, rate: anchor.rate) {
-            let wait = (Double(moment) / 1_000 - confirmed) / anchor.rate - Date().timeIntervalSince(sample)
-            if wait > 0 {
-                try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(8))
+        .contentShape(Rectangle())
+        .contextMenu {
+            if model.currentTrack != nil {
+                Button("Import Timed Lyrics…") { NativeMacLyricsImport.open(model: model) }
             }
-            if Task.isCancelled { return }
-            let index = GoosicAppModel.activeLyricIndex(
-                lines: lines, synced: lyrics.synced, positionMs: moment)
-            presentedIndex = index
-            resting = LyricsTiming.rests(lines: lines, index: index, positionMs: moment)
         }
     }
 
@@ -358,7 +296,7 @@ struct NativeMacLyricsView: View {
     /// The row drawn before the first line while the introduction plays.
     private static let introID = -1
     /// Room beside the immersive text for what is drawn outside its bounds.
-    private static let bleed: CGFloat = 16
+    private static let bleed: CGFloat = 32
 
     @ViewBuilder
     private func column(_ lyrics: GoosicLyrics) -> some View {
@@ -375,27 +313,34 @@ struct NativeMacLyricsView: View {
                                 reduceMotion: reduceMotion || covered || windowHidden) {
                 lyricRows(lyrics, indices: range, intro: intro)
             }
-            .padding(.horizontal, inset)
+            .padding(.leading, inset)
+            .padding(.trailing, inset + ceil(fontSize * 0.45))
             .clipped()
             .contentShape(Rectangle())
             .accessibilityAction(named: "Browse lyrics") { followsPlayback = false }
             .accessibilityScrollAction { _ in followsPlayback = false }
-            .background(NativeMacScrollInteractionObserver { if !covered { followsPlayback = false } })
-            .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in followsPlayback = false })
+            .background(NativeMacScrollInteractionObserver(
+                isEnabled: !covered && !windowHidden, followsPlayback: followsPlayback
+            ) { _ in followsPlayback = false })
+            .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { value in
+                if abs(value.translation.height) > abs(value.translation.width) { followsPlayback = false }
+            })
             .onChange(of: focusedLine) { _, line in
                 // Give keyboard navigation the complete, naturally scrolling list.
                 if line != nil, NSApp.currentEvent?.type == .keyDown { followsPlayback = false }
             }
         } else {
             // Native scrolling remains available for browsing and untimed documents.
+            let pad = LyricsColumnLayout.padding(for: viewport, immersive: immersive, anchor: NativeMacLyricMotion.anchor)
             ScrollViewReader { reader in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: spacing) {
                         lyricRows(lyrics, indices: lyrics.lines.indices, intro: intro)
                     }
-                    .padding(.horizontal, inset)
-                    .padding(.top, max(immersive ? 160 : 120, viewport * NativeMacLyricMotion.anchor))
-                    .padding(.bottom, max(immersive ? 160 : 120, viewport * (1 - NativeMacLyricMotion.anchor)))
+                    .padding(.leading, inset)
+                    .padding(.trailing, inset + ceil(fontSize * 0.45))
+                    .padding(.top, pad.top)
+                    .padding(.bottom, pad.bottom)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onAppear {
@@ -463,13 +408,14 @@ struct NativeMacLyricsView: View {
     private func ticking<Content: View>(
         _ live: Bool, @ViewBuilder content: @escaping (Double) -> Content
     ) -> some View {
-        // Let the display schedule the active row, including on ProMotion screens, for as long
-        // as the window can be seen; a hidden one would redraw the line for no one.
-        TimelineView(.animation(paused: !live || clockFrozen || windowHidden)) { context in
-            let seconds = live ? LyricsTiming.displayPosition(
-                confirmed: position.base, elapsed: context.date.timeIntervalSince(position.sample),
-                frozen: clockFrozen, rate: position.rate) : model.lyricsPosition
-            content(seconds * 1_000)
+        // Let the display schedule the active row, at most sixty times a second (see
+        // `NativeMacLyricMotion.sweepInterval`), for as long as the window can be seen; a hidden
+        // one would redraw the line for no one.
+        TimelineView(.animation(
+            minimumInterval: NativeMacLyricMotion.sweepInterval,
+            paused: !live || clockFrozen || windowHidden
+        )) { context in
+            content(clock.positionMs(at: context.date))
         }
     }
 
@@ -604,16 +550,17 @@ struct NativeMacLyricsView: View {
         } else if upcoming {
             // What is about to be sung stays readable, and sharp while nothing is lit.
             opacity = idle ? 0.62 : max(0.3, 0.6 - (distance - 1) * 0.07)
-            blur = idle ? 0 : min(3, distance * 0.5)
+            blur = idle ? 0 : min(NativeMacLyricEmphasis.maxBlur, distance * 0.5)
         } else {
             // What has been sung falls back further.
             opacity = max(0.16, 0.34 - (distance - 1) * 0.06)
-            blur = min(3, 0.8 + distance * 0.6)
+            blur = min(NativeMacLyricEmphasis.maxBlur, 0.8 + distance * 0.6)
         }
         return NativeMacLyricEmphasis(
             opacity: opacity,
             blur: blur,
-            glow: active && contrast != .increased ? (immersive ? 8 : 5) : 0,
+            room: NativeMacLyricEmphasis.sweepRoom(for: fontSize),
+            glow: active && contrast != .increased ? (immersive ? NativeMacLyricEmphasis.maxGlow : 5) : 0,
             // Lines below the current one follow it a beat apart, so a line change travels
             // down the column instead of every line moving at once.
             stagger: reduceMotion ? nil : NativeMacLyricMotion.delay(rowsBelow: min(offset, 6)),
@@ -625,6 +572,8 @@ struct NativeMacLyricsView: View {
 private struct NativeMacLyricEmphasis: ViewModifier {
     let opacity: Double
     let blur: Double
+    /// How far the sung line's lift, swell and glow reach outside its text.
+    let room: CGFloat
     let glow: Double
     /// `nil` when motion is reduced.
     let stagger: Double?
@@ -638,6 +587,16 @@ private struct NativeMacLyricEmphasis: ViewModifier {
             .opacity(opacity)
             .blur(radius: blur)
             .shadow(color: glow > 0 ? Color.white.opacity(0.2) : .clear, radius: glow)
+            // Bakes the line, its blur and its glow into one picture. Left live, the blur and
+            // the glow are filters that Core Animation runs again on every frame the window
+            // draws, for each of the ten or more softened lines on screen, even though they only
+            // change on a line change. Baked, the column is a stack of finished pictures until
+            // the next line change, and the sung line, which changes anyway, costs the same.
+            // The padding gives the blur, the glow and the sung line's lift room inside the
+            // picture so nothing is cut off, and the negative padding gives the layout back.
+            .padding(Self.bleed(room: room))
+            .drawingGroup()
+            .padding(-Self.bleed(room: room))
             // Opacity and blur must not overshoot, so they settle without a bounce.
             .animation(stagger.map { .smooth(duration: 0.4).delay($0) }, value: trigger)
             .animation(stagger == nil ? nil : .easeOut(duration: 0.2), value: revealed)
@@ -646,6 +605,21 @@ private struct NativeMacLyricEmphasis: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
     }
+
+    /// Room around a baked line: the sung line's own room, three times the widest blur and
+    /// twice the widest glow, the distance at which each has faded out.
+    static func bleed(room: CGFloat) -> CGFloat {
+        room + CGFloat(3 * maxBlur + 2 * maxGlow)
+    }
+
+    /// Room for the sung line's lift, swell and glow outside its text. It lives here, not on
+    /// the renderer, because the renderer needs macOS 15 and every line is baked.
+    nonisolated static func sweepRoom(for size: CGFloat) -> CGFloat { ceil(size * 0.4) }
+
+    /// The widest blur `emphasis` gives a line.
+    static let maxBlur: Double = 3
+    /// The widest glow `emphasis` gives the sung line.
+    static let maxGlow: Double = 8
 }
 
 @available(macOS 15, *)
@@ -676,7 +650,7 @@ private struct NativeMacLyricSweepRenderer: TextRenderer {
     private var unsung: Double { 1 - (1 - LyricsTiming.unsungOpacity) * min(1, max(0, level)) }
 
     /// Room for the lift, the swell and the glow outside the text's own bounds.
-    static func room(for size: CGFloat) -> CGFloat { ceil(size * 0.4) }
+    static func room(for size: CGFloat) -> CGFloat { NativeMacLyricEmphasis.sweepRoom(for: size) }
 
     var displayPadding: EdgeInsets {
         let room = Self.room(for: fontSize)
@@ -790,19 +764,34 @@ private struct NativeMacLyricSweepRenderer: TextRenderer {
 /// Observe wheel/trackpad input without intercepting it, including on macOS 14.
 /// The window and bounds check confines the monitor to this lyric viewport.
 private struct NativeMacScrollInteractionObserver: NSViewRepresentable {
-    let onScroll: () -> Void
+    let isEnabled: Bool
+    let followsPlayback: Bool
+    let onScrollDeltaY: (CGFloat) -> Void
 
     func makeNSView(context: Context) -> ScrollObserverView {
         let view = ScrollObserverView()
-        view.onScroll = onScroll
+        view.isEnabled = isEnabled
+        view.followsPlayback = followsPlayback
+        view.onScrollDeltaY = onScrollDeltaY
         return view
     }
 
-    func updateNSView(_ view: ScrollObserverView, context: Context) { view.onScroll = onScroll }
+    func updateNSView(_ view: ScrollObserverView, context: Context) {
+        view.isEnabled = isEnabled
+        if followsPlayback && !view.followsPlayback {
+            view.engageAccumulator = 0
+        }
+        view.followsPlayback = followsPlayback
+        view.onScrollDeltaY = onScrollDeltaY
+    }
+
     static func dismantleNSView(_ view: ScrollObserverView, coordinator: ()) { view.stopObserving() }
 
     final class ScrollObserverView: NSView {
-        var onScroll: (() -> Void)?
+        var isEnabled = true
+        var followsPlayback = true
+        var engageAccumulator: CGFloat = 0
+        var onScrollDeltaY: ((CGFloat) -> Void)?
         private var monitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -812,14 +801,43 @@ private struct NativeMacScrollInteractionObserver: NSViewRepresentable {
             stopObserving()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                MainActor.assumeIsolated {
-                    if let self, event.window === self.window,
-                       self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
-                       event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
-                        self.onScroll?()
+                let consumed = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, self.isEnabled, !self.isHiddenOrHasHiddenAncestor,
+                          event.window === self.window,
+                          self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+                    else { return false }
+                    if event.phase == .began || event.phase == .ended || event.phase == .cancelled {
+                        self.engageAccumulator = 0
                     }
+                    if self.followsPlayback {
+                        // Ignore leftover coasting inertia and resting-finger preparation phases.
+                        if event.momentumPhase != [] || event.phase == .mayBegin || event.phase == .cancelled {
+                            return event.momentumPhase != []
+                        }
+                    }
+                    let deltaY = event.hasPreciseScrollingDeltas
+                        ? event.scrollingDeltaY
+                        : event.scrollingDeltaY * 14
+                    guard abs(deltaY) > 0.01,
+                          abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) * 0.5
+                    else { return false }
+                    if self.followsPlayback && event.hasPreciseScrollingDeltas {
+                        // Require an intentional scroll gesture (>= 8 pt) before disengaging
+                        // playback follow so resting fingers on a Magic Mouse/Trackpad never
+                        // freeze auto-scrolling.
+                        self.engageAccumulator += deltaY
+                        guard abs(self.engageAccumulator) >= 8 else { return true }
+                        let initialDelta = self.engageAccumulator
+                        self.engageAccumulator = 0
+                        self.followsPlayback = false
+                        self.onScrollDeltaY?(initialDelta)
+                        return true
+                    }
+                    self.followsPlayback = false
+                    self.onScrollDeltaY?(deltaY)
+                    return true
                 }
-                return event
+                return consumed ? nil : event
             }
         }
 
