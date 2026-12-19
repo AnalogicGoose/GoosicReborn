@@ -442,8 +442,10 @@ frame.goosic-collection-cover {
   background: #1c1a28;
 }
 /* An artist page takes the artist's colour, sampled from the hero's foot, and is drawn in the dark
-   appearance over it whatever the app's theme. This deep colour stands in until a picture gives one. */
-scrolledwindow.goosic-page.goosic-artist-page {
+   appearance over it whatever the app's theme. As on the Mac, the colour lies under the whole window,
+   so the sidebar, the side panel and the player bar are glass over the artist and not over the
+   playing cover. This deep colour stands in until a picture gives one. */
+box.goosic-artist-backdrop {
   background: linear-gradient(to bottom, #1c1a28 0px, #1c1a28 620px, #0b0a10 100%);
 }
 .goosic-light scrolledwindow.goosic-artist-page label { color: #f6f6f9; }

@@ -260,10 +260,14 @@ impl Shell {
         } else {
             12
         };
+        // The artist's colour lies under the whole window, not only the page's column, so the
+        // glass beside and below the page shows the artist rather than the playing cover.
         if self.page_toolbar.has_artist_hero() {
             self.scroller.add_css_class("goosic-artist-page");
+            self.content.add_css_class("goosic-artist-backdrop");
         } else {
             self.scroller.remove_css_class("goosic-artist-page");
+            self.content.remove_css_class("goosic-artist-backdrop");
         }
         let bar_height = self.bar_glass.measure(gtk::Orientation::Vertical, -1).1;
         ui::set_clearance(&self.rows, top, bar_height + 28);

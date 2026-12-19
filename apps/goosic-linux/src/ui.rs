@@ -1923,12 +1923,13 @@ thread_local! {
 
 /// Gives the artist page the colour sampled from the foot of its picture. The colour runs
 /// unchanged for the hero's height and then deepens toward black down the page, so the hero's foot
-/// meets it wherever it has scrolled to.
+/// meets it wherever it has scrolled to. It is drawn under the whole window, behind the glass of
+/// the sidebar, the side panel and the player bar, as on the Mac.
 fn set_artist_page_tint(r: u8, g: u8, b: u8) {
     let hero = goosic_shell_support::hero::MAX_HEIGHT as i32;
     let deep = |c: u8| (f32::from(c) * 0.35).round() as u8;
     let css = format!(
-        "scrolledwindow.goosic-page.goosic-artist-page {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
+        "box.goosic-artist-backdrop {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
         deep(r),
         deep(g),
         deep(b)
