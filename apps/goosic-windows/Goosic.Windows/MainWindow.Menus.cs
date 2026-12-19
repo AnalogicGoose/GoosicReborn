@@ -109,8 +109,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     /// <remarks>
     /// A song's menu has the macOS shell's order and names, so a song offers the same actions in
-    /// the same places on both: playing, then the account's like and dislike, then where the song
-    /// comes from, then playlists and its link. Library, likes and playlists belong to a signed-in
+    /// the same places on both: playing, then the account's like and dislike, then playlists and its link.
+    /// Library, likes and playlists belong to a signed-in
     /// account and are left out until the account profile exists, rather than shown as items that
     /// would fail.
     /// </remarks>
@@ -124,7 +124,6 @@ public sealed partial class MainWindow : Window
                 Add(menu, "Start Radio", MenuGlyphs.Radio, async () => await PlayEntryAsync(Model.StartStation(track)));
                 Add(menu, "Remove from Queue", MenuGlyphs.RemoveFromQueue, () => Model.RemoveFromQueue(track));
                 AddAccountTrackItems(menu, track.VideoId, track.Title);
-                AddNavigation(menu, track.ArtistId, track.AlbumId, track.Artist, track.Album);
                 AddPlaylistItems(menu, track.VideoId, track.Title);
                 AddLink(menu, ShellViewModel.LinkFor(track));
                 break;
@@ -135,7 +134,6 @@ public sealed partial class MainWindow : Window
                 Add(menu, "Add to Queue", MenuGlyphs.AddToQueue, async () => await PlayEntryAsync(Model.Enqueue(track, next: false)));
                 Add(menu, "Start Radio", MenuGlyphs.Radio, async () => await PlayEntryAsync(Model.StartStation(track)));
                 AddAccountTrackItems(menu, track.VideoId, track.Title);
-                AddNavigation(menu, track.ArtistId, track.AlbumId, track.Artist, track.Album);
                 AddPlaylistItems(menu, track.VideoId, track.Title);
                 AddPinItem(menu, new SidebarPin("song", track.VideoId!, track.Title, track.Artist ?? "", track.Thumbnail));
                 if (Model.IsSignedIn && Model.IsOwnedPlaylistPage && !string.IsNullOrEmpty(track.EntryId))
@@ -152,7 +150,6 @@ public sealed partial class MainWindow : Window
                 Add(menu, "Add to Queue", MenuGlyphs.AddToQueue, async () => await PlayEntryAsync(Model.Enqueue(card, next: false)));
                 Add(menu, "Start Radio", MenuGlyphs.Radio, async () => await PlayEntryAsync(Model.StartStation(card)));
                 AddAccountTrackItems(menu, card.VideoId, card.Title);
-                AddNavigation(menu, card.ArtistId, card.AlbumId, card.Artist, card.Album);
                 AddPlaylistItems(menu, card.VideoId, card.Title);
                 AddPinItem(menu, new SidebarPin("song", card.VideoId!, card.Title, card.Subtitle, card.Thumbnail));
                 AddLink(menu, ShellViewModel.LinkFor(card));
@@ -222,7 +219,6 @@ public sealed partial class MainWindow : Window
         Add(menu, Model.MuteLabel, Model.VolumeGlyph, () => OnToggleMuted(this, new RoutedEventArgs()));
         menu.Items.Add(BuildSleepTimerMenu());
         AddAccountTrackItems(menu, track.VideoId, track.Title);
-        AddNavigation(menu, track.ArtistId, track.AlbumId, track.Artist, track.Album);
         AddPlaylistItems(menu, track.VideoId, track.Title);
         AddLink(menu, ShellViewModel.LinkFor(track));
         return menu;
@@ -272,23 +268,21 @@ public sealed partial class MainWindow : Window
         menu.Items.Add(save);
     }
 
-    /// <summary>
-    /// Go to Artist and Go to Album. Both stay whenever the song names an artist or album and are
-    /// only dimmed when the catalog gave no link, so the menu keeps its shape from song to song.
-    /// </summary>
-    private void AddNavigation(MenuFlyout menu, string? artistId, string? albumId, string? artist, string? album)
+    private void OnTrackNameClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(artistId) && string.IsNullOrEmpty(albumId)
-            && string.IsNullOrEmpty(artist) && string.IsNullOrEmpty(album))
+        if (!Model.CanOpenTrackLinks || Model.ConfirmedTrack is not { } track)
         {
             return;
         }
 
-        menu.Items.Add(new MenuFlyoutSeparator());
-        var toArtist = Add(menu, "Go to Artist", MenuGlyphs.Artist, async () => await OpenAsync("artist", artistId!, artist ?? ""));
-        toArtist.IsEnabled = !string.IsNullOrEmpty(artistId);
-        var toAlbum = Add(menu, "Go to Album", MenuGlyphs.Album, async () => await OpenAsync("album", albumId!, album ?? ""));
-        toAlbum.IsEnabled = !string.IsNullOrEmpty(albumId);
+        var menu = new MenuFlyout();
+        var album = Add(menu, "Go to Album", MenuGlyphs.Album,
+            async () => await OpenAsync("album", track.AlbumId!, track.Album ?? ""));
+        album.IsEnabled = !string.IsNullOrWhiteSpace(track.AlbumId);
+        var artist = Add(menu, "Go to Artist", MenuGlyphs.Artist,
+            async () => await OpenAsync("artist", track.ArtistId!, track.Artist ?? ""));
+        artist.IsEnabled = !string.IsNullOrWhiteSpace(track.ArtistId);
+        menu.ShowAt((FrameworkElement)sender, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
     }
 
     private void AddLink(MenuFlyout menu, string link)

@@ -894,6 +894,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _isAdvertisement, value))
             {
                 RefreshSeekable();
+                OnPropertyChanged(nameof(CanOpenTrackLinks));
                 OnPropertyChanged(nameof(CanSkip));
             }
         }
@@ -1109,6 +1110,10 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         {
             var changed = !ReferenceEquals(_confirmedTrack, pending);
             _confirmedTrack = pending;
+            if (changed)
+            {
+                OnPropertyChanged(nameof(CanOpenTrackLinks));
+            }
             if (changed)
             {
                 // The lines are cleared, so nothing on show belongs to any track any more. Without
@@ -2110,6 +2115,10 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
 
     /// <summary>Whether transport controls have a selected or confirmed track to act on.</summary>
     public bool HasPlayback => _pendingTrack is not null;
+
+    public bool CanOpenTrackLinks => !IsAdvertisement && _confirmedTrack is { } track
+        && ReferenceEquals(track, _pendingTrack)
+        && (!string.IsNullOrWhiteSpace(track.AlbumId) || !string.IsNullOrWhiteSpace(track.ArtistId));
 
     /// <summary>Whether Next and Previous are offered: there is playback, and no advertisement.</summary>
     public bool CanSkip => HasPlayback && !_isAdvertisement;

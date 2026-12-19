@@ -250,11 +250,12 @@ behind pointer hover alone.
 
 A song's menu has the same items, names and order on every platform, wherever the song
 appears: Play, Play Next, Add to Queue and Start Radio (Remove from Queue on a queue row); then
-Like and Dislike with an account; then Go to Artist and Go to Album; then Add to Playlist and,
+Like and Dislike with an account; then Add to Playlist and,
 on an owned playlist, Remove from Playlist; then Copy Link. Every item carries an icon, since a
-menu where only some rows have one reads as ragged, and labels use title case. Go to Artist and
-Go to Album stay in the menu whenever the song names an artist or album and are dimmed when
-the catalog gave no link, so the menu does not change shape from one song to the next. The
+menu where only some rows have one reads as ragged, and labels use title case. Clicking the current
+song title or its artist and album line in the bar, full player or mini player opens a separate
+menu above the name with Go to Album followed by Go to Artist. A missing link dims its action.
+With neither link, during advertisements or while idle, the text has no menu. The
 macOS menus are the reference; Windows draws its flyouts with rounded rows highlighted in a
 neutral fill, which is the nearest native equivalent.
 
@@ -457,7 +458,7 @@ down, as Music's do. Native toolbar backing must not create an extra light plate
 Small individual Like and More actions are circular, side by side after the track metadata;
 More opens the playing song's menu. Switching presentation preserves the
 same session, track, queue, volume, position and mounted playback host. Choosing a page from
-the full player's menu, such as Go to Artist, closes the full player before the page opens,
+the full player's track name menu, such as Go to Artist, closes the full player before the page opens,
 because the page would otherwise load unseen behind it; from the mini player it also brings
 the main window back.
 

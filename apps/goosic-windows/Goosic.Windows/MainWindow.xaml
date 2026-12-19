@@ -1406,14 +1406,20 @@
                                     </Grid>
                                 </Button>
 
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0"
-                                            DoubleTapped="OnNowPlayingDoubleTapped">
-                                    <TextBlock x:Name="NowPlayingTitle" Text="{x:Bind Model.NowPlayingTitle, Mode=OneWay}"
-                                               FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="NowPlayingSubtitle" Text="{x:Bind Model.NowPlayingArtist, Mode=OneWay}"
-                                               FontSize="12" Foreground="{ThemeResource GoosicSecondaryTextBrush}"
-                                               TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <Button Grid.Column="1" Click="OnTrackNameClick" HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch" VerticalAlignment="Center"
+                                        Padding="0" MinHeight="0" MinWidth="0" BorderThickness="0" Background="Transparent"
+                                        IsEnabled="{x:Bind Model.CanOpenTrackLinks, Mode=OneWay}"
+                                        AutomationProperties.Name="{x:Bind Model.NowPlayingTitle, Mode=OneWay}"
+                                        AutomationProperties.HelpText="Show album and artist">
+                                    <StackPanel Spacing="0">
+                                        <TextBlock x:Name="NowPlayingTitle" Text="{x:Bind Model.NowPlayingTitle, Mode=OneWay}"
+                                                   FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="NowPlayingSubtitle" Text="{x:Bind Model.NowPlayingArtist, Mode=OneWay}"
+                                                   FontSize="12" Foreground="{ThemeResource GoosicSecondaryTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Button>
                             </Grid>
 
                             <!--
@@ -2218,12 +2224,19 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="3">
-                            <TextBlock Text="{x:Bind Model.NowPlayingTitle, Mode=OneWay}" FontSize="24"
-                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{x:Bind Model.NowPlayingArtist, Mode=OneWay}" FontSize="16" Opacity="0.7"
-                                       TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
+                        <Button Click="OnTrackNameClick" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch" VerticalAlignment="Center"
+                                Padding="0" MinHeight="0" MinWidth="0" BorderThickness="0" Background="Transparent"
+                                IsEnabled="{x:Bind Model.CanOpenTrackLinks, Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind Model.NowPlayingTitle, Mode=OneWay}"
+                                AutomationProperties.HelpText="Show album and artist">
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="{x:Bind Model.NowPlayingTitle, Mode=OneWay}" FontSize="24"
+                                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Model.NowPlayingArtist, Mode=OneWay}" FontSize="16" Opacity="0.7"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Button>
                         <ToggleButton Grid.Column="1" x:Name="FullPlayerLikeButton" VerticalAlignment="Center"
                                       Style="{StaticResource FullPlayerToggleStyle}" Content="{x:Bind Model.LikeGlyph, Mode=OneWay}" Background="#26FFFFFF" BorderBrush="#4DFFFFFF" BorderThickness="1"
                                       IsEnabled="{x:Bind Model.CanRateNowPlaying, Mode=OneWay}"

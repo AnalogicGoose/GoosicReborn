@@ -273,14 +273,6 @@ public sealed partial class MainWindow : Window
             .ShowAt(FullPlayerMoreButton, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight });
     }
 
-    private void OnNowPlayingDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
-    {
-        if (Model.HasPlayback)
-        {
-            SetFullPlayerOpen(true);
-        }
-    }
-
     /// <summary>
     /// Opens or closes the full-screen player, taking the window to full screen with it.
     /// </summary>

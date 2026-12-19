@@ -1390,6 +1390,40 @@ struct NativeMacPlaybackMenu<Content: View>: View, Equatable {
     var body: some View { content }
 }
 
+struct NativeMacTrackNameMenu<Label: View>: View {
+    let model: GoosicAppModel
+    var onNavigate: (() -> Void)? = nil
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        let album = model.currentTrack?.albumID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artist = model.currentTrack?.artistID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !model.isAdvertisement && (!album.isEmpty || !artist.isEmpty) {
+            Menu {
+                Button("Go to Album", systemImage: "square.stack") { go(to: .album(album)) }
+                    .disabled(album.isEmpty)
+                Button("Go to Artist", systemImage: "music.mic") { go(to: .artist(artist)) }
+                    .disabled(artist.isEmpty)
+            } label: {
+                label().contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .menuOrder(.fixed)
+            .help("Show album and artist")
+        } else {
+            label()
+        }
+    }
+
+    private func go(to entity: GoosicEntityReference) {
+        model.setFullPlayerOpen(false)
+        model.show(entity)
+        onNavigate?()
+    }
+}
+
 /// The compact now-playing capsule, laid out like Music's: transport, the current song over a
 /// hairline progress bar, then More, Lyrics, Queue, and a volume slider that unfolds out of the
 /// speaker button. Panel toggles remain visible as the controls wrap in a narrow window.
@@ -1536,13 +1570,15 @@ private struct NativeMacPlayerBar: SwiftUI.View {
                         enabled: model.currentTrack != nil
                     ) { model.setFullPlayerOpen(true) }
                 }
-                SwiftUI.VStack(alignment: .leading, spacing: 1) {
-                    SwiftUI.Text(model.currentTrack?.title ?? "Nothing playing")
-                        .font(.body.weight(.semibold)).lineLimit(1)
-                    SwiftUI.Text(busy ? "Preparing playback…" : model.nowPlayingSubtitle)
-                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                NativeMacTrackNameMenu(model: model) {
+                    SwiftUI.VStack(alignment: .leading, spacing: 1) {
+                        SwiftUI.Text(model.currentTrack?.title ?? "Nothing playing")
+                            .font(.body.weight(.semibold)).lineLimit(1)
+                        SwiftUI.Text(busy ? "Preparing playback…" : model.nowPlayingSubtitle)
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             progress
         }

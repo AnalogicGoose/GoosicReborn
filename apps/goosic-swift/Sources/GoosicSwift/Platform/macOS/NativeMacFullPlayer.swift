@@ -573,14 +573,19 @@ struct NativeMacFullPlayer: View {
             }
 
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.isAdvertisement ? "Advertisement" : (model.currentTrack?.title ?? "Nothing playing"))
-                        .font(compact ? .headline : .title3.weight(.semibold))
-                        .lineLimit(1)
-                    Text(busy ? "Preparing playback…" : fullSubtitle)
-                        .font(compact ? .caption : .callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                NativeMacTrackNameMenu(model: model, onNavigate: compact ? {
+                    openWindow(id: "main")
+                    dismissWindow(id: NativeMacMiniPlayer.windowID)
+                } : nil) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.isAdvertisement ? "Advertisement" : (model.currentTrack?.title ?? "Nothing playing"))
+                            .font(compact ? .headline : .title3.weight(.semibold))
+                            .lineLimit(1)
+                        Text(busy ? "Preparing playback…" : fullSubtitle)
+                            .font(compact ? .caption : .callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
                 // Like and More, each a small Liquid Glass circle beside the title, as in Music.
@@ -607,11 +612,7 @@ struct NativeMacFullPlayer: View {
                                         NativeMacLyricsImport.open(model: model)
                                     }
                                     NativeMacTrackMenuItems(
-                                        track: track, model: model, includePlay: false,
-                                        onNavigate: compact ? {
-                                            openWindow(id: "main")
-                                            dismissWindow(id: NativeMacMiniPlayer.windowID)
-                                        } : nil
+                                        track: track, model: model, includePlay: false
                                     )
                                     if compact {
                                         Divider()
