@@ -144,16 +144,10 @@ public sealed class CardViewModel : INotifyPropertyChanged
     /// <summary>Asks the loader for this card's cover and shows it if one arrives.</summary>
     internal async Task LoadArtworkAsync(ArtworkLoader loader)
     {
-        var file = await loader.LocalFileAsync(Thumbnail).ConfigureAwait(true);
-        if (file is null)
+        if (await loader.ImageAsync(Thumbnail).ConfigureAwait(true) is { } image)
         {
-            return;
+            Artwork = image;
         }
-
-        var image = new BitmapImage();
-        using var stream = File.OpenRead(file);
-        await image.SetSourceAsync(stream.AsRandomAccessStream());
-        Artwork = image;
     }
 }
 
@@ -486,16 +480,10 @@ public sealed class TrackViewModel : INotifyPropertyChanged, ISortableTrack
 
     internal async Task LoadArtworkAsync(ArtworkLoader loader)
     {
-        var file = await loader.LocalFileAsync(Thumbnail).ConfigureAwait(true);
-        if (file is null)
+        if (await loader.ImageAsync(Thumbnail).ConfigureAwait(true) is { } image)
         {
-            return;
+            Artwork = image;
         }
-
-        var image = new BitmapImage();
-        using var stream = File.OpenRead(file);
-        await image.SetSourceAsync(stream.AsRandomAccessStream());
-        Artwork = image;
     }
 }
 
@@ -796,6 +784,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _pageArtwork, value))
             {
                 OnPropertyChanged(nameof(HasPageArtwork));
+                OnPropertyChanged(nameof(ShowsPageHeroArtwork));
                 if (value is not null)
                 {
                     PresentTracks();
@@ -804,6 +793,9 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         }
     }
     public bool HasPageArtwork => PageArtwork is not null;
+
+    /// <summary>Whether the header shows its artwork square: always for an album or a playlist.</summary>
+    public bool ShowsPageHeroArtwork => DetailLayout.ShowsHeroArtwork(_pageKind, HasPageArtwork);
     public string AccountInitials { get => _accountInitials; private set => Set(ref _accountInitials, value); }
 
     public string Status
@@ -894,6 +886,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _isAdvertisement, value))
             {
                 RefreshSeekable();
+                OnPropertyChanged(nameof(CanOpenTrackLinks));
                 OnPropertyChanged(nameof(CanSkip));
             }
         }
@@ -1109,6 +1102,10 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         {
             var changed = !ReferenceEquals(_confirmedTrack, pending);
             _confirmedTrack = pending;
+            if (changed)
+            {
+                OnPropertyChanged(nameof(CanOpenTrackLinks));
+            }
             if (changed)
             {
                 // The lines are cleared, so nothing on show belongs to any track any more. Without
@@ -1767,10 +1764,6 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             var row = new TrackViewModel(track);
             Tracks.Add(row);
             _ = row.LoadArtworkAsync(_artwork);
-            if (PageArtwork is null && Tracks.Count == 1)
-            {
-                _ = FallBackToTrackArtworkAsync(hasEntityArtwork, row, artworkVersion);
-            }
         }
 
         // Artist answers may carry the top songs both as tracks and as a shelf.
@@ -1783,6 +1776,13 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             {
                 _ = card.LoadArtworkAsync(_artwork);
             }
+        }
+
+        // The card that opened the page goes first, since it is already on disk; then the page's
+        // own cover, which the catalog reads from its header, then its first song's.
+        if (PageArtwork is null)
+        {
+            _ = ShowCoverAsync(PageCoverCandidates(page), artworkVersion, hasEntityArtwork);
         }
 
         Status = DetailStatus(page.Truncated ? "This page was long, so only the first part is shown." : "");
@@ -2016,21 +2016,56 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
 
     private async Task<bool> SetPageArtworkFromAsync(string thumbnail, int version)
     {
-        var file = await _artwork.LocalFileAsync(thumbnail).ConfigureAwait(true);
-        if (file is null || version != _pageArtworkVersion)
+        var image = await _artwork.ImageAsync(thumbnail).ConfigureAwait(true);
+        if (image is null || version != _pageArtworkVersion)
         {
             return false;
         }
 
-        var image = new BitmapImage();
-        using var stream = File.OpenRead(file);
-        await image.SetSourceAsync(stream.AsRandomAccessStream());
-        if (version == _pageArtworkVersion)
+        if (PageArtwork is null)
         {
             PageArtwork = image;
         }
 
         return true;
+    }
+
+    /// <summary>The pictures this page's header tries, best first. See <see cref="DetailLayout.CoverCandidates"/>.</summary>
+    private IReadOnlyList<string> PageCoverCandidates(CatalogPage page) =>
+        DetailLayout.CoverCandidates(
+            _pageKind,
+            page.Thumbnail,
+            page.Tracks.Select(track => track.Thumbnail),
+            page.Shelves.FirstOrDefault()?.Items.FirstOrDefault()?.Thumbnail);
+
+    /// <summary>
+    /// Shows the first of <paramref name="candidates"/> that loads, once <paramref name="before"/>
+    /// (the opening card's cover) has not.
+    /// </summary>
+    /// <remarks>
+    /// Each candidate falls through to the next when it is refused, fails to download or does not
+    /// decode. Before, a cover that threw while decoding ended the whole chain, and the playlist
+    /// showed no picture at all. A newer page, or a picture that arrived another way, ends it.
+    /// </remarks>
+    private async Task ShowCoverAsync(IReadOnlyList<string> candidates, int version, Task<bool>? before = null)
+    {
+        if (before is not null && await before.ConfigureAwait(true))
+        {
+            return;
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (version != _pageArtworkVersion || PageArtwork is not null)
+            {
+                return;
+            }
+
+            if (await SetPageArtworkFromAsync(candidate, version).ConfigureAwait(true))
+            {
+                return;
+            }
+        }
     }
 
     // ---- Detail layout ----------------------------------------------------------------------
@@ -2046,6 +2081,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (Set(ref _pageKind, value))
             {
                 OnPropertyChanged(nameof(PageHeroCornerRadius));
+                OnPropertyChanged(nameof(ShowsPageHeroArtwork));
                 OnPropertyChanged(nameof(HasArtistHero));
                 OnPropertyChanged(nameof(ShowsStandardHeader));
                 PresentTracks();
@@ -2090,26 +2126,12 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(PageMeta));
     }
 
-    /// <summary>Uses the first track's cover only when the card that opened the page had none.</summary>
-    private async Task FallBackToTrackArtworkAsync(Task<bool> entityArtwork, TrackViewModel row, int version)
-    {
-        if (!await entityArtwork.ConfigureAwait(true))
-        {
-            await SetPageArtworkAsync(row, version).ConfigureAwait(true);
-        }
-    }
-
-    private async Task SetPageArtworkAsync(TrackViewModel row, int version)
-    {
-        await row.LoadArtworkAsync(_artwork).ConfigureAwait(true);
-        if (version == _pageArtworkVersion && PageArtwork is null)
-        {
-            PageArtwork = row.Artwork;
-        }
-    }
-
     /// <summary>Whether transport controls have a selected or confirmed track to act on.</summary>
     public bool HasPlayback => _pendingTrack is not null;
+
+    public bool CanOpenTrackLinks => !IsAdvertisement && _confirmedTrack is { } track
+        && ReferenceEquals(track, _pendingTrack)
+        && (!string.IsNullOrWhiteSpace(track.AlbumId) || !string.IsNullOrWhiteSpace(track.ArtistId));
 
     /// <summary>Whether Next and Previous are offered: there is playback, and no advertisement.</summary>
     public bool CanSkip => HasPlayback && !_isAdvertisement;
