@@ -32,9 +32,9 @@ use goosic_shell_support::navigation::{
 };
 use goosic_shell_support::page_swap::{decide_early_switch, EarlySwitch, EarlySwitchDecision};
 use goosic_shell_support::playback::{
-    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences, start_watch,
-    volume_sync, PendingSeek, ReportedSample, StartWatchAction, VolumeSync, WatchChange,
-    WatchSample, PREFERENCE_SAVE_DELAY,
+    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences, resume_position,
+    start_watch, volume_sync, PendingSeek, PlaybackInterruption, ReportedSample, StallStep,
+    StartWatchAction, VolumeSync, WatchChange, WatchSample, PREFERENCE_SAVE_DELAY,
 };
 use goosic_shell_support::queue_engine::{launch_kind_for, Command, Effect, LaunchKind};
 use goosic_shell_support::saved_queue::SavedQueue;
@@ -163,6 +163,15 @@ struct Clocks {
     countdown: Option<glib::SourceId>,
     /// A queue write a few seconds after the queue last changed.
     queue_save: Option<glib::SourceId>,
+}
+
+/// What the stall recovery asks of the official player once a sample has been handled.
+enum StallAction {
+    /// Seek to this position: in place to restart a frozen stream, or back to where a reloaded
+    /// song stopped.
+    Seek(f64),
+    /// Load the same song again under the lease already held.
+    Reload,
 }
 
 impl Shell {
@@ -2455,6 +2464,9 @@ impl Shell {
     }
 
     /// Loads `track` into the official renderer under the lease already held.
+    ///
+    /// The stall recovery's own reload comes here too, flagged on the player so the song's
+    /// recovery and resume position survive `begin_track`.
     fn load_official(self: &Rc<Self>, track: Track) {
         let grant = match self.player.borrow().official_grant() {
             Ok(grant) => grant,
@@ -2648,7 +2660,7 @@ impl Shell {
     /// A report from the official page that passed the bridge's checks.
     fn receive_official(self: &Rc<Self>, event: BridgeEvent) {
         let loaded = self.official.loaded_video_id();
-        let (push, advance, sequence, nudge, repause) = {
+        let (push, advance, sequence, nudge, repause, stall) = {
             let mut player = self.player.borrow_mut();
             let sample = ReportedSample {
                 generation: event.generation,
@@ -2710,6 +2722,37 @@ impl Shell {
                 }
                 WatchChange::Unchanged => {}
             }
+            let stall = {
+                let stalled = player.watch.interruption() == Some(PlaybackInterruption::Stalled);
+                let step =
+                    player
+                        .stall
+                        .step(stalled, event.is_advertisement, event.current_time, now);
+                let resume = (event.state == "playing" && !event.is_advertisement)
+                    .then(|| player.resume_after_stall.take())
+                    .flatten();
+                match (step, resume) {
+                    (StallStep::Reseek { position }, _) => {
+                        diag!("goosic: stall: seeking in place at {position:.1}s");
+                        Some(StallAction::Seek(position))
+                    }
+                    (StallStep::Reload { position }, _) => {
+                        diag!("goosic: stall: still stalled, reloading at {position:.1}s");
+                        player.stall_reload = true;
+                        player.resume_after_stall = resume_position(position);
+                        Some(StallAction::Reload)
+                    }
+                    (StallStep::GiveUp, _) => {
+                        diag!("goosic: stall: recovery did not help, telling the listener");
+                        None
+                    }
+                    (_, Some(position)) => {
+                        diag!("goosic: stall: resuming the reloaded song at {position:.1}s");
+                        Some(StallAction::Seek(position))
+                    }
+                    _ => None,
+                }
+            };
             let sync = volume_sync(
                 player.volume_applied_for_load,
                 event.is_advertisement,
@@ -2748,7 +2791,9 @@ impl Shell {
                 listener_paused,
             );
             let (advance, resume) = (verdict.advance, verdict.resume);
-            player.buffering = event.buffering.unwrap_or(false);
+            // A song the page stopped delivering is said so and no longer spins as loading.
+            player.buffering =
+                event.buffering.unwrap_or(false) && player.shown_interruption().is_none();
             if event.state == "playing" {
                 // Heard: an advertisement counts, since the song follows it.
                 player.awaiting_start = false;
@@ -2770,7 +2815,7 @@ impl Shell {
                 .current
                 .as_ref()
                 .map_or(event.video_id.clone(), |track| track.title.clone());
-            player.status = if let Some(kind) = player.watch.interruption() {
+            player.status = if let Some(kind) = player.shown_interruption() {
                 kind.message(event.is_advertisement).to_owned()
             } else if event.is_advertisement {
                 "An advertisement is playing. Goosic reports it and never skips it.".to_owned()
@@ -2788,6 +2833,7 @@ impl Shell {
                 player.sample_sequence(event.sequence),
                 (nudge || resume) && !repause,
                 repause,
+                stall,
             )
         };
         if repause {
@@ -2825,6 +2871,27 @@ impl Shell {
                 shell.apply_lease(&response);
             }
         });
+        match stall {
+            Some(StallAction::Seek(position)) => self.official.seek(position),
+            // The load replaces the page that sent this sample, so it waits until this handler
+            // has returned. The same song reloads under the lease already held.
+            Some(StallAction::Reload) => {
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    let Some(shell) = weak.upgrade() else {
+                        return;
+                    };
+                    let track = shell.player.borrow().current.clone();
+                    match track {
+                        Some(track) if !shell.facts.borrow().account_busy => {
+                            shell.load_official(track)
+                        }
+                        _ => shell.player.borrow_mut().stall_reload = false,
+                    }
+                });
+            }
+            None => {}
+        }
         if advance {
             self.advance_after_end();
         }

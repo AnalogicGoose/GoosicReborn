@@ -10,7 +10,8 @@ use goosic_shell_support::catalog::Track;
 use goosic_shell_support::media::MediaSnapshot;
 use goosic_shell_support::navigation::{PlaybackTransition, RepeatMode};
 use goosic_shell_support::playback::{
-    clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackWatch, SleepHold,
+    clamp_volume, shows_loading, EndGuard, PendingSeek, PlaybackInterruption, PlaybackWatch,
+    SleepHold, StallRecovery,
 };
 use goosic_shell_support::queue_engine::{Command, Effect, QueueEngine, QueueTrack, Snapshot};
 use goosic_shell_support::saved_queue::SavedQueue;
@@ -145,6 +146,13 @@ pub struct Player {
     /// Notices when the official page stops delivering a song the listener wanted, so the status
     /// says so instead of "Paused".
     pub watch: PlaybackWatch,
+    /// Seeks a stalled song in place, then reloads it once, before the watch's stall is shown.
+    /// Kept across the reload it asks for, so a song that keeps stalling is not retried forever.
+    pub stall: StallRecovery,
+    /// Where to seek once the reload the stall recovery asked for plays.
+    pub resume_after_stall: Option<f64>,
+    /// The next load is the stall recovery's own reload, not a song the listener chose.
+    pub stall_reload: bool,
     /// The (generation, video) an automatic reload was already spent on, so a page that keeps
     /// failing cannot reload in a loop.
     recovered: Option<(u64, String)>,
@@ -208,6 +216,9 @@ impl Player {
             pause_next_load: false,
             last_sample_at: None,
             watch: PlaybackWatch::default(),
+            stall: StallRecovery::default(),
+            resume_after_stall: None,
+            stall_reload: false,
             recovered: None,
             sample_base: 0,
             last_sample_sent: 0,
@@ -320,6 +331,19 @@ impl Player {
         self.start_pending = true;
         self.last_sample_at = None;
         self.watch.reset();
+        if !std::mem::take(&mut self.stall_reload) {
+            self.stall.reset();
+            self.resume_after_stall = None;
+        }
+    }
+
+    /// The interruption to tell the listener about. A song's stall is held back while it is
+    /// still being recovered; an advertisement's stall and a page's own stop are said at once.
+    pub fn shown_interruption(&self) -> Option<PlaybackInterruption> {
+        match self.watch.interruption()? {
+            PlaybackInterruption::Stalled if !self.advertisement && !self.stall.gave_up() => None,
+            kind => Some(kind),
+        }
     }
 
     /// Takes a pause carried from a refused swap for the load about to start, restoring the
@@ -590,6 +614,50 @@ mod tests {
         );
         player.begin_track();
         assert_eq!(player.watch.interruption(), None);
+    }
+
+    #[test]
+    fn a_stalled_song_is_only_shown_once_recovery_gives_up() {
+        use goosic_shell_support::playback::{StallStep, WatchSample, STALL_AFTER};
+        let mut player = Player::new();
+        let sample = WatchSample {
+            state: "playing",
+            position: 55.0,
+            duration: 226.0,
+            is_advertisement: false,
+            listener_paused: false,
+            pause_requested: false,
+        };
+        let t0 = Instant::now();
+        player.watch.observe(&sample, t0);
+        player.watch.observe(&sample, t0 + STALL_AFTER);
+        assert_eq!(player.shown_interruption(), None);
+        let mut now = t0 + STALL_AFTER;
+        let mut gave_up = false;
+        for _ in 0..40 {
+            if player.stall.step(true, false, 55.0, now) == StallStep::GiveUp {
+                gave_up = true;
+                break;
+            }
+            now += std::time::Duration::from_secs(9);
+        }
+        assert!(gave_up);
+        assert_eq!(
+            player.shown_interruption(),
+            Some(PlaybackInterruption::Stalled)
+        );
+    }
+
+    #[test]
+    fn the_stall_reload_keeps_the_songs_recovery() {
+        let mut player = Player::new();
+        player.resume_after_stall = Some(55.0);
+        player.stall_reload = true;
+        player.begin_track();
+        assert_eq!(player.resume_after_stall, Some(55.0));
+        assert!(!player.stall_reload);
+        player.begin_track();
+        assert_eq!(player.resume_after_stall, None);
     }
 
     fn track(id: &str) -> Track {
