@@ -42,14 +42,11 @@ public sealed class AccountViewModel : INotifyPropertyChanged
 
     internal async Task LoadArtworkAsync(ArtworkLoader loader)
     {
-        if (await loader.LocalFileAsync(AvatarUrl).ConfigureAwait(true) is not { } file)
+        if (await loader.ImageAsync(AvatarUrl).ConfigureAwait(true) is not { } image)
         {
             return;
         }
 
-        var image = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-        using var stream = System.IO.File.OpenRead(file);
-        await image.SetSourceAsync(System.IO.WindowsRuntimeStreamExtensions.AsRandomAccessStream(stream));
         Artwork = image;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Artwork)));
     }
@@ -85,21 +82,21 @@ public sealed class PlaylistSummaryViewModel : INotifyPropertyChanged
         {
             _artwork = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Artwork)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PlaceholderVisibility)));
         }
     }
 
     internal async Task LoadArtworkAsync(ArtworkLoader loader)
     {
-        if (await loader.LocalFileAsync(Thumbnail).ConfigureAwait(true) is not { } file)
+        if (await loader.ImageAsync(Thumbnail).ConfigureAwait(true) is { } image)
         {
-            return;
+            Artwork = image;
         }
-
-        var image = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-        using var stream = System.IO.File.OpenRead(file);
-        await image.SetSourceAsync(System.IO.WindowsRuntimeStreamExtensions.AsRandomAccessStream(stream));
-        Artwork = image;
     }
+
+    /// <summary>A playlist with no cover shows the note the Mac's sidebar shows, not an empty square.</summary>
+    public Microsoft.UI.Xaml.Visibility PlaceholderVisibility =>
+        _artwork is null ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
 }
 
 /// <summary>One search filter chip.</summary>
@@ -714,27 +711,22 @@ public sealed partial class ShellViewModel
         }
     }
 
-    private void Fill(CatalogPage page)
+    private void Fill(CatalogPage page, bool continuation = false)
     {
         // The page's own cover wins over its first song's: Liked Music and a playlist have one,
-        // and borrowing a song's made the page look like that song's album.
-        var cover = ShowPageHeader && PageArtwork is null && !string.IsNullOrEmpty(page.Thumbnail)
-            ? SetPageArtworkFromAsync(page.Thumbnail!, _pageArtworkVersion)
-            : null;
-        var first = true;
+        // and borrowing a song's made the page look like that song's album. Each falls through
+        // to the next when it does not load. A continuation carries no header, so it changes
+        // nothing about the cover.
+        if (!continuation && ShowPageHeader && PageArtwork is null)
+        {
+            _ = ShowCoverAsync(PageCoverCandidates(page), _pageArtworkVersion);
+        }
+
         foreach (var track in Listed(page.Tracks))
         {
             var row = new TrackViewModel(track);
             Tracks.Add(row);
             _ = row.LoadArtworkAsync(_artwork);
-            if (first && ShowPageHeader && PageArtwork is null)
-            {
-                _ = cover is null
-                    ? SetPageArtworkAsync(row, _pageArtworkVersion)
-                    : FallBackToTrackArtworkAsync(cover, row, _pageArtworkVersion);
-            }
-
-            first = false;
         }
 
         foreach (var shelf in ListedShelves(page.Shelves))
@@ -781,7 +773,7 @@ public sealed partial class ShellViewModel
         var page = await Personal.BrowseAsync(source.BrowseId, source.Title, cursor, source.Shape).ConfigureAwait(true);
         if (_personalSource == source && _nextCursor == cursor && contentRevision == _pageContentRevision)
         {
-            Fill(page);
+            Fill(page, continuation: true);
         }
 
         return true;
