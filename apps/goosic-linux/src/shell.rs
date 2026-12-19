@@ -4609,6 +4609,10 @@ mod presentation_tests {
         settle();
         assert!(shell.page_toolbar.back.is_visible());
         assert!(shell.page_toolbar.trailing.is_visible());
+        // The artist's colour lies under the whole window, behind the sidebar's and the side
+        // panel's glass, not only under the page's column.
+        assert!(shell.content.has_css_class("goosic-artist-backdrop"));
+        assert!(shell.scroller.has_css_class("goosic-artist-page"));
         capture(&shell.window, "artist-hero-wide");
 
         // Capture a playlist whose list continues: its count reads "N+ songs" until it is whole
@@ -4658,6 +4662,10 @@ mod presentation_tests {
         ui::set_rows(&shell.rows, collection_rows);
         shell.apply_layout();
         settle();
+        assert!(
+            !shell.content.has_css_class("goosic-artist-backdrop"),
+            "leaving the artist page gives the window back its playing-cover backdrop"
+        );
         capture(&shell.window, "collection-more-wide");
         // The page's More menu, shown in a window of its own as the card menu is above.
         let page_menu = shell
