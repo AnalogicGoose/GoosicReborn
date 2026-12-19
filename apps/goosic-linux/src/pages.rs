@@ -177,6 +177,9 @@ pub enum PageRow {
         cards: Vec<Card>,
     },
     Cards(Vec<Card>),
+    /// A library page's cards in one grid that wraps to the width and scrolls down, however many
+    /// parts it arrived in, as macOS `NativeMacCardGrid` lays out a library.
+    CardGrid(Vec<Card>),
     /// The service clamped the page to fit one protocol frame, and the screen has to say so.
     Truncated,
     /// An artist's top songs show a few of them; this opens the playlist that holds every one.
@@ -819,10 +822,10 @@ impl Browser {
                     if self.library_section == LibrarySection::Playlists {
                         rows.push(PageRow::LibraryActions);
                     }
-                    rows.extend(body_rows(
+                    rows.extend(library_grid(body_rows(
                         self.state(&CatalogKey::Route(Route::Library)),
                         self.library_section.title(),
-                    ));
+                    )));
                 }
             },
             route if route.catalog_route().is_some() => {
@@ -1078,6 +1081,27 @@ fn body_rows(state: &LoadState, subject: &str) -> Vec<PageRow> {
     }
 }
 
+/// A library's shelves as the one card grid macOS shows: every shelf's cards in order, where the
+/// first shelf stood. Other rows (songs, the continuation footer) stay where they are.
+fn library_grid(rows: Vec<PageRow>) -> Vec<PageRow> {
+    let mut grid: Vec<Card> = Vec::new();
+    let mut at = None;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        match row {
+            PageRow::CardShelf { cards, .. } => {
+                at.get_or_insert(out.len());
+                grid.extend(cards);
+            }
+            other => out.push(other),
+        }
+    }
+    if let Some(at) = at {
+        out.insert(at, PageRow::CardGrid(grid));
+    }
+    out
+}
+
 fn without_explicit(row: PageRow) -> Option<PageRow> {
     match row {
         PageRow::Track {
@@ -1137,6 +1161,15 @@ fn without_explicit(row: PageRow) -> Option<PageRow> {
                 )
                 .collect::<Vec<_>>();
             (!cards.is_empty()).then_some(PageRow::Cards(cards))
+        }
+        PageRow::CardGrid(cards) => {
+            let cards = cards
+                .into_iter()
+                .filter(
+                    |card| !matches!(&card.action, Some(CardAction::Play(track)) if track.explicit),
+                )
+                .collect::<Vec<_>>();
+            (!cards.is_empty()).then_some(PageRow::CardGrid(cards))
         }
         PageRow::CollectionHeader {
             title,
@@ -1397,6 +1430,36 @@ pub fn collection_count(tracks: &[Track], has_more: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_draws_its_shelves_as_one_grid_where_the_first_stood() {
+        let card = |title: &str| Card {
+            id: title.to_owned(),
+            title: title.to_owned(),
+            subtitle: String::new(),
+            thumbnail: None,
+            action: None,
+        };
+        let rows = library_grid(vec![
+            PageRow::ShelfTitle("Songs".into()),
+            PageRow::CardShelf {
+                title: "Playlists".into(),
+                cards: vec![card("A"), card("B")],
+            },
+            PageRow::CardShelf {
+                title: "More".into(),
+                cards: vec![card("C")],
+            },
+            PageRow::More(MoreRow::Available),
+        ]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], PageRow::ShelfTitle("Songs".into()));
+        assert_eq!(
+            rows[1],
+            PageRow::CardGrid(vec![card("A"), card("B"), card("C")])
+        );
+        assert_eq!(rows[2], PageRow::More(MoreRow::Available));
+    }
 
     #[test]
     fn a_header_reads_its_byline_and_facts_as_the_mac_does() {

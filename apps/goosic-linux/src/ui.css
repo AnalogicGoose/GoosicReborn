@@ -904,6 +904,24 @@ popover.goosic-popover > contents {
   border-radius: 12px;
   padding: 4px;
 }
+/* A glass menu: SparkGlass draws the material inside, so the popover keeps only its shape and the
+   soft drop shadow that also sizes its surface, as a macOS menu floats. */
+popover.goosic-glass-menu > contents {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px alpha(black, 0.38), 0 0 0 1px alpha(black, 0.10);
+}
+.goosic-light popover.goosic-glass-menu > contents {
+  box-shadow: 0 8px 28px alpha(black, 0.18), 0 0 0 1px alpha(black, 0.06);
+}
+popover.goosic-glass-menu goosic-glass label { color: #f6f6f9; }
+.goosic-light popover.goosic-glass-menu goosic-glass label { color: #1d1d24; }
+popover.goosic-glass-menu button.goosic-menu-item:hover { background: #0a84ff; }
+.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover { background: #007aff; }
+popover.goosic-glass-menu button.goosic-menu-item:hover label,
+popover.goosic-glass-menu button.goosic-menu-item:hover image { color: #ffffff; }
 popover.goosic-popover button {
   background: transparent;
   border: 0;
@@ -1087,3 +1105,24 @@ window.goosic-shell.goosic-high-contrast { background: #000000; color: #ffffff; 
 }
 .goosic-light .goosic-page button.goosic-recent-search-card { background: alpha(black, 0.05); }
 .goosic-light .goosic-page button.goosic-recent-search-card:hover { background: alpha(black, 0.08); }
+
+/* The library's card grid: each cell is only a slot for its card. */
+flowbox.goosic-card-grid > flowboxchild { padding: 0; background: none; border: 0; outline: none; }
+
+/* Small alerts (new playlist, edit playlist, delete), with macOS's compact rounded buttons. */
+window.goosic-alert { background: #2a2a2c; color: #f6f6f9; }
+window.goosic-alert.goosic-light { background: #f5f5f7; color: #1d1d24; }
+window.goosic-alert button.goosic-alert-button {
+  border-radius: 7px;
+  padding: 4px 14px;
+  min-height: 22px;
+  background: alpha(white, 0.12);
+  border: 0;
+  box-shadow: none;
+}
+window.goosic-alert.goosic-light button.goosic-alert-button { background: alpha(black, 0.07); }
+window.goosic-alert button.goosic-alert-button.suggested-action { background: #0a84ff; color: #ffffff; }
+window.goosic-alert.goosic-light button.goosic-alert-button.suggested-action { background: #007aff; }
+window.goosic-alert button.goosic-alert-button.destructive-action { background: #ff453a; color: #ffffff; }
+window.goosic-alert.goosic-light button.goosic-alert-button.destructive-action { background: #ff3b30; }
+window.goosic-alert entry { border-radius: 7px; min-height: 28px; }

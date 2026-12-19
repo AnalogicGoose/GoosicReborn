@@ -367,7 +367,8 @@ impl Shell {
                 return;
             };
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            let popover = gtk::PopoverMenu::from_model(Some(&shell.window_menu()));
+            // The same SparkGlass menu as every other menu in the app, not GTK's model menu.
+            let popover = crate::ui::model_menu(shell.window_menu().upcast_ref(), &target);
             popover.set_parent(&target);
             popover.set_has_arrow(false);
             popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));

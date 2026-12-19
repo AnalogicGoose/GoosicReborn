@@ -366,11 +366,32 @@ pub(crate) fn menu_popover() -> (gtk::Popover, gtk::Box) {
     menu.set_margin_start(5);
     menu.set_margin_end(5);
     menu.set_size_request(200, -1);
+    let popover = glass_popover(&menu);
+    (popover, menu)
+}
+
+/// A popover drawn as SparkGlass over the page behind it, as the sidebar and the player capsule
+/// are drawn, instead of GTK's flat popover plate.
+pub(crate) fn glass_popover(child: &impl IsA<gtk::Widget>) -> gtk::Popover {
     let popover = gtk::Popover::new();
     popover.add_css_class("goosic-popover");
+    popover.add_css_class("goosic-glass-menu");
     popover.set_has_arrow(false);
-    popover.set_child(Some(&menu));
-    (popover, menu)
+    let glass = GlassFrame::new(GlassKind::Menu);
+    glass.set_child(child);
+    glass.follow_window_appearance();
+    popover.set_child(Some(&glass));
+    popover.connect_map(|popover| {
+        let Some(glass) = popover.child().and_downcast::<GlassFrame>() else {
+            return;
+        };
+        // Read the page as it is now each time the menu opens, not as it was the last time.
+        if let Some(scene) = crate::glass::window_scene() {
+            glass.set_underlay(&scene);
+        }
+        glass.queue_draw();
+    });
+    popover
 }
 
 /// The glyph a menu row shows beside its title, in the spirit of the Mac's menu symbols.
@@ -379,8 +400,24 @@ fn menu_icon(label: &str) -> Option<&'static str> {
     if label.starts_with("Pin ") || label.starts_with("Unpin ") {
         return Some("view-pin-symbolic");
     }
+    if label.starts_with("Shuffle:") {
+        return Some("media-playlist-shuffle-symbolic");
+    }
+    if label.starts_with("Repeat:") {
+        return Some("media-playlist-repeat-symbolic");
+    }
     Some(match label {
         "Play" => "media-playback-start-symbolic",
+        "Pause" => "media-playback-pause-symbolic",
+        "Next" => "media-skip-forward-symbolic",
+        "Previous" => "media-skip-backward-symbolic",
+        "Like Song" => "emblem-favorite-symbolic",
+        "Queue" => "view-list-symbolic",
+        "Full Player" => "view-fullscreen-symbolic",
+        "Search" => "system-search-symbolic",
+        "Show or Hide Sidebar" => "sidebar-show-symbolic",
+        "Check for Updates" => "software-update-available-symbolic",
+        "Quit Goosic" => "application-exit-symbolic",
         "Shuffle" => "media-playlist-shuffle-symbolic",
         "Play Next" => "media-skip-forward-symbolic",
         "Add to Queue" => "view-list-symbolic",
@@ -478,6 +515,123 @@ pub(crate) fn menu_item(
     action: impl Fn() + 'static,
 ) {
     menu_entry(menu, popover, label, action);
+}
+
+/// A glass menu built from a menu model, for menus the shell keeps as `gio::Menu`s (the window's
+/// right-click menu). Each section is a group between separators, and a row activates its
+/// action from `target`, as GTK's own model menus do.
+pub(crate) fn model_menu(model: &gio::MenuModel, target: &gtk::Widget) -> gtk::Popover {
+    let (popover, menu) = menu_popover();
+    let mut first = true;
+    for index in 0..model.n_items() {
+        let Some(section) = model.item_link(index, gio::MENU_LINK_SECTION) else {
+            continue;
+        };
+        if section.n_items() == 0 {
+            continue;
+        }
+        if !first {
+            menu_separator(&menu);
+        }
+        first = false;
+        for item in 0..section.n_items() {
+            let label = section
+                .item_attribute_value(item, gio::MENU_ATTRIBUTE_LABEL, None)
+                .and_then(|value| value.get::<String>());
+            let action = section
+                .item_attribute_value(item, gio::MENU_ATTRIBUTE_ACTION, None)
+                .and_then(|value| value.get::<String>());
+            let (Some(label), Some(action)) = (label, action) else {
+                continue;
+            };
+            let target = target.downgrade();
+            menu_item(&menu, &popover, &label, move || {
+                if let Some(target) = target.upgrade() {
+                    let _ = target.activate_action(&action, None);
+                }
+            });
+        }
+    }
+    popover
+}
+
+/// What a button in an alert does, for its look: the default action, a destructive one, or a
+/// plain one such as Cancel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlertButton {
+    Plain,
+    Default,
+    Destructive,
+}
+
+/// A small modal alert as macOS draws one: a bold title, a line under it, an optional field, and
+/// its buttons side by side at the bottom right, the default one last. Returns the window and the
+/// buttons in the order given; Escape closes it.
+pub(crate) fn alert_window(
+    parent: &gtk::Window,
+    title: &str,
+    message: Option<&str>,
+    body: Option<&gtk::Widget>,
+    buttons: &[(&str, AlertButton)],
+) -> (gtk::Window, Vec<gtk::Button>) {
+    let content = column(10);
+    content.set_margin_start(22);
+    content.set_margin_end(22);
+    content.set_margin_top(20);
+    content.set_margin_bottom(18);
+    content.set_width_request(300);
+    let heading = bold(title);
+    heading.set_xalign(0.0);
+    heading.set_wrap(true);
+    content.append(&heading);
+    if let Some(message) = message {
+        let line = dim(message);
+        line.set_xalign(0.0);
+        line.set_wrap(true);
+        content.append(&line);
+    }
+    if let Some(body) = body {
+        body.set_margin_top(4);
+        content.append(body);
+    }
+    let actions = row(8);
+    actions.set_halign(gtk::Align::End);
+    actions.set_margin_top(10);
+    let mut made = Vec::with_capacity(buttons.len());
+    for (label, kind) in buttons {
+        let button = gtk::Button::with_label(label);
+        button.add_css_class("goosic-alert-button");
+        match kind {
+            AlertButton::Default => button.add_css_class("suggested-action"),
+            AlertButton::Destructive => button.add_css_class("destructive-action"),
+            AlertButton::Plain => {}
+        }
+        actions.append(&button);
+        made.push(button);
+    }
+    content.append(&actions);
+    let window = gtk::Window::builder()
+        .title(title)
+        .transient_for(parent)
+        .modal(true)
+        .resizable(false)
+        .child(&content)
+        .build();
+    window.add_css_class("goosic-alert");
+    crate::theme::match_window(&window, parent);
+    let keys = gtk::EventControllerKey::new();
+    let dismiss = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            if let Some(window) = dismiss.upgrade() {
+                window.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(keys);
+    (window, made)
 }
 
 /// A thin line between a menu's groups.
@@ -1262,6 +1416,7 @@ fn row_widget(page_row: &PageRow, actions: &Rc<Actions>) -> gtk::Widget {
         PageRow::TrackShelf(tracks) => padded(&track_shelf(tracks, actions), 0, 12),
         PageRow::CardShelf { title, cards } => padded(&card_shelf(title, cards, actions), 14, 14),
         PageRow::Cards(cards) => padded(&card_strip(cards, actions).0, 0, 14),
+        PageRow::CardGrid(cards) => padded(&card_grid(cards, actions), 4, 24),
         PageRow::ShowAll(id) => {
             let button = gtk::Button::with_label("Show all");
             button.add_css_class("goosic-glass-pill-action");
@@ -1644,9 +1799,8 @@ fn artist_hero(
     buttons.set_margin_top(10);
 
     // Frosted About popover button blurring the artist banner behind it.
-    let about_popover = gtk::Popover::new();
-    about_popover.add_css_class("goosic-popover");
     let about_box = column(8);
+    let about_popover = glass_popover(&about_box);
     about_box.set_margin_top(12);
     about_box.set_margin_bottom(12);
     about_box.set_margin_start(14);
@@ -1679,7 +1833,6 @@ fn artist_hero(
         });
     }
     about_box.append(&pin_artist);
-    about_popover.set_child(Some(&about_box));
     let about_btn = gtk::MenuButton::builder()
         .icon_name("help-about-symbolic")
         .tooltip_text("About")
@@ -2386,6 +2539,29 @@ fn card_shelf(title: &str, cards: &[Card], actions: &Rc<Actions>) -> gtk::Box {
     shelf.append(&header);
     shelf.append(&scroller);
     shelf
+}
+
+/// macOS `NativeMacCardGrid`: cards that wrap to the page's width, 18 points apart across and
+/// 22 down, for a library that reads as one grid instead of rows that scroll sideways.
+fn card_grid(cards: &[Card], actions: &Rc<Actions>) -> gtk::FlowBox {
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(24)
+        .column_spacing(18)
+        .row_spacing(22)
+        .valign(gtk::Align::Start)
+        .build();
+    grid.add_css_class("goosic-card-grid");
+    for card in cards {
+        let child = gtk::FlowBoxChild::new();
+        // The card's own button takes focus and clicks; the grid cell is only a slot.
+        child.set_focusable(false);
+        child.set_child(Some(&card_widget(card, actions)));
+        grid.insert(&child, -1);
+    }
+    grid
 }
 
 fn card_strip(cards: &[Card], actions: &Rc<Actions>) -> (gtk::ScrolledWindow, gtk::Adjustment) {

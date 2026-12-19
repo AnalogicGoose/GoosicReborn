@@ -238,20 +238,18 @@ fn page_popover(menu: &PageMenu, actions: &Rc<Actions>) -> gtk::Popover {
         heading.set_xalign(0.0);
         heading.add_css_class("goosic-menu-heading");
         items.append(&heading);
-        let mut group: Option<gtk::CheckButton> = None;
+        // The Mac's Sort By rows: a checkmark beside the order in use, no radio circles.
         for order in TrackSort::ALL {
-            let choice = gtk::CheckButton::with_label(order.label());
-            choice.set_group(group.as_ref());
-            choice.set_active(order == current);
+            let chosen = order == current;
+            let row = ui::menu_button(order.label(), chosen.then_some("object-select-symbolic"));
             let (actions, close) = (actions.clone(), popover.clone());
-            choice.connect_toggled(move |choice| {
-                if choice.is_active() && order != current {
-                    close.popdown();
+            row.connect_clicked(move |_| {
+                close.popdown();
+                if !chosen {
                     (actions.sort_tracks)(order);
                 }
             });
-            items.append(&choice);
-            group.get_or_insert(choice);
+            items.append(&row);
         }
         ui::menu_separator(&items);
     }

@@ -172,6 +172,12 @@ tells GTK light or dark explicitly, rather than leaving GTK to read the desktop 
 own reading could differ (a theme with no dark variant, a sandbox without the portal), and then
 GTK's menus, popovers and dialogs came out light in a dark window. Dialogs also take the main
 window's light and contrast classes, and a desktop change reapplies all of it.
+Menus are not GTK's `PopoverMenu`s. `ui::glass_popover` puts every menu, the window menu and
+the artist's About card on a `GlassKind::Menu` SparkGlass surface, as the macOS menus sit on
+material. A popover is a surface of its own, so `glass.rs` places it over the window scene from the
+popup's position before it samples what lies under it; a popover over another window keeps the
+tinted glass without that backdrop. New playlist, Edit Playlist and the delete confirmation are
+Mac-style alert windows rather than GTK dialogs.
 The choice is binary: initialising libadwaita replaces the stylesheet, so there is no taking a few
 of its widgets without taking its look.
 

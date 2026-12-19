@@ -493,6 +493,8 @@ impl Shell {
             search_bar.add_css_class("goosic-search-chrome");
             // Bind search pill, segmented bar, and find bar to `base_scene`.
             glass.set_underlay_all(&underlay_widget);
+            // Menus are popovers of their own; they read the same scene for their glass.
+            crate::glass::set_window_scene(&underlay_widget);
 
             {
                 let glass = glass.clone();
@@ -1502,29 +1504,30 @@ impl Shell {
         if self.facts.borrow().active_account_id.is_none() {
             return;
         }
-        let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        form.set_margin_start(20);
-        form.set_margin_end(20);
-        form.set_margin_top(20);
-        form.set_margin_bottom(20);
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Playlist name")
-            .build();
-        form.append(&entry);
-        let create = gtk::Button::with_label("Create private playlist");
-        form.append(&create);
-        let window = gtk::Window::builder()
-            .title("Create playlist")
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(320)
-            .child(&form)
-            .build();
-        theme::match_window(&window, &self.window);
+        // The Mac's New playlist alert: a name, Cancel and Create.
+        let entry = gtk::Entry::builder().placeholder_text("Name").build();
+        let (window, buttons) = ui::alert_window(
+            &self.window,
+            "New playlist",
+            Some("The playlist is private until you change it."),
+            Some(entry.upcast_ref()),
+            &[
+                ("Cancel", ui::AlertButton::Plain),
+                ("Create", ui::AlertButton::Default),
+            ],
+        );
+        let (cancel, create) = (buttons[0].clone(), buttons[1].clone());
+        let dismiss = window.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(window) = dismiss.upgrade() {
+                window.close();
+            }
+        });
         let weak = Rc::downgrade(self);
         let dismiss = window.downgrade();
+        let field = entry.clone();
         create.connect_clicked(move |_| {
-            let title = entry.text().trim().to_owned();
+            let title = field.text().trim().to_owned();
             if let Some(shell) = weak.upgrade() {
                 if title.is_empty() {
                     shell.notify("A playlist needs a name.");
@@ -1540,7 +1543,9 @@ impl Shell {
                 }
             }
         });
+        entry.connect_activate(move |_| create.emit_clicked());
         window.present();
+        entry.grab_focus();
     }
 
     fn like_track(self: &Rc<Self>, video_id: String) {
@@ -1608,34 +1613,51 @@ impl Shell {
     }
 
     fn show_playlist_manager(self: &Rc<Self>, playlist_id: String, title: String) {
-        let form = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        form.set_margin_start(20);
-        form.set_margin_end(20);
-        form.set_margin_top(20);
-        form.set_margin_bottom(20);
-        let name = gtk::Entry::builder().text(&title).build();
-        form.append(&gtk::Label::new(Some("Playlist name")));
-        form.append(&name);
-        let rename = gtk::Button::with_label("Rename playlist");
-        let public = gtk::Button::with_label("Make public");
-        let private = gtk::Button::with_label("Make private");
-        let delete = gtk::Button::with_label("Delete playlist…");
-        for button in [&rename, &public, &private, &delete] {
-            form.append(button);
+        // The Mac's playlist editing, in one small window: the name with Rename beside it, who
+        // can see it, and Delete apart at the bottom.
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let name = gtk::Entry::builder().text(&title).hexpand(true).build();
+        let rename = gtk::Button::with_label("Rename");
+        rename.add_css_class("goosic-alert-button");
+        name_row.append(&name);
+        name_row.append(&rename);
+        body.append(&name_row);
+        let privacy_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let privacy_label = gtk::Label::new(Some("Visible to:"));
+        privacy_label.set_xalign(0.0);
+        privacy_label.set_hexpand(true);
+        privacy_row.append(&privacy_label);
+        let public = gtk::Button::with_label("Everyone");
+        let private = gtk::Button::with_label("Only Me");
+        for button in [&public, &private] {
+            button.add_css_class("goosic-alert-button");
+            privacy_row.append(button);
         }
-        let window = gtk::Window::builder()
-            .title("Manage playlist")
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(360)
-            .child(&form)
-            .build();
-        theme::match_window(&window, &self.window);
+        body.append(&privacy_row);
+        let (window, buttons) = ui::alert_window(
+            &self.window,
+            "Edit Playlist",
+            None,
+            Some(body.upcast_ref()),
+            &[
+                ("Delete Playlist…", ui::AlertButton::Destructive),
+                ("Done", ui::AlertButton::Default),
+            ],
+        );
+        let (delete, done) = (buttons[0].clone(), buttons[1].clone());
+        let dismiss = window.downgrade();
+        done.connect_clicked(move |_| {
+            if let Some(window) = dismiss.upgrade() {
+                window.close();
+            }
+        });
         let weak = Rc::downgrade(self);
         let id = playlist_id.clone();
+        let field = name.clone();
         rename.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
-                let title = name.text().trim().to_owned();
+                let title = field.text().trim().to_owned();
                 if title.is_empty() {
                     shell.notify("A playlist needs a name.");
                 } else {
@@ -1647,6 +1669,10 @@ impl Shell {
                 }
             }
         });
+        {
+            let rename = rename.clone();
+            name.connect_activate(move |_| rename.emit_clicked());
+        }
         for (button, privacy, label) in [
             (&public, "PUBLIC", "Playlist is public."),
             (&private, "PRIVATE", "Playlist is private."),
@@ -1674,23 +1700,18 @@ impl Shell {
     }
 
     fn confirm_playlist_deletion(self: &Rc<Self>, parent: &gtk::Window, playlist_id: String) {
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        content.set_margin_start(20);
-        content.set_margin_end(20);
-        content.set_margin_top(20);
-        content.set_margin_bottom(20);
-        content.append(&gtk::Label::new(Some("Delete this playlist permanently?")));
-        let cancel = gtk::Button::with_label("Keep playlist");
-        let delete = gtk::Button::with_label("Delete playlist");
-        content.append(&cancel);
-        content.append(&delete);
-        let window = gtk::Window::builder()
-            .title("Delete playlist")
-            .transient_for(parent)
-            .modal(true)
-            .child(&content)
-            .build();
-        theme::match_window(&window, parent);
+        // Confirmed rather than undoable: YouTube Music offers no way back, as the Mac says.
+        let (window, buttons) = ui::alert_window(
+            parent,
+            "Delete this playlist?",
+            Some("This cannot be undone."),
+            None,
+            &[
+                ("Cancel", ui::AlertButton::Plain),
+                ("Delete", ui::AlertButton::Destructive),
+            ],
+        );
+        let (cancel, delete) = (buttons[0].clone(), buttons[1].clone());
         let dismiss = window.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(window) = dismiss.upgrade() {
