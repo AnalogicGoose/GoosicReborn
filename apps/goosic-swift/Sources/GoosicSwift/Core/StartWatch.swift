@@ -64,3 +64,64 @@ enum PlayOutcome: Equatable {
         }
     }
 }
+
+/// What `StallWatch` asks of the host after a sample.
+enum StallAction: Equatable {
+    case nothing
+    /// Seek to where the song stalled, so the page asks for that part of its stream again.
+    case reseek(Double)
+    /// Load the same song again, and once it plays seek back to `resumeAt` when there is one.
+    case reload(resumeAt: Double?)
+    /// Recovery failed or the page stopped on its own: say so, and stop showing it as loading.
+    case sayStopped
+    /// The song is back; take the sentence away.
+    case recovered
+}
+
+/// `PlaybackWatch` and `StallRecovery` in goosic-shell-support, which Windows and Linux use too.
+///
+/// The official page sometimes stops getting its stream partway through a song: it says it is
+/// playing while its clock stands still, and the spinner used to turn forever. The watch notices,
+/// seeks in place, then reloads the song where it stopped, and only then says it stopped.
+final class StallWatch {
+    private let raw: OpaquePointer
+
+    init() {
+        raw = goosic_stall_watch_new()
+    }
+
+    deinit {
+        goosic_stall_watch_free(raw)
+    }
+
+    /// A new load: `newSong` is false only for the reload this watch asked for.
+    func beginLoad(newSong: Bool) {
+        goosic_stall_watch_begin_load(raw, newSong)
+    }
+
+    func observe(
+        state: String, position: Double, duration: Double, isAdvertisement: Bool,
+        listenerPaused: Bool, pauseRequested: Bool
+    ) -> StallAction {
+        var target = 0.0
+        let answer = state.withCString { pointer in
+            goosic_stall_watch_observe(
+                raw, pointer, position, duration, isAdvertisement, listenerPaused, pauseRequested,
+                &target)
+        }
+        switch answer {
+        case 1: return .reseek(target)
+        case 2: return .reload(resumeAt: target > 0 ? target : nil)
+        case 3: return .sayStopped
+        case 4: return .recovered
+        default: return .nothing
+        }
+    }
+
+    /// The sentence to show while the page has stopped delivering the song, if any.
+    func message(isAdvertisement: Bool) -> String? {
+        guard let text = goosic_stall_watch_message(raw, isAdvertisement) else { return nil }
+        defer { goosic_string_free(text) }
+        return String(cString: text)
+    }
+}

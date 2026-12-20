@@ -28,7 +28,10 @@ public sealed partial class MainWindow : Window
             WindowLayout.SidebarWidth(_widthClass, RootGrid.ActualWidth));
 
     private double RightInset =>
-        WindowLayout.Inset(_widthClass, SidePanel.Visibility == Visibility.Visible, SidePanel.Width);
+        WindowLayout.Inset(_widthClass, SidePanel.Visibility == Visibility.Visible && !_miniPlayer, SidePanelWidth);
+
+    /// <summary>The panel's width beside the page, which the mini player's stretched copy is not.</summary>
+    private double SidePanelWidth => _miniPlayer ? _sidePanelHome?.Width ?? 360 : SidePanel.Width;
 
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -38,7 +41,17 @@ public sealed partial class MainWindow : Window
         var next = WindowLayout.Classify(e.NewSize.Width);
         var changed = next != _widthClass;
         _widthClass = next;
-        SidePanel.Width = WindowLayout.SidePanelWidth(next, e.NewSize.Width);
+        // The mini player holds the panel at its own width; the page's is kept for its return.
+        var panelWidth = WindowLayout.SidePanelWidth(next, e.NewSize.Width);
+        if (_miniPlayer && _sidePanelHome is { } home)
+        {
+            _sidePanelHome = home with { Width = panelWidth };
+        }
+        else
+        {
+            SidePanel.Width = panelWidth;
+        }
+
         RefreshSidebarDocking(e.NewSize.Width, changed);
     }
 
@@ -144,7 +157,10 @@ public sealed partial class MainWindow : Window
 
         ToastHost.Margin = new Thickness(LeftInset + clearance, 0, RightInset + clearance, PlayerPill.Height + 24);
         // Full height, as on macOS: the player pill sits beside the panel rather than under it.
-        SidePanel.Margin = new Thickness(8, 48, 8, 8);
+        if (!_miniPlayer)
+        {
+            SidePanel.Margin = new Thickness(8, 48, 8, 8);
+        }
         foreach (var carousel in _carousels)
         {
             FitCarousel(carousel, left, right);
