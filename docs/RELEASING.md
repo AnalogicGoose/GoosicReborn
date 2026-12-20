@@ -69,6 +69,17 @@ several trains and merges only when it is complete on both platforms. Goosic has
 to hide a half-built feature inside a release. Until one is built, unfinished work never merges
 into `development`.
 
+**None of this is optional, and it is checked by machine.** `tools/release.sh` asks
+`tools/release-train.sh` before every freeze. The check refuses a new version's beta while the
+previous version is still in its betas, a beta less than a day after the one before it, and a
+stable release less than three days after its last beta or with anything but documentation
+changed since that beta. The Release train workflow runs the same script on every pull request
+into `development` or a platform branch. While `development`'s version is a beta, it fails a
+`feature/` branch that changes `crates/`, `apps/` or the Cargo files. A change to documentation,
+tools or workflows can still merge, because no listener runs it. An emergency the owner approves
+can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the `train-override`
+label on a pull request. Section 10 of AGENTS.md says no assistant sets either on its own.
+
 0.4.8 is the first train run this way: its features stop at beta 7, and the betas after it carry
 fixes only.
 

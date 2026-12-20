@@ -15,6 +15,13 @@ For each: **done here**, **PR #…** (its own platform branch), **already does t
 - Windows:
 - Linux:
 
+## Release train
+
+Is `development` frozen at a beta (AGENTS.md, section 10)? If so, this is a **fix** to what the
+release notes already promise, or it changes no app code. A feature waits for the stable release.
+
+-
+
 ## Testing
 
 
