@@ -14,6 +14,55 @@ development. The Linux shell still lives on `platform/linux`, so the release is 
 branch before it deploys, and the release workflow builds the Flatpak from there. A beta is
 experimental on all three, and its notes say what each platform's acceptance evidence is.
 
+## The release cycle
+
+A release is a train that leaves on a date. Each one takes four weeks, and while one train is
+in testing the next is already being planned. The shape is borrowed from Apple, which is
+reported to build its systems in milestones of four weeks of coding followed by four of
+convergence, when the features are integrated and stabilised. Goosic's train is the same idea at
+a smaller scale: two weeks of building, then two weeks of fixes only, and a feature that is not
+ready waits for a later train rather than holding this one back. This section exists because
+0.4.8 never settled. It went through seven betas in six days, and every beta both fixed the last
+one and added something new, beta 7 a whole new mini player. A beta
+that adds features cannot become the stable release, because nobody has used its new parts yet.
+
+**Weeks one and two are for building.** Features merge into `development` as usual, each with
+both macOS and Windows parts, as AGENTS.md requires. The second week ends with the feature
+freeze: `sh tools/release.sh <x.y.z>-beta.1` freezes the version and publishes the first beta on
+the experimental channel.
+
+**From the freeze until the stable release, `development` takes fixes only.** A fix makes the
+release do what its notes already say. Any change a person would notice that the notes do not
+mention is a feature, however small. A feature that finishes during the freeze stays on its own
+branch and merges the day the release ships. The automatic merges down the branch tree keep its
+branch up to date in the meantime. This needs no extra long-lived branch: `release/<version>`
+still lives only as long as the freeze pull request.
+
+**Week three is for hands-on testing.** Install the packaged beta on a Mac and a Windows
+machine and listen to it, because CI cannot see a release the way a listener does. Each bug found
+gets a fix and, when it is worth trying, another beta. Each beta's notes say what was checked by
+hand and what was not.
+
+**Week four ends with the stable release.** It ships when the last beta has been in daily use for
+three days with no new `bug` issue against macOS or Windows. The stable version is then the same
+tree as that beta with only the version changed, which is the version-only freeze described in
+*Why a release is fast*, so what reaches stable listeners is exactly what was tested. A new
+bug restarts the three days after its fix lands. If week four ends without a stable release, the
+train is late, and the next train's features keep waiting. A late release is allowed to slip.
+What it may never do is grow.
+
+**Planning happens during testing.** Each train has a GitHub milestone named after its version.
+While the current train is in its fix-only weeks, choose the next one's features into its
+milestone, and do the research and design they need, including changes to
+[UI_DESIGN.md](UI_DESIGN.md). At the freeze, anything in the milestone that has not merged moves
+to the next one. Work too large for one train stays on its feature branch across several trains and
+merges only when it is complete on both platforms. Goosic has no runtime switch to hide a
+half-built feature inside a release. Until one is built, unfinished work never merges into
+`development`.
+
+0.4.8 is the first train run this way: its features stop at beta 7, and the betas after it carry
+fixes only.
+
 ## Making one
 
 A release is one command and one click, run from any clean checkout on a Mac. The command can be
