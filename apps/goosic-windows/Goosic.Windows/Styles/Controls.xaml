@@ -539,6 +539,80 @@
         </Setter>
     </Style>
 
+    <!--
+        The mini player's Lyrics and Up Next: the pane that is showing is a filled circle in the
+        neutral text colour with its glyph in the opposite one, as on macOS, rather than an accent.
+    -->
+    <Style x:Key="MiniPaneToggleStyle" TargetType="ToggleButton" BasedOn="{StaticResource TransportToggleStyle}">
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="CornerRadius" Value="16" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Grid x:Name="Root" Background="Transparent">
+                        <Border x:Name="Plate" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0"
+                                Background="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <ContentPresenter x:Name="Presenter"
+                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          FontFamily="{TemplateBinding FontFamily}"
+                                          FontSize="{TemplateBinding FontSize}"
+                                          Foreground="{TemplateBinding Foreground}" />
+                        <!-- One group, for the reason PillToggleStyle gives. -->
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters><Setter Target="Root.Opacity" Value="0.78" /></VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters><Setter Target="Root.Opacity" Value="0.55" /></VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters><Setter Target="Root.Opacity" Value="0.32" /></VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Checked">
+                                    <VisualState.Setters>
+                                        <Setter Target="Plate.Opacity" Value="1" />
+                                        <Setter Target="Presenter.Foreground" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedPointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.85" />
+                                        <Setter Target="Plate.Opacity" Value="1" />
+                                        <Setter Target="Presenter.Foreground" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedPressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.6" />
+                                        <Setter Target="Plate.Opacity" Value="1" />
+                                        <Setter Target="Presenter.Foreground" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="CheckedDisabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.32" />
+                                        <Setter Target="Plate.Opacity" Value="1" />
+                                        <Setter Target="Presenter.Foreground" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Indeterminate" />
+                                <VisualState x:Name="IndeterminatePointerOver" />
+                                <VisualState x:Name="IndeterminatePressed" />
+                                <VisualState x:Name="IndeterminateDisabled" />
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- A thin position line. The default slider's 32-pixel frame would not fit in the pill. -->
     <Style x:Key="PillProgressStyle" TargetType="Slider">
         <Setter Property="MinHeight" Value="0" />
