@@ -1,20 +1,21 @@
 <p align="center">
-  <img src="assets/logo.png" alt="GoosicReborn" width="128" height="128" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg" />
+    <img src="assets/readme/hero-light.svg" alt="GoosicReborn. Your YouTube Music, at home on your desktop." width="100%" />
+  </picture>
 </p>
 
-<h1 align="center">GoosicReborn</h1>
-
 <p align="center">
-  <strong>Your YouTube Music, at home on your desktop.</strong><br />
   A native, open-source YouTube Music player powered by one Rust playback authority &#x2014; SwiftUI on macOS, WinUI 3 on Windows, and an experimental GTK 4 shell on Linux.
 </p>
 
 <p align="center">
-  <a href="https://github.com/AnalogicGoose/GoosicReborn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AnalogicGoose/GoosicReborn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI Status" /></a>
-  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?style=flat-square&amp;label=stable&amp;color=2563EB" alt="Latest Stable Release" /></a>
-  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?include_prereleases&amp;style=flat-square&amp;label=experimental&amp;color=0EA5E9" alt="Latest Experimental Release" /></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20(exp)-475569?style=flat-square" alt="Platforms: macOS, Windows, Linux experimental" />
-  <a href="LICENSE-GPL-3.0"><img src="https://img.shields.io/badge/license-GPL--3.0-2563EB?style=flat-square" alt="License: GPL-3.0" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AnalogicGoose/GoosicReborn/ci.yml?branch=main&amp;label=CI&amp;style=flat&amp;labelColor=1D1D1F" alt="CI Status" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?label=stable&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Stable Release" /></a>
+  <a href="https://github.com/AnalogicGoose/GoosicReborn/releases"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?include_prereleases&amp;label=experimental&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Experimental Release" /></a>
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20(exp)-0071E3?style=flat&labelColor=1D1D1F" alt="Platforms: macOS, Windows, Linux experimental" />
+  <a href="LICENSE-GPL-3.0"><img src="https://img.shields.io/badge/license-GPL--3.0-0071E3?style=flat&labelColor=1D1D1F" alt="License: GPL-3.0" /></a>
 </p>
 
 <p align="center">
@@ -60,19 +61,19 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.7** (macOS and Windows)
-- **Latest experimental:** **0.4.8 beta 6** (macOS, Windows, and Linux) &#x2014; opens albums and artists from the playing song’s name, restores library artist pages and improves playlist covers, lyrics and full-player rendering.
+- **Latest experimental:** **0.4.8 beta 7** (macOS, Windows, and Linux) &#x2014; a redesigned mini player on every desktop, recovery for songs that stall, and a Linux sidebar that folds into an icon strip in narrow windows.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 6](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.6) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
+| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 7](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
 To install the experimental Linux Flatpak bundle:
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user Goosic-0.4.8-beta.6-linux-x86_64.flatpak
+flatpak install --user Goosic-0.4.8-beta.7-linux-x86_64.flatpak
 flatpak run io.github.analogicgoose.Goosic
 ```
 
