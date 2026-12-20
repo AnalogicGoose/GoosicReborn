@@ -55,6 +55,8 @@ private struct NativeMacMiniPlayerContent: View {
     @Environment(\.goosicReduceMotion) private var reduceMotion
 
     enum Pane { case lyrics, queue }
+    /// The window's controls that keyboard focus can land on.
+    enum Control: Hashable { case more, lyrics, queue, volume, mute }
 
     @State private var pane: Pane?
     /// The pane drawn under the transport. It outlives `pane` by the length of the shrink: the
@@ -68,6 +70,9 @@ private struct NativeMacMiniPlayerContent: View {
     @State private var scrubPosition: Double = 0
     @State private var isScrubbing = false
     @State private var hoverEnd: Task<Void, Never>?
+    /// Which of the window's controls has keyboard focus. Tabbing into them brings them out, as
+    /// pointing at the card does, so a keyboard user can reach More, the panes and Volume.
+    @FocusState private var focusedControl: Control?
 
     private var model: GoosicAppModel { store.model }
     private var busy: Bool { model.accountOperationInProgress || model.playbackTransition != .idle }
@@ -76,7 +81,7 @@ private struct NativeMacMiniPlayerContent: View {
     private var canPlay: Bool { model.canPlayOrResume && model.serviceConnected && !busy }
     /// VoiceOver users cannot point at the card, so the controls stay out for them.
     private var alwaysRevealed: Bool { NSWorkspace.shared.isVoiceOverEnabled }
-    private var revealed: Bool { hovering || volumeOpen || alwaysRevealed }
+    private var revealed: Bool { hovering || volumeOpen || alwaysRevealed || focusedControl != nil }
 
     private var reveal: Animation? { reduceMotion ? .easeInOut(duration: 0.12) : .smooth(duration: 0.3) }
 
@@ -160,7 +165,8 @@ private struct NativeMacMiniPlayerContent: View {
             guard !Task.isCancelled else { return }
             withAnimation(reveal) {
                 hovering = false
-                volumeOpen = false
+                // The keyboard is still in the controls: leave the slider where it is.
+                if focusedControl == nil { volumeOpen = false }
             }
         }
     }
@@ -280,6 +286,7 @@ private struct NativeMacMiniPlayerContent: View {
                     .buttonStyle(NativeMacPlayerButtonStyle())
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .focused($focusedControl, equals: .more)
                     .modifier(NativeMacGlassCircle())
                     .help("More")
                     .accessibilityLabel("More playback actions")
@@ -293,6 +300,7 @@ private struct NativeMacMiniPlayerContent: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(NativeMacPlayerButtonStyle())
+                .focused($focusedControl, equals: .more)
                 .modifier(NativeMacGlassCircle())
                 .help("Show in Goosic")
                 .accessibilityLabel("Show in Goosic")
@@ -317,6 +325,7 @@ private struct NativeMacMiniPlayerContent: View {
                         capsuleGlyph(model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", active: false)
                     }
                     .buttonStyle(NativeMacPlayerButtonStyle())
+                    .focused($focusedControl, equals: .mute)
                     .help(model.isMuted ? "Unmute" : "Mute")
                     .accessibilityLabel(model.isMuted ? "Unmute" : "Mute")
                 }
@@ -324,13 +333,16 @@ private struct NativeMacMiniPlayerContent: View {
             } else {
                 HStack(spacing: 2) {
                     paneButton(.lyrics, "quote.bubble", "Lyrics")
+                        .focused($focusedControl, equals: .lyrics)
                     paneButton(.queue, "list.bullet", "Up Next")
+                        .focused($focusedControl, equals: .queue)
                     Button {
                         withAnimation(reveal) { volumeOpen = true }
                     } label: {
                         capsuleGlyph(model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", active: false)
                     }
                     .buttonStyle(NativeMacPlayerButtonStyle())
+                    .focused($focusedControl, equals: .volume)
                     .help("Volume")
                     .accessibilityLabel("Volume")
                     .accessibilityValue(model.isMuted ? "Muted" : "\(Int((model.volume * 100).rounded())) percent")
