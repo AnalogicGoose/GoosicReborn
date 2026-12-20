@@ -2438,5 +2438,194 @@
             </StackPanel>
             </Border>
         </Grid>
+
+        <!--
+            The mini player, as Music's is: a small card with the cover, title, timeline and
+            transport in an always-on-top window. Pointing at it swaps the title for More and a
+            capsule with Lyrics, Up Next and Volume; Volume turns the capsule into a slider in
+            place, and Lyrics or Up Next grow the window downward with that pane beneath the
+            transport. The full player stays open, transparent, underneath it, so switching between
+            the two never touches playback. See MainWindow.MiniPlayer.cs.
+        -->
+        <Grid x:Name="MiniPlayer" Visibility="Collapsed" Background="{ThemeResource GoosicSidebarAcrylicBrush}"
+              PointerEntered="OnMiniPlayerPointerEntered" PointerExited="OnMiniPlayerPointerExited">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="154" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Padding="16,0,16,6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="58" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- The window is dragged by the header wherever no control sits; set in code. -->
+                <Border x:Name="MiniPlayerDragStrip" Background="Transparent" />
+
+                <!-- At rest: the cover and the song. -->
+                <Grid x:Name="MiniPlayerNowPlaying" ColumnSpacing="12" VerticalAlignment="Center" Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="MiniPlayerCoverButton" Width="40" Height="40" Padding="0" BorderThickness="0"
+                            Background="Transparent" CornerRadius="6"
+                            ToolTipService.ToolTip="Show in Goosic" AutomationProperties.Name="Show in Goosic"
+                            Click="OnMiniPlayerShowInGoosic">
+                        <Grid>
+                            <Border Background="{ThemeResource GoosicRaisedStrongBrush}" CornerRadius="6">
+                                <Viewbox Width="16" Height="16" Opacity="0.6">
+                                    <PathIcon Width="24" Height="24" Data="M11,4 H17 V7 H13 V17 A3.5,3.5 0 1 1 11,14 Z" />
+                                </Viewbox>
+                            </Border>
+                            <Border CornerRadius="6">
+                                <Image x:Name="MiniPlayerArtwork" Source="{x:Bind Model.NowPlayingArtwork, Mode=OneWay}"
+                                       Stretch="UniformToFill" />
+                            </Border>
+                        </Grid>
+                    </Button>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1" IsHitTestVisible="False">
+                        <TextBlock Text="{x:Bind Model.NowPlayingTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" MaxLines="1" />
+                        <TextBlock Text="{x:Bind Model.NowPlayingArtist, Mode=OneWay}" FontSize="12"
+                                   Foreground="{ThemeResource GoosicSecondaryTextBrush}"
+                                   TextTrimming="CharacterEllipsis" MaxLines="1" />
+                    </StackPanel>
+                </Grid>
+
+                <!--
+                    While pointed at: More and the capsule. They sit at the leading edge because
+                    Windows keeps the caption buttons at the trailing one, where macOS has nothing.
+                -->
+                <StackPanel x:Name="MiniPlayerControls" Orientation="Horizontal" Spacing="8" Opacity="0"
+                            VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,4,0,0"
+                            IsHitTestVisible="False" GotFocus="OnMiniPlayerControlsGotFocus"
+                            LostFocus="OnMiniPlayerControlsLostFocus">
+                    <Button x:Name="MiniPlayerMoreButton" Style="{StaticResource PillGlyphStyle}" Width="34" Height="34"
+                            CornerRadius="17" Content="&#xE712;" Background="{ThemeResource GoosicPillAcrylicBrush}"
+                            BorderBrush="{ThemeResource GoosicPillBorderBrush}" BorderThickness="1"
+                            ToolTipService.ToolTip="More" AutomationProperties.Name="More playback actions"
+                            Click="OnMiniPlayerMore" />
+                    <Border x:Name="MiniPlayerCapsule" Height="36" CornerRadius="18" Padding="2"
+                            Background="{ThemeResource GoosicPillAcrylicBrush}"
+                            BorderBrush="{ThemeResource GoosicPillBorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <StackPanel x:Name="MiniPlayerPaneButtons" Orientation="Horizontal" Spacing="2">
+                                <ToggleButton x:Name="MiniPlayerLyricsToggle" Style="{StaticResource MiniPaneToggleStyle}"
+                                              Content="&#xE90A;" ToolTipService.ToolTip="Lyrics"
+                                              AutomationProperties.Name="Lyrics" Click="OnMiniPlayerLyrics" />
+                                <ToggleButton x:Name="MiniPlayerQueueToggle" Style="{StaticResource MiniPaneToggleStyle}"
+                                              Content="&#xE8FD;" ToolTipService.ToolTip="Up Next"
+                                              AutomationProperties.Name="Up Next" Click="OnMiniPlayerQueue" />
+                                <Button x:Name="MiniPlayerVolumeButton" Style="{StaticResource PillGlyphStyle}" FontSize="14"
+                                        Content="{x:Bind Model.VolumeGlyph, Mode=OneWay}"
+                                        ToolTipService.ToolTip="Volume" AutomationProperties.Name="Volume"
+                                        PointerWheelChanged="OnVolumeWheel" Click="OnMiniPlayerVolume" />
+                            </StackPanel>
+                            <StackPanel x:Name="MiniPlayerVolumePanel" Orientation="Horizontal" Spacing="2"
+                                        Visibility="Collapsed" Opacity="0">
+                                <Slider x:Name="MiniPlayerVolume" Width="128" Margin="10,0,4,0" VerticalAlignment="Center"
+                                        Minimum="0" Maximum="100" StepFrequency="1" IsThumbToolTipEnabled="False"
+                                        Value="{x:Bind Model.VolumePercent, Mode=OneWay}"
+                                        ValueChanged="OnVolumeChanged" PointerWheelChanged="OnVolumeWheel"
+                                        AutomationProperties.Name="Volume">
+                                    <!-- The neutral fill, not the system accent, as the full player's. -->
+                                    <Slider.Resources>
+                                        <StaticResource x:Key="SliderTrackValueFill" ResourceKey="TextFillColorPrimaryBrush" />
+                                        <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                                        <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                                        <StaticResource x:Key="SliderThumbBackground" ResourceKey="TextFillColorPrimaryBrush" />
+                                        <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                                        <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                                    </Slider.Resources>
+                                </Slider>
+                                <Button x:Name="MiniPlayerMuteButton" Style="{StaticResource PillGlyphStyle}" FontSize="14"
+                                        Content="{x:Bind Model.VolumeGlyph, Mode=OneWay}"
+                                        ToolTipService.ToolTip="{x:Bind Model.MuteLabel, Mode=OneWay}"
+                                        AutomationProperties.Name="{x:Bind Model.MuteLabel, Mode=OneWay}"
+                                        Click="OnToggleMuted" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <Slider x:Name="MiniPlayerProgress" Grid.Row="1" Minimum="0" StepFrequency="1"
+                        Style="{StaticResource PillProgressStyle}"
+                        PreviewKeyDown="OnFullPlayerProgressKeyDown"
+                        Maximum="{x:Bind Model.PlaybackDuration, Mode=OneWay}"
+                        Value="{x:Bind Model.PlaybackPosition, Mode=OneWay}"
+                        IsEnabled="{x:Bind Model.IsSeekable, Mode=OneWay}"
+                        AutomationProperties.Name="Position">
+                    <Slider.Resources>
+                        <StaticResource x:Key="SliderTrackValueFill" ResourceKey="TextFillColorPrimaryBrush" />
+                        <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                        <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                        <StaticResource x:Key="SliderThumbBackground" ResourceKey="TextFillColorPrimaryBrush" />
+                        <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                        <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                    </Slider.Resources>
+                </Slider>
+                <Grid Grid.Row="2" Margin="0,-4,0,0">
+                    <TextBlock Text="{x:Bind Model.PositionText, Mode=OneWay}" FontSize="10"
+                               Foreground="{ThemeResource GoosicSecondaryTextBrush}" />
+                    <TextBlock Text="{x:Bind Model.RemainingText, Mode=OneWay}" FontSize="10" HorizontalAlignment="Right"
+                               Foreground="{ThemeResource GoosicSecondaryTextBrush}" />
+                </Grid>
+
+                <Grid Grid.Row="3" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ToggleButton Grid.Column="0" Style="{StaticResource PillToggleStyle}" Width="34" Height="34"
+                                  Content="&#xE8B1;" Foreground="{ThemeResource GoosicSecondaryTextBrush}"
+                                  IsChecked="{x:Bind Model.IsShuffled, Mode=OneWay}"
+                                  AutomationProperties.Name="Shuffle"
+                                  ToolTipService.ToolTip="{x:Bind Model.ShuffleLabel, Mode=OneWay}" Click="OnShuffle" />
+                    <Button Grid.Column="2" Style="{StaticResource PillGlyphStyle}" Width="40" Height="36"
+                            ToolTipService.ToolTip="Previous" AutomationProperties.Name="Previous"
+                            IsEnabled="{x:Bind Model.CanSkip, Mode=OneWay}" Click="OnPrevious">
+                        <Viewbox Width="22" Height="22"><PathIcon Width="24" Height="24" Data="M21,5.6 L12.6,12 L21,18.4 Z M12,5.6 L3.6,12 L12,18.4 Z" /></Viewbox>
+                    </Button>
+                    <Button x:Name="MiniPlayerPlayButton" Grid.Column="4" Style="{StaticResource PillGlyphStyle}" Width="44" Height="40"
+                            AutomationProperties.Name="{x:Bind Model.PlayPauseLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind Model.PlayPauseLabel, Mode=OneWay}" Click="OnPlayPause">
+                        <Grid>
+                            <Viewbox Width="28" Height="28" Visibility="{x:Bind Model.PlayIconVisibility, Mode=OneWay}"><PathIcon Width="24" Height="24" Data="M7.5,4.6 C7.5,3.9 8.2,3.5 8.8,3.9 L19.6,11.2 C20.1,11.6 20.1,12.4 19.6,12.8 L8.8,20.1 C8.2,20.5 7.5,20.1 7.5,19.4 Z" /></Viewbox>
+                            <Viewbox Width="28" Height="28" Visibility="{x:Bind Model.PauseIconVisibility, Mode=OneWay}"><PathIcon Width="24" Height="24" Data="M7.2,4 H8.8 A1.2,1.2 0 0 1 10,5.2 V18.8 A1.2,1.2 0 0 1 8.8,20 H7.2 A1.2,1.2 0 0 1 6,18.8 V5.2 A1.2,1.2 0 0 1 7.2,4 Z M15.2,4 H16.8 A1.2,1.2 0 0 1 18,5.2 V18.8 A1.2,1.2 0 0 1 16.8,20 H15.2 A1.2,1.2 0 0 1 14,18.8 V5.2 A1.2,1.2 0 0 1 15.2,4 Z" /></Viewbox>
+                            <ProgressRing Width="24" Height="24" MinWidth="24" MinHeight="24"
+                                          IsActive="{x:Bind Model.IsLoading, Mode=OneWay}"
+                                          Visibility="{x:Bind Model.LoadingVisibility, Mode=OneWay}"
+                                          AutomationProperties.Name="Loading" />
+                        </Grid>
+                    </Button>
+                    <Button Grid.Column="6" Style="{StaticResource PillGlyphStyle}" Width="40" Height="36"
+                            ToolTipService.ToolTip="Next" AutomationProperties.Name="Next"
+                            IsEnabled="{x:Bind Model.CanSkip, Mode=OneWay}" Click="OnNext">
+                        <Viewbox Width="22" Height="22"><PathIcon Width="24" Height="24" Data="M3,5.6 L11.4,12 L3,18.4 Z M12,5.6 L20.4,12 L12,18.4 Z" /></Viewbox>
+                    </Button>
+                    <ToggleButton Grid.Column="8" Style="{StaticResource PillToggleStyle}" Width="34" Height="34"
+                                  Content="{x:Bind Model.RepeatGlyph, Mode=OneWay}"
+                                  Foreground="{ThemeResource GoosicSecondaryTextBrush}"
+                                  IsChecked="{x:Bind Model.IsRepeating, Mode=OneWay}"
+                                  AutomationProperties.Name="Repeat"
+                                  ToolTipService.ToolTip="{x:Bind Model.RepeatLabel, Mode=OneWay}" Click="OnRepeat" />
+                </Grid>
+            </Grid>
+
+            <!-- Lyrics or Up Next: the side panel itself, moved here while the mini player is open. -->
+            <Border x:Name="MiniPlayerPaneHost" Grid.Row="1" BorderThickness="0,1,0,0"
+                    BorderBrush="{ThemeResource GoosicHairlineBrush}" Visibility="Collapsed" />
+        </Grid>
     </Grid>
 </Window>

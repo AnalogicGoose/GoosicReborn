@@ -401,6 +401,9 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// The immersive full-screen player is showing. It displays lyrics, so it asks for them the
     /// way the lyrics panel does.
     @Combine.Published private(set) var fullPlayerOpen = false
+    /// The mini player's Lyrics pane is showing. It asks for lyrics as the panel and the full
+    /// player do, so the pane is filled even while both of those are closed.
+    @Combine.Published private(set) var miniPlayerLyricsOpen = false
     @Combine.Published private(set) var lyrics: GoosicLyrics?
     @Combine.Published private(set) var lyricsStatus = "Nothing playing."
     /// True while lyrics are being looked up (or waiting for the real track length).
@@ -557,6 +560,14 @@ final class GoosicAppModel: Combine.ObservableObject {
         }
         officialPlaybackHost.onNeverStarted = { [weak self] requestedVideoID in
             self?.officialTrackNeverStarted(requestedVideoID)
+        }
+        officialPlaybackHost.onStallReload = { [weak self] videoID, adoptions in
+            self?.officialTrackStalled(videoID: videoID, adoptions: adoptions)
+        }
+        officialPlaybackHost.onPlaybackStopped = { [weak self] message in
+            guard let self, let message else { return }
+            // As on Linux and Windows: the page stopped the song, so it is not shown as paused.
+            self.announce(message, isError: true)
         }
         officialPlaybackHost.onLoadingChanged = { [weak self] loading in
             guard let self, self.isLoadingTrack != loading else { return }
@@ -1263,6 +1274,13 @@ final class GoosicAppModel: Combine.ObservableObject {
         if open { loadLyricsIfNeeded() }
     }
 
+    /// Shows or hides the mini player's Lyrics pane. Only presentation changes.
+    func setMiniPlayerLyricsOpen(_ open: Bool) {
+        guard open != miniPlayerLyricsOpen else { return }
+        miniPlayerLyricsOpen = open
+        if open { loadLyricsIfNeeded() }
+    }
+
     func installImportedLyrics(_ document: GoosicLyrics) {
         guard let track = currentTrack, LyricsTiming.valid(document) else {
             announce("Invalid lyrics timing. Check the line and word timestamps.", isError: true)
@@ -1288,7 +1306,7 @@ final class GoosicAppModel: Combine.ObservableObject {
 
     /// Fetches lyrics for the current track, unless they are already loaded for it.
     func loadLyricsIfNeeded(force: Bool = false) {
-        guard lyricsVisible || fullPlayerOpen else { return }
+        guard lyricsVisible || fullPlayerOpen || miniPlayerLyricsOpen else { return }
         guard let track = currentTrack else {
             lyricsRequestVersion &+= 1
             lyrics = nil
@@ -3673,6 +3691,23 @@ final class GoosicAppModel: Combine.ObservableObject {
         guard playbackState.owner == .officialWebView else { return }
         guard officialPlaybackHost.loadedVideoID != nil else { return }
         skipRefusedTrack(requestedVideoID: requestedVideoID)
+    }
+
+    /// The song stalled and seeking in place did not bring it back, so it is loaded again under the
+    /// lease already held, as another version is adopted; `StallWatch` seeks back to where it
+    /// stopped once it plays. A listener's pause holds.
+    private func officialTrackStalled(videoID: String, adoptions: Int) {
+        guard !accountOperationInProgress else { return }
+        guard playbackState.owner == .officialWebView, playbackTransition == .idle else { return }
+        guard officialPlaybackHost.loadedVideoID == videoID else { return }
+        officialPlaybackHost.load(
+            videoID: videoID,
+            generation: playbackState.generation,
+            volume: volume,
+            muted: isMuted,
+            adoptions: adoptions,
+            startPaused: listenerPaused
+        )
     }
 
     /// Marks the listener's song as refused and moves the queue past it.

@@ -368,11 +368,6 @@ struct NativeMacFullPlayer: View {
     @ObservedObject var store: NativeMacModelStore
     /// The timeline's position, observed here because the model no longer publishes it.
     @ObservedObject var clock: PlaybackClock
-    /// The mini player: the same layout in a small always-on-top window. Lyrics and the
-    /// fill-the-screen controls step aside while it is small and come back as they were.
-    var compact = false
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.goosicReduceMotion) private var reduceMotion
     /// The mini player has no slide. The main player starts backdrop motion after arrival.
     var surfaceSettled = true
@@ -406,16 +401,14 @@ struct NativeMacFullPlayer: View {
         GeometryReader { proxy in
             // Make room for wrapping lyrics while keeping the cover fixed between
             // the lyrics and queue panes.
-            let hasPane = !compact && visibleRightPane != .none
+            let hasPane = visibleRightPane != .none
             let gutter = min(max(proxy.size.width * (hasPane ? 0.035 : 0.07), 32), 128)
-            let inset = compact ? 22 : min(max(proxy.size.width * (hasPane ? 0.065 : 0.09), 40), 176)
-            let cover = compact
-                ? max(min(proxy.size.width - 44, proxy.size.height - 280), 60)
-                : min(proxy.size.height * 0.48, 576)
+            let inset = min(max(proxy.size.width * (hasPane ? 0.065 : 0.09), 40), 176)
+            let cover = min(proxy.size.height * 0.48, 576)
             HStack(alignment: .center, spacing: gutter) {
-                playerColumn(cover: cover, width: compact ? proxy.size.width - 44 : cover)
+                playerColumn(cover: cover, width: cover)
                     .frame(maxWidth: 608)
-                if !compact && visibleRightPane == .lyrics {
+                if visibleRightPane == .lyrics {
                     // The full height of the window, as Music's lyrics are: lines pass under the
                     // top controls and fade out toward the bottom edge instead of stopping in a
                     // box above it. The negative padding undoes the row's own top and bottom.
@@ -426,15 +419,15 @@ struct NativeMacFullPlayer: View {
                         .padding(.top, -32)
                         .padding(.bottom, -80)
                         .transition(.opacity)
-                } else if !compact && visibleRightPane == .queue {
+                } else if visibleRightPane == .queue {
                     NativeMacQueuePanel(store: store)
                         .frame(maxWidth: 520, maxHeight: min(proxy.size.height * 0.75, 860))
                         .transition(.opacity)
                 }
             }
             .padding(.horizontal, inset)
-            .padding(.top, compact ? 44 : 32)
-            .padding(.bottom, compact ? 16 : 80)
+            .padding(.top, 32)
+            .padding(.bottom, 80)
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background(background)
@@ -444,32 +437,18 @@ struct NativeMacFullPlayer: View {
         // Lyrics and Queue share one Liquid Glass capsule at the bottom right, as in Music; the
         // one showing is drawn filled.
         .overlay(alignment: .bottomTrailing) {
-            if !compact {
-                NativeMacGlassGroup {
-                    HStack(spacing: 2) {
-                        paneButton(.lyrics, "quote.bubble", "Lyrics")
-                        paneButton(.queue, "list.bullet", "Up Next")
-                    }
-                    .padding(4)
-                    .modifier(NativeMacClearGlassCapsule())
+            NativeMacGlassGroup {
+                HStack(spacing: 2) {
+                    paneButton(.lyrics, "quote.bubble", "Lyrics")
+                    paneButton(.queue, "list.bullet", "Up Next")
                 }
-                .padding(18)
+                .padding(4)
+                .modifier(NativeMacClearGlassCapsule())
             }
-        }
-        .overlay(alignment: .topLeading) {
-            if compact {
-                Button("Back to Goosic", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    openWindow(id: "main")
-                    model.setFullPlayerOpen(true)
-                    dismissWindow(id: NativeMacMiniPlayer.windowID)
-                }
-                .buttonStyle(.bordered)
-                .padding(.leading, 22)
-                .padding(.top, 32)
-            }
+            .padding(18)
         }
         .overlay(alignment: .top) {
-            if let lyricsMessage, !compact {
+            if let lyricsMessage {
                 Text(lyricsMessage)
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 18)
@@ -492,12 +471,12 @@ struct NativeMacFullPlayer: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: rightPane)
         .onChange(of: model.currentTrack?.id) { _, _ in isScrubbing = false }
         .onChange(of: model.lyricsStatus) { _, _ in
-            if lyricsNotFound && rightPane == .lyrics && !compact {
+            if lyricsNotFound && rightPane == .lyrics {
                 lyricsMessage = "Lyrics are not available for this song."
             }
         }
         .onAppear {
-            if lyricsNotFound && rightPane == .lyrics && !compact {
+            if lyricsNotFound && rightPane == .lyrics {
                 lyricsMessage = "Lyrics are not available for this song."
             }
         }
@@ -545,7 +524,7 @@ struct NativeMacFullPlayer: View {
         ZStack {
             Color.black
             NowPlayingArtworkBackground(file: backdropFile,
-                                        animate: !reduceMotion && surfaceSettled && (compact || model.fullPlayerOpen),
+                                        animate: !reduceMotion && surfaceSettled && model.fullPlayerOpen,
                                         still: model.isPaused)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -555,7 +534,7 @@ struct NativeMacFullPlayer: View {
     // MARK: - Player column
 
     private func playerColumn(cover: CGFloat, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+        VStack(alignment: .leading, spacing: 14) {
             // The cover keeps its picture's shape inside the square it used to fill: a song
             // stays square, a video is as wide and shorter, and the controls move up to meet it.
             // Clicking the cover goes back, as it did in the previous Goosic.
@@ -566,32 +545,22 @@ struct NativeMacFullPlayer: View {
                 )
                 .frame(width: fitted.width, height: fitted.height)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Group {
-                    if compact {
-                        artwork
-                            .accessibilityLabel("Artwork")
-                    } else {
-                        Button(action: close) { artwork }
-                            .buttonStyle(NativeMacPlayerButtonStyle())
-                            .help("Exit full-screen player")
-                            .accessibilityLabel("Exit full-screen player")
-                    }
-                }
-                .frame(maxWidth: .infinity)
+                Button(action: close) { artwork }
+                    .buttonStyle(NativeMacPlayerButtonStyle())
+                    .help("Exit full-screen player")
+                    .accessibilityLabel("Exit full-screen player")
+                    .frame(maxWidth: .infinity)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: aspect)
             }
 
             HStack(alignment: .center, spacing: 10) {
-                NativeMacTrackNameMenu(model: model, onNavigate: compact ? {
-                    openWindow(id: "main")
-                    dismissWindow(id: NativeMacMiniPlayer.windowID)
-                } : nil) {
+                NativeMacTrackNameMenu(model: model) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(model.isAdvertisement ? "Advertisement" : (model.currentTrack?.title ?? "Nothing playing"))
-                            .font(compact ? .headline : .title3.weight(.semibold))
+                            .font(.title3.weight(.semibold))
                             .lineLimit(1)
                         Text(busy ? "Preparing playback…" : fullSubtitle)
-                            .font(compact ? .caption : .callout)
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -623,11 +592,6 @@ struct NativeMacFullPlayer: View {
                                     NativeMacTrackMenuItems(
                                         track: track, model: model, includePlay: false
                                     )
-                                    if compact {
-                                        Divider()
-                                        Button(model.shuffle ? "Turn shuffle off" : "Turn shuffle on", action: model.toggleShuffle)
-                                        Button(model.repeatMode.label, action: model.cycleRepeatMode)
-                                    }
                                 } label: {
                                     Image(systemName: "ellipsis")
                                         .font(.system(size: 13, weight: .bold))
@@ -649,23 +613,10 @@ struct NativeMacFullPlayer: View {
                     }
                 }
             }
-            .padding(.top, compact ? 0 : 18)
+            .padding(.top, 18)
 
             progress
-            if compact {
-                HStack(spacing: 18) {
-                    control("Previous track", "backward.fill", size: 20, action: model.previous)
-                        .disabled(!canControl || model.isAdvertisement)
-                    playPause
-                    control("Next track", "forward.fill", size: 20, action: model.next)
-                        .disabled(!canControl || model.isAdvertisement)
-                }
-                .frame(maxWidth: .infinity)
-                NativeMacFullPlayerVolume(store: store)
-                    .frame(maxWidth: .infinity)
-            } else {
-                transport
-            }
+            transport
         }
         .frame(width: width)
     }
