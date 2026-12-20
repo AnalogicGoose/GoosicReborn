@@ -35,6 +35,8 @@ pub fn decode_imported_lyrics(bytes: &[u8]) -> Result<LyricsDocument, String> {
 #[derive(Debug)]
 pub struct Lyrics {
     pub visible: bool,
+    /// The mini player's Lyrics pane is open, so lyrics are wanted even with the side panel shut.
+    pub shown_in_mini: bool,
     document: Option<LyricsDocument>,
     /// The track the lyrics were asked for, so one track is not asked about twice.
     video_id: Option<String>,
@@ -57,9 +59,16 @@ impl Default for Lyrics {
 }
 
 impl Lyrics {
+    /// Whether anything on screen shows lyrics: the side panel, the full player or the mini
+    /// player's pane.
+    pub fn wanted(&self) -> bool {
+        self.visible || self.shown_in_mini
+    }
+
     pub fn new() -> Lyrics {
         Lyrics {
             visible: false,
+            shown_in_mini: false,
             document: None,
             video_id: None,
             in_flight: false,
@@ -116,7 +125,7 @@ impl Lyrics {
         track: &Track,
         played_seconds: Option<f64>,
     ) -> Option<(String, LyricsQuery)> {
-        if !self.visible
+        if !self.wanted()
             || self.in_flight
             || self.imported
             || self.video_id.as_deref() != Some(track.video_id.as_str())
@@ -150,7 +159,7 @@ impl Lyrics {
         current: Option<&Track>,
         played_seconds: Option<f64>,
     ) -> Option<(String, LyricsQuery)> {
-        if !self.visible {
+        if !self.wanted() {
             return None;
         }
         let Some(track) = current else {
