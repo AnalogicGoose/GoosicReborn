@@ -67,6 +67,7 @@ public sealed partial class MainWindow : Window
         ContentStack.SizeChanged += async (_, _) => await LoadMoreIfNearEndAsync();
         WireKeyboard();
         WireFullPlayer();
+        WireMiniPlayer();
         WireLyrics();
         WireMotion();
         WireArtistHero();
@@ -103,6 +104,14 @@ public sealed partial class MainWindow : Window
             _playback.IsSubstitute = Model.AcceptSubstitute;
             _playback.PageRefused += Model.ReportRefused;
             _playback.LoadingChanged += Model.ReportLoading;
+            // The page stopped delivering the song after Goosic tried to recover it.
+            _playback.PlaybackStopped += message =>
+            {
+                if (message is not null)
+                {
+                    Model.ReportStatus(message);
+                }
+            };
             Model.ResumeAfterAdvertisement += () => _ = _playback.ResumeAfterAdvertisementAsync();
             Model.RepauseAfterWake += () => _ = _playback.PauseAfterWakeAsync();
             _playback.PageMovedOn += videoId =>
