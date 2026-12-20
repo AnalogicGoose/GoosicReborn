@@ -656,6 +656,10 @@ pub struct Sidebar {
     pub status: gtk::Label,
     account_menu_box: gtk::Box,
     account_popover: gtk::Popover,
+    /// The account's name and the menu's chevron, which the rail leaves out.
+    account_text: gtk::Box,
+    account_chevron: gtk::Image,
+    footer_divider: gtk::Separator,
     actions: Rc<SidebarActions>,
 }
 
@@ -668,6 +672,65 @@ impl Sidebar {
 }
 
 impl Sidebar {
+    /// Folds the sidebar to its icon rail, or opens it out again, as Windows' rail: each
+    /// destination by its icon alone with its name as the tooltip, and the account by its picture.
+    pub fn set_rail(&self, rail: bool) {
+        if rail == self.root.has_css_class("goosic-sidebar-rail") {
+            return;
+        }
+        if rail {
+            self.root.add_css_class("goosic-sidebar-rail");
+        } else {
+            self.root.remove_css_class("goosic-sidebar-rail");
+        }
+        self.root
+            .set_width_request(if rail { crate::layout::RAIL_WIDTH } else { 212 });
+        let mut child = self.routes.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let Ok(row) = widget.downcast::<gtk::ListBoxRow>() else {
+                continue;
+            };
+            match row.child() {
+                Some(item) if item.is::<gtk::Label>() => row.set_visible(!rail),
+                Some(item) => {
+                    let title = item
+                        .last_child()
+                        .and_then(|label| label.downcast::<gtk::Label>().ok());
+                    if let Some(title) = &title {
+                        title.set_visible(!rail);
+                        row.set_tooltip_text(rail.then(|| title.label().to_string()).as_deref());
+                    }
+                    item.set_halign(if rail {
+                        gtk::Align::Center
+                    } else {
+                        gtk::Align::Fill
+                    });
+                    item.set_margin_start(if rail { 0 } else { 10 });
+                    item.set_margin_end(if rail { 0 } else { 8 });
+                }
+                None => {}
+            }
+        }
+        // Pins and playlists are titles first, so the rail leaves them to the open sidebar.
+        self.pins.set_visible(
+            !rail
+                && self
+                    .pins
+                    .first_child()
+                    .is_some_and(|c| c.next_sibling().is_some()),
+        );
+        self.playlists.set_visible(!rail);
+        self.account_text.set_visible(!rail);
+        self.account_chevron.set_visible(!rail);
+        self.footer_divider.set_visible(!rail);
+    }
+
+    /// Whether the sidebar shows as its icon rail.
+    pub fn is_rail(&self) -> bool {
+        self.root.has_css_class("goosic-sidebar-rail")
+    }
+
     /// Shows the signed-in account's name and picture, or Guest, at the foot of the sidebar.
     pub fn show_account(&self, name: Option<&str>, avatar_url: Option<&str>) {
         self.account.set_label(name.unwrap_or("Guest"));
@@ -833,7 +896,8 @@ impl Sidebar {
         while let Some(child) = self.pins.first_child() {
             self.pins.remove(&child);
         }
-        self.pins.set_visible(!prefs.pins.is_empty());
+        self.pins
+            .set_visible(!prefs.pins.is_empty() && !self.is_rail());
         if prefs.pins.is_empty() {
             return;
         }
@@ -1110,6 +1174,9 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
         status,
         account_menu_box,
         account_popover,
+        account_text,
+        account_chevron: chevron,
+        footer_divider,
         actions,
     };
     sidebar.update_account_menu(&ShellFacts::default());

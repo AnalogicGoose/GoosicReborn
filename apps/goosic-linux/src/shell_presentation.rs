@@ -30,10 +30,7 @@ impl Shell {
                         };
                         let size = (shell.window.width(), shell.window.height());
                         if size.0 > 0 && size != shell.layout_size.get() {
-                            let old = shell.layout_size.replace(size);
-                            if size.0 < 820 && old.0 >= 820 {
-                                shell.sidebar_open.set(false);
-                            }
+                            shell.layout_size.set(size);
                             shell.apply_layout();
                         }
                     });
@@ -163,23 +160,47 @@ impl Shell {
         let (width, height) = self.layout_size.get();
         let full = self.full_open.get();
         let panel = !full && (self.queue_visible.get() || self.lyrics.borrow().visible);
+        // Docking doesn't depend on whether the sidebar is open. Before the first real size the
+        // window is unmeasured, so the sidebar keeps its default until it has one.
+        let docked = layout::window(width, true, panel).docked;
+        if width > 0 {
+            let open = match self.sidebar_docked.replace(Some(docked)) {
+                Some(was) => layout::expanded_after_resize(was, docked, self.sidebar_open.get()),
+                None => docked,
+            };
+            self.sidebar_open.set(open);
+        }
         let geometry = layout::window(width, self.sidebar_open.get(), panel);
+        let width = width.max(layout::MIN_WIDTH);
+        self.sidebar.set_rail(geometry.rail);
         self.sidebar_glass.set_halign(gtk::Align::Fill);
         self.sidebar_glass.set_width_request(-1);
-        self.sidebar_glass
-            .set_margin_end((width - geometry.sidebar).max(0));
-        self.sidebar_glass.set_kind(if geometry.narrow {
-            GlassKind::SidebarOverlay
+        // The rail floats in the window's margin, as Windows draws it; a docked sidebar is a flush
+        // column, and an open one below the breakpoint lies over the page beside the rail.
+        let gap = if geometry.rail { layout::PANEL_GAP } else { 0 };
+        let sidebar_width = if geometry.rail {
+            layout::RAIL_WIDTH
         } else {
+            geometry.sidebar
+        };
+        self.sidebar_glass.set_margin_start(gap);
+        self.sidebar_glass.set_margin_top(gap);
+        self.sidebar_glass.set_margin_bottom(gap);
+        self.sidebar_glass
+            .set_margin_end((width - gap - sidebar_width).max(0));
+        self.sidebar_glass.set_kind(if geometry.rail {
+            GlassKind::SidebarRail
+        } else if geometry.docked {
             GlassKind::Sidebar
+        } else {
+            GlassKind::SidebarOverlay
         });
-        if geometry.narrow {
+        if !geometry.rail && !geometry.docked {
             self.sidebar.root.add_css_class("goosic-sidebar-overlay");
         } else {
             self.sidebar.root.remove_css_class("goosic-sidebar-overlay");
         }
-        self.sidebar_glass
-            .set_visible(self.sidebar_open.get() && !full);
+        self.sidebar_glass.set_visible(!full);
         self.main.set_margin_start(geometry.left);
         self.main.set_margin_end(geometry.right);
         // Clearance belongs to the scroll content, so rows pass smoothly behind frosted glass.
@@ -204,8 +225,13 @@ impl Shell {
         self.bar_glass
             .set_width_request((geometry.player_width - 28).max(1));
         self.bar_glass.set_visible(!full);
+        // The toggle sits at the top of the rail, and of the panel that opens from it.
+        let toggle_showing = !full && !(geometry.docked && self.sidebar_open.get());
+        self.sidebar_toggle_glass.set_visible(toggle_showing);
         self.sidebar_toggle_glass
-            .set_visible(!full && (geometry.narrow || !self.sidebar_open.get()));
+            .set_margin_start(layout::PANEL_GAP + (layout::RAIL_WIDTH - 34) / 2);
+        self.sidebar_toggle_glass
+            .set_margin_top(layout::PANEL_GAP + 10);
         self.main.set_visible(!full);
         self.content.set_visible(true);
         self.full_player.root.set_visible(full);
@@ -235,7 +261,6 @@ impl Shell {
         } else {
             0
         };
-        let toggle_showing = !full && (geometry.narrow || !self.sidebar_open.get());
         let toolbar_lead = if geometry.left == 0 && toggle_showing {
             42
         } else {
@@ -283,6 +308,15 @@ impl Shell {
     pub(super) fn toggle_sidebar(self: &Rc<Self>) {
         self.sidebar_open.set(!self.sidebar_open.get());
         self.apply_layout();
+    }
+
+    /// Below the docking width the open sidebar is temporary, as on Windows: choosing a
+    /// destination or pressing Escape folds it back to the rail. A docked sidebar stays open.
+    pub(super) fn dismiss_overlay_sidebar(&self) {
+        if self.sidebar_open.get() && self.sidebar_docked.get() == Some(false) {
+            self.sidebar_open.set(false);
+            self.apply_layout();
+        }
     }
 
     pub(super) fn toggle_full_player(self: &Rc<Self>) {
@@ -333,10 +367,7 @@ impl Shell {
             ..Default::default()
         });
         self.sync_side_panels();
-        if self.layout_size.get().0 < 820 {
-            self.sidebar_open.set(false);
-            self.apply_layout();
-        }
+        self.dismiss_overlay_sidebar();
     }
 
     pub(super) fn search_focus(self: &Rc<Self>) {
