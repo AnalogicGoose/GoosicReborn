@@ -825,7 +825,10 @@ final class OfficialPlaybackHost: NSObject {
     /// Feeds `stallWatch` and does what it says: seek in place, reload the song where it stopped,
     /// or say it stopped. A reloaded song seeks back once it is heard playing.
     private func watchForStall(_ event: OfficialBridge.Event) {
-        if let resume = resumeAfterStall, event.state == "playing", !event.isAdvertisement {
+        // `seek(to:)` still sees the last sample's advertisement state, so the first song sample
+        // after an advertisement waits one more sample rather than dropping the resume.
+        if let resume = resumeAfterStall, event.state == "playing", !event.isAdvertisement,
+           !advertisementActive {
             resumeAfterStall = nil
             Diagnostics.note(.officialPlayback, "stall-resume", ["position": "\(Int(resume))"])
             seek(to: resume)
