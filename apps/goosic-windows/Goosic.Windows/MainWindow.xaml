@@ -2603,6 +2603,10 @@
                         <Grid>
                             <Viewbox Width="28" Height="28" Visibility="{x:Bind Model.PlayIconVisibility, Mode=OneWay}"><PathIcon Width="24" Height="24" Data="M7.5,4.6 C7.5,3.9 8.2,3.5 8.8,3.9 L19.6,11.2 C20.1,11.6 20.1,12.4 19.6,12.8 L8.8,20.1 C8.2,20.5 7.5,20.1 7.5,19.4 Z" /></Viewbox>
                             <Viewbox Width="28" Height="28" Visibility="{x:Bind Model.PauseIconVisibility, Mode=OneWay}"><PathIcon Width="24" Height="24" Data="M7.2,4 H8.8 A1.2,1.2 0 0 1 10,5.2 V18.8 A1.2,1.2 0 0 1 8.8,20 H7.2 A1.2,1.2 0 0 1 6,18.8 V5.2 A1.2,1.2 0 0 1 7.2,4 Z M15.2,4 H16.8 A1.2,1.2 0 0 1 18,5.2 V18.8 A1.2,1.2 0 0 1 16.8,20 H15.2 A1.2,1.2 0 0 1 14,18.8 V5.2 A1.2,1.2 0 0 1 15.2,4 Z" /></Viewbox>
+                            <ProgressRing Width="24" Height="24" MinWidth="24" MinHeight="24"
+                                          IsActive="{x:Bind Model.IsLoading, Mode=OneWay}"
+                                          Visibility="{x:Bind Model.LoadingVisibility, Mode=OneWay}"
+                                          AutomationProperties.Name="Loading" />
                         </Grid>
                     </Button>
                     <Button Grid.Column="6" Style="{StaticResource PillGlyphStyle}" Width="40" Height="36"
