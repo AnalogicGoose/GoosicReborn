@@ -1051,7 +1051,19 @@ internal sealed class OfficialPlaybackHost
 
                 BridgeLog.Write($"the song is still stalled; loading it again at {action.Position ?? 0:F0}s");
                 _resumeAfterStall = action.Position;
-                _ = StartAsync(loadId, _requestedVideoId, _requestedPaused, stallReload: true);
+                // After this message, as on the Mac: the load resets what has been heard of the
+                // song before its first await, and the rest of this stale sample would then mark
+                // the replacement as already playing and stop its start being watched.
+                var requested = _requestedVideoId;
+                var paused = _requestedPaused;
+                var token = _token;
+                _view.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (token == _token && loadId == _videoId)
+                    {
+                        _ = StartAsync(loadId, requested, paused, stallReload: true);
+                    }
+                });
                 break;
             case Presentation.StallActionKind.SayStopped:
                 BridgeLog.Write($"the page stopped the song at {sample.CurrentTime:F0}s (state={sample.State})");
