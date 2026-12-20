@@ -7,6 +7,23 @@ type ShellMethod = fn(&Rc<Shell>);
 
 impl Shell {
     pub(super) fn wire_layout(self: &Rc<Self>) {
+        // Below the docking width the open sidebar lies over the page, as on Windows: a click on
+        // the page folds it back to the rail and goes no further, as Windows' dismiss layer does.
+        {
+            let weak = Rc::downgrade(self);
+            let dismiss = gtk::GestureClick::builder().button(0).build();
+            dismiss.set_propagation_phase(gtk::PropagationPhase::Capture);
+            dismiss.connect_pressed(move |gesture, _, _, _| {
+                let Some(shell) = weak.upgrade() else {
+                    return;
+                };
+                if shell.overlay_sidebar_open() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    shell.dismiss_overlay_sidebar();
+                }
+            });
+            self.main.add_controller(dismiss);
+        }
         let weak = Rc::downgrade(self);
         self.window.connect_realize(|window| {
             let renderer = window
@@ -312,8 +329,13 @@ impl Shell {
 
     /// Below the docking width the open sidebar is temporary, as on Windows: choosing a
     /// destination or pressing Escape folds it back to the rail. A docked sidebar stays open.
+    /// Whether the full sidebar is open over the page below the docking width.
+    pub(super) fn overlay_sidebar_open(&self) -> bool {
+        self.sidebar_open.get() && self.sidebar_docked.get() == Some(false)
+    }
+
     pub(super) fn dismiss_overlay_sidebar(&self) {
-        if self.sidebar_open.get() && self.sidebar_docked.get() == Some(false) {
+        if self.overlay_sidebar_open() {
             self.sidebar_open.set(false);
             self.apply_layout();
         }

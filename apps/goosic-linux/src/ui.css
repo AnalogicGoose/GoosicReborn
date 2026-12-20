@@ -43,7 +43,16 @@ window.goosic-shell { background: @goosic_page; color: #f6f6f9; }
   margin: 1px 0;
   min-height: 40px;
 }
-.goosic-sidebar.goosic-sidebar-rail .goosic-route-icon { -gtk-icon-size: 18px; }
+.goosic-sidebar.goosic-sidebar-rail row.goosic-sidebar-heading-row {
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+}
+.goosic-sidebar.goosic-sidebar-rail button.goosic-sidebar-playlist {
+  min-height: 40px;
+  padding-left: 0;
+  padding-right: 0;
+}
 .goosic-sidebar.goosic-sidebar-rail button.goosic-account-row { padding-left: 0; padding-right: 0; }
 .goosic-side-panel {
   background: transparent;

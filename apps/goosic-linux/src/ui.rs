@@ -692,7 +692,16 @@ impl Sidebar {
                 continue;
             };
             match row.child() {
-                Some(item) if item.is::<gtk::Label>() => row.set_visible(!rail),
+                Some(item) if item.is::<gtk::Label>() => {
+                    // The heading's label, not its row: the row's visibility is the listener's
+                    // choice in Edit Sidebar.
+                    item.set_visible(!rail);
+                    if rail {
+                        row.add_css_class("goosic-sidebar-heading-row");
+                    } else {
+                        row.remove_css_class("goosic-sidebar-heading-row");
+                    }
+                }
                 Some(item) => {
                     let title = item
                         .last_child()
@@ -712,18 +721,37 @@ impl Sidebar {
                 None => {}
             }
         }
-        // Pins and playlists are titles first, so the rail leaves them to the open sidebar.
-        self.pins.set_visible(
-            !rail
-                && self
-                    .pins
-                    .first_child()
-                    .is_some_and(|c| c.next_sibling().is_some()),
-        );
+        // The rail mirrors the pins by their artwork, as Windows' does; the playlists are titles
+        // first, so it leaves them to the open sidebar.
+        self.fit_pins(rail);
         self.playlists.set_visible(!rail);
         self.account_text.set_visible(!rail);
         self.account_chevron.set_visible(!rail);
         self.footer_divider.set_visible(!rail);
+    }
+
+    /// Shows the pins by their artwork alone on the rail, with each title as its tooltip, or by
+    /// artwork and title in the open sidebar.
+    fn fit_pins(&self, rail: bool) {
+        let mut child = self.pins.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.is::<gtk::Label>() {
+                widget.set_visible(!rail);
+                continue;
+            }
+            let Some(content) = widget.first_child() else {
+                continue;
+            };
+            if let Some(title) = content.last_child() {
+                title.set_visible(!rail);
+            }
+            content.set_halign(if rail {
+                gtk::Align::Center
+            } else {
+                gtk::Align::Fill
+            });
+        }
     }
 
     /// Whether the sidebar shows as its icon rail.
@@ -881,6 +909,11 @@ impl Sidebar {
 
     /// Hides what the listener hid, with any heading left empty, and draws their pins.
     pub fn apply_prefs(&self, prefs: &SidebarPrefs) {
+        self.build_from_prefs(prefs);
+        self.fit_pins(self.is_rail());
+    }
+
+    fn build_from_prefs(&self, prefs: &SidebarPrefs) {
         for (index, entry) in SIDEBAR_ENTRIES.into_iter().enumerate() {
             let Some(row) = i32::try_from(index)
                 .ok()
@@ -896,8 +929,7 @@ impl Sidebar {
         while let Some(child) = self.pins.first_child() {
             self.pins.remove(&child);
         }
-        self.pins
-            .set_visible(!prefs.pins.is_empty() && !self.is_rail());
+        self.pins.set_visible(!prefs.pins.is_empty());
         if prefs.pins.is_empty() {
             return;
         }

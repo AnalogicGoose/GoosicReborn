@@ -4491,6 +4491,15 @@ mod presentation_tests {
             shell.sidebar.is_rail(),
             "Escape folds the panel back to the rail"
         );
+        shell.toggle_sidebar();
+        settle();
+        assert!(shell.overlay_sidebar_open());
+        shell.dismiss_overlay_sidebar();
+        settle();
+        assert!(
+            !shell.overlay_sidebar_open() && shell.sidebar.is_rail(),
+            "a click on the page folds the panel back to the rail"
+        );
         shell.window.set_default_size(1180, 780);
         settle();
         shell
@@ -4568,6 +4577,23 @@ mod presentation_tests {
         );
         settle();
         capture(&shell.window, "sidebar-pins-wide");
+        // The rail mirrors the pins by their artwork, as on Windows.
+        shell.window.set_default_size(1000, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(shell.sidebar.is_rail() && shell.sidebar.pins.is_visible());
+        capture(&shell.window, "sidebar-pins-rail-1000");
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
         shell.edit_sidebar();
         settle();
         let editor = shell
