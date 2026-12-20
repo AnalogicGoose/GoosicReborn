@@ -109,7 +109,7 @@ Existing platform deviations belong in the audit rather than becoming silent new
 | Main player art / glyph hit canvas | 34 art; 30–34 control canvas | Compact visuals with usable native hit targets |
 | Search field maximum width | 620 | Centered pill with adequate space for a query |
 | Default macOS window minimum | 920 by 680 | A platform baseline, not a cross-platform minimum |
-| Mini-player minimum | 260 by 380 | Compact listening presentation with core transport |
+| Mini player | 320 by 154 at rest; 280 to 480 wide on macOS; at least 360 tall with Lyrics or Up Next | Music's mini player: a card that grows downward for a pane |
 
 Use platform accessibility sizing when it requires more space. Do not shrink text, hit targets
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
@@ -489,11 +489,36 @@ opening smoothness. Include a track change with the player closed and check that
 animation stops after minimising or turning on Reduce Motion, and that pausing holds the
 backdrop where it is and resuming carries on without a jump.
 
-Mini player is a compact native listening window with cover, metadata, timeline and core
-transport. Large lyric/queue columns can step aside there, with a route back to the full
-presentation. Always-on-top behavior is a native capability, not a recreated fake titlebar.
-Window close, tray/background and explicit quit follow documented platform preferences;
-presentation changes must not accidentally stop or restart playback.
+The mini player is Music's mini player: a small card that floats above other windows, 320 points
+wide and 154 tall at rest. It is not the full player squeezed down, and it has no title band and
+no "Back to Goosic" button. The top of the card shows a 40-point cover with the title and the
+"Artist — Album" line beside it; below them sit a thin timeline with elapsed and remaining times,
+then shuffle, previous, play or pause, next and repeat, the same five buttons the player bar has.
+The window's own material is the background, so the card takes the desktop behind it.
+
+Pointing at the card crossfades the title away and brings out the controls in its place: More in
+a glass circle, and a glass capsule with Lyrics, Up Next and Volume. Leaving the card puts the
+title back after about a third of a second, so a pointer passing over the edge does not flicker
+it. Keyboard focus and VoiceOver reveal the controls too, because hover is not something they
+can do. Volume turns the capsule into a slider and a mute button in place, growing from the
+speaker's side, so nothing else in the card moves; leaving the card or Escape turns it back.
+Lyrics or Up Next grows the window downward from its top edge, in about a third of a second, to
+show that pane beneath the transport, and the pressed button is filled; pressing it again shrinks
+the card back, and pressing the other swaps the pane. A height the person dragged it to
+is remembered for the next time it opens. Show in Goosic in More returns to the full player in
+the main window. The cover does the same from the keyboard; a pointer never reaches it, because
+pointing at the card brings More out in its place. With reduced motion the crossfades and the resize happen
+at once.
+
+macOS hides the traffic lights at rest and shows them with the controls, at the leading edge, and
+More and the capsule sit at the trailing edge, as Music has them. Windows keeps its caption
+buttons, which it draws at the trailing edge and does not let an app hide, so More and the capsule
+sit at the leading edge there instead. Goosic has no AirPlay button and no artwork header in the
+More menu, so both are left out of Music's design.
+
+Always-on-top behavior is a native capability, not a recreated fake titlebar. Window close,
+tray/background and explicit quit follow documented platform preferences; presentation changes
+must not accidentally stop or restart playback.
 
 ## Settings, feedback and loading
 

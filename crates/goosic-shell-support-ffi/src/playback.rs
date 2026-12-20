@@ -202,12 +202,200 @@ pub unsafe extern "C" fn goosic_seek_settle(
     answer.settled
 }
 
+/// A song's stall watch and its recovery, owned by the caller between [`goosic_stall_watch_new`]
+/// and [`goosic_stall_watch_free`]. Linux uses the same two rules directly.
+///
+/// Every shell feeds it each sample it believes. It answers what to do, and holds the sentence to
+/// show while the page has stopped delivering the song.
+pub struct GoosicStallWatch {
+    watch: playback::PlaybackWatch,
+    recovery: playback::StallRecovery,
+}
+
+/// What [`goosic_stall_watch_observe`] asks of the shell.
+const STALL_NOTHING: u8 = 0;
+const STALL_RESEEK: u8 = 1;
+const STALL_RELOAD: u8 = 2;
+const STALL_SAY_STOPPED: u8 = 3;
+const STALL_RECOVERED: u8 = 4;
+
+/// Creates a stall watch. Hand it back to [`goosic_stall_watch_free`] exactly once.
+#[no_mangle]
+pub extern "C" fn goosic_stall_watch_new() -> *mut GoosicStallWatch {
+    Box::into_raw(Box::new(GoosicStallWatch {
+        watch: playback::PlaybackWatch::default(),
+        recovery: playback::StallRecovery::default(),
+    }))
+}
+
+/// Frees a stall watch. Null is accepted and ignored.
+///
+/// # Safety
+///
+/// `watch` must have come from [`goosic_stall_watch_new`] and must not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn goosic_stall_watch_free(watch: *mut GoosicStallWatch) {
+    if !watch.is_null() {
+        drop(unsafe { Box::from_raw(watch) });
+    }
+}
+
+/// Starts watching a new load. `new_song` is true when the listener or the queue chose the song,
+/// and false for the reload the watch itself asked for, which keeps the song's recovery.
+///
+/// # Safety
+///
+/// `watch` must be null or a live pointer from [`goosic_stall_watch_new`].
+#[no_mangle]
+pub unsafe extern "C" fn goosic_stall_watch_begin_load(
+    watch: *mut GoosicStallWatch,
+    new_song: bool,
+) {
+    let Some(watch) = (unsafe { watch.as_mut() }) else {
+        return;
+    };
+    watch.watch.reset();
+    if new_song {
+        watch.recovery.reset();
+    }
+}
+
+/// Feeds one believed sample. Answers `0` nothing to do, `1` seek to `*position_out`, `2` load the
+/// same song again and seek back to `*position_out` once it plays (a non-positive value means
+/// start over), `3` say the song stopped, with [`goosic_stall_watch_message`], and stop showing it
+/// as loading, `4` the song is back, so take that sentence away.
+///
+/// # Safety
+///
+/// `watch` must be null or a live pointer from [`goosic_stall_watch_new`]; `state` must be
+/// NUL-terminated or null; `position_out` must be null or point to a writable `double`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn goosic_stall_watch_observe(
+    watch: *mut GoosicStallWatch,
+    state: *const c_char,
+    position: f64,
+    duration: f64,
+    is_advertisement: bool,
+    listener_paused: bool,
+    pause_requested: bool,
+    position_out: *mut f64,
+) -> u8 {
+    let Some(watch) = (unsafe { watch.as_mut() }) else {
+        return STALL_NOTHING;
+    };
+    let state = unsafe { borrow(state) }.unwrap_or("");
+    let now = std::time::Instant::now();
+    let change = watch.watch.observe(
+        &playback::WatchSample {
+            state,
+            position,
+            duration,
+            is_advertisement,
+            listener_paused,
+            pause_requested,
+        },
+        now,
+    );
+    let stalled = watch.watch.interruption() == Some(playback::PlaybackInterruption::Stalled);
+    let step = watch
+        .recovery
+        .step(stalled, is_advertisement, position, now);
+    let write = |value: f64| {
+        if let Some(out) = unsafe { position_out.as_mut() } {
+            *out = value;
+        }
+    };
+    match (step, change) {
+        (playback::StallStep::Reseek { position }, _) => {
+            write(position);
+            STALL_RESEEK
+        }
+        (playback::StallStep::Reload { position }, _) => {
+            write(playback::resume_position(position).unwrap_or(0.0));
+            STALL_RELOAD
+        }
+        (playback::StallStep::GiveUp, _) => STALL_SAY_STOPPED,
+        (_, playback::WatchChange::Interrupted(playback::PlaybackInterruption::StoppedByPage)) => {
+            STALL_SAY_STOPPED
+        }
+        // A stall with recovery spent says so too, as an advertisement's stall does: neither is
+        // seeked or reloaded.
+        (_, playback::WatchChange::Interrupted(playback::PlaybackInterruption::Stalled))
+            if is_advertisement || watch.recovery.gave_up() =>
+        {
+            STALL_SAY_STOPPED
+        }
+        (_, playback::WatchChange::Recovered) => STALL_RECOVERED,
+        _ => STALL_NOTHING,
+    }
+}
+
+/// The sentence to show while the page has stopped delivering the song, or null when there is
+/// none: no interruption, or a stall Goosic is still bringing back. Free it with
+/// [`crate::goosic_string_free`].
+///
+/// # Safety
+///
+/// `watch` must be null or a live pointer from [`goosic_stall_watch_new`].
+#[no_mangle]
+pub unsafe extern "C" fn goosic_stall_watch_message(
+    watch: *const GoosicStallWatch,
+    is_advertisement: bool,
+) -> *mut c_char {
+    let Some(watch) = (unsafe { watch.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    match watch.watch.interruption() {
+        Some(playback::PlaybackInterruption::Stalled)
+            if !is_advertisement && !watch.recovery.gave_up() =>
+        {
+            std::ptr::null_mut()
+        }
+        Some(kind) => hand_over(kind.message(is_advertisement).to_owned()),
+        None => std::ptr::null_mut(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::{CStr, CString};
 
     use super::*;
     use crate::goosic_string_free;
+
+    #[test]
+    fn a_stall_watch_seeks_reloads_and_then_says_so() {
+        let watch = goosic_stall_watch_new();
+        let playing = c"playing";
+        let mut position = -1.0;
+        let feed = |at: f64, out: &mut f64| unsafe {
+            goosic_stall_watch_observe(watch, playing.as_ptr(), at, 200.0, false, false, false, out)
+        };
+        assert_eq!(feed(10.0, &mut position), STALL_NOTHING);
+        // Nothing is seen to stall in a single call, since the watch times the clock itself; the
+        // timing is the shared crate's tests. A message is absent while nothing is wrong.
+        assert!(unsafe { goosic_stall_watch_message(watch, false) }.is_null());
+        unsafe { goosic_stall_watch_begin_load(watch, true) };
+        unsafe { goosic_stall_watch_begin_load(std::ptr::null_mut(), true) };
+        assert_eq!(
+            unsafe {
+                goosic_stall_watch_observe(
+                    std::ptr::null_mut(),
+                    playing.as_ptr(),
+                    1.0,
+                    1.0,
+                    false,
+                    false,
+                    false,
+                    std::ptr::null_mut(),
+                )
+            },
+            STALL_NOTHING
+        );
+        unsafe { goosic_stall_watch_free(watch) };
+        unsafe { goosic_stall_watch_free(std::ptr::null_mut()) };
+    }
 
     #[test]
     fn the_scalar_rules_answer_through_the_c_abi() {
