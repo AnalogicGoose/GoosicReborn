@@ -192,9 +192,9 @@ impl Shell {
         self.sidebar.set_rail(geometry.rail);
         self.sidebar_glass.set_halign(gtk::Align::Fill);
         self.sidebar_glass.set_width_request(-1);
-        // The sidebar floats in the window's margin with round corners, as the Mac's does: docked
-        // beside the page, as the rail, or open over the page below the breakpoint.
-        let gap = layout::PANEL_GAP;
+        // The rail floats in the window's margin, as Windows draws it; a docked sidebar is a flush
+        // column, and an open one below the breakpoint lies over the page beside the rail.
+        let gap = if geometry.rail { layout::PANEL_GAP } else { 0 };
         let sidebar_width = if geometry.rail {
             layout::RAIL_WIDTH
         } else {

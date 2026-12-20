@@ -22,13 +22,11 @@ window.goosic-shell { background: @goosic_page; color: #f6f6f9; }
 }
 
 /* Full-height flush frosted sidebar — GlassFrame paints the live GSK blur, veil and border. */
-/* The floating sidebar: GlassFrame draws its round glass, so the content keeps clear of the
-   corners. */
 .goosic-sidebar {
   background: transparent;
   border: 0;
   border-radius: 0;
-  padding: 14px 8px 12px 8px;
+  padding: 12px 6px 8px 6px;
 }
 .goosic-sidebar.goosic-sidebar-overlay {
   background: transparent;
@@ -39,7 +37,7 @@ window.goosic-shell { background: @goosic_page; color: #f6f6f9; }
 }
 /* The icon rail below the docking width, as Windows draws it: icons only, under the button. */
 .goosic-sidebar.goosic-sidebar-rail {
-  padding: 58px 4px 14px 4px;
+  padding: 58px 4px 8px 4px;
 }
 .goosic-sidebar.goosic-sidebar-rail row {
   margin: 1px 0;
