@@ -16,23 +16,23 @@ experimental on all three, and its notes say what each platform's acceptance evi
 
 ## The release cycle
 
-A release is a train that leaves on a schedule. The shape is borrowed from Apple, which is
-reported to build its systems in milestones of four weeks of coding followed by four of
-convergence, when the features are integrated and stabilised. Goosic keeps the shape but not the
-length, because its own history says the work moves in hours, not weeks. Of the 152 feature and
-fix pull requests merged into `development` up to 0.4.8 beta 7, half merged within 12 minutes of being
-opened and three quarters within an hour. Work arrives in bursts: a busy day merges five to
-twenty-four pull requests, and quiet days sit between them. So a train is measured in days.
+A release is a train that leaves on a schedule. The shape is borrowed from Apple, which is reported
+to build its systems in milestones of four weeks of coding followed by four of convergence, when the
+features are integrated and stabilised. Goosic keeps the shape but not the length, because its own
+history says the work moves in hours, not weeks. Of the 152 feature and fix pull requests merged
+into `development` up to 0.4.8 beta 7, half merged within 12 minutes of being opened and three
+quarters within an hour. Work arrives in bursts: a busy day merges five to twenty-four pull
+requests, and quiet days sit between them. So a train is measured in days.
 
-What the history also shows is where the time was missing. Twenty stable releases came out
-between 21 September and 26 November, one every three to four days, and several needed a
-correction straight away: 0.2.6 came 23 minutes after 0.2.5, 0.4.0 five hours after 0.3.2, and
-0.4.5 eighteen hours after 0.4.4. The one release that settled was 0.4.7. Its last beta came out
-on 26 November, only a handful of small changes followed over ten days, and it shipped as stable on 6 December.
-0.4.8 went the other way. A feature merged eleven minutes after beta 1 froze, and seven betas
-followed in six days, each one both fixing the last and adding something new, beta 7 a whole new
-mini player. A beta that adds features cannot become the stable release, because nobody has used
-its new parts yet. The building was never slow; the settling was skipped.
+What the history also shows is where the time was missing. Twenty stable releases came out between
+21 September and 26 November, one every three to four days, and several needed a correction straight
+away: 0.2.6 came 23 minutes after 0.2.5, 0.4.0 five hours after 0.3.2, and 0.4.5 eighteen hours
+after 0.4.4. The one release that settled was 0.4.7. Its last beta came out on 26 November, only a
+handful of small changes followed over ten days, and it shipped as stable on 6 December. 0.4.8 went
+the other way. A feature merged eleven minutes after beta 1 froze, and seven betas followed in six
+days, each one both fixing the last and adding something new, beta 7 a whole new mini player. A beta
+that adds features cannot become the stable release, because nobody has used its new parts yet. The
+building was never slow; the settling was skipped.
 
 **Days one and two are for building.** Features merge into `development` as usual, each with both
 macOS and Windows parts, as AGENTS.md requires. The building ends with the feature freeze on day
