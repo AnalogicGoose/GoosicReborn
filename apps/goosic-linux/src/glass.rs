@@ -146,6 +146,8 @@ pub enum GlassKind {
     Sidebar,
     /// Narrow overlay drawer sidebar over page content.
     SidebarOverlay,
+    /// The sidebar folded to its icon rail: a floating rounded panel, as Windows' rail.
+    SidebarRail,
     /// Right-hand Lyrics / Up Next side panel.
     SidePanel,
     /// Floating bottom playback capsule (full pill).
@@ -179,6 +181,7 @@ impl GlassKind {
         match self {
             Self::Sidebar => 28.0,
             Self::SidebarOverlay | Self::SidePanel => 34.0,
+            Self::SidebarRail => 28.0,
             Self::PlayerPill | Self::PlayerStacked => 32.0,
             Self::SearchPill => 28.0,
             Self::SegmentedPill => 24.0,
@@ -199,6 +202,8 @@ impl GlassKind {
             | Self::ClearCapsule
             | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
+            // The icon rail is a full capsule, like the round glass buttons: half its 64 px width.
+            Self::SidebarRail => 32.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
             Self::Menu => 12.0_f32.min(height / 2.0),
         }
@@ -206,8 +211,8 @@ impl GlassKind {
 
     fn tint(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
-            (Self::Sidebar, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
+            (Self::Sidebar | Self::SidebarRail, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::Sidebar | Self::SidebarRail, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
             (Self::SidebarOverlay, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.94),
             (Self::SidebarOverlay, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.80),
             (Self::SidePanel, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
@@ -232,7 +237,7 @@ impl GlassKind {
 
     fn specular_top(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar | Self::SidebarOverlay | Self::SidePanel, _) => {
+            (Self::Sidebar | Self::SidebarOverlay | Self::SidebarRail | Self::SidePanel, _) => {
                 gdk::RGBA::new(1.0, 1.0, 1.0, 0.04)
             }
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.14),
@@ -262,7 +267,9 @@ impl GlassKind {
     fn liquid_style(self) -> GlassStyle {
         match self {
             Self::ClearCapsule | Self::ClearCircle => GlassStyle::Thin,
-            Self::Sidebar | Self::SidebarOverlay | Self::SidePanel => GlassStyle::Navigation,
+            Self::Sidebar | Self::SidebarOverlay | Self::SidebarRail | Self::SidePanel => {
+                GlassStyle::Navigation
+            }
             _ => GlassStyle::Regular,
         }
     }
@@ -334,7 +341,7 @@ impl GlassKind {
             Self::PlayerPill | Self::PlayerStacked => {
                 Some((0.0, 10.0, 28.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha)))
             }
-            Self::SearchPill | Self::Capsule | Self::Card => {
+            Self::SearchPill | Self::Capsule | Self::Card | Self::SidebarRail => {
                 Some((0.0, 8.0, 22.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.85)))
             }
             Self::SegmentedPill | Self::Circle => {

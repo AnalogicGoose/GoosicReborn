@@ -90,6 +90,9 @@ pub struct Shell {
     queue_visible: Cell<bool>,
     full_open: Cell<bool>,
     sidebar_open: Cell<bool>,
+    /// Whether the sidebar was docked at the last layout, so a resize keeps the listener's choice
+    /// until the window crosses the docking width. None before the first layout.
+    sidebar_docked: Cell<Option<bool>>,
     layout_size: Cell<(i32, i32)>,
     main: gtk::Box,
     content: gtk::Box,
@@ -542,7 +545,7 @@ impl Shell {
                 .default_height(780)
                 .child(&root)
                 .build();
-            window.set_size_request(480, 560);
+            window.set_size_request(layout::MIN_WIDTH, 560);
             window.add_css_class("goosic-shell");
             theme::apply_window(&window, Theme::System);
             let background = Background::start(app, &window);
@@ -590,6 +593,7 @@ impl Shell {
                 queue_visible: Cell::new(false),
                 full_open: Cell::new(false),
                 sidebar_open: Cell::new(true),
+                sidebar_docked: Cell::new(None),
                 layout_size: Cell::new((1180, 780)),
                 main,
                 content,
@@ -1406,10 +1410,7 @@ impl Shell {
     // MARK: navigation
 
     pub fn navigate(self: &Rc<Self>, route: Route) {
-        if self.layout_size.get().0 < 820 {
-            self.sidebar_open.set(false);
-            self.apply_layout();
-        }
+        self.dismiss_overlay_sidebar();
         self.browser.borrow_mut().navigate(route);
         // Selecting a row does not activate it, so this cannot come back here.
         ui::select_route(&self.sidebar.routes, route);
@@ -4512,6 +4513,72 @@ mod presentation_tests {
             "a long status must not stretch the sidebar"
         );
         check_volume_geometry(&shell, &shell.bar, "home-volume-wide");
+        // Below the docking width the sidebar folds to its icon rail, as on Windows; opened, it
+        // lies over the page, Escape folds it again, and growing past the width docks it open.
+        shell.window.set_default_size(1000, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(
+            shell.sidebar.is_rail(),
+            "below 1008 the sidebar is its rail"
+        );
+        assert!(shell.sidebar.root.width() <= layout::RAIL_WIDTH + 4);
+        capture(&shell.window, "home-rail-1000");
+        shell.toggle_sidebar();
+        settle();
+        assert!(!shell.sidebar.is_rail());
+        assert_eq!(
+            shell.main.margin_start(),
+            layout::PANEL_GAP + layout::RAIL_WIDTH,
+            "the open panel lies over the page instead of pushing it"
+        );
+        capture(&shell.window, "home-rail-open-1000");
+        shell.escape();
+        settle();
+        assert!(
+            shell.sidebar.is_rail(),
+            "Escape folds the panel back to the rail"
+        );
+        shell.toggle_sidebar();
+        settle();
+        assert!(shell.overlay_sidebar_open());
+        shell.dismiss_overlay_sidebar();
+        settle();
+        assert!(
+            !shell.overlay_sidebar_open() && shell.sidebar.is_rail(),
+            "a click on the page folds the panel back to the rail"
+        );
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(
+            shell.sidebar_open.get() && !shell.sidebar.is_rail(),
+            "growing past the breakpoint docks the sidebar open again"
+        );
+        shell.window.set_default_size(700, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(shell.sidebar.is_rail());
+        capture(&shell.window, "home-rail-700");
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
         shell.toggle_queue();
         settle();
         capture(&shell.window, "queue-wide");
@@ -4562,6 +4629,23 @@ mod presentation_tests {
         );
         settle();
         capture(&shell.window, "sidebar-pins-wide");
+        // The rail mirrors the pins by their artwork, as on Windows.
+        shell.window.set_default_size(1000, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(shell.sidebar.is_rail() && shell.sidebar.pins.is_visible());
+        capture(&shell.window, "sidebar-pins-rail-1000");
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
         shell.edit_sidebar();
         settle();
         let editor = shell
@@ -4962,7 +5046,7 @@ mod presentation_tests {
             shell.window.width()
         );
         assert!(
-            shell.window.width() <= 500,
+            shell.window.width() <= layout::MIN_WIDTH + 20,
             "the narrow layout must not force a wide window"
         );
         check_volume_geometry(&shell, &shell.bar, "volume-narrow");
@@ -5040,7 +5124,7 @@ mod presentation_tests {
         ui::set_settings_tab("general");
         settle();
         assert!(
-            shell.window.width() <= 500,
+            shell.window.width() <= layout::MIN_WIDTH + 20,
             "settings must fit narrow windows"
         );
         shell.facts.borrow_mut().theme = Theme::Light;
