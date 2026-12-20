@@ -67,6 +67,7 @@ public sealed partial class MainWindow : Window
         ContentStack.SizeChanged += async (_, _) => await LoadMoreIfNearEndAsync();
         WireKeyboard();
         WireFullPlayer();
+        WireMiniPlayer();
         WireLyrics();
         WireMotion();
         WireArtistHero();
