@@ -401,6 +401,9 @@ final class GoosicAppModel: Combine.ObservableObject {
     /// The immersive full-screen player is showing. It displays lyrics, so it asks for them the
     /// way the lyrics panel does.
     @Combine.Published private(set) var fullPlayerOpen = false
+    /// The mini player's Lyrics pane is showing. It asks for lyrics as the panel and the full
+    /// player do, so the pane is filled even while both of those are closed.
+    @Combine.Published private(set) var miniPlayerLyricsOpen = false
     @Combine.Published private(set) var lyrics: GoosicLyrics?
     @Combine.Published private(set) var lyricsStatus = "Nothing playing."
     /// True while lyrics are being looked up (or waiting for the real track length).
@@ -1271,6 +1274,13 @@ final class GoosicAppModel: Combine.ObservableObject {
         if open { loadLyricsIfNeeded() }
     }
 
+    /// Shows or hides the mini player's Lyrics pane. Only presentation changes.
+    func setMiniPlayerLyricsOpen(_ open: Bool) {
+        guard open != miniPlayerLyricsOpen else { return }
+        miniPlayerLyricsOpen = open
+        if open { loadLyricsIfNeeded() }
+    }
+
     func installImportedLyrics(_ document: GoosicLyrics) {
         guard let track = currentTrack, LyricsTiming.valid(document) else {
             announce("Invalid lyrics timing. Check the line and word timestamps.", isError: true)
@@ -1296,7 +1306,7 @@ final class GoosicAppModel: Combine.ObservableObject {
 
     /// Fetches lyrics for the current track, unless they are already loaded for it.
     func loadLyricsIfNeeded(force: Bool = false) {
-        guard lyricsVisible || fullPlayerOpen else { return }
+        guard lyricsVisible || fullPlayerOpen || miniPlayerLyricsOpen else { return }
         guard let track = currentTrack else {
             lyricsRequestVersion &+= 1
             lyrics = nil

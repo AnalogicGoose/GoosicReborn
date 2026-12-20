@@ -128,7 +128,12 @@ private struct NativeMacMiniPlayerContent: View {
             withAnimation(reveal) { volumeOpen = false }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: pane)
-        .onChange(of: pane) { _, next in mountPane(next) }
+        .onChange(of: pane) { _, next in
+            mountPane(next)
+            model.setMiniPlayerLyricsOpen(next == .lyrics)
+        }
+        .onAppear { model.setMiniPlayerLyricsOpen(pane == .lyrics) }
+        .onDisappear { model.setMiniPlayerLyricsOpen(false) }
     }
 
     private func mountPane(_ next: Pane?) {
