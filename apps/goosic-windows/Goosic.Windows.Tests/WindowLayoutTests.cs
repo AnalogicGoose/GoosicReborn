@@ -66,7 +66,7 @@ public class WindowLayoutTests
     [Fact]
     public void ADockedSidebarReservesItsWidth()
     {
-        Assert.Equal(280, WindowLayout.NavigationInset(docked: true, true, 280));
+        Assert.Equal(WindowLayout.PanelGap + 280, WindowLayout.NavigationInset(docked: true, true, 280));
         Assert.Equal(WindowLayout.PanelGap + WindowLayout.SidebarRailWidth,
             WindowLayout.NavigationInset(docked: true, false, 280));
     }

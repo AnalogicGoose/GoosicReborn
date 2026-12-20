@@ -189,12 +189,13 @@ public sealed partial class MainWindow : Window
         // A docked sidebar sits beside the page, so there is nothing to click away from.
         var floating = expanded && _sidebarDocked != true;
         SidebarDismissLayer.Visibility = floating ? Visibility.Visible : Visibility.Collapsed;
-        // Docked, the sidebar is a column against the window's edge rather than a floating panel:
-        // no gap around it, square outer corners, and only a hairline where it meets the page.
-        var docked = expanded && _sidebarDocked == true;
-        Sidebar.Margin = docked ? new Thickness(0) : new Thickness(8);
-        Sidebar.CornerRadius = docked ? new CornerRadius(0) : new CornerRadius(14);
-        Sidebar.BorderThickness = docked ? new Thickness(0, 0, 1, 0) : new Thickness(1);
+        // The sidebar always floats as a rounded glass panel, docked or not, so it reads with the
+        // round glass buttons: 24 px corners on the open panel, a full capsule on the icon rail.
+        Sidebar.Margin = new Thickness(WindowLayout.PanelGap);
+        Sidebar.CornerRadius = new CornerRadius(expanded
+            ? WindowLayout.SidebarCornerRadius
+            : WindowLayout.SidebarRailWidth / 2);
+        Sidebar.BorderThickness = new Thickness(1);
         var visible = expanded ? Visibility.Visible : Visibility.Collapsed;
         SidebarBrandName.Visibility = visible;
         SidebarMoreButton.Visibility = visible;

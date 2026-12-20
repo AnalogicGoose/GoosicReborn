@@ -1530,7 +1530,7 @@
             <Border x:Name="SidebarDismissLayer" Background="Transparent" Visibility="Collapsed"
                     Tapped="OnDismissSidebar" AutomationProperties.AccessibilityView="Raw" />
             <Border x:Name="Sidebar" HorizontalAlignment="Left" Width="280" Margin="8"
-                    CornerRadius="14" Background="{ThemeResource GoosicSidebarAcrylicBrush}"
+                    CornerRadius="24" Background="{ThemeResource GoosicSidebarAcrylicBrush}"
                     BorderThickness="1" BorderBrush="{ThemeResource GoosicPillBorderBrush}">
                 <Grid x:Name="SidebarLayout" Padding="7,8,7,8" RowSpacing="4">
                     <Grid.RowDefinitions>
