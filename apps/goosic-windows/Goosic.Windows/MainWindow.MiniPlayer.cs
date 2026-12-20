@@ -408,7 +408,7 @@ public sealed partial class MainWindow : Window
         var menu = BuildNowPlayingMenu(track, inFullPlayer: true);
         menu.Items.Insert(0, new MenuFlyoutSeparator());
         var show = new MenuFlyoutItem { Text = "Show in Goosic", Icon = new FontIcon { Glyph = "\uE740" } };
-        show.Click += (_, _) => SetMiniPlayer(false);
+        show.Click += (_, _) => RunWhenClosed(menu, () => SetMiniPlayer(false));
         menu.Items.Insert(0, show);
         menu.ShowAt(MiniPlayerMoreButton, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
     }

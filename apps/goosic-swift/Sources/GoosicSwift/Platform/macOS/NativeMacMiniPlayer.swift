@@ -14,6 +14,8 @@ enum NativeMacMiniPlayerLayout {
     static let defaultWidth: CGFloat = 320
     /// The strip the traffic lights sit in, which the hover controls share.
     static let headerHeight: CGFloat = 58
+    /// How long the window takes to grow for a pane or shrink back, in seconds.
+    static let resizeDuration: Double = 0.32
 }
 
 /// The mini player, as Music's is: a small card with the cover, title and transport that keeps
@@ -55,6 +57,11 @@ private struct NativeMacMiniPlayerContent: View {
     enum Pane { case lyrics, queue }
 
     @State private var pane: Pane?
+    /// The pane drawn under the transport. It outlives `pane` by the length of the shrink: the
+    /// queue is a `List`, and AppKit asserts when a table view is torn down while its window is
+    /// in the live resize that the animated frame change starts.
+    @State private var mountedPane: Pane?
+    @State private var unmount: Task<Void, Never>?
     @State private var hovering = false
     @State private var volumeOpen = false
     @State private var timelineHovered = false
@@ -81,8 +88,8 @@ private struct NativeMacMiniPlayerContent: View {
                 .padding(.top, 6)
             transport
                 .padding(.top, 2)
-            if let pane {
-                paneContent(pane)
+            if let mountedPane {
+                paneContent(mountedPane)
                     .padding(.top, 10)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
@@ -116,6 +123,28 @@ private struct NativeMacMiniPlayerContent: View {
             withAnimation(reveal) { volumeOpen = false }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: pane)
+        .onChange(of: pane) { _, next in mountPane(next) }
+    }
+
+    private func mountPane(_ next: Pane?) {
+        unmount?.cancel()
+        unmount = nil
+        if let next {
+            mountedPane = next
+            return
+        }
+        guard !reduceMotion else {
+            mountedPane = nil
+            return
+        }
+        // The pane is clipped away as the window shrinks; it leaves once the resize has ended.
+        unmount = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int(NativeMacMiniPlayerLayout.resizeDuration * 1000) + 80))
+            guard !Task.isCancelled, pane == nil else { return }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { mountedPane = nil }
+        }
     }
 
     private func pointer(inside: Bool) {
@@ -658,7 +687,7 @@ private struct NativeMacMiniPlayerWindow: NSViewRepresentable {
                 return
             }
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.32
+                context.duration = NativeMacMiniPlayerLayout.resizeDuration
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
                 context.allowsImplicitAnimation = true
                 window.animator().setFrame(frame, display: true)
