@@ -140,9 +140,12 @@ pub fn blur_enabled() -> bool {
     BLUR.with(Cell::get)
 }
 
+/// The floating sidebar's corner radius, round enough to sit with the capsule buttons.
+pub const SIDEBAR_RADIUS: f32 = 24.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlassKind {
-    /// Flush full-height docked sidebar.
+    /// The docked sidebar, floating in from the window's edges with round corners.
     Sidebar,
     /// Narrow overlay drawer sidebar over page content.
     SidebarOverlay,
@@ -191,9 +194,13 @@ impl GlassKind {
         }
     }
 
-    fn corner_radius(self, height: f32) -> f32 {
+    fn corner_radius(self, width: f32, height: f32) -> f32 {
         match self {
-            Self::Sidebar | Self::SidebarOverlay | Self::SidePanel => 0.0,
+            Self::SidePanel => 0.0,
+            // The sidebar floats in from the window's edges with round corners, as the Mac's does,
+            // and the rail is a full capsule like the round glass buttons.
+            Self::Sidebar | Self::SidebarOverlay => SIDEBAR_RADIUS.min(width / 2.0),
+            Self::SidebarRail => width.min(height) / 2.0,
             Self::PlayerPill
             | Self::SearchPill
             | Self::SegmentedPill
@@ -202,7 +209,7 @@ impl GlassKind {
             | Self::ClearCapsule
             | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
-            Self::Card | Self::SidebarRail => 14.0_f32.min(height / 2.0),
+            Self::Card => 14.0_f32.min(height / 2.0),
             Self::Menu => 12.0_f32.min(height / 2.0),
         }
     }
@@ -253,7 +260,6 @@ impl GlassKind {
             (_, true) => gdk::RGBA::new(0.0, 0.0, 0.0, 0.11),
         };
         let widths = match self {
-            Self::Sidebar | Self::SidebarOverlay => [0.0, 1.0, 0.0, 0.0],
             Self::SidePanel => [0.0, 0.0, 0.0, 1.0],
             _ => [1.0, 1.0, 1.0, 1.0],
         };
@@ -301,7 +307,7 @@ impl GlassKind {
     ) -> Option<(f32, f32, f32, gdk::RGBA)> {
         if matches!(
             self,
-            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle | Self::Menu
+            Self::SidePanel | Self::ClearCapsule | Self::ClearCircle | Self::Menu
         ) {
             return None;
         }
@@ -346,11 +352,8 @@ impl GlassKind {
                 Some((0.0, 5.0, 16.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.72)))
             }
             Self::SidebarOverlay => Some((8.0, 0.0, 28.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
-            Self::Sidebar
-            | Self::SidePanel
-            | Self::ClearCapsule
-            | Self::ClearCircle
-            | Self::Menu => None,
+            Self::Sidebar => Some((0.0, 8.0, 22.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.6))),
+            Self::SidePanel | Self::ClearCapsule | Self::ClearCircle | Self::Menu => None,
         }
     }
 }
@@ -537,7 +540,7 @@ mod imp {
             let Some(frame_glass) = liquid.as_mut() else {
                 return false;
             };
-            let radius = kind.corner_radius(height);
+            let radius = kind.corner_radius(width, height);
             let material = Material {
                 style: kind.liquid_style(),
                 dark: kind.liquid_dark(light),
@@ -599,7 +602,7 @@ mod imp {
                 let light = self.light.get();
                 let high_contrast = self.high_contrast.get();
                 let bounds = graphene::Rect::new(0.0, 0.0, width, height);
-                let radius = kind.corner_radius(height);
+                let radius = kind.corner_radius(width, height);
                 let rounded = gsk::RoundedRect::from_rect(bounds, radius);
 
                 if high_contrast {
@@ -608,7 +611,6 @@ mod imp {
                     snapshot.pop();
                     let white = gdk::RGBA::new(1.0, 1.0, 1.0, 1.0);
                     let widths = match kind {
-                        GlassKind::Sidebar | GlassKind::SidebarOverlay => [0.0, 2.0, 0.0, 0.0],
                         GlassKind::SidePanel => [0.0, 0.0, 0.0, 2.0],
                         _ => [2.0, 2.0, 2.0, 2.0],
                     };

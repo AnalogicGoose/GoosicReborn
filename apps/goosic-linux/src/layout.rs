@@ -55,13 +55,15 @@ pub fn window(width: i32, sidebar: bool, panel: bool) -> Layout {
     let right = if panel && !narrow { panel_width } else { 0 };
     let docked = docks(width, sidebar_width, right);
     let rail = !sidebar;
-    // A docked open sidebar takes its column; otherwise the page starts beside the rail, and an
-    // open sidebar below the breakpoint floats over the page instead of pushing it.
-    let left = if docked && sidebar {
-        sidebar_width
-    } else {
-        PANEL_GAP + RAIL_WIDTH
-    };
+    // The sidebar floats in from the window's edge. Docked and open, the page starts beside it;
+    // otherwise the page starts beside the rail, and an open sidebar below the breakpoint floats
+    // over the page instead of pushing it.
+    let left = PANEL_GAP
+        + if docked && sidebar {
+            sidebar_width
+        } else {
+            RAIL_WIDTH
+        };
     // When both panels leave too little room, the right inspector floats over the page.
     let right = if width - left - right < 440 { 0 } else { right };
     let available = width - left - right - 40;
@@ -158,7 +160,11 @@ mod tests {
         // As Windows: docked from 1008, the rail below it.
         assert!(!window(1007, true, false).docked);
         assert!(window(1008, true, false).docked);
-        assert_eq!(window(1008, true, false).left, 212);
+        assert_eq!(
+            window(1008, true, false).left,
+            220,
+            "a floating 212 sidebar and its gap"
+        );
         // Open below the breakpoint, the panel floats over the page, which stays beside the rail.
         let overlay = window(900, true, false);
         assert!(!overlay.rail && !overlay.docked);
