@@ -807,36 +807,45 @@ button.goosic-mini-cover-button {
   color: alpha(white, 0.55);
 }
 
-button.goosic-mini-circle, .goosic-mini-circle > button {
-  min-width: 34px;
-  min-height: 34px;
+/* More and the capsule are glass with a faint rim, as on the Mac. The buttons inside the capsule
+   are bare glyphs, so it reads as one pill rather than buttons inside a button. */
+.goosic-mini-player button.goosic-mini-circle,
+.goosic-mini-player .goosic-mini-circle > button {
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid alpha(white, 0.10);
-  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.12);
+  background: alpha(white, 0.12);
   background-image: none;
   color: #ffffff;
   box-shadow: none;
 }
-button.goosic-mini-circle:hover, .goosic-mini-circle > button:hover { background: alpha(white, 0.18); }
-.goosic-mini-capsule {
+.goosic-mini-player button.goosic-mini-circle:hover,
+.goosic-mini-player .goosic-mini-circle > button:hover { background: alpha(white, 0.20); }
+.goosic-mini-player .goosic-mini-capsule {
   min-height: 34px;
   padding: 1px;
   border-radius: 999px;
-  border: 1px solid alpha(white, 0.10);
-  background: alpha(white, 0.10);
+  border: 1px solid alpha(white, 0.12);
+  background: alpha(white, 0.12);
 }
-.goosic-mini-capsule button {
+.goosic-mini-player .goosic-mini-capsule button {
   min-width: 32px;
   min-height: 32px;
   padding: 0;
+  border: 0;
   border-radius: 999px;
   background: transparent;
+  background-image: none;
   color: #ffffff;
   box-shadow: none;
+  outline-color: transparent;
 }
-.goosic-mini-capsule button:hover { background: alpha(white, 0.14); }
-.goosic-mini-capsule button:checked { background: alpha(white, 0.94); color: #141418; }
+.goosic-mini-player .goosic-mini-capsule button:hover { background: alpha(white, 0.10); }
+.goosic-mini-player .goosic-mini-capsule button:focus-visible { outline: 2px solid alpha(white, 0.6); }
+/* The pane that is showing is a filled circle with the glyph in the card's colour. */
+.goosic-mini-player .goosic-mini-capsule button:checked { background: alpha(white, 0.94); color: #262626; }
 scale.goosic-mini-volume trough { min-height: 4px; border-radius: 999px; background: alpha(white, 0.22); }
 scale.goosic-mini-volume highlight { border-radius: 999px; background: #ffffff; }
 scale.goosic-mini-volume slider {

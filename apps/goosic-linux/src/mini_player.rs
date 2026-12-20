@@ -263,7 +263,7 @@ impl MiniPlayer {
         more.add_css_class("goosic-mini-circle");
 
         let lyrics_toggle = gtk::ToggleButton::builder()
-            .icon_name("format-justify-left-symbolic")
+            .icon_name("chat-message-new-symbolic")
             .tooltip_text("Lyrics")
             .build();
         let queue_toggle = gtk::ToggleButton::builder()
