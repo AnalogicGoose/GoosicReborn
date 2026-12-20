@@ -46,14 +46,15 @@ struct GoosicMacApp: SwiftUI.App {
         .defaultSize(width: 1_280, height: 800)
         .commands { NativeMacCommands(store: store) }
 
-        // The full player in a small always-on-top window. It is the same layout, not a second
-        // one to keep in step; playback stays in the main window, where the player surface is.
+        // The mini player: a small card above other windows, as Music's is. Playback stays in
+        // the main window, where the player surface is mounted.
         SwiftUI.Window("Mini Player", id: NativeMacMiniPlayer.windowID) {
             NativeMacMiniPlayer(store: store)
                 .tint(.goosicAccent)
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 320, height: 470)
+        .defaultSize(width: NativeMacMiniPlayerLayout.defaultWidth, height: NativeMacMiniPlayerLayout.collapsedHeight)
 
         // Settings is a window of its own, as Music's is, and the scene gives the app menu its
         // Settings… item and ⌘, without a command of ours.
@@ -140,58 +141,6 @@ struct NativeMacSleepTimerMenu: SwiftUI.View {
                 SwiftUI.Button("Turn Off", systemImage: "xmark.circle") { model.setSleepTimer(nil) }
             }
         }
-    }
-}
-
-/// The mini player's window: the full player's layout, compact, floating above other windows.
-struct NativeMacMiniPlayer: SwiftUI.View {
-    static let windowID = "mini-player"
-    @ObservedObject var store: NativeMacModelStore
-    @SwiftUI.Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-
-    var body: some SwiftUI.View {
-        SwiftUI.Group {
-            if store.model.currentTrack != nil {
-                NativeMacFullPlayer(store: store, clock: store.model.clock, compact: true)
-                    .ignoresSafeArea()
-            } else {
-                SwiftUI.ContentUnavailableView(
-                    "Nothing playing", systemImage: "music.note",
-                    description: SwiftUI.Text("Choose a song in Goosic to see it here.")
-                )
-            }
-        }
-        .frame(minWidth: 260, minHeight: 380)
-        .background(NativeMacFloatingWindow())
-        .preferredColorScheme(store.model.theme.colorScheme)
-        .environment(\.goosicArtworkModel, store.model)
-        .environment(\.goosicReduceMotion, systemReduceMotion || store.model.reduceMotion)
-        .modifier(NativeMacWindowActivity())
-    }
-}
-
-/// Keeps the hosting window above others and joins it to every Space, as a mini player should.
-private struct NativeMacFloatingWindow: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { configure(view.window) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        configure(nsView.window)
-    }
-
-    private func configure(_ window: NSWindow?) {
-        guard let window else { return }
-        // Only what differs is written. This runs on every SwiftUI update, and setting a
-        // window property to the value it already has still asks AppKit for another layout
-        // pass, which fed a layout loop that ended in the "Update Constraints in Window" crash.
-        if window.level != .floating { window.level = .floating }
-        if !window.collectionBehavior.contains(.canJoinAllSpaces) { window.collectionBehavior.insert(.canJoinAllSpaces) }
-        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
-        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
-        if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
     }
 }
 

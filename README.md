@@ -61,19 +61,19 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.7** (macOS and Windows)
-- **Latest experimental:** **0.4.8 beta 6** (macOS, Windows, and Linux) &#x2014; opens albums and artists from the playing song’s name, restores library artist pages and improves playlist covers, lyrics and full-player rendering.
+- **Latest experimental:** **0.4.8 beta 7** (macOS, Windows, and Linux) &#x2014; a redesigned mini player on every desktop, recovery for songs that stall, and a Linux sidebar that folds into an icon strip in narrow windows.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 6](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.6) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
+| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 7](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
 To install the experimental Linux Flatpak bundle:
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user Goosic-0.4.8-beta.6-linux-x86_64.flatpak
+flatpak install --user Goosic-0.4.8-beta.7-linux-x86_64.flatpak
 flatpak run io.github.analogicgoose.Goosic
 ```
 
