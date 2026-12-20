@@ -210,8 +210,8 @@ public sealed partial class MainWindow : Window
         Add(menu, "Start Radio", MenuGlyphs.Radio, async () => await PlayEntryAsync(Model.StartStation(track)));
         if (!inFullPlayer)
         {
-            Add(menu, "Full-Screen Player", MenuGlyphs.FullScreen, () => SetFullPlayerOpen(true));
-            Add(menu, "Mini Player", MenuGlyphs.MiniPlayer, () => SetMiniPlayer(true));
+            Add(menu, "Full-Screen Player", MenuGlyphs.FullScreen, () => RunWhenClosed(menu, () => SetFullPlayerOpen(true)));
+            Add(menu, "Mini Player", MenuGlyphs.MiniPlayer, () => RunWhenClosed(menu, () => SetMiniPlayer(true)));
             Add(menu, "Lyrics", MenuGlyphs.Lyrics, () => OnToggleLyrics(this, new RoutedEventArgs()));
             Add(menu, "Playing Next", MenuGlyphs.Queue, () => OnToggleQueue(this, new RoutedEventArgs()));
         }
@@ -333,6 +333,25 @@ public sealed partial class MainWindow : Window
         item.Click += (_, _) => action();
         menu.Items.Add(item);
         return item;
+    }
+
+    /// <summary>Runs an action that reshapes the window once the menu that chose it has closed.</summary>
+    /// <remarks>
+    /// Resizing the window, or changing its presenter, while the menu is still open lays the menu
+    /// out again under the pointer, and the release of the same press then invokes whichever
+    /// item has moved beneath it. Show in Goosic in the mini player's menu restarted the song as
+    /// a station that way, because Start Radio sits right below it.
+    /// </remarks>
+    private void RunWhenClosed(MenuFlyout menu, Action action)
+    {
+        void Closed(object? sender, object e)
+        {
+            menu.Closed -= Closed;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => action());
+        }
+
+        menu.Closed += Closed;
+        menu.Hide();
     }
 
     private void CopyLink(string link)

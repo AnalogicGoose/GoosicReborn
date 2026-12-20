@@ -193,7 +193,10 @@ public sealed partial class MainWindow : Window
         // no gap around it, square outer corners, and only a hairline where it meets the page.
         var docked = expanded && _sidebarDocked == true;
         Sidebar.Margin = docked ? new Thickness(0) : new Thickness(8);
-        Sidebar.CornerRadius = docked ? new CornerRadius(0) : new CornerRadius(14);
+        // The icon rail is a full capsule, like the round glass buttons; the open panel keeps 14.
+        Sidebar.CornerRadius = docked
+            ? new CornerRadius(0)
+            : new CornerRadius(expanded ? 14 : WindowLayout.SidebarRailWidth / 2);
         Sidebar.BorderThickness = docked ? new Thickness(0, 0, 1, 0) : new Thickness(1);
         var visible = expanded ? Visibility.Visible : Visibility.Collapsed;
         SidebarBrandName.Visibility = visible;

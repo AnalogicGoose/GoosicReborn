@@ -558,6 +558,14 @@ final class GoosicAppModel: Combine.ObservableObject {
         officialPlaybackHost.onNeverStarted = { [weak self] requestedVideoID in
             self?.officialTrackNeverStarted(requestedVideoID)
         }
+        officialPlaybackHost.onStallReload = { [weak self] videoID, adoptions in
+            self?.officialTrackStalled(videoID: videoID, adoptions: adoptions)
+        }
+        officialPlaybackHost.onPlaybackStopped = { [weak self] message in
+            guard let self, let message else { return }
+            // As on Linux and Windows: the page stopped the song, so it is not shown as paused.
+            self.announce(message, isError: true)
+        }
         officialPlaybackHost.onLoadingChanged = { [weak self] loading in
             guard let self, self.isLoadingTrack != loading else { return }
             self.isLoadingTrack = loading
@@ -3673,6 +3681,23 @@ final class GoosicAppModel: Combine.ObservableObject {
         guard playbackState.owner == .officialWebView else { return }
         guard officialPlaybackHost.loadedVideoID != nil else { return }
         skipRefusedTrack(requestedVideoID: requestedVideoID)
+    }
+
+    /// The song stalled and seeking in place did not bring it back, so it is loaded again under the
+    /// lease already held, as another version is adopted; `StallWatch` seeks back to where it
+    /// stopped once it plays. A listener's pause holds.
+    private func officialTrackStalled(videoID: String, adoptions: Int) {
+        guard !accountOperationInProgress else { return }
+        guard playbackState.owner == .officialWebView, playbackTransition == .idle else { return }
+        guard officialPlaybackHost.loadedVideoID == videoID else { return }
+        officialPlaybackHost.load(
+            videoID: videoID,
+            generation: playbackState.generation,
+            volume: volume,
+            muted: isMuted,
+            adoptions: adoptions,
+            startPaused: listenerPaused
+        )
     }
 
     /// Marks the listener's song as refused and moves the queue past it.
