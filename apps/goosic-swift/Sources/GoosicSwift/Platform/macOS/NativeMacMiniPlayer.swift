@@ -619,6 +619,8 @@ private struct NativeMacMiniPlayerWindow: NSViewRepresentable {
         private var expanded: Bool?
         private var buttonsShown: Bool?
         private var expandedHeight = NativeMacMiniPlayerLayout.defaultExpandedHeight
+        /// Counts resizes, so an animation that a newer toggle replaced leaves the window limits alone.
+        private var resizeGeneration = 0
 
         func apply(_ state: NativeMacMiniPlayerWindow, to window: NSWindow?) {
             guard let window else { return }
@@ -670,6 +672,8 @@ private struct NativeMacMiniPlayerWindow: NSViewRepresentable {
         }
 
         private func resize(_ window: NSWindow, expanded: Bool, animate: Bool) {
+            resizeGeneration &+= 1
+            let generation = resizeGeneration
             let wasExpanded = self.expanded == true
             self.expanded = expanded
             if wasExpanded {
@@ -690,8 +694,10 @@ private struct NativeMacMiniPlayerWindow: NSViewRepresentable {
             let bar = window.frame.height - window.contentRect(forFrameRect: window.frame).height
             window.contentMaxSize = NSSize(width: layout.maximumWidth, height: .greatestFiniteMagnitude)
             window.contentMinSize = NSSize(width: layout.minimumWidth, height: layout.collapsedHeight - bar)
-            let settle: @MainActor () -> Void = { [weak window] in
-                guard let window else { return }
+            // A pane toggled again mid-animation starts a newer resize; the older one's limits
+            // would then fight the size the newer one is moving to.
+            let settle: @MainActor () -> Void = { [weak self, weak window] in
+                guard let window, let self, self.resizeGeneration == generation else { return }
                 if expanded {
                     window.contentMinSize = NSSize(width: layout.minimumWidth, height: layout.expandedMinimumHeight - bar)
                 } else {
