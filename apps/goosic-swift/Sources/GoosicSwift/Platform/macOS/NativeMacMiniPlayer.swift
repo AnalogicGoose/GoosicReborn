@@ -56,7 +56,7 @@ private struct NativeMacMiniPlayerContent: View {
 
     enum Pane { case lyrics, queue }
     /// The window's controls that keyboard focus can land on.
-    enum Control: Hashable { case more, lyrics, queue, volume, mute }
+    enum Control: Hashable { case more, lyrics, queue, volume, mute, timeline }
 
     @State private var pane: Pane?
     /// The pane drawn under the transport. It outlives `pane` by the length of the shrink: the
@@ -391,7 +391,7 @@ private struct NativeMacMiniPlayerContent: View {
     private var timeline: some View {
         let total = max(model.duration, 1)
         let position = isScrubbing ? scrubPosition : min(model.displayedPosition, total)
-        let thick = isScrubbing || timelineHovered
+        let thick = isScrubbing || timelineHovered || focusedControl == .timeline
         return VStack(spacing: 4) {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
@@ -435,6 +435,15 @@ private struct NativeMacMiniPlayerContent: View {
             guard model.isSeekable, !busy else { return }
             let step = direction == .increment ? 10.0 : -10.0
             model.seek(to: min(max(position + step, 0), total))
+        }
+        // As on the full player: the timeline takes focus and the arrow keys move ten seconds.
+        .focusable(model.isSeekable && !busy)
+        .focused($focusedControl, equals: .timeline)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            guard model.isSeekable, !busy else { return }
+            if direction == .left { model.seek(to: max(position - 10, 0)) }
+            if direction == .right { model.seek(to: min(position + 10, total)) }
         }
         .onChange(of: model.currentTrack?.id) { _, _ in isScrubbing = false }
     }
