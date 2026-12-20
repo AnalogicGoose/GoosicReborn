@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
     private bool _miniSeeking;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _miniHide;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _miniResize;
+    /// <summary>The running resize's frame handler, taken off the timer before another starts.</summary>
+    private global::Windows.Foundation.TypedEventHandler<Microsoft.UI.Dispatching.DispatcherQueueTimer, object>? _miniResizeStep;
 
     /// <summary>Where the side panel lives in the page, kept while the mini player holds it.</summary>
     private readonly record struct SidePanelHome(
@@ -104,7 +106,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            _miniResize?.Stop();
+            CancelMiniResize();
             _miniHide?.Stop();
             SetMiniVolumeOpen(false);
             if (_sidePanel.IsOpen)
@@ -218,7 +220,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Grows or shrinks the window from its top edge, eased, over a few frames.</summary>
     private void ResizeMiniPlayer(double height, bool animate)
     {
-        _miniResize?.Stop();
+        CancelMiniResize();
         var scale = Scale;
         var width = (int)Math.Round(MiniPlayerLayout.Width * scale);
         var from = AppWindow.Size.Height / scale;
@@ -232,10 +234,8 @@ public sealed partial class MainWindow : Window
         _miniResize ??= DispatcherQueue.CreateTimer();
         _miniResize.Interval = TimeSpan.FromMilliseconds(16);
         _miniResize.IsRepeating = true;
-        _miniResize.Tick += Step;
-        _miniResize.Start();
-
-        void Step(Microsoft.UI.Dispatching.DispatcherQueueTimer timer, object _)
+        global::Windows.Foundation.TypedEventHandler<Microsoft.UI.Dispatching.DispatcherQueueTimer, object> step = null!;
+        step = (timer, _) =>
         {
             var progress = (DateTimeOffset.Now - started) / MiniPlayerLayout.ResizeDuration;
             var now = MiniPlayerLayout.Step(from, height, progress);
@@ -243,9 +243,32 @@ public sealed partial class MainWindow : Window
             if (progress >= 1 || !_miniPlayer)
             {
                 timer.Stop();
-                timer.Tick -= Step;
+                timer.Tick -= step;
+                if (_miniResizeStep == step)
+                {
+                    _miniResizeStep = null;
+                }
             }
+        };
+        _miniResizeStep = step;
+        _miniResize.Tick += step;
+        _miniResize.Start();
+    }
+
+    /// <summary>
+    /// Stops a resize still under way and takes its frame handler off the shared timer, so a
+    /// pane toggled again mid-resize animates toward its own height alone. Left on, the earlier
+    /// handler kept pulling toward the old height and stopped the timer at its own deadline.
+    /// </summary>
+    private void CancelMiniResize()
+    {
+        _miniResize?.Stop();
+        if (_miniResize is not null && _miniResizeStep is not null)
+        {
+            _miniResize.Tick -= _miniResizeStep;
         }
+
+        _miniResizeStep = null;
     }
 
     // ---- The controls that come out on hover -----------------------------------------------
