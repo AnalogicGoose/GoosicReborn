@@ -77,7 +77,7 @@ public static class WindowLayout
     /// </remarks>
     public static bool SidebarDocks(double windowWidth, double sidePanelInset = 0) =>
         windowWidth >= DockedSidebarFrom
-        && windowWidth - PanelGap - SidebarWidth(Classify(windowWidth), windowWidth) - sidePanelInset
+        && windowWidth - SidebarWidth(Classify(windowWidth), windowWidth) - sidePanelInset
             - 2 * PlayerEdgeClearance >= PlayerTwoRowMinimum;
 
     /// <summary>
@@ -88,16 +88,13 @@ public static class WindowLayout
     public static bool SidebarExpandedAfterResize(bool wasDocked, bool nowDocked, bool expanded) =>
         wasDocked == nowDocked ? expanded : nowDocked;
 
-    /// <summary>The open sidebar's corner radius, matching the Linux shell's floating sidebar.</summary>
-    public const double SidebarCornerRadius = 24;
-
     /// <summary>
     /// How far the page is pushed in by navigation. A docked, expanded sidebar sits flush against
     /// the window's edge and reserves exactly its width; the overlay panel never pushes the page,
     /// and the floating rail reserves its own width plus the gap around it.
     /// </summary>
     public static double NavigationInset(bool docked, bool expanded, double expandedWidth) =>
-        PanelGap + (docked && expanded ? expandedWidth : SidebarRailWidth);
+        docked && expanded ? expandedWidth : PanelGap + SidebarRailWidth;
 
     /// <summary>
     /// Where the pill sits and how wide it is, from the window's left edge.
