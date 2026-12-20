@@ -78,7 +78,13 @@ public sealed partial class MainWindow : Window
                 }
                 break;
             case ShellCommand.Escape:
-                if (FullPlayer.Visibility == Visibility.Visible)
+                // The mini player keeps the full player visible beneath it, so its own volume
+                // slider has to close first, or Escape would leave the mini player instead.
+                if (_miniPlayer && _miniVolumeOpen)
+                {
+                    SetMiniVolumeOpen(false);
+                }
+                else if (FullPlayer.Visibility == Visibility.Visible)
                 {
                     SetFullPlayerOpen(false);
                 }
