@@ -769,8 +769,132 @@ button.goosic-full-cover-button {
 }
 .goosic-full-title { font-size: 20px; font-weight: 700; color: #ffffff; }
 .goosic-full-subtitle { font-size: 14px; }
-.goosic-mini-title { font-size: 16px; font-weight: 700; color: #ffffff; }
-.goosic-mini-subtitle { font-size: 12.5px; }
+/*
+ * The mini player: Music's small card, with the sizes the Mac and Windows mini players use
+ * (`docs/UI_DESIGN.md`). The window itself is clear, so the card's rounded corners show the
+ * desktop behind them as the Mac's window does.
+ */
+window.goosic-shell.goosic-mini-player,
+window.goosic-shell.goosic-mini-player.goosic-high-contrast {
+  background: transparent;
+  box-shadow: none;
+}
+.goosic-mini-card {
+  background: rgba(38, 38, 38, 0.97);
+  border: 1px solid alpha(white, 0.10);
+  border-radius: 14px;
+  color: #ffffff;
+}
+.goosic-high-contrast .goosic-mini-card { background: #000000; border-color: #ffffff; }
+.goosic-mini-cover { border-radius: 6px; background: alpha(white, 0.10); }
+button.goosic-mini-cover-button {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+.goosic-mini-player .goosic-track-links { padding: 0; min-height: 0; }
+.goosic-mini-player .goosic-track-links > button { padding: 0; min-height: 0; background: transparent; }
+.goosic-mini-title { font-size: 14px; font-weight: 600; color: #ffffff; }
+.goosic-mini-subtitle { font-size: 12px; color: alpha(white, 0.55); }
+.goosic-mini-time {
+  font-size: 10px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+  color: alpha(white, 0.55);
+}
+
+button.goosic-mini-circle, .goosic-mini-circle > button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid alpha(white, 0.10);
+  background: alpha(white, 0.10);
+  background-image: none;
+  color: #ffffff;
+  box-shadow: none;
+}
+button.goosic-mini-circle:hover, .goosic-mini-circle > button:hover { background: alpha(white, 0.18); }
+.goosic-mini-capsule {
+  min-height: 34px;
+  padding: 1px;
+  border-radius: 999px;
+  border: 1px solid alpha(white, 0.10);
+  background: alpha(white, 0.10);
+}
+.goosic-mini-capsule button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #ffffff;
+  box-shadow: none;
+}
+.goosic-mini-capsule button:hover { background: alpha(white, 0.14); }
+.goosic-mini-capsule button:checked { background: alpha(white, 0.94); color: #141418; }
+scale.goosic-mini-volume trough { min-height: 4px; border-radius: 999px; background: alpha(white, 0.22); }
+scale.goosic-mini-volume highlight { border-radius: 999px; background: #ffffff; }
+scale.goosic-mini-volume slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px 0;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+/* The timeline: a thin capsule that thickens under the pointer or while dragged, with no knob. */
+scale.goosic-mini-timeline { min-height: 14px; padding: 0; margin: 0; }
+scale.goosic-mini-timeline trough {
+  min-height: 5px;
+  border-radius: 999px;
+  background: alpha(white, 0.16);
+  transition: min-height 200ms ease-out;
+}
+scale.goosic-mini-timeline:hover trough, scale.goosic-mini-timeline:active trough { min-height: 8px; }
+scale.goosic-mini-timeline highlight { border-radius: 999px; background: alpha(white, 0.70); }
+scale.goosic-mini-timeline:hover highlight { background: alpha(white, 0.90); }
+scale.goosic-mini-timeline slider {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0;
+}
+scale.goosic-mini-timeline:disabled { opacity: 0.5; }
+
+.goosic-mini-player .goosic-mini-transport button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  background-image: none;
+  color: #ffffff;
+  box-shadow: none;
+  outline-color: transparent;
+}
+.goosic-mini-player .goosic-mini-transport button:hover { background: alpha(white, 0.10); }
+.goosic-mini-player .goosic-mini-transport button:focus-visible { outline: 2px solid alpha(white, 0.6); }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-play { min-width: 44px; min-height: 40px; }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary { color: alpha(white, 0.55); }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary:checked,
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary.goosic-control-active {
+  color: #ffffff;
+  background: alpha(white, 0.14);
+}
+.goosic-mini-player .goosic-mini-transport button:disabled { opacity: 0.4; }
+.goosic-mini-divider { background: alpha(white, 0.10); min-height: 1px; }
 
 button.goosic-glass-circle, .goosic-glass-circle-menu > button {
   background: transparent;
