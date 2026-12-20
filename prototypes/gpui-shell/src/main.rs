@@ -8,7 +8,7 @@ mod playback;
 
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, rgb, size, App, Bounds, Context,
-    FontWeight, Hsla, SharedString, Window, WindowBounds, WindowOptions,
+    FontWeight, Hsla, Role, SharedString, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
 use spark_glass::GlassPreset;
@@ -95,7 +95,12 @@ impl Shell {
         let client = match playback::spawn_service() {
             Ok(client) => {
                 let client = std::sync::Arc::new(client);
-                playback::claim(&client, updates.clone());
+                // For measuring the shell at idle: start the service but load nothing.
+                if std::env::var_os("GOOSIC_SPIKE_IDLE").is_none() {
+                    playback::claim(&client, updates.clone());
+                } else {
+                    status.line = "Idle: no song requested.".into();
+                }
                 Some(client)
             }
             Err(error) => {
@@ -248,6 +253,9 @@ fn shelf(title: &'static str, cards: &'static [Card]) -> impl IntoElement {
 
 fn nav_item(label: &'static str, selected: bool) -> impl IntoElement {
     div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
         .px_3()
         .py(px(7.))
         .rounded(px(8.))
@@ -331,7 +339,16 @@ impl Render for Shell {
             .gap_6()
             .pt(px(40.))
             .pl(px(28.))
-            .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child("Home"))
+            .child(
+                div()
+                    .id("home-heading")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label("Home")
+                    .text_size(px(30.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Home"),
+            )
             .child(shelf("Listen again", LISTEN_AGAIN))
             .child(shelf("Your daily discover", DAILY));
 
@@ -351,7 +368,15 @@ impl Render for Shell {
                     .items_center()
                     .gap_4()
                     .px_5()
-                    .child(div().text_size(px(18.)).child("⏮  ⏸  ⏭"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .text_size(px(18.))
+                            .child(div().id("previous").role(Role::Button).aria_label("Previous").child("⏮"))
+                            .child(div().id("pause").role(Role::Button).aria_label("Pause").child("⏸"))
+                            .child(div().id("next").role(Role::Button).aria_label("Next").child("⏭")),
+                    )
                     .child(
                         div()
                             .size(px(40.))
@@ -371,6 +396,9 @@ impl Render for Shell {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .id("now-playing")
+                                    .role(Role::Label)
+                                    .aria_label(SharedString::from(now_playing.clone()))
                                     .child(SharedString::from(now_playing)),
                             )
                             .child(

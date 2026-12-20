@@ -34,7 +34,10 @@ pub fn glass(preset: GlassPreset, dark: bool) -> impl IntoElement {
                 ambient_reflection: surface.material.ambient_reflection,
                 interaction: interaction_energy(surface.interaction),
             };
-            window.paint_glass(bounds, px(surface.geometry.radius() / scale), params);
+            // GOOSIC_SPIKE_NO_GLASS measures the shell without the glass pass.
+            if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_none() {
+                window.paint_glass(bounds, px(surface.geometry.radius() / scale), params);
+            }
         },
     )
     .absolute()
