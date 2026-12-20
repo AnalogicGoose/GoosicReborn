@@ -389,12 +389,18 @@ public sealed partial class MainWindow : Window
         }
 
         _miniVolumeOpen = open;
-        if (!open && MiniPlayerVolume.FocusState != FocusState.Unfocused)
+
+        // Focus inside the slider panel would vanish with it, so it moves to the Volume button
+        // that comes back in its place. The buttons show first, since a hidden one takes no focus.
+        var focused = open ? FocusState.Unfocused
+            : MiniPlayerVolume.FocusState != FocusState.Unfocused ? MiniPlayerVolume.FocusState
+            : MiniPlayerMuteButton.FocusState;
+        MiniPlayerPaneButtons.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        if (focused != FocusState.Unfocused)
         {
-            MiniPlayerMuteButton.Focus(FocusState.Programmatic);
+            MiniPlayerVolumeButton.Focus(focused == FocusState.Pointer ? FocusState.Programmatic : focused);
         }
 
-        MiniPlayerPaneButtons.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         MiniPlayerVolumePanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         MiniPlayerVolumePanel.Opacity = open && !AnimationsEnabled ? 1 : MiniPlayerVolumePanel.Opacity;
         MiniPlayerPaneButtons.Opacity = !open && !AnimationsEnabled ? 1 : MiniPlayerPaneButtons.Opacity;
