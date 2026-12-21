@@ -7,6 +7,7 @@ use goosic_protocol::{
 };
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
 
+mod navigation;
 mod operations;
 
 #[derive(Default)]
@@ -23,6 +24,10 @@ pub enum UpdateStatus {
 #[derive(Default)]
 pub struct ShellState {
     pub accounts: Option<AccountsSnapshot>,
+    connection: Option<navigation::Connection>,
+    pending: Option<navigation::Pending>,
+    revision: u64,
+    pub page_failed: bool,
     pub route: String,
     pub history: Vec<String>,
     pub page: Option<CatalogPage>,
@@ -51,6 +56,8 @@ impl ShellState {
 #[cfg(test)]
 mod tests {
     mod mapping;
+    mod navigation;
     mod pages;
+    mod player;
     mod queue;
 }

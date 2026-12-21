@@ -1,3 +1,4 @@
+use super::navigation::Direction;
 use super::{ShellState, Unavailable};
 use goosic_protocol::{CatalogItem, LyricsDocument, PlaybackState};
 use goosic_shell_support::queue_engine::{Command, Outcome, QueueTrack};
@@ -58,6 +59,59 @@ impl ShellState {
         self.queue.handle(Command::Refused { video_id })
     }
 
+    /// ShellViewModel.cs:1458 LoadRouteAsync
+    pub fn load_route(
+        &mut self,
+        route: String,
+        remember_current_route: bool,
+        library_section: Option<String>,
+    ) -> Result<(), Unavailable> {
+        if library_section.is_some() {
+            return Err(Unavailable("library"));
+        }
+        self.browse(
+            route,
+            if remember_current_route {
+                Direction::Push
+            } else {
+                Direction::Replace
+            },
+        )
+    }
+
+    /// ShellViewModel.cs:1598 GoBackAsync
+    pub fn go_back(&mut self) -> Result<(), Unavailable> {
+        let route = self.history.last().cloned().ok_or(Unavailable("history"))?;
+        self.browse(route, Direction::Back)
+    }
+
+    /// ShellViewModel.FeedNavigation.cs:44 CancelPendingNavigationExceptSearch
+    pub fn cancel_pending_navigation_except_search(&mut self) -> Result<(), Unavailable> {
+        // Search has its own provider. This slot only holds anonymous browse requests.
+        self.pending = None;
+        Ok(())
+    }
+
+    /// ShellViewModel.cs:1064 ReportPlayback
+    pub fn report_playback(&mut self, sample: PlaybackState) -> Result<bool, Unavailable> {
+        // Only service-acknowledged state reaches this adapter. Filter late UI deliveries.
+        if sample.owner != goosic_protocol::Owner::OfficialWebView
+            || sample.sample_sequence == 0
+            || sample.account_id.as_ref()
+                != self
+                    .accounts
+                    .as_ref()
+                    .and_then(|a| a.active_account_id.as_ref())
+            || self.player.as_ref().is_some_and(|old| {
+                (sample.generation, sample.sample_sequence) <= (old.generation, old.sample_sequence)
+            })
+        {
+            return Ok(false);
+        }
+        self.player = Some(sample);
+        Ok(true)
+    }
+
     pending! {
         "ShellViewModel.Account.cs:257 RefreshAccountsAsync" => refresh_accounts() -> ();
         "ShellViewModel.Account.cs:347 SignInAsync" => sign_in() -> ();
@@ -79,7 +133,6 @@ impl ShellState {
         "ShellViewModel.Account.cs:1062 OwnsPlaylist" => owns_playlist(playlist_id: String) -> bool;
         "ShellViewModel.ArtistHero.cs:68 LocalArtworkAsync" => local_artwork(remote: Option<String>) -> Option<String>;
         "ShellViewModel.FeedNavigation.cs:25 KeepCurrentPageOnReselect" => keep_current_page_on_reselect() -> bool;
-        "ShellViewModel.FeedNavigation.cs:44 CancelPendingNavigationExceptSearch" => cancel_pending_navigation_except_search() -> ();
         "ShellViewModel.Lyrics.cs:171 InstallImportedLyrics" => install_imported_lyrics(document: LyricsDocument, track: QueueTrack) -> ();
         "ShellViewModel.Lyrics.cs:205 IsWellFormed" => is_well_formed(document: LyricsDocument) -> bool;
         "ShellViewModel.PlaylistEditing.cs:41 BeginPlaylistEdit" => begin_playlist_edit() -> ();
@@ -131,14 +184,11 @@ impl ShellState {
         "ShellViewModel.cs:903 CanChangeTrack" => can_change_track() -> bool;
         "ShellViewModel.cs:921 CanAdjustSound" => can_adjust_sound() -> bool;
         "ShellViewModel.cs:1060 ReportLoading" => report_loading(loading: bool) -> ();
-        "ShellViewModel.cs:1064 ReportPlayback" => report_playback(sample: PlaybackState) -> bool;
         "ShellViewModel.cs:1202 ConfirmEndedByPage" => confirm_ended_by_page(video_id: String) -> bool;
         "ShellViewModel.cs:1259 LoadLyricsAsync" => load_lyrics(force: bool) -> ();
         "ShellViewModel.cs:1379 ReportStatus" => report_status(message: String) -> ();
         "ShellViewModel.cs:1410 DismissToast" => dismiss_toast() -> ();
         "ShellViewModel.cs:1428 StartAsync" => start() -> ();
-        "ShellViewModel.cs:1458 LoadRouteAsync" => load_route(route: String, remember_current_route: bool, library_section: Option<String>) -> ();
-        "ShellViewModel.cs:1598 GoBackAsync" => go_back() -> ();
         "ShellViewModel.cs:1644 OpenEntityAsync" => open_entity(kind: String, id: String, title: String, remember: bool) -> ();
         "ShellViewModel.cs:1796 SearchAsync" => search(query: String, filter: String, remember: bool, update_input: bool) -> ();
         "ShellViewModel.cs:1895 ReportDetail" => report_detail(message: String) -> ();
