@@ -47,20 +47,21 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. Next, C1 and C2.
+**Doing:** #409 merged into #406, security finding resolved at 66b09bb. C1 #410,
+guest dispatch #411 and C2 on `feature/gpui-contract-state` await review.
+C2 maps 93 operations. Eight use QueueEngine and 85 explicitly refuse.
 
-**Next up** (Codex rewrites this list as it goes):
+**Next up:**
 
-1. C1, `docs/WEB_HOST_PROTOCOL.md`, and the web host speaking it.
-2. C2, `ShellState`, with routes, catalog pages, queue and player.
-3. The web host at transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
-   WebKitGTK; per-account profiles.
-4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
-5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.
+1. Connect routes, page history and service-acknowledged player state to C2.
+2. Finish C1 volume bootstrap, ad-safe seek, play outcomes and isolated profiles.
+   Remove the spike guest load when Claude migrates helper.rs.
+3. Sign-in, private catalog, likes, library, playlist editing and continuation counts.
+4. Lyrics, saved queue, sleep timer, stall recovery and page swaps.
 
-**Awaiting live check:** nothing yet.
+**Awaiting live check:** guest transport on Windows and Linux after client migration.
 
-**Blocked on:** nothing.
+**Blocked on:** both leads’ approvals for the contracts. Continue on stacked branches.
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
