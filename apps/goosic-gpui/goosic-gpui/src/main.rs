@@ -45,11 +45,11 @@ fn main() {
         .run(|cx: &mut App| {
             artwork::install(cx);
             goosic_gpui_kit::init(cx);
+            preferences::Preferences::install(cx);
             if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
                 gallery::open(cx);
                 return;
             }
-            preferences::Preferences::install(cx);
             // Replaced by the window's own appearance as soon as there is a window.
             cx.set_global(Theme::new(false));
             let (width, height) = std::env::var("GOOSIC_WINDOW")

@@ -6,6 +6,7 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Pixels, Role, Shared
 
 use crate::components::{draw_glyph, focus_ring, focus_state, picture, Artwork, OnClick};
 use crate::icons::Icon;
+use crate::motion::hover_fill;
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
 /// What a row leads with.
@@ -241,6 +242,7 @@ impl RenderOnce for TrackRow {
         }
 
         let play = self.on_play;
+        let id = self.id.clone();
         let row = div()
             .id(self.id)
             .group(group)
@@ -259,7 +261,9 @@ impl RenderOnce for TrackRow {
             .rounded(Radius::ROW)
             .track_focus(&focus)
             .when(chosen, |row| row.bg(colors.selection))
-            .when(!chosen, |row| row.hover(move |row| row.bg(hover)))
+            .when(!chosen, |row| {
+                row.child(hover_fill(&id, Radius::ROW, hover))
+            })
             .on_click(move |event, window, cx| {
                 if event.is_keyboard() || event.click_count() == 2 {
                     play(event, window, cx);

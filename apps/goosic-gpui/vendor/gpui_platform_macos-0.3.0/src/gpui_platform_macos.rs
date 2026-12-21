@@ -11,6 +11,7 @@ mod keyboard;
 mod pasteboard;
 mod quick_look;
 mod system_notifications;
+mod touch;
 
 #[cfg(feature = "screen-capture")]
 mod screen_capture;

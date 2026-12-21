@@ -7,27 +7,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goosic_gpui::state::{Order, Place, ShellState};
+use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
     decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
-    ButtonStyle, Glass, Heading, Icon, IconButton, Popover, Radius, ScrollView, Segmented, Size,
-    Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
+    Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Animation, AnimationExt,
-    Bounds, Context, Entity, FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Bounds, Context, Entity,
+    FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
-use crate::full_player::{self, FullPlayer};
+use crate::full_player::FullPlayer;
 use crate::hero::{page_theme, visibility, Hero};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
@@ -78,8 +78,8 @@ pub struct Shell {
     dialog: Option<Entity<Dialog>>,
     full: Entity<FullPlayer>,
     full_open: bool,
-    /// The full player has finished sliding over the window.
-    full_settled: bool,
+    /// What the side panel last showed, drawn while it closes.
+    last_panel: Panel,
     mini: Option<WindowHandle<MiniPlayer>>,
     mini_opening: bool,
     backdrop: Backdrop,
@@ -93,6 +93,8 @@ pub struct Shell {
     scroll: ScrollHandle,
     notice: Option<SharedString>,
     notices: u64,
+    /// The notice is up. Its words stay while it leaves.
+    noticing: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -221,7 +223,7 @@ impl Shell {
             dialog: None,
             full,
             full_open: false,
-            full_settled: false,
+            last_panel: Panel::Lyrics,
             mini: None,
             mini_opening: false,
             backdrop: Backdrop::default(),
@@ -233,6 +235,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             notice: None,
             notices: 0,
+            noticing: false,
             focus,
             _subscriptions: subscriptions,
         };
@@ -567,23 +570,13 @@ impl Shell {
             return self.say("Choose a song to start listening.".into(), cx);
         }
         self.full_open = true;
-        self.full_settled = cx.global::<Theme>().reduce_motion;
         self.volume_open.update(cx, |open, _| *open = false);
         self.take_focus(window, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(full_player::SLIDE).await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.full_settled = shell.full_open;
-                cx.notify();
-            });
-        })
-        .detach();
         cx.notify();
     }
 
     fn leave_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.full_open, false) {
-            self.full_settled = false;
             self.take_focus(window, cx);
             cx.notify();
         }
@@ -795,11 +788,12 @@ impl Shell {
         self.notices += 1;
         let this_one = self.notices;
         self.notice = Some(text.into());
+        self.noticing = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE).await;
             let _ = this.update(cx, |shell, cx| {
                 if shell.notices == this_one {
-                    shell.notice = None;
+                    shell.noticing = false;
                     cx.notify();
                 }
             });
@@ -819,20 +813,35 @@ impl Render for Shell {
             (false, true) => Form::Overlay,
             (_, false) => Form::Rail,
         };
-        // The overlay floats over the page; only a docked panel or the rail pushes it in.
-        let reserved = if form == Form::Docked {
-            Size::SIDEBAR_WIDTH
-        } else {
-            Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL
-        };
+        let up = |on: bool| if on { 1. } else { 0. };
+        let docked = up(form == Form::Docked);
+        let docked = follow("sidebar-docks", docked, Motion::PanelSwap, window, cx);
+        let floated = up(form == Form::Overlay);
+        let floated = follow("sidebar-floats", floated, Motion::Popup, window, cx);
+        // The overlay floats over the page; only a docked panel or the rail pushes it in, and the
+        // page and the player glide with it.
+        let rail = Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL;
+        let reserved = rail + (Size::SIDEBAR_WIDTH - rail) * docked;
         // Lyrics and Up Next take room beside the page, or float over it in a narrow window.
-        let side_open = self.panel.is_some();
+        self.last_panel = self.panel.unwrap_or(self.last_panel);
+        let side_open = up(self.panel.is_some());
+        let side_open = follow("side-opens", side_open, Motion::PanelSwap, window, cx);
         let floats = width < Size::NARROW_BELOW;
-        let panel = if side_open && !floats {
-            Size::SIDE_PANEL
-        } else {
+        let panel = if floats {
             px(0.)
+        } else {
+            Size::SIDE_PANEL * side_open
         };
+        let full_shown = up(self.full_open);
+        let full_shown = follow(
+            "full-slides",
+            full_shown,
+            Motion::FullPlayerSlide,
+            window,
+            cx,
+        );
+        let noticed = up(self.noticing);
+        let noticed = follow("notice-rises", noticed, Motion::Notice, window, cx);
         let insets = Insets {
             left: reserved + Space::GUTTER,
             right: panel + Space::GUTTER,
@@ -883,6 +892,14 @@ impl Render for Shell {
             song.and_then(|song| song.thumbnail.clone())
         };
         self.backdrop.show(artwork.as_deref(), window, cx);
+        let hero_here = up(self.hero.is_some() && self.state.read(cx).loading().is_none());
+        let hero_shown = follow(
+            SharedString::from(format!("hero-{key}")),
+            hero_here,
+            Motion::Backdrop,
+            window,
+            cx,
+        );
 
         let state = self.state.read(cx);
         let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
@@ -931,7 +948,7 @@ impl Render for Shell {
             })
         );
         let artist_hero = self.hero.as_ref().filter(|_| settled);
-        let tint = Hero::tint(artist_hero);
+        let tint = blend(Hero::tint(None), Hero::tint(artist_hero), hero_shown);
         let page_theme = if is_artist {
             page_theme(&theme, tint)
         } else {
@@ -1171,14 +1188,19 @@ impl Render for Shell {
                             linear_color_stop(gpui::black().opacity(0.55), 1.),
                         )),
                 )
-                .child(div().pl(reserved).child(decor::hero_backdrop(
-                    art,
-                    artist_hero.is_some_and(|hero| hero.portrait),
-                    (visible, hero_height),
-                    visibility(scrolled, hero_height),
-                    tint,
-                    &page_theme,
-                )))
+                .child(
+                    div()
+                        .pl(reserved)
+                        .opacity(hero_shown)
+                        .child(decor::hero_backdrop(
+                            art,
+                            artist_hero.is_some_and(|hero| hero.portrait),
+                            (visible, hero_height),
+                            visibility(scrolled, hero_height),
+                            tint,
+                            &page_theme,
+                        )),
+                )
         });
         let top = if is_artist {
             px(0.)
@@ -1194,7 +1216,7 @@ impl Render for Shell {
         let art_behind = (!is_artist)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
-                self.backdrop.layer(tint)
+                self.backdrop.layer(tint, None)
             })
             .flatten();
         scroller = if is_artist || art_behind.is_some() {
@@ -1222,6 +1244,9 @@ impl Render for Shell {
             div().size_full().child(
                 scroller.child(
                     div()
+                        // What a page keeps, such as how far each shelf has scrolled and whether
+                        // it has arrived, is that page's own.
+                        .id(SharedString::from(format!("page-{key}")))
                         .flex()
                         .flex_col()
                         .gap(Space::SHELF_GAP)
@@ -1307,7 +1332,7 @@ impl Render for Shell {
                 choose: choose.clone(),
             });
 
-        let side = self.panel.map(|panel| {
+        let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
             let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
                 Size::PLAYER_STACKED_HEIGHT
             } else {
@@ -1315,8 +1340,8 @@ impl Render for Shell {
             };
             let pick = choose.clone();
             let content = match panel {
-                Panel::Lyrics => self.lyrics.clone().into_any_element(),
-                Panel::UpNext => self.queue.clone().into_any_element(),
+                Panel::Lyrics => fades("side-lyrics", self.lyrics.clone()),
+                Panel::UpNext => fades("side-queue", self.queue.clone()),
             };
             let picker = Segmented::new(
                 "side-panel",
@@ -1344,13 +1369,17 @@ impl Render for Shell {
                     if floats {
                         // Clear of the player, whose button closes it.
                         side.top(Size::TITLE_BAR)
-                            .right(Size::SIDEBAR_INSET)
+                            .right(Size::SIDEBAR_INSET - Space::XL * (1. - side_open))
+                            .opacity(side_open)
                             .bottom(player + Size::PLAYER_BOTTOM_CLEARANCE * 2.)
                             .rounded(Radius::SIDEBAR)
                             .overflow_hidden()
                             .pt(Space::L)
                     } else {
-                        side.top_0().right_0().bottom_0().pt(Size::TITLE_BAR)
+                        side.top_0()
+                            .right(Size::SIDE_PANEL * (side_open - 1.))
+                            .bottom_0()
+                            .pt(Size::TITLE_BAR)
                     }
                 })
                 .occlude()
@@ -1382,26 +1411,34 @@ impl Render for Shell {
                         .child(div().flex_1().min_h_0().child(content)),
                 )
         });
-        let full = self.full_open.then(|| {
-            let sheet = div()
+        // Up from the window's foot and back down, as one piece.
+        let full = (full_shown > 0.).then(|| {
+            div()
                 .absolute()
                 .left_0()
+                .top(window.viewport_size().height * (1. - full_shown))
                 .size_full()
-                .child(self.full.clone());
-            if self.full_settled {
-                return sheet.top_0().into_any_element();
-            }
-            let height = window.viewport_size().height;
-            // Up from the window's foot, as one piece.
-            let slide =
-                Animation::new(full_player::SLIDE).with_easing(|t: f32| 1. - (1. - t).powi(3));
-            sheet
-                .with_animation("full-slide", slide, move |sheet, done| {
-                    sheet.top(height * (1. - done))
-                })
-                .into_any_element()
+                .child(self.full.clone())
         });
-        let who = Who::of(self.state.read(cx));
+        // The rail is there until a wider form has taken its place.
+        let forms = [
+            (Form::Rail, 1. - docked.max(floated)),
+            (Form::Docked, docked),
+            (Form::Overlay, floated),
+        ];
+        let sidebars = forms.map(|(form, shown)| {
+            (shown > 0.).then(|| Sidebar {
+                form,
+                shown,
+                width: Size::SIDEBAR_WIDTH,
+                current: place.clone(),
+                who: Who::of(self.state.read(cx)),
+                scale: window.scale_factor(),
+                on_open: on_open.clone(),
+                on_menu: on_menu.clone(),
+                on_account: on_account.clone(),
+            })
+        });
 
         focus_navigation(div().id("shell").track_focus(&self.focus))
             .on_key_down(cx.listener(Self::key_pressed))
@@ -1418,7 +1455,7 @@ impl Render for Shell {
                     .left_0()
                     .size_full()
                     // Kept as it was, and neither seen nor reached, under the full player.
-                    .when(self.full_settled, |under| under.invisible())
+                    .when(full_shown >= 1., |under| under.invisible())
                     .child(page)
                     .child(title_bar)
                     .when(on_search, |root| {
@@ -1448,25 +1485,26 @@ impl Render for Shell {
                                 })),
                         )
                     })
-                    .child(Sidebar {
-                        form,
-                        width: Size::SIDEBAR_WIDTH,
-                        current: place.clone(),
-                        who,
-                        scale: window.scale_factor(),
-                        on_open,
-                        on_menu,
-                        on_account,
-                    })
+                    .children(sidebars.into_iter().flatten())
                     .children(about),
             )
             .children(full)
             .child(self.menus.clone())
             .children(self.dialog.clone())
-            .children(self.notice.clone().map(|text| Toast::new("notice", text)))
+            .children(
+                self.notice
+                    .clone()
+                    .filter(|_| noticed > 0.)
+                    .map(|text| Toast::new("notice", text).shown(noticed)),
+            )
             .children(frame::caption(window, &theme))
             .children(frame::edges(window, &theme))
     }
+}
+
+/// One face of a panel, fading in as it takes the other's place.
+fn fades(id: &'static str, content: impl IntoElement) -> gpui::AnyElement {
+    arrive(id, px(0.), content).fills().into_any_element()
 }
 
 #[cfg(test)]

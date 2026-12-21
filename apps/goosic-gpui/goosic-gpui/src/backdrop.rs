@@ -3,10 +3,12 @@
 //! stretched, so scrolling and resizing cost no more than drawing one image.
 
 use std::sync::Arc;
+use std::time::Instant;
 
+use goosic_gpui_kit::{Motion, Theme};
 use gpui::{
-    div, img, prelude::*, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit, RenderImage,
-    Resource, Window,
+    div, img, prelude::*, relative, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit,
+    RenderImage, Resource, Window,
 };
 
 use crate::artwork::sized_artwork_url;
@@ -26,55 +28,112 @@ const EDGE: usize = 64;
 /// The blur's reach, as a part of the picture.
 const SIGMA: f32 = 0.08;
 
+/// How far the drifting picture reaches past each edge, as a part of the window, and how much of
+/// that it moves by.
+const PAST: f32 = 0.22;
+const DRIFTS: f32 = 0.2;
+
 #[derive(Default)]
 pub struct Backdrop {
     url: Option<String>,
     image: Option<Arc<RenderImage>>,
+    /// The last song's, until the next has faded in over it.
+    before: Option<Arc<RenderImage>>,
+    changed: Option<Instant>,
+    /// How far the change has come.
+    part: f32,
 }
 
 impl Backdrop {
     /// Holds the blurred cover for `url`, asking for the cover when it is not here yet. The window
-    /// is drawn again once it arrives.
+    /// is drawn again once it arrives, and the last one stays until then.
     pub fn show(&mut self, url: Option<&str>, window: &mut Window, cx: &mut App) {
         let wanted = url.and_then(|url| sized_artwork_url(url, 226));
         if self.url != wanted {
             if let Some(old) = self.image.take() {
-                cx.drop_image(old, Some(window));
+                if let Some(older) = self.before.replace(old) {
+                    cx.drop_image(older, Some(window));
+                }
             }
+            self.changed = wanted.is_none().then(Instant::now);
             self.url = wanted;
         }
-        let Some(url) = self.url.clone().filter(|_| self.image.is_none()) else {
-            return;
-        };
-        let resource = Resource::Uri(url.into());
-        if let Some(Ok(cover)) = window.use_asset::<ImgResourceLoader>(&resource, cx) {
-            cx.remove_asset::<ImgResourceLoader>(&resource);
-            let size = cover.size(0);
-            let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-            self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
-                .and_then(|pixels| image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels))
-                .map(|picture| Arc::new(RenderImage::new(vec![image::Frame::new(picture)])));
+        if let Some(url) = self.url.clone().filter(|_| self.image.is_none()) {
+            let resource = Resource::Uri(url.into());
+            if let Some(Ok(cover)) = window.use_asset::<ImgResourceLoader>(&resource, cx) {
+                cx.remove_asset::<ImgResourceLoader>(&resource);
+                let size = cover.size(0);
+                let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+                self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
+                    .and_then(|pixels| image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels))
+                    .map(|picture| Arc::new(RenderImage::new(vec![image::Frame::new(picture)])));
+                self.changed = Some(Instant::now());
+            }
+        }
+        let still = cx.global::<Theme>().reduce_motion;
+        self.part = 0.;
+        if let Some(changed) = self.changed {
+            match Motion::Backdrop
+                .progress(changed.elapsed())
+                .filter(|_| !still)
+            {
+                Some(part) => {
+                    self.part = part;
+                    window.request_animation_frame();
+                }
+                None => {
+                    self.part = 1.;
+                    if let Some(old) = self.before.take() {
+                        cx.drop_image(old, Some(window));
+                    }
+                }
+            }
         }
     }
 
-    /// The picture over all of its parent, under `tint`.
-    pub fn layer(&self, tint: Hsla) -> Option<AnyElement> {
-        let image = self.image.clone()?;
-        Some(
-            div()
+    /// The picture over all of its parent, under `tint`. `drift` is how far round it has gone:
+    /// the colours wander, and at 0 they rest.
+    pub fn layer(&self, tint: Hsla, drift: Option<f32>) -> Option<AnyElement> {
+        let whole = || div().absolute().top_0().left_0().size_full();
+        let still = |image: &Arc<RenderImage>| {
+            img(image.clone())
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(
-                    img(image)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                )
-                .child(div().absolute().top_0().left_0().size_full().bg(tint))
+                .object_fit(ObjectFit::Fill)
+        };
+        let wanders = |image: &Arc<RenderImage>, (x, y): (f32, f32)| {
+            still(image)
+                .left(relative(x * DRIFTS - PAST))
+                .top(relative(y * DRIFTS - PAST))
+                .w(relative(1. + 2. * PAST))
+                .h(relative(1. + 2. * PAST))
+        };
+        let draw = |image: &Arc<RenderImage>| match drift {
+            None => whole().child(still(image)),
+            // Two copies going round at different paces never line up the same way for long.
+            Some(turn) => whole()
+                .overflow_hidden()
+                .child(wanders(image, (turn.sin(), (turn * 0.7).cos())))
+                .child(wanders(image, ((turn * 1.3).cos(), -(turn * 0.9).sin())).opacity(0.5)),
+        };
+        // From nothing, or to nothing, the tint comes and goes with the picture.
+        let shown = match (&self.before, &self.image) {
+            (None, None) => return None,
+            (None, Some(_)) => self.part,
+            (Some(_), None) => 1. - self.part,
+            (Some(_), Some(_)) => 1.,
+        };
+        Some(
+            whole()
+                .opacity(shown)
+                .children(self.before.as_ref().map(draw))
+                .children(self.image.as_ref().map(|image| {
+                    let over = if self.before.is_some() { self.part } else { 1. };
+                    draw(image).opacity(over)
+                }))
+                .child(whole().bg(tint))
                 .into_any_element(),
         )
     }

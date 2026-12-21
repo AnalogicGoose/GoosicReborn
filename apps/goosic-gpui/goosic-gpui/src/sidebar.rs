@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use goosic_gpui::state::{Place, Section, ShellState, LIKED_MUSIC};
+use goosic_gpui_kit::motion::{Marker, MarkerStyle};
 use goosic_gpui_kit::{
     focus_region, glass_surface, AccountRow, Artwork, Glass, Icon, IconButton, ListRow, Radius,
     Size, Space, TextRole, Theme,
@@ -198,6 +199,8 @@ type OnMenu = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Sidebar {
     pub form: Form,
+    /// How far it has come out, from 0 to 1.
+    pub shown: f32,
     pub width: gpui::Pixels,
     pub current: Option<Place>,
     pub who: Who,
@@ -209,7 +212,7 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    fn row(&self, entry: &'static Entry) -> AnyElement {
+    fn row(&self, entry: &'static Entry, marks: &(Marker, Marker)) -> AnyElement {
         let open = self.on_open.clone();
         let to = entry.to.clone();
         let here = self.current.as_ref();
@@ -219,6 +222,7 @@ impl Sidebar {
         )
         .icon(entry.icon)
         .compact(self.form == Form::Rail)
+        .marked(&marks.0, &marks.1)
         .selected(here.is_some_and(|here| to.leads_to(here)))
         .on_click(move |_, window, cx| open(to.clone(), window, cx))
         .into_any_element()
@@ -227,13 +231,17 @@ impl Sidebar {
 
 impl Sidebar {
     /// The account's own playlists, with their covers, under All Playlists.
-    fn playlists(&self) -> impl Iterator<Item = AnyElement> + '_ {
-        self.who.playlists.iter().map(|(id, title, picture)| {
+    fn playlists<'a>(
+        &'a self,
+        marks: &'a (Marker, Marker),
+    ) -> impl Iterator<Item = AnyElement> + 'a {
+        self.who.playlists.iter().map(move |(id, title, picture)| {
             let to = Destination::Playlist(id.clone(), title.clone());
             let here = self.current.as_ref();
             let open = self.on_open.clone();
             ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
                 .icon(Icon::Playlist)
+                .marked(&marks.0, &marks.1)
                 .thumbnail(cover(picture.as_deref(), px(19.), self.scale))
                 .selected(here.is_some_and(|here| to.leads_to(here)))
                 .on_click(move |_, window, cx| open(to.clone(), window, cx))
@@ -244,6 +252,21 @@ impl Sidebar {
     fn destinations(&self, theme: &Theme) -> impl IntoElement {
         let rail = self.form == Form::Rail;
         let header = theme.text(TextRole::SidebarHeader);
+        let marks = (Marker::default(), Marker::default());
+        let fill = MarkerStyle {
+            color: theme.colors.selection,
+            radius: if rail {
+                Radius::ROW
+            } else {
+                Radius::SIDEBAR_ROW
+            },
+            shadow: Vec::new(),
+        };
+        let line = MarkerStyle {
+            color: theme.colors.accent,
+            radius: px(1.5),
+            shadow: Vec::new(),
+        };
         let mut list = div()
             .id("destinations")
             .role(Role::List)
@@ -260,7 +283,10 @@ impl Sidebar {
                     list.px(Space::S + Space::XXS)
                 }
             })
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .child(marks.0.track("marker", fill))
+            .child(marks.1.track("marker-line", line));
         for (heading, entries) in GROUPS {
             if let (Some(heading), false) = (heading, rail) {
                 list = list.child(
@@ -279,14 +305,17 @@ impl Sidebar {
             list = list.children(
                 entries
                     .iter()
-                    .map(|entry| div().flex_none().child(self.row(entry))),
+                    .map(|entry| div().flex_none().child(self.row(entry, &marks))),
             );
         }
         list.when(!rail, |list| {
-            list.children(self.playlists().map(|row| div().flex_none().child(row)))
+            list.children(
+                self.playlists(&marks)
+                    .map(|row| div().flex_none().child(row)),
+            )
         })
         .when(rail, |list| {
-            list.child(div().flex_none().child(self.row(&RAIL_SETTINGS)))
+            list.child(div().flex_none().child(self.row(&RAIL_SETTINGS, &marks)))
         })
     }
 
@@ -400,18 +429,30 @@ impl RenderOnce for Sidebar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let docked = self.form == Form::Docked;
-        focus_region(div().id("sidebar"), 0)
+        // Two of its forms are drawn while one gives way to the other.
+        let id = match self.form {
+            Form::Docked => "sidebar",
+            Form::Overlay => "sidebar-overlay",
+            Form::Rail => "sidebar-rail",
+        };
+        let away = 1. - self.shown;
+        focus_region(div().id(id), 0)
             .role(Role::Navigation)
             .aria_label("Sidebar")
             .absolute()
             .map(|panel| {
                 if docked {
-                    panel.top_0().bottom_0().left_0().w(self.width)
+                    panel
+                        .top_0()
+                        .bottom_0()
+                        .left(self.width * -away)
+                        .w(self.width)
                 } else {
                     panel
                         .top(TOP)
                         .bottom(Size::SIDEBAR_INSET)
-                        .left(Size::SIDEBAR_INSET)
+                        .left(Size::SIDEBAR_INSET - Space::XL * away)
+                        .opacity(self.shown)
                         .w(if self.form == Form::Rail {
                             Size::SIDEBAR_RAIL
                         } else {

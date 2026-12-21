@@ -1,5 +1,8 @@
 //! A scroll container for pages and shelves, with edge fades.
 //!
+//! Every scroller here and in the shell is locked to its axis. Without that GPUI gives a shelf the
+//! up and down of a wheel or a trackpad as sideways movement, and it slides while the page scrolls.
+//!
 //! Content that has scrolled away from an edge fades out under a gradient from the page
 //! background, so it does not stop at a hard line. Under increased contrast the fades are
 //! dropped, as UI_DESIGN.md asks. The container is a pure presentation: it keeps no state of the
@@ -10,6 +13,7 @@ use gpui::{
     Point, Role, ScrollHandle, SharedString, Window,
 };
 
+use crate::motion::page_slides;
 use crate::tokens::{Size, Space, Theme};
 
 /// Height of a vertical fade, and width of a horizontal one.
@@ -132,9 +136,18 @@ impl RenderOnce for ScrollView {
             .aria_label(self.label)
             .size_full()
             .track_scroll(&handle)
-            .when(self.horizontal, |d| d.flex().flex_row().overflow_x_scroll())
+            .when(self.horizontal, |d| {
+                d.flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+            })
             .when(!self.horizontal, |d| {
-                d.overflow_y_scroll().pt(self.top).pb(self.bottom)
+                d.overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .on_scroll(|_, _, _| page_slides())
+                    .pt(self.top)
+                    .pb(self.bottom)
             })
             .children(self.children);
 

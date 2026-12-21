@@ -16,6 +16,7 @@ uniform float u_radius;
 uniform float u_scale;  // device pixels in a point
 uniform float u_shadow; // 0 for a sidebar docked to the window's edge
 uniform float u_dark;
+uniform float u_opacity;
 uniform vec4 u_page;    // the plain page, whose colour is not glow
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -40,7 +41,7 @@ void main() {
     float d = max(sd, 0.0) / (12.0 * u_scale);
     float shadow = u_shadow * 0.22 * exp(-d * d);
     if (coverage <= 0.0) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, shadow);
+        gl_FragColor = vec4(0.0, 0.0, 0.0, shadow * u_opacity);
         return;
     }
 
@@ -58,5 +59,5 @@ void main() {
     vec2 b = mix(LIGHT_B, DARK_B, u_dark);
     float l = dot(col, LUMA);
     col = a.x + l * (a.y + a.z * l) + (col - l) * (b.x + b.y * l);
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), mix(shadow, 1.0, coverage));
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), mix(shadow, 1.0, coverage) * u_opacity);
 }

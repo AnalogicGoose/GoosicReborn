@@ -10,18 +10,22 @@
 //! and callbacks, and the shell binds them to `ShellState`.
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     div, img, point, prelude::*, px, AccessibleAction, App, ClickEvent, ElementId, FocusHandle,
     FontWeight, Hsla, ImageSource, MouseButton, ObjectFit, Pixels, Role, ScrollHandle,
-    SharedString, Toggled, Window,
+    SharedString, Toggled, Transformation, Window,
 };
 
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
+use crate::motion::{self, blend, follow, hover_fill, touched, Marker, Touched};
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
-use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
+use crate::tokens::{
+    Glass, Motion, Radius, Size, Space, TextRole, Theme, ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE,
+};
 
 /// What a click does. Shared so a component can hand it to more than one element.
 pub type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -120,6 +124,81 @@ pub(crate) fn draw_glyph(glyph: Glyph, size: Pixels, color: Hsla) -> gpui::AnyEl
     }
 }
 
+/// The glyph under a press: smaller and fainter until it is let go, then springing back
+/// (NativeMacPlayerButtonStyle). Only its drawing changes, never the layout.
+fn pressed_glyph(which: Icon, size: Pixels, color: Hsla, scale: f32, alpha: f32) -> gpui::Svg {
+    let at = Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
+    icon(which)
+        .size(size)
+        .flex_none()
+        .text_color(color)
+        .with_transformation(at)
+}
+
+/// How small and how faint a control goes while it is pressed.
+const PRESSED: f32 = 0.88;
+const PRESSED_ALPHA: f32 = 0.72;
+
+/// A button's symbol. When the control changes what it does, the new symbol grows in where the
+/// old one shrinks away (NativeMacSymbolTransition).
+fn symbol(
+    id: &ElementId,
+    glyph: Glyph,
+    size: Pixels,
+    color: Hsla,
+    touch: Touched,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let Glyph::Icon(which) = glyph else {
+        return draw_glyph(glyph, size, color);
+    };
+    let swaps = window.use_keyed_state((id.clone(), "symbol"), cx, |_, _| (which, which, 0u32));
+    let (old, count) = swaps.update(cx, |(now, before, count), _| {
+        if *now != which {
+            (*before, *now, *count) = (*now, which, *count + 1);
+        }
+        (*before, *count)
+    });
+    let part = follow(
+        (id.clone(), "symbol"),
+        count as f32,
+        Motion::Symbol,
+        window,
+        cx,
+    );
+    let part = 1. - (count as f32 - part).clamp(0., 1.);
+    let (scale, alpha) = (touch.scale(PRESSED), touch.scale(PRESSED_ALPHA).min(1.));
+    div()
+        .relative()
+        .size(size)
+        .flex_none()
+        .when(part < 1., |both| {
+            let going = pressed_glyph(old, size, color, scale * (1. - 0.4 * part), 1. - part);
+            both.child(going.absolute().top_0().left_0())
+        })
+        .child(
+            pressed_glyph(which, size, color, scale * (0.6 + 0.4 * part), alpha * part)
+                .absolute()
+                .top_0()
+                .left_0(),
+        )
+        .into_any_element()
+}
+
+/// The light under the pointer, over whatever the control is made of.
+fn light(color: Hsla, radius: Pixels, touch: Touched) -> Option<gpui::Div> {
+    (touch.hover > 0.).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(radius)
+            .bg(color.opacity(touch.hover))
+    })
+}
+
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────
 
 /// How a button presents itself.
@@ -212,6 +291,7 @@ impl RenderOnce for Button {
             }
         };
         let (focus, ring) = focus_state(&self.id, window, cx);
+        let (touch, watch) = touched(&self.id, window, cx);
         let radius = if self.capsule.is_some() {
             Size::TRANSPORT / 2.
         } else {
@@ -250,14 +330,21 @@ impl RenderOnce for Button {
                 .child(label_row(self.icon, self.label, &theme, fg));
         }
         let on_click = self.on_click;
+        button = match fill.filter(|_| self.style == ButtonStyle::Primary) {
+            Some(fill) => button.bg(blend(fill, hover, touch.hover)),
+            None => button.children(light(hover, radius, touch)),
+        };
         button
+            .child(watch)
             .cursor_pointer()
             .track_focus(&focus)
-            .hover(move |style| style.bg(hover))
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .child(label_row(self.icon, self.label, &theme, fg))
+            .child(
+                label_row(self.icon, self.label, &theme, fg)
+                    .opacity(touch.scale(PRESSED_ALPHA).min(1.)),
+            )
             .when(ring, |button| button.child(focus_ring(&theme, radius)))
     }
 }
@@ -288,6 +375,7 @@ pub struct IconButton {
     style: ButtonStyle,
     selected: Option<bool>,
     disabled: bool,
+    shown: f32,
     on_click: Option<OnClick>,
 }
 
@@ -306,6 +394,7 @@ impl IconButton {
             style: ButtonStyle::Plain,
             selected: None,
             disabled: false,
+            shown: 1.,
             on_click: None,
         }
     }
@@ -334,6 +423,12 @@ impl IconButton {
         self
     }
 
+    /// How opaque it is, while something else takes its place.
+    pub fn fades(mut self, shown: f32) -> Self {
+        self.shown = shown;
+        self
+    }
+
     /// For a toggle such as Like or Shuffle: announced as pressed or not.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
@@ -359,7 +454,16 @@ impl RenderOnce for IconButton {
         let theme = cx.global::<Theme>().clone();
         let hover = theme.colors.fill_hover;
         let (focus, ring) = focus_state(&self.id, window, cx);
+        let (touch, watch) = touched(&self.id, window, cx);
         let selected = self.selected == Some(true);
+        let chosen = follow(
+            (self.id.clone(), "chosen"),
+            if selected { 1. } else { 0. },
+            Motion::Hover,
+            window,
+            cx,
+        );
+        let id = self.id.clone();
         let color = if selected {
             theme.colors.accent
         } else {
@@ -380,24 +484,33 @@ impl RenderOnce for IconButton {
             .rounded_full()
             .text_color(color)
             // The accent is the text colour, so a pressed toggle is told apart by its fill.
-            .when(selected, |button| button.bg(theme.colors.selection))
+            .when(chosen > 0., |button| {
+                button.bg(theme.colors.selection.opacity(chosen))
+            })
+            .opacity(self.shown)
             .tooltip(tooltip(self.label.clone()));
         if self.style == ButtonStyle::Glass {
             button = button.child(glass_surface(Glass::Control, &theme));
         }
-        let icon = div().relative().child(draw_glyph(
-            self.icon,
-            self.glyph.unwrap_or(self.size * 0.5),
-            color,
-        ));
+        let glyph = self.glyph.unwrap_or(self.size * 0.5);
+        let touch = if self.disabled {
+            Touched::default()
+        } else {
+            touch
+        };
+        let icon = symbol(&id, self.icon, glyph, color, touch, window, cx);
         if self.disabled {
-            return button.aria_disabled(true).opacity(0.4).child(icon);
+            return button
+                .aria_disabled(true)
+                .opacity(0.4 * self.shown)
+                .child(icon);
         }
         let on_click = self.on_click;
         button
+            .children(light(hover, self.size / 2., touch))
+            .child(watch)
             .cursor_pointer()
             .track_focus(&focus)
-            .hover(move |style| style.bg(hover))
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -448,23 +561,22 @@ impl RenderOnce for Switch {
         let theme = cx.global::<Theme>().clone();
         let (focus, ring) = focus_state(&self.id, window, cx);
         let on = self.on;
-        let track = if on {
-            theme.colors.accent
-        } else {
-            theme.colors.fill_strong
-        };
+        let slid = follow(
+            (self.id.clone(), "slid"),
+            if on { 1. } else { 0. },
+            Motion::Toggle,
+            window,
+            cx,
+        );
+        let track = blend(theme.colors.fill_strong, theme.colors.accent, slid);
         let knob = div()
             .absolute()
             .top(px(2.))
-            .left(if on { px(20.) } else { px(2.) })
+            .left(px(2. + 18. * slid))
             .size(px(18.))
             .rounded_full()
             // On the accent the knob takes the colour that reads on it: black on a white track.
-            .bg(if on {
-                theme.colors.on_accent
-            } else {
-                gpui::white()
-            })
+            .bg(blend(gpui::white(), theme.colors.on_accent, slid))
             .shadow_sm();
         let toggle = div()
             .relative()
@@ -770,6 +882,7 @@ pub struct Card {
     size: Pixels,
     width: Pixels,
     position: Option<(usize, usize)>,
+    badge: Option<Icon>,
     on_click: Option<OnClick>,
 }
 
@@ -785,6 +898,7 @@ impl Card {
             size: Size::CARD,
             width: Size::CARD,
             position: None,
+            badge: None,
             on_click: None,
         }
     }
@@ -811,6 +925,12 @@ impl Card {
         self
     }
 
+    /// What a click does, shown on the cover under the pointer: Play, or a chevron.
+    pub fn badge(mut self, icon: Icon) -> Self {
+        self.badge = Some(icon);
+        self
+    }
+
     /// Where it sits on its shelf, one-based, and how many the shelf has loaded.
     pub fn position(mut self, index: usize, of: usize) -> Self {
         self.position = Some((index, of));
@@ -832,6 +952,37 @@ impl RenderOnce for Card {
         let on_click = self.on_click;
         let interactive = on_click.is_some();
         let (focus, ring) = focus_state(&self.id, window, cx);
+        let (touch, watch) = touched(&self.id, window, cx);
+        let touch = if interactive {
+            touch
+        } else {
+            Touched::default()
+        };
+        // The Mac shrinks the whole card; a cover this large needs less to say as much.
+        let scale = touch.scale(0.96);
+        let badge = self
+            .badge
+            .filter(|_| touch.hover > 0. && !self.round)
+            .map(|which| {
+                div()
+                    .absolute()
+                    .right(Space::S)
+                    .bottom(Space::S)
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .opacity(touch.hover)
+                    .child(glass_surface(Glass::Control, &theme))
+                    .child(pressed_glyph(
+                        which,
+                        px(18.),
+                        theme.colors.text_primary,
+                        0.7 + 0.3 * touch.hover,
+                        1.,
+                    ))
+            });
         div()
             .id(self.id)
             .role(Role::ListItem)
@@ -866,16 +1017,28 @@ impl RenderOnce for Card {
                         .h(self.size + RING * 2.),
                 )
             })
-            .child(picture(
-                self.art,
-                (self.width, self.size),
-                if self.round {
-                    self.size / 2.
-                } else {
-                    Radius::ARTWORK
-                },
-                &theme,
-            ))
+            .child(watch)
+            .child(
+                div()
+                    .relative()
+                    .w(self.width)
+                    .h(self.size)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture(
+                        self.art,
+                        (self.width * scale, self.size * scale),
+                        if self.round {
+                            self.size / 2.
+                        } else {
+                            Radius::ARTWORK
+                        },
+                        &theme,
+                    ))
+                    .children(badge),
+            )
             .child(
                 text(TextRole::CardTitle, &theme)
                     .pt(Space::CARD_STACK_GAP)
@@ -903,6 +1066,7 @@ pub struct Shelf {
     /// "100+" rather than a number when the shelf has more than it loaded.
     count_text: Option<SharedString>,
     insets: (Pixels, Pixels),
+    place: usize,
     items: Vec<gpui::AnyElement>,
 }
 
@@ -913,6 +1077,7 @@ impl Shelf {
             title: title.into(),
             count_text: None,
             insets: (px(0.), px(0.)),
+            place: 0,
             items: Vec::new(),
         }
     }
@@ -920,6 +1085,12 @@ impl Shelf {
     /// Shown beside the title. A partial list must say so ("100+"); the shell decides the text.
     pub fn count_text(mut self, text: impl Into<SharedString>) -> Self {
         self.count_text = Some(text.into());
+        self
+    }
+
+    /// How far down the page it is, which it arrives in the order of.
+    pub fn place(mut self, place: usize) -> Self {
+        self.place = place;
         self
     }
 
@@ -954,9 +1125,31 @@ impl RenderOnce for Shelf {
             .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
+        // Where an arrow is taking it: from, to and since when. Scrolling it by hand ends that.
+        let course = window.use_keyed_state((self.id.clone(), "course"), cx, |_, _| {
+            None::<(Pixels, Pixels, Instant)>
+        });
+        if let Some((from, to, since)) = *course.read(cx) {
+            let part = Motion::Shelf
+                .progress(since.elapsed())
+                .filter(|_| !theme.reduce_motion);
+            let x = from + (to - from) * part.unwrap_or(1.);
+            handle.set_offset(point(x, handle.offset().y));
+            match part {
+                Some(_) => window.request_animation_frame(),
+                None => course.update(cx, |course, _| *course = None),
+            }
+        }
+        let arrival = motion::appear_after(
+            (self.id.clone(), "arrival"),
+            Motion::PageArrival,
+            motion::arrival_delay(self.place),
+            window,
+            cx,
+        );
         let (offset, max) = (handle.offset().x, handle.max_offset().x);
         let arrow = |name: &'static str, icon: Icon, cards: f32, at_end: bool| {
-            let handle = handle.clone();
+            let (handle, course) = (handle.clone(), course.clone());
             IconButton::new(
                 (self.id.clone(), name),
                 icon,
@@ -965,10 +1158,15 @@ impl RenderOnce for Shelf {
             .style(ButtonStyle::Glass)
             .shelf_arrow()
             .disabled(at_end)
-            .on_click(move |_, window, _| {
-                let x = arrow_offset(handle.offset().x, handle.max_offset().x, cards);
-                handle.set_offset(point(x, handle.offset().y));
-                window.refresh();
+            .on_click(move |_, _, cx| {
+                let now = handle.offset().x;
+                course.update(cx, |course, cx| {
+                    // Pressed again on the way, it goes on from where it was going.
+                    let from = course.map_or(now, |(_, to, _)| to);
+                    let to = arrow_offset(from, handle.max_offset().x, cards);
+                    *course = Some((now, to, Instant::now()));
+                    cx.notify();
+                });
             })
         };
         let arrows = (self.items.len() > 1).then(|| {
@@ -996,6 +1194,9 @@ impl RenderOnce for Shelf {
             .gap(Space::SHELF_TITLE_GAP)
             .child(
                 div()
+                    .relative()
+                    .top(ARRIVAL_HEADING_RISE * (1. - arrival))
+                    .opacity(arrival)
                     .flex()
                     .items_center()
                     .gap(Space::S)
@@ -1022,6 +1223,10 @@ impl RenderOnce for Shelf {
                     .role(Role::List)
                     .aria_label(self.title.clone())
                     .track_scroll(&handle)
+                    .on_scroll(move |_, _, cx| course.update(cx, |course, _| *course = None))
+                    .relative()
+                    .top(ARRIVAL_ITEM_RISE * (1. - arrival))
+                    .opacity(arrival)
                     .flex()
                     .gap(Space::CARD_GAP)
                     .pl(self.insets.0)
@@ -1029,6 +1234,7 @@ impl RenderOnce for Shelf {
                     // Room for the focus ring, which a scroller would otherwise clip.
                     .py(RING * 2.)
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .children(self.items),
             )
     }
@@ -1073,6 +1279,7 @@ impl RenderOnce for Tile {
         let theme = cx.global::<Theme>().clone();
         let hover = theme.colors.fill_strong;
         let (focus, ring) = focus_state(&self.id, window, cx);
+        let id = self.id.clone();
         div()
             .id(self.id)
             .role(Role::Button)
@@ -1083,9 +1290,9 @@ impl RenderOnce for Tile {
             .rounded(Radius::CONTROL)
             .bg(theme.colors.fill)
             .when_some(self.on_click, |tile, handler| {
-                tile.cursor_pointer()
+                tile.child(hover_fill(&id, Radius::CONTROL, hover))
+                    .cursor_pointer()
                     .track_focus(&focus)
-                    .hover(move |style| style.bg(hover))
                     .on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(
@@ -1140,6 +1347,7 @@ pub struct ListRow {
     trailing_icon: Option<Icon>,
     thumbnail: Option<Artwork>,
     selected: bool,
+    marked: Option<(Marker, Marker)>,
     position: Option<(usize, usize)>,
     on_click: Option<OnClick>,
 }
@@ -1160,6 +1368,7 @@ impl ListRow {
             trailing_icon: None,
             thumbnail: None,
             selected: false,
+            marked: None,
             position: None,
             on_click: None,
         }
@@ -1167,6 +1376,13 @@ impl ListRow {
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// The list draws what marks the selected entry, so that it slides from one to the next: its
+    /// fill, and the rail's line on the leading edge.
+    pub fn marked(mut self, fill: &Marker, line: &Marker) -> Self {
+        self.marked = Some((fill.clone(), line.clone()));
         self
     }
 
@@ -1254,6 +1470,18 @@ impl RenderOnce for ListRow {
         } else {
             (Size::ROW_HEIGHT, Radius::ROW)
         };
+        let id = self.id.clone();
+        let chosen = follow(
+            (id.clone(), "chosen"),
+            if self.selected && self.marked.is_none() {
+                1.
+            } else {
+                0.
+            },
+            Motion::Hover,
+            window,
+            cx,
+        );
         div()
             .id(self.id)
             .role(Role::ListItem)
@@ -1276,7 +1504,13 @@ impl RenderOnce for ListRow {
                 _ => Space::S,
             })
             .rounded(radius)
-            .when(self.selected, |row| row.bg(theme.colors.selection))
+            .when(self.selected, |row| match &self.marked {
+                Some((fill, _)) => row.child(fill.here()),
+                None => row,
+            })
+            .when(chosen > 0., |row| {
+                row.bg(theme.colors.selection.opacity(chosen))
+            })
             .when(self.selected && self.compact, |row| {
                 // The current destination's marker, on the leading edge.
                 row.child(
@@ -1286,15 +1520,17 @@ impl RenderOnce for ListRow {
                         .top((Size::ROW_HEIGHT - px(16.)) / 2.)
                         .w(px(3.))
                         .h(px(16.))
-                        .rounded_full()
-                        .bg(theme.colors.accent),
+                        .map(|line| match &self.marked {
+                            Some((_, marker)) => line.child(marker.here()),
+                            None => line.rounded_full().bg(theme.colors.accent),
+                        }),
                 )
             })
             .when(self.compact, |row| row.tooltip(tooltip(self.title.clone())))
             .when(on_click.is_some(), |row| {
-                row.cursor_pointer()
+                row.child(hover_fill(&id, radius, hover))
+                    .cursor_pointer()
                     .track_focus(&focus)
-                    .hover(move |style| style.bg(hover))
             })
             .when(interactive && ring, |row| {
                 row.child(focus_ring(&theme, radius))
@@ -1394,6 +1630,7 @@ impl RenderOnce for AccountRow {
         let theme = cx.global::<Theme>().clone();
         let (focus, ring) = focus_state(&self.id, window, cx);
         let hover = theme.colors.fill_hover;
+        let id = self.id.clone();
         let picture = match self.picture {
             Some(picture) => artwork(picture, Size::AVATAR, true, &theme),
             None => div()
@@ -1427,9 +1664,9 @@ impl RenderOnce for AccountRow {
             .px(Space::S + Space::XXS)
             .py(Space::S)
             .rounded(Radius::ROW)
+            .child(hover_fill(&id, Radius::ROW, hover))
             .cursor_pointer()
             .track_focus(&focus)
-            .hover(move |style| style.bg(hover))
             .when(ring, |row| row.child(focus_ring(&theme, Radius::ROW)))
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))

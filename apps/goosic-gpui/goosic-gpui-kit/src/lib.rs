@@ -31,6 +31,7 @@ pub mod decor;
 mod glass;
 pub mod icons;
 pub mod keys;
+pub mod motion;
 pub mod overlay;
 pub mod scroll;
 pub mod segmented;

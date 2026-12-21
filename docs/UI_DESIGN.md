@@ -653,7 +653,16 @@ GPUI shell, the Windows and Linux columns of the table above read:
 - **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
 - **Icons:** one set for both systems, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
-- **Motion:** the kit's named motions.
+- **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
+  springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
+  panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
+  lyrics follow the Mac's per-row spring. Text cannot be blurred here, so a distant lyric line is
+  drawn a few times around its place to soften it, and the sung line's glow is made the same way;
+  the word lift is not drawn. The full player's artwork drifts only while its song plays in the
+  active window. Nothing asks for a frame once it has settled, and reduced motion settles at once.
+- **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
+  down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
+  press opens the menu a right click does.
 - **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
 
 The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an earlier build that

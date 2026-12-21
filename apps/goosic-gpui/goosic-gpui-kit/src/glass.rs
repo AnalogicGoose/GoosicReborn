@@ -79,6 +79,7 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
                         dark_tint: dark,
                         shadow: if docked { 0. } else { 1. },
                         sidebar_page: Some([page.r, page.g, page.b]),
+                        opacity: 1.,
                         ..Default::default()
                     };
                     window.paint_glass(bounds, radius, params);
@@ -173,6 +174,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
                 interaction: interaction_energy(built.interaction),
                 detail: if regular { grade.detail } else { 1. },
                 sidebar_page: None,
+                opacity: 1.,
             };
             // A development switch for measuring the shell without its glass pass.
             if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_none() {

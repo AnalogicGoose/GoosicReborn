@@ -5,11 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, prelude::*, px, relative, AccessibleAction, App, Bounds, ElementId, Entity,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, SharedString, Window,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role,
+    SharedString, TouchDragEvent, TouchPhase, Window,
 };
 
 use crate::components::{focus_ring, focus_state};
-use crate::tokens::{TextRole, Theme};
+use crate::motion::follow;
+use crate::tokens::{Motion, TextRole, Theme};
 use crate::OnChange;
 
 /// How far one press of an arrow key moves the song, in seconds.
@@ -68,11 +70,41 @@ impl Drag {
     pub fn area(&self) -> impl IntoElement {
         let (measured, drag) = (self.bounds.clone(), self.clone());
         canvas(
-            move |bounds, _, _| measured.set(Some(bounds)),
-            move |bounds, _, window, cx| {
-                if drag.held.read(cx).is_none() {
-                    return;
-                }
+            move |bounds, window, _| {
+                measured.set(Some(bounds));
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            },
+            move |bounds, hitbox, window, _| {
+                let touched = drag.clone();
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    let at = fraction(bounds, event.position.x);
+                    let held = touched.held.read(cx).is_some();
+                    match event.phase {
+                        // Taken from the first contact, or it would become a tap or a scroll.
+                        TouchPhase::Started if phase.bubble() && hitbox.is_hovered(window) => {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            touched.hold(Some(at), cx);
+                            (touched.moved)(at, window, cx);
+                        }
+                        TouchPhase::Moved if phase.capture() && held => {
+                            touched.hold(Some(at), cx);
+                            (touched.moved)(at, window, cx);
+                        }
+                        TouchPhase::Ended if phase.capture() && held => {
+                            // A quick finger is lifted somewhere it was never reported moving to.
+                            (touched.moved)(at, window, cx);
+                            touched.hold(None, cx);
+                            (touched.released)(at, window, cx);
+                        }
+                        TouchPhase::Cancelled if phase.capture() && held => {
+                            touched.hold(None, cx);
+                        }
+                        _ => {}
+                    }
+                });
+                // Heard whether or not it is held yet: a trackpad's tap is let go before the press
+                // has been drawn.
                 let moving = drag.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() && moving.held.read(cx).is_some() {
@@ -169,17 +201,25 @@ impl RenderOnce for Timeline {
         };
         let near = duration > 0. && (*hovered.read(cx) || held.is_some());
         let shows_times = near && !self.large;
-        let thickness = px(match (self.large, near) {
-            (true, true) => 8.,
-            (true, false) => 5.,
-            (false, true) => 4.,
-            (false, false) => 3.,
-        });
+        let thick = follow(
+            (self.id.clone(), "thick"),
+            if near { 1. } else { 0. },
+            Motion::Toggle,
+            window,
+            cx,
+        );
+        let thickness = if self.large {
+            px(5. + 3. * thick)
+        } else {
+            px(3. + thick)
+        };
         let format = self.format;
         let time = theme.text(TextRole::Time);
+        let times = if self.large { 1. } else { thick.clamp(0., 1.) };
         let label = |text: String| {
             div()
                 .flex_none()
+                .opacity(times)
                 .text_size(time.size)
                 .line_height(px(10.))
                 .text_color(time.color)
@@ -227,7 +267,7 @@ impl RenderOnce for Timeline {
                                     .h_full()
                                     .w(relative(part))
                                     .rounded_full()
-                                    .bg(theme.colors.text_primary.opacity(0.6)),
+                                    .bg(theme.colors.text_primary.opacity(0.6 + 0.25 * thick)),
                             ),
                     )
                     .child(drag.area()),

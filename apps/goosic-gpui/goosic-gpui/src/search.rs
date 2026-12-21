@@ -2,6 +2,7 @@
 //! recent searches they offer, and the page shown before a search (NativeMacSearchView).
 
 use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::motion::hover_fill;
 use goosic_gpui_kit::tokens::category;
 use goosic_gpui_kit::{
     glass_surface, icon, Glass, Icon, IconButton, Radius, Segmented, Size, Space, TextField,
@@ -197,6 +198,7 @@ impl Search {
             .p(Space::M)
             .m(-Space::M)
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .child(
                 div().occlude().flex_none().child(
                     Segmented::new(
@@ -258,6 +260,7 @@ impl Search {
                     .flex()
                     .gap(Space::L)
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .children(queries.into_iter().enumerate().map(|(i, query)| {
                         div()
                             .id(("recent", i as u64))
@@ -274,7 +277,12 @@ impl Search {
                             .rounded(Radius::POPOVER)
                             .bg(theme.colors.fill)
                             .cursor_pointer()
-                            .hover(move |card| card.bg(hover))
+                            .relative()
+                            .child(hover_fill(
+                                &("recent", i as u64).into(),
+                                Radius::POPOVER,
+                                hover,
+                            ))
                             .focus_visible(move |card| card.bg(hover))
                             .child(
                                 div()
@@ -368,7 +376,11 @@ impl Search {
                     linear_color_stop(to, 1.),
                 ))
                 .cursor_pointer()
-                .hover(|card| card.opacity(0.9))
+                .child(hover_fill(
+                    &title.into(),
+                    Radius::POPOVER,
+                    gpui::white().opacity(0.12),
+                ))
                 .focus_visible(|card| card.border_2().border_color(gpui::white()))
                 .child(
                     icon(glyph)

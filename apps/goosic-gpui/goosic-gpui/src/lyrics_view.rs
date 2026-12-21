@@ -9,13 +9,14 @@
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
-use goosic_gpui_kit::{icon, Button, Icon, Size, Space, TextRole, Theme};
+use goosic_gpui_kit::motion::{arrive, follow, follow_after, touched};
+use goosic_gpui_kit::{icon, Button, Icon, Motion, Size, Space, TextRole, Theme};
 use goosic_protocol::{LyricsDocument, LyricsLine};
 use goosic_shell_support::lyrics::active_line_index;
 use goosic_shell_support::lyrics_motion::{self as motion, Interlude};
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Entity, FontWeight, HighlightStyle, Pixels,
-    ScrollHandle, StyledText, Subscription, Task, Window,
+    div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FontWeight, HighlightStyle,
+    Hsla, Pixels, ScrollHandle, SharedString, StyledText, Subscription, Task, Window,
 };
 
 use crate::player::Player;
@@ -23,9 +24,15 @@ use crate::player::Player;
 /// A letter not yet sung, in the line that is.
 const UNSUNG: f32 = 0.4;
 /// How often a line sung word by word is drawn.
-const SWEEP: Duration = Duration::from_millis(33);
+const SWEEP: Duration = Duration::from_millis(16);
+/// How many letters the light spreads over as it passes.
+const FEATHER: f32 = 2.5;
+/// The softest a line far from the one being sung is drawn, in points.
+const MAX_BLUR: f32 = 2.4;
+/// Lines further away than this are out of sight, and are not worth softening.
+const SOFTENED_ROWS: usize = 6;
 /// How long the column takes to settle on another line.
-const SETTLES: Duration = Duration::from_millis(700);
+const SETTLES: Duration = Duration::from_millis(1000);
 
 /// The position between two of the player's samples, which arrive about once a second.
 #[derive(Clone, Copy)]
@@ -98,6 +105,87 @@ fn opacity(offset: isize, idle: bool, softened: bool, resting: bool) -> f32 {
     } else {
         (0.34 - (distance - 1.) * 0.06).max(0.16)
     }
+}
+
+/// How out of focus that line is, in points: what was sung goes further than what is to come.
+fn blur(offset: isize, idle: bool, softened: bool, resting: bool) -> f32 {
+    let distance = offset.unsigned_abs() as f32;
+    let blur = if !softened {
+        0.
+    } else if offset > 0 || resting && offset == 0 {
+        if idle {
+            0.
+        } else {
+            distance * 0.5
+        }
+    } else {
+        0.8 + distance * 0.6
+    };
+    blur.min(MAX_BLUR)
+}
+
+/// A line follows the one above it a beat later, so a change travels down the column.
+fn beat(offset: isize) -> Duration {
+    Duration::from_millis(motion::row_delay_ms(offset.clamp(0, 6) as usize, 0))
+}
+
+/// Eight copies around a circle.
+fn ring(radius: f32) -> impl Iterator<Item = (f32, f32)> {
+    (0..8).map(move |step| {
+        let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        (cos * radius, sin * radius)
+    })
+}
+
+/// `text` out of focus by `radius`, as opaque as `shade`. There is no blur for text to go
+/// through, so it is drawn a few times around where it belongs, which costs a few glyphs each.
+fn soft(text: &str, color: Hsla, shade: f32, radius: f32) -> AnyElement {
+    if radius < 0.15 {
+        return div()
+            .text_color(color.opacity(shade))
+            .child(text.to_owned())
+            .into_any_element();
+    }
+    let spots: Vec<_> = ring(radius * 0.75).chain([(0., 0.)]).collect();
+    // Drawn over one another they come to `shade`, however few of them overlap.
+    let each = 1. - (1. - shade.min(0.98)).powf(1. / spots.len() as f32);
+    div()
+        .relative()
+        .text_color(color.opacity(each))
+        .children(spots.into_iter().enumerate().map(|(index, (x, y))| {
+            let copy = div().relative().left(px(x)).top(px(y));
+            // The first is laid out in the line's place, and the others over it.
+            let copy = if index == 0 {
+                copy
+            } else {
+                copy.absolute().w_full()
+            };
+            copy.child(text.to_owned())
+        }))
+        .into_any_element()
+}
+
+/// Light around the line being sung, `glow` of the way lit.
+fn glowing(text: &str, glow: f32, line: AnyElement) -> AnyElement {
+    if glow <= 0.01 {
+        return line;
+    }
+    div()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .text_color(gpui::white().opacity(0.028 * glow))
+                .children([3., 6.].into_iter().flat_map(ring).map(|(x, y)| {
+                    let copy = div().absolute().w_full().left(px(x)).top(px(y));
+                    copy.child(text.to_owned())
+                })),
+        )
+        .child(div().relative().child(line))
+        .into_any_element()
 }
 
 /// The part of a move still to go: a critically damped spring that answers in 400 ms.
@@ -197,7 +285,12 @@ impl LyricsView {
         size: Pixels,
         ms: f64,
         theme: &Theme,
+        id: (&'static str, usize),
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
+        let shown = if active { 1. } else { 0. };
+        let shown = follow(id, shown, Motion::LyricsLine, window, cx);
         let dot = size * 0.3 * gap.scale(ms, !theme.reduce_motion) as f32;
         div()
             .h(size)
@@ -205,7 +298,7 @@ impl LyricsView {
             .items_center()
             .gap(size * 0.18)
             // The row keeps its height, so nothing below it moves when the dots go.
-            .when(!active, |row| row.opacity(0.))
+            .opacity(shown)
             .children((0..3).map(|which| {
                 div()
                     .size(dot)
@@ -216,7 +309,13 @@ impl LyricsView {
             .into_any_element()
     }
 
-    fn line(&self, line: &LyricsLine, sung: Option<f64>, theme: &Theme) -> AnyElement {
+    fn line(
+        &self,
+        line: &LyricsLine,
+        sung: Option<f64>,
+        (shade, radius, glow): (f32, f32, f32),
+        theme: &Theme,
+    ) -> AnyElement {
         let text = if line.text.trim().is_empty() {
             "♪".to_owned()
         } else {
@@ -225,12 +324,12 @@ impl LyricsView {
         let color = theme.colors.text_primary;
         let whole: String = line.words.iter().map(|word| word.text.as_str()).collect();
         let Some(ms) = sung.filter(|_| !line.words.is_empty() && whole == line.text) else {
-            return div().child(text).into_any_element();
+            return glowing(&text, glow, soft(&text, color, shade, radius));
         };
         let mut highlights = Vec::new();
         let mut at = 0;
         let mut shade = |range: std::ops::Range<usize>, fill: f32| {
-            let color = color.opacity(UNSUNG + fill * (1. - UNSUNG));
+            let color = color.opacity(shade * (UNSUNG + fill * (1. - UNSUNG)));
             highlights.push((range, HighlightStyle::color(color)));
         };
         for (word, sweep) in line.words.iter().zip(motion::sweeps(line)) {
@@ -238,18 +337,17 @@ impl LyricsView {
             if progress <= 0. || progress >= 1. {
                 shade(at..at + word.text.len(), progress.clamp(0., 1.));
             } else {
-                let count = word.text.chars().count() as f32;
+                let count = word.text.chars().count() as f32 + FEATHER - 1.;
                 for (index, (start, letter)) in word.text.char_indices().enumerate() {
                     let from = at + start;
-                    let fill = (progress * count - index as f32).clamp(0., 1.);
+                    let fill = ((progress * count - index as f32) / FEATHER).clamp(0., 1.);
                     shade(from..from + letter.len_utf8(), fill);
                 }
             }
             at += word.text.len();
         }
-        StyledText::new(text)
-            .with_highlights(highlights)
-            .into_any_element()
+        let words = StyledText::new(text.clone()).with_highlights(highlights);
+        glowing(&text, glow, words.into_any_element())
     }
 
     fn column(
@@ -317,18 +415,47 @@ impl LyricsView {
         let softened = synced && self.follows && !theme.increase_contrast;
         let count = lines.len();
         let hover = theme.colors.fill_hover;
-        let rows = lines.iter().enumerate().map(|(index, line)| {
+        let moving = self.moving;
+        let mut rows = Vec::with_capacity(count);
+        for (index, line) in lines.iter().enumerate() {
             let current = Some(index) == active && !resting;
             let offset = index as isize - active.map_or(-1, |active| active as isize);
+            let near = offset.unsigned_abs() <= SOFTENED_ROWS;
+            let soften = softened && !current;
             let shade = if synced {
-                opacity(offset, idle, softened && !current, resting)
+                opacity(offset, idle, soften, resting)
             } else {
                 0.85
             };
-            let gap_here = motion::empty_line(lines, synced, index);
-            let words = match gap_here {
-                Some(gap) => self.dots(gap, current, size, ms, &theme),
-                None => self.line(line, (current && !still).then_some(ms), theme),
+            let id: ElementId = ("lyric", index).into();
+            let (touch, watch) = touched(&id, window, cx);
+            let reveal = if can_seek { touch.hover } else { 0. };
+            let mut eased = |name: &'static str, to: f32| {
+                let id = (name, index);
+                follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
+            };
+            let shade = eased("lyric-shade", shade);
+            let radius = eased("lyric-blur", blur(offset, idle, soften && near, resting));
+            // White light needs something darker than itself to be seen on.
+            let lit = current && synced && theme.dark && !theme.increase_contrast;
+            let glow = eased("lyric-glow", if lit { 1. } else { 0. });
+            let shade = shade + (1. - shade) * reveal;
+            let radius = radius * (1. - reveal);
+            // Each row below the current one sets off a beat after the one above it.
+            let lag = moving.map_or(px(0.), |(from, to, since)| {
+                let elapsed = since.elapsed();
+                let behind = remaining(elapsed.saturating_sub(beat(offset))) - remaining(elapsed);
+                (from - to) * behind
+            });
+            let words = match motion::empty_line(lines, synced, index) {
+                Some(gap) => {
+                    let id = ("lyric-rest", index);
+                    self.dots(gap, current, size, ms, theme, id, window, cx)
+                }
+                None => {
+                    let sung = (current && !still).then_some(ms);
+                    self.line(line, sung, (shade, radius, glow), theme)
+                }
             };
             let at = line.at_ms;
             let label = if line.text.trim().is_empty() {
@@ -337,23 +464,25 @@ impl LyricsView {
                 line.text.clone()
             };
             let mut row = div()
-                .id(("lyric", index))
+                .id(id)
                 .role(gpui::Role::ListItem)
                 .aria_label(label)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .aria_selected(current)
+                .relative()
+                .top(lag)
                 .rounded(px(10.))
                 .px(px(10.))
                 .py(px(6.))
                 .mx(px(-10.))
                 .my(px(-6.))
-                .opacity(shade)
+                .bg(hover.opacity(reveal))
+                .child(watch)
                 .child(words);
             if can_seek {
                 row = row
                     .cursor_pointer()
-                    .hover(move |row| row.bg(hover).opacity(1.))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.follows = true;
                         view.active = None;
@@ -363,29 +492,27 @@ impl LyricsView {
                         cx.notify();
                     }));
             }
-            div()
-                .flex_none()
-                .pb(gap)
-                .when(index == 0, |first| {
-                    first.children(introduction.map(|gap_first| {
-                        div().pb(gap).child(self.dots(
-                            gap_first,
-                            active.is_none(),
-                            size,
-                            ms,
-                            &theme,
-                        ))
-                    }))
-                })
-                .child(row)
-                .children(motion::interlude_after(lines, synced, index).map(|rest| {
-                    let shown = resting && Some(index) == active;
-                    div()
-                        .pt(gap)
-                        .child(self.dots(rest, shown, size, ms, &theme))
-                }))
-        });
-        let rows: Vec<_> = rows.collect();
+            let mut before = None;
+            if let Some(first) = introduction.filter(|_| index == 0) {
+                let id = ("lyric-introduction", 0);
+                let dots = self.dots(first, active.is_none(), size, ms, theme, id, window, cx);
+                before = Some(div().pb(gap).child(dots));
+            }
+            let after = motion::interlude_after(lines, synced, index).map(|rest| {
+                let shown = resting && Some(index) == active;
+                let id = ("lyric-interlude", index);
+                let dots = self.dots(rest, shown, size, ms, theme, id, window, cx);
+                div().pt(gap).child(dots)
+            });
+            rows.push(
+                div()
+                    .flex_none()
+                    .pb(gap)
+                    .children(before)
+                    .child(row)
+                    .children(after),
+            );
+        }
         let source = (!document.source.is_empty() || document.truncated).then(|| {
             let mut words = format!("Lyrics from {}", document.source);
             if document.truncated {
@@ -406,6 +533,7 @@ impl LyricsView {
             .size_full()
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .on_scroll(cx.listener(|view, _, _, cx| {
                 view.moving = None;
                 if view.follows {
@@ -529,13 +657,22 @@ impl Render for LyricsView {
                 &theme,
             ),
         };
+        let which = match &words {
+            Words::Found(_) => "found",
+            Words::None => "none",
+            Words::Loading => "loading",
+            Words::Missing => "missing",
+            Words::Failed => "failed",
+        };
+        let song = self.song.as_deref().unwrap_or_default();
+        let arrives = SharedString::from(format!("{which}-{song}"));
         let away = !self.follows && matches!(&words, Words::Found(document) if document.synced);
         div()
             .relative()
             .size_full()
             .overflow_hidden()
             .text_color(theme.colors.text_primary)
-            .child(body)
+            .child(arrive(arrives, px(22.), body).fills())
             .when(away, |view| {
                 view.child(
                     div()
@@ -546,10 +683,14 @@ impl Render for LyricsView {
                         } else {
                             Size::PLAYER_BOTTOM_CLEARANCE
                         })
-                        .child(Button::new("resume-lyrics", "Resume Lyrics").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.follow(cx);
-                            }),
+                        .child(arrive(
+                            "resume",
+                            px(12.),
+                            Button::new("resume-lyrics", "Resume Lyrics").on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    view.follow(cx);
+                                },
+                            )),
                         )),
                 )
             })
@@ -583,6 +724,18 @@ mod tests {
         assert!(opacity(1, false, true, false) > opacity(-1, false, true, false));
         assert_eq!(opacity(20, false, true, false), 0.3);
         assert_eq!(opacity(4, true, true, false), 0.62);
+    }
+
+    #[test]
+    fn what_was_sung_is_softer_and_what_is_sung_is_sharp() {
+        assert_eq!(blur(0, false, false, false), 0.);
+        assert!(blur(-1, false, true, false) > blur(1, false, true, false));
+        assert_eq!(blur(2, true, true, false), 0.);
+        assert_eq!(blur(-30, false, true, false), MAX_BLUR);
+        // Only what is below the current line waits.
+        assert_eq!(beat(-3), Duration::ZERO);
+        assert_eq!(beat(2), Duration::from_millis(100));
+        assert_eq!(beat(60), beat(6));
     }
 
     #[test]

@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Privacy;
+use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
-    glass_surface, Button, ButtonStyle, Glass, Radius, Segmented, Space, TextField, TextFieldEvent,
-    TextRole, Theme,
+    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
+    TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
 use gpui::{
@@ -153,6 +154,7 @@ impl Render for Dialog {
         };
         let (large, small) = (theme.text(TextRole::ShelfTitle), theme.text(TextRole::Body));
         let dialog = cx.entity().downgrade();
+        let shown = appear("dialog-shown", Motion::Popup, window, cx);
         let card = div()
             .id("dialog")
             .role(gpui::Role::Dialog)
@@ -160,6 +162,7 @@ impl Render for Dialog {
             .when_some(detail.clone(), |card, detail| card.aria_description(detail))
             .track_focus(&self.focus)
             .relative()
+            .top(px(14.) * (1. - shown))
             .occlude()
             .w(px(380.))
             .p(px(20.))
@@ -235,6 +238,7 @@ impl Render for Dialog {
                 .flex()
                 .items_center()
                 .justify_center()
+                .opacity(shown)
                 .bg(gpui::black().opacity(0.28))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {

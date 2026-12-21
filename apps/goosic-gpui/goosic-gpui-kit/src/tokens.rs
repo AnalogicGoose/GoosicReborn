@@ -77,15 +77,6 @@ impl Theme {
             },
         }
     }
-
-    /// How long a motion takes: zero under reduced motion, which lands on the final state at once.
-    pub fn duration(&self, motion: Motion) -> std::time::Duration {
-        if self.reduce_motion {
-            std::time::Duration::ZERO
-        } else {
-            motion.duration()
-        }
-    }
 }
 
 // ── Colour ──────────────────────────────────────────────────────────────────────────────────
@@ -438,37 +429,123 @@ impl Glass {
 
 // ── Motion ──────────────────────────────────────────────────────────────────────────────────
 
-/// Named motions. Under reduced motion every one of them lands at once ([`Theme::duration`]).
+/// Named motions, with the Mac shell's durations and curves. Under reduced motion every one of
+/// them lands at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
-    /// The full player slides up from the bottom edge as one piece: 300 ms ease-in-out.
+    /// The full player slides from the window's foot, and back, as one piece.
     FullPlayerSlide,
-    /// Hover on a card, a glyph or the volume control: 180 ms ease-out.
+    /// Light under the pointer, and the volume capsule.
     Hover,
-    /// Page arrival: headings rise 22, items 44, over 240 ms decelerating.
+    /// Page arrival: headings rise 22 and items 44.
     PageArrival,
-    /// Hiding something: 150 ms.
-    Hide,
-    /// The sidebar marker's trailing edge: 280 ms (its leading edge takes 80).
-    SidebarMarker,
-    /// Swapping the side panel: 250 ms.
+    /// A menu, a dialog, a popover or the sidebar over the page.
+    Popup,
+    /// The edge of a selection marker that moves first, and the one that catches up.
+    MarkerLeads,
+    MarkerFollows,
+    /// The side panel, and the full player's own.
     PanelSwap,
-    /// The active lyric line: 450 ms.
+    /// A lyric line lit or dimmed.
     LyricsLine,
+    /// A button pressed and let go.
+    Press,
+    /// One symbol takes another's place.
+    Symbol,
+    /// A switch's knob, and the timeline as it thickens.
+    Toggle,
+    /// A notice rises from the player.
+    Notice,
+    /// The full player's cover steps back while paused, and springs forward.
+    Cover,
+    /// The player bar's cover under the pointer.
+    Lift,
+    /// One song's artwork behind the page gives way to the next's.
+    Backdrop,
+    /// A shelf's arrow.
+    Shelf,
+}
+
+enum Curve {
+    EaseOut,
+    EaseInOut,
+    /// SwiftUI's spring: its duration is the period, and it bounces by this much.
+    Spring(f32),
 }
 
 impl Motion {
-    pub fn duration(self) -> std::time::Duration {
-        let ms = match self {
-            Self::FullPlayerSlide => 300,
-            Self::Hover => 180,
-            Self::PageArrival => 240,
-            Self::Hide => 150,
-            Self::SidebarMarker => 280,
-            Self::PanelSwap => 250,
-            Self::LyricsLine => 450,
-        };
-        std::time::Duration::from_millis(ms)
+    pub const ALL: [Motion; 16] = [
+        Self::FullPlayerSlide,
+        Self::Hover,
+        Self::PageArrival,
+        Self::Popup,
+        Self::MarkerLeads,
+        Self::MarkerFollows,
+        Self::PanelSwap,
+        Self::LyricsLine,
+        Self::Press,
+        Self::Symbol,
+        Self::Toggle,
+        Self::Notice,
+        Self::Cover,
+        Self::Lift,
+        Self::Backdrop,
+        Self::Shelf,
+    ];
+
+    fn shape(self) -> (u64, Curve) {
+        match self {
+            Self::FullPlayerSlide => (300, Curve::EaseInOut),
+            Self::Hover => (180, Curve::EaseOut),
+            Self::PageArrival => (240, Curve::EaseOut),
+            Self::Popup => (160, Curve::EaseOut),
+            Self::MarkerLeads => (80, Curve::EaseOut),
+            Self::MarkerFollows => (280, Curve::EaseOut),
+            Self::PanelSwap => (250, Curve::EaseInOut),
+            Self::LyricsLine => (400, Curve::Spring(0.)),
+            Self::Press => (220, Curve::Spring(0.25)),
+            Self::Symbol => (220, Curve::EaseInOut),
+            Self::Toggle => (240, Curve::Spring(0.15)),
+            Self::Notice => (300, Curve::Spring(0.)),
+            Self::Cover => (500, Curve::Spring(0.25)),
+            Self::Lift => (240, Curve::Spring(0.3)),
+            Self::Backdrop => (600, Curve::EaseInOut),
+            Self::Shelf => (380, Curve::Spring(0.)),
+        }
+    }
+
+    /// How long until it has visibly arrived. A spring goes on past its period.
+    pub fn settles(self) -> std::time::Duration {
+        let (ms, curve) = self.shape();
+        std::time::Duration::from_millis(match curve {
+            Curve::Spring(_) => ms * 3 / 2,
+            _ => ms,
+        })
+    }
+
+    /// The part of the way covered after `elapsed`, or nothing once it has arrived.
+    pub fn progress(self, elapsed: std::time::Duration) -> Option<f32> {
+        if elapsed >= self.settles() {
+            return None;
+        }
+        let (ms, curve) = self.shape();
+        let part = elapsed.as_secs_f32() * 1000. / ms as f32;
+        Some(match curve {
+            Curve::EaseOut => 1. - (1. - part).powi(3),
+            Curve::EaseInOut => part * part * (3. - 2. * part),
+            Curve::Spring(bounce) => {
+                let turned = part * std::f32::consts::TAU;
+                let damping = 1. - bounce;
+                let fades = (-damping * turned).exp();
+                if bounce <= 0. {
+                    1. - fades * (1. + turned)
+                } else {
+                    let swing = (1. - damping * damping).sqrt();
+                    let (sin, cos) = (turned * swing).sin_cos();
+                    1. - fades * (cos + damping / swing * sin)
+                }
+            }
+        })
     }
 }
 
@@ -492,14 +569,6 @@ mod tests {
                 "the accent is the neutral primary"
             );
         }
-    }
-
-    #[test]
-    fn reduced_motion_lands_at_once() {
-        let mut theme = Theme::new(true);
-        assert!(!theme.duration(Motion::FullPlayerSlide).is_zero());
-        theme.reduce_motion = true;
-        assert!(theme.duration(Motion::FullPlayerSlide).is_zero());
     }
 
     #[test]

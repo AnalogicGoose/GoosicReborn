@@ -4,10 +4,13 @@
 //! It plays nothing itself. The main window's player does, and this asks for what it can do.
 
 use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, Icon, IconButton, Size, Slider, Space, TextRole, Theme,
+    artwork, focus_navigation, Icon, IconButton, Motion, Size, Slider, Space, TextRole, Theme,
 };
-use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, Pixels, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
+};
 
 use crate::frame;
 use crate::lyrics_view::LyricsView;
@@ -163,6 +166,18 @@ impl MiniPlayer {
     }
 }
 
+/// The song's name, or the controls, over the same place.
+fn layer(shown: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .opacity(shown)
+}
+
 impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
@@ -178,11 +193,29 @@ impl Render for MiniPlayer {
         );
         // The keyboard finds the controls without a pointer.
         let shows = self.hovered || self.volume_open || !self.focus.is_focused(window);
+        let revealed = follow(
+            "mini-reveals",
+            if shows { 1. } else { 0. },
+            Motion::Hover,
+            window,
+            cx,
+        );
+        let changed = appear(
+            SharedString::from(format!("song-{title}")),
+            Motion::PanelSwap,
+            window,
+            cx,
+        );
         let words = div()
             .id("mini-song")
             .role(gpui::Role::Group)
             .aria_label(title.clone())
             .aria_description(subtitle.clone())
+            // A finger cannot point at it first.
+            .on_click(cx.listener(|mini, _, _, cx| {
+                mini.hovered = true;
+                cx.notify();
+            }))
             .flex_1()
             .min_w_0()
             .child(
@@ -209,13 +242,20 @@ impl Render for MiniPlayer {
             .items_center()
             .gap(px(10.))
             .child(artwork(art, COVER, false, &theme))
-            .map(|row| {
-                if shows {
-                    row.child(self.controls(cx))
-                } else {
-                    row.child(words)
-                }
-            });
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(revealed < 1., |place| {
+                        let shown = (1. - revealed) * changed;
+                        place.child(layer(shown).child(words))
+                    })
+                    .when(revealed > 0., |place| {
+                        place.child(layer(revealed).child(self.controls(cx)))
+                    }),
+            );
         let pane = self.pane.map(|pane| {
             div()
                 .flex_1()
@@ -223,12 +263,18 @@ impl Render for MiniPlayer {
                 .border_t_1()
                 .border_color(theme.colors.hairline)
                 .child(match pane {
-                    Panel::Lyrics => self.lyrics.clone().into_any_element(),
-                    Panel::UpNext => div()
-                        .size_full()
-                        .pt(Space::M)
-                        .child(self.queue.clone())
-                        .into_any_element(),
+                    Panel::Lyrics => {
+                        let lyrics = self.lyrics.clone();
+                        arrive("mini-lyrics-pane", px(-14.), lyrics)
+                            .fills()
+                            .into_any_element()
+                    }
+                    Panel::UpNext => {
+                        let queue = div().size_full().pt(Space::M).child(self.queue.clone());
+                        arrive("mini-queue-pane", px(-14.), queue)
+                            .fills()
+                            .into_any_element()
+                    }
                 })
         });
         let keys = self.choose.clone();

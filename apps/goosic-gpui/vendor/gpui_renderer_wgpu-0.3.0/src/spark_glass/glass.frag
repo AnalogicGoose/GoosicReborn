@@ -55,6 +55,7 @@ uniform float u_interaction;
 // GOOSIC-SPIKE: scales the share of the softened backdrop kept under the frost, which is what
 // the clear half of macOS's Liquid Glass slider changes. 1 = SparkGlass's own share.
 uniform float u_detail;
+uniform float u_opacity; // GOOSIC-SPIKE: a surface fades in and out as a whole
 
 // Phase 9.3 (docs/SparkGlass_ROADMAP.md): "Shared/Merged SDF" — blends
 // this surface's SDF with a nearby GlassGroup member's (glass.rs's
@@ -668,7 +669,7 @@ void main() {
         if (shadow < 0.002) {
             discard;
         }
-        gl_FragColor = vec4(0.0, 0.0, 0.0, shadow);
+        gl_FragColor = vec4(0.0, 0.0, 0.0, shadow * u_opacity);
         return;
     }
 
@@ -682,5 +683,5 @@ void main() {
     float angle = radians(u_light_angle);
     vec2 nr = vec2(cos(angle) * n2.x + sin(angle) * n2.y, -sin(angle) * n2.x + cos(angle) * n2.y);
     col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_opacity);
 }

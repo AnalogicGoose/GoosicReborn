@@ -13,8 +13,8 @@ use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::EntityReference;
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::{
-    div, prelude::*, App, ClipboardItem, Context, Div, Entity, FocusHandle, MouseButton, Pixels,
-    Point, Subscription, Window,
+    canvas, div, prelude::*, App, ClipboardItem, Context, Div, Entity, FocusHandle, HitboxBehavior,
+    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, Window,
 };
 
 use crate::dialog::Ask;
@@ -104,11 +104,31 @@ fn copies(state: &Entity<ShellState>, link: String) -> Act {
     })
 }
 
-/// Opens `kind` with the right button, Shift+F10 or the menu key anywhere on `element`.
+/// Opens `kind` with the right button, a long press, Shift+F10 or the menu key anywhere on `element`.
 pub fn with_menu(element: impl IntoElement, kind: Kind, choose: &OnChoose) -> Div {
-    let (pressed, typed) = (choose.clone(), choose.clone());
-    let again = kind.clone();
+    let (pressed, typed, touched) = (choose.clone(), choose.clone(), choose.clone());
+    let (again, held) = (kind.clone(), kind.clone());
+    // What a finger does instead of a right click: hold still.
+    let long_press = canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                let over = phase.bubble() && hitbox.is_hovered(window);
+                if event.phase == TouchPhase::Started && over {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let menu = Choice::Menu(held.clone(), event.start_position, false);
+                    touched(menu, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     div()
+        .relative()
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             pressed(
                 Choice::Menu(kind.clone(), event.position, false),
@@ -126,6 +146,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, choose: &OnChoose) -> Di
             }
         })
         .child(element)
+        .child(long_press)
 }
 
 impl Menus {

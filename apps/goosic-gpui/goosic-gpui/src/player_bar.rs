@@ -5,9 +5,10 @@
 //! The full and the mini player show the same song and the same buttons, larger and smaller.
 
 use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::motion::{appear, follow, touched};
 use goosic_gpui_kit::{
-    artwork, glass_surface, tooltip, Glass, Icon, IconButton, Radius, Size, Slider, Space,
-    TextRole, Theme, Timeline,
+    artwork, glass_surface, icon, tooltip, Artwork, Glass, Icon, IconButton, Motion, Radius, Size,
+    Slider, Space, TextRole, Theme, Timeline,
 };
 use goosic_shell_support::navigation::RepeatMode;
 use goosic_shell_support::playback::time_text;
@@ -171,6 +172,48 @@ pub fn transport(
         )
 }
 
+/// The bar's cover, `lift` of the way to being pointed at.
+fn lifted(art: Artwork, lift: f32, theme: &Theme) -> impl IntoElement {
+    let size = Size::PLAYER_COVER * (1. + 0.06 * lift);
+    let edge = (Size::PLAYER_COVER - size) / 2.;
+    div()
+        .absolute()
+        .top(edge)
+        .left(edge)
+        .size(size)
+        .rounded(Radius::ARTWORK)
+        .when(lift > 0., |cover| {
+            cover.shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity((0.28 * lift).clamp(0., 1.)),
+                offset: gpui::point(px(0.), px(3.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+        })
+        .child(artwork(art, size, false, theme))
+        .when(lift > 0., |cover| {
+            cover.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(Radius::ARTWORK)
+                    .opacity(lift.clamp(0., 1.))
+                    .bg(gpui::black().opacity(0.38))
+                    .child(
+                        icon(Icon::FullPlayer)
+                            .size(size * 0.5 * (0.8 + 0.2 * lift))
+                            .text_color(gpui::white()),
+                    ),
+            )
+        })
+}
+
 #[derive(IntoElement)]
 pub struct PlayerBar {
     pub player: Entity<Player>,
@@ -202,6 +245,29 @@ impl RenderOnce for PlayerBar {
             window.scale_factor(),
         );
 
+        let (touch, watch) = touched(&"open-full-player".into(), window, cx);
+        let over = touch.over && has_song;
+        // Under the pointer the cover lifts and says that it opens (NativeMacExpandableArtwork).
+        let lift = follow(
+            "cover-lifts",
+            if over { 1. } else { 0. },
+            Motion::Lift,
+            window,
+            cx,
+        );
+        let changed = appear(
+            SharedString::from(format!("song-{title}")),
+            Motion::PanelSwap,
+            window,
+            cx,
+        );
+        let volume_shown = follow(
+            "volume-opens",
+            if volume_open { 1. } else { 0. },
+            Motion::Hover,
+            window,
+            cx,
+        );
         let timeline = timeline(&self.player, cx);
         let transport = transport(
             &self.state,
@@ -247,7 +313,10 @@ impl RenderOnce for PlayerBar {
                                         choose(Choice::FullPlayer, window, cx)
                                     })
                             })
-                            .child(artwork(art, Size::PLAYER_COVER, false, &theme)),
+                            .relative()
+                            .size(Size::PLAYER_COVER)
+                            .child(watch)
+                            .child(lifted(art, lift * touch.scale(0.9), &theme)),
                     )
                     .child(
                         div()
@@ -259,6 +328,9 @@ impl RenderOnce for PlayerBar {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
+                            .relative()
+                            .top(px(5.) * (1. - changed))
+                            .opacity(changed)
                             .child(
                                 div()
                                     .text_size(name.size)
@@ -327,11 +399,21 @@ impl RenderOnce for PlayerBar {
             .gap(gap)
             .h(Size::TRANSPORT)
             .w(Size::TRANSPORT * 4. + gap * 3.);
-        let panels = if volume_open {
+        let panels = panels.when(volume_shown < 1., |panels| {
+            let shown = 1. - volume_shown;
+            panels
+                .child(more().fades(shown))
+                .child(side(Panel::Lyrics).fades(shown))
+                .child(side(Panel::UpNext).fades(shown))
+                .child(speaker("Show volume controls").fades(shown))
+        });
+        let panels = if volume_shown > 0. {
             let close = self.volume_open.clone();
             let set = self.player.clone();
             panels.child(
                 div()
+                    .id("volume-capsule")
+                    .opacity(volume_shown)
                     .absolute()
                     .right_0()
                     .top(px(-3.))
@@ -360,25 +442,25 @@ impl RenderOnce for PlayerBar {
                             })
                             .child(glass_surface(Glass::Capsule, &theme))
                             .child(
-                                div().relative().w(Size::PLAYER_VOLUME_SLIDER).child(
-                                    Slider::new("volume-slider", "Volume", volume)
-                                        .value_text(format!("{:.0}%", volume * 100.))
-                                        .on_change(move |value, _, cx| {
-                                            set.update(cx, |player, cx| {
-                                                player.set_volume_position(value.into(), cx)
-                                            });
-                                        }),
-                                ),
+                                // It grows from the speaker that opened it.
+                                div()
+                                    .relative()
+                                    .w(Size::PLAYER_VOLUME_SLIDER * (0.5 + 0.5 * volume_shown))
+                                    .child(
+                                        Slider::new("volume-slider", "Volume", volume)
+                                            .value_text(format!("{:.0}%", volume * 100.))
+                                            .on_change(move |value, _, cx| {
+                                                set.update(cx, |player, cx| {
+                                                    player.set_volume_position(value.into(), cx)
+                                                });
+                                            }),
+                                    ),
                             )
                             .child(speaker("Hide volume controls")),
                     ),
             )
         } else {
             panels
-                .child(more())
-                .child(side(Panel::Lyrics))
-                .child(side(Panel::UpNext))
-                .child(speaker("Show volume controls"))
         };
 
         let pill = div()

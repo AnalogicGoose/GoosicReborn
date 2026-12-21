@@ -1245,6 +1245,8 @@ pub struct GlassParams {
     pub interaction: f32,
     pub detail: f32,
     pub sidebar_page: Option<[f32; 3]>,
+    /// How opaque the whole surface is; `paint_glass` sets it from the element's opacity.
+    pub opacity: f32,
 }
 
 /// GOOSIC-SPIKE: how far a glass surface reaches outside its shape: its drop shadow, outline

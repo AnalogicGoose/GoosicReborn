@@ -17,13 +17,17 @@ use gpui::{
 use crate::components::{draw_glyph, focus_ring, text, Glyph};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
-use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
+use crate::motion::{appear, hover_fill};
+use crate::tokens::{Glass, Motion, Radius, Size, Space, TextRole, Theme};
 
 /// What a menu item or a dismissal does.
 pub type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Space kept between an overlay and the window's edge.
 const WINDOW_MARGIN: Pixels = px(8.);
+
+/// How far an overlay travels as it opens.
+const OPENS_FROM: Pixels = px(8.);
 
 // ── Placement ───────────────────────────────────────────────────────────────────────────────
 
@@ -152,6 +156,7 @@ impl RenderOnce for Popover {
         let theme = cx.global::<Theme>().clone();
         let state = overlay_state(&self.id, window, cx);
         let focus = state.read(cx).focus.clone();
+        let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
         let dismiss_out = self.on_dismiss.clone();
         let dismiss_key = self.on_dismiss;
         let surface = div()
@@ -162,6 +167,8 @@ impl RenderOnce for Popover {
             .relative()
             .rounded(Radius::POPOVER)
             .p(Space::M)
+            .top(OPENS_FROM * (shown - 1.))
+            .opacity(shown)
             .child(glass_surface(Glass::Card, &theme))
             .children(self.children)
             .on_mouse_down_out(move |_, window, cx| {
@@ -311,7 +318,10 @@ impl RenderOnce for Menu {
         let state = overlay_state(&self.id, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
+        let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
         let dismiss = self.on_dismiss;
+        // It comes out of whatever opened it.
+        let from = if self.above { OPENS_FROM } else { -OPENS_FROM };
 
         // What each enabled-or-not row does, by row index among items, for the keyboard.
         let mut enabled = Vec::new();
@@ -351,8 +361,10 @@ impl RenderOnce for Menu {
             // place at the end of the menu, and keeps the neutral primary colour.
             let fg = theme.colors.text_primary;
             let highlighted = highlight == Some(position);
+            let row_id = item.id.clone();
             let mut row = div()
                 .id(item.id)
+                .relative()
                 .role(Role::MenuItem)
                 .aria_label(item.label.clone())
                 .aria_position_in_set(position + 1)
@@ -371,9 +383,11 @@ impl RenderOnce for Menu {
                 // The highlight is the menu's keyboard focus: the fill says where it is, and the
                 // ring (shared with every other control) says it is the keyboard's.
                 row = row
-                    .relative()
                     .aria_active_descendant()
                     .child(focus_ring(&theme, Radius::ROW));
+            }
+            if !item.disabled {
+                row = row.child(hover_fill(&row_id, Radius::ROW, theme.colors.fill_hover));
             }
             row = row
                 .child(
@@ -398,19 +412,16 @@ impl RenderOnce for Menu {
             row = if item.disabled {
                 row.aria_description("Unavailable").opacity(0.4)
             } else {
-                let colors_hover = theme.colors.fill_hover;
                 let action = item.on_click;
                 let dismiss = dismiss.clone();
-                row.cursor_pointer()
-                    .hover(move |style| style.bg(colors_hover))
-                    .on_click(move |_, window, cx| {
-                        if let Some(action) = &action {
-                            action(window, cx);
-                        }
-                        if let Some(dismiss) = &dismiss {
-                            dismiss(window, cx);
-                        }
-                    })
+                row.cursor_pointer().on_click(move |_, window, cx| {
+                    if let Some(action) = &action {
+                        action(window, cx);
+                    }
+                    if let Some(dismiss) = &dismiss {
+                        dismiss(window, cx);
+                    }
+                })
             };
             rows.push(row.into_any_element());
         }
@@ -427,6 +438,8 @@ impl RenderOnce for Menu {
             .min_w(px(200.))
             .p(Space::XS)
             .rounded(Radius::POPOVER)
+            .top(from * (1. - shown))
+            .opacity(shown)
             .occlude()
             .child(glass_surface(Glass::Card, &theme))
             // A long menu, such as the playlists a song can go to, scrolls inside its glass.
@@ -438,6 +451,7 @@ impl RenderOnce for Menu {
                     .max_w(px(320.))
                     .max_h(window.viewport_size().height - WINDOW_MARGIN * 2. - Space::S * 2.)
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .children(rows.into_iter().map(|row| div().flex_none().child(row))),
             )
             .on_mouse_down_out(move |_, window, cx| {
@@ -525,6 +539,7 @@ pub struct Toast {
     id: ElementId,
     message: SharedString,
     action: Option<(SharedString, OnClick)>,
+    shown: f32,
 }
 
 impl Toast {
@@ -533,7 +548,14 @@ impl Toast {
             id: id.into(),
             message: message.into(),
             action: None,
+            shown: 1.,
         }
+    }
+
+    /// How far it has risen from the player, from 0 to 1.
+    pub fn shown(mut self, shown: f32) -> Self {
+        self.shown = shown;
+        self
     }
 
     /// A button after the message, such as "Undo".
@@ -572,7 +594,8 @@ impl RenderOnce for Toast {
             }));
         div()
             .absolute()
-            .bottom(above_player)
+            .bottom(above_player - px(28.) * (1. - self.shown))
+            .opacity(self.shown.clamp(0., 1.))
             .left_0()
             .right_0()
             .flex()

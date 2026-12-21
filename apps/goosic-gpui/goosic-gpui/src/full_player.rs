@@ -1,15 +1,17 @@
 //! The full-screen player (NativeMacFullPlayer): the cover, the song and its controls beside the
 //! lyrics or Up Next, dark over the song's own artwork. It covers the window and everything in it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
 use goosic_gpui::web_host::protocol::Rating;
+use goosic_gpui_kit::motion::{arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    glass_surface, picture, themed, Glass, Icon, IconButton, Size, Slider, Space, Theme,
+    glass_surface, picture, themed, Glass, Icon, IconButton, Motion, Size, Slider, Space, Theme,
 };
+use goosic_shell_support::lyrics_motion::PAUSED_COVER_SCALE;
 use gpui::{
-    div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, Pixels, Subscription,
+    div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, Pixels, Subscription, Task,
     Window,
 };
 
@@ -26,14 +28,25 @@ use crate::shell::Panel;
 /// Below this the lyrics take the cover's place instead of standing beside it.
 const SIDE_BY_SIDE: Pixels = px(860.);
 
+/// Once round for the artwork's colours, and how often they are drawn.
+const DRIFT_SECONDS: f32 = 48.;
+const DRIFT_FRAME: Duration = Duration::from_millis(50);
+
 pub struct FullPlayer {
     state: Entity<ShellState>,
     player: Entity<Player>,
     lyrics: Entity<LyricsView>,
     queue: Entity<QueuePanel>,
     pane: Option<Panel>,
+    /// What the column last showed, drawn while it closes.
+    last_pane: Panel,
     volume_open: bool,
     backdrop: Backdrop,
+    /// How far round the artwork's colours have wandered, and since when they last moved. They
+    /// stop where they are while paused.
+    drift: f32,
+    drifted: Option<Instant>,
+    drifts: Option<Task<()>>,
     choose: OnChoose,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
@@ -58,8 +71,12 @@ impl FullPlayer {
             lyrics,
             queue,
             pane: Some(Panel::Lyrics),
+            last_pane: Panel::Lyrics,
             volume_open: false,
             backdrop: Backdrop::default(),
+            drift: 0.,
+            drifted: None,
+            drifts: None,
             choose,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -90,6 +107,23 @@ impl FullPlayer {
             None => {}
         }
         cx.notify();
+    }
+
+    /// Moves the colours on, twenty times a second: they are soft and slow, and more could not be
+    /// seen. A window that is not drawn asks for no more.
+    fn wander(&mut self, still: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if still || !self.player.read(cx).is_playing() {
+            (self.drifted, self.drifts) = (None, None);
+            return;
+        }
+        let since = self.drifted.replace(now);
+        let passed = since.map_or(0., |since| now.duration_since(since).as_secs_f32());
+        self.drift += passed.min(0.1) * std::f32::consts::TAU / DRIFT_SECONDS;
+        self.drifts = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRIFT_FRAME).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
     }
 
     fn missing(&self, cx: &gpui::App) -> bool {
@@ -181,10 +215,21 @@ impl FullPlayer {
             )
     }
 
-    fn volume(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn volume(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let volume = self.player.read(cx).volume_position();
         let set = self.player.clone();
-        let open = self.volume_open;
+        let open = follow(
+            "full-volume-opens",
+            if self.volume_open { 1. } else { 0. },
+            Motion::PanelSwap,
+            window,
+            cx,
+        );
         div()
             .relative()
             .occlude()
@@ -193,17 +238,22 @@ impl FullPlayer {
             .gap(Space::S)
             .rounded_full()
             .child(glass_surface(Glass::ClearCapsule, theme))
-            .when(open, |capsule| {
+            .when(open > 0., |capsule| {
                 capsule.child(
-                    div().relative().pl(Space::M).w(px(150.)).child(
-                        Slider::new("full-volume-slider", "Volume", volume as f32)
-                            .value_text(format!("{:.0}%", volume * 100.))
-                            .on_change(move |value, _, cx| {
-                                set.update(cx, |player, cx| {
-                                    player.set_volume_position(value.into(), cx)
-                                });
-                            }),
-                    ),
+                    div()
+                        .relative()
+                        .pl(Space::M * open)
+                        .w(px(150.) * open)
+                        .opacity(open)
+                        .child(
+                            Slider::new("full-volume-slider", "Volume", volume as f32)
+                                .value_text(format!("{:.0}%", volume * 100.))
+                                .on_change(move |value, _, cx| {
+                                    set.update(cx, |player, cx| {
+                                        player.set_volume_position(value.into(), cx)
+                                    });
+                                }),
+                        ),
                 )
             })
             .child(
@@ -218,6 +268,12 @@ impl FullPlayer {
 
     /// Lyrics and Up Next, the one showing as a white circle.
     fn switcher(&self, shown: Option<Panel>, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let marker = Marker::default();
+        let circle = MarkerStyle {
+            color: gpui::white().opacity(0.9),
+            radius: Size::TRANSPORT / 2.,
+            shadow: Vec::new(),
+        };
         let button = |id: &'static str, pane: Panel, icon: Icon, label: &'static str| {
             let on = shown == Some(pane);
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
@@ -227,8 +283,8 @@ impl FullPlayer {
             let light = Theme::new(false);
             if on {
                 div()
-                    .rounded_full()
-                    .bg(gpui::white().opacity(0.9))
+                    .relative()
+                    .child(marker.here())
                     .child(themed(light, button))
             } else {
                 div().child(button)
@@ -242,6 +298,7 @@ impl FullPlayer {
             .p(px(3.))
             .rounded_full()
             .child(glass_surface(Glass::ClearCapsule, theme))
+            .child(marker.track("full-switcher", circle))
             .child(button("full-lyrics", Panel::Lyrics, Icon::Lyrics, "Lyrics"))
             .child(button("full-queue", Panel::UpNext, Icon::Queue, "Up Next"))
     }
@@ -260,6 +317,7 @@ impl Render for FullPlayer {
         let song = self.player.read(cx).song.clone();
         let url = song.as_ref().and_then(|song| song.thumbnail.clone());
         self.backdrop.show(url.as_deref(), window, cx);
+        self.wander(theme.reduce_motion || !window.is_window_active(), cx);
 
         let view = window.viewport_size();
         let (width, height) = (view.width, view.height);
@@ -271,12 +329,28 @@ impl Render for FullPlayer {
         let part = |of: Pixels, by: f32, least: f32, most: f32| {
             px((f32::from(of) * by).clamp(least, most))
         };
-        let has_pane = pane.is_some();
-        let gutter = part(width, if has_pane { 0.035 } else { 0.07 }, 32., 128.);
-        let inset = part(width, if has_pane { 0.065 } else { 0.09 }, 32., 176.);
+        self.last_pane = pane.unwrap_or(self.last_pane);
+        // The column opens beside the cover, which moves over for it.
+        let opened = follow(
+            "full-pane-opens",
+            if pane.is_some() { 1. } else { 0. },
+            Motion::PanelSwap,
+            window,
+            cx,
+        );
+        let gutter = part(width, 0.035, 32., 128.);
+        let inset = part(width, 0.09 - 0.025 * opened, 32., 176.);
         let edge = (height * 0.48).min(px(576.)).min(width - inset * 2.);
         let paused = !self.player.read(cx).is_playing() && !self.player.read(cx).is_loading();
-        let drawn = if paused { edge * 0.86 } else { edge };
+        let paused_scale = PAUSED_COVER_SCALE as f32;
+        let steps = follow(
+            "full-cover-steps",
+            if paused { paused_scale } else { 1. },
+            Motion::Cover,
+            window,
+            cx,
+        );
+        let drawn = edge * steps;
         let art = cover(url.as_deref(), edge, window.scale_factor());
         let exit = self.choose.clone();
         let art = div()
@@ -297,16 +371,23 @@ impl Render for FullPlayer {
                     .child(picture(art, (drawn, drawn), px(12.), &theme)),
             );
 
-        let shown = pane.map(|pane| match pane {
-            Panel::Lyrics => self.lyrics.clone().into_any_element(),
-            Panel::UpNext => div()
-                .size_full()
-                .pt(px(64.))
-                .pb(px(72.))
-                .child(self.queue.clone())
-                .into_any_element(),
-        });
-        let controls = self.controls(edge.max(px(260.)), &theme, cx);
+        let shown = (opened > 0.)
+            .then_some(self.last_pane)
+            .map(|pane| match pane {
+                Panel::Lyrics => arrive("full-pane-lyrics", px(0.), self.lyrics.clone()).fills(),
+                Panel::UpNext => arrive(
+                    "full-pane-queue",
+                    px(0.),
+                    div()
+                        .size_full()
+                        .pt(px(64.))
+                        .pb(px(72.))
+                        .child(self.queue.clone()),
+                )
+                .fills(),
+            });
+        let column = edge.max(px(260.));
+        let controls = self.controls(column, &theme, cx);
         let body = div()
             .absolute()
             .top_0()
@@ -316,8 +397,9 @@ impl Render for FullPlayer {
             .flex()
             .justify_center();
         let body = if beside {
+            // The words keep their full width as the column opens, so no line wraps on the way.
+            let room = (width - inset * 2. - gutter - column).clamp(px(0.), px(768.));
             body.items_center()
-                .gap(gutter)
                 .child(
                     div()
                         .flex()
@@ -330,11 +412,11 @@ impl Render for FullPlayer {
                 )
                 .children(shown.map(|pane| {
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(px(768.))
+                        .flex_none()
+                        .w((gutter + room) * opened)
                         .h_full()
-                        .child(pane)
+                        .opacity(opened)
+                        .child(div().ml(gutter).w(room).h_full().child(pane))
                 }))
         } else {
             body.flex_col()
@@ -354,7 +436,10 @@ impl Render for FullPlayer {
             .left_0()
             .size_full()
             .bg(rgb(0x121212))
-            .children(self.backdrop.layer(gpui::black().opacity(0.42)));
+            .children(
+                self.backdrop
+                    .layer(gpui::black().opacity(0.42), Some(self.drift)),
+            );
         themed(
             theme.clone(),
             div()
@@ -377,7 +462,7 @@ impl Render for FullPlayer {
                         .right(Space::L + frame::caption_width(window))
                         .flex()
                         .gap(Space::S)
-                        .child(self.volume(&theme, cx))
+                        .child(self.volume(&theme, window, cx))
                         .child(
                             div()
                                 .relative()
@@ -407,6 +492,3 @@ impl Render for FullPlayer {
         )
     }
 }
-
-/// How long it takes to slide up from the window's foot.
-pub const SLIDE: Duration = Duration::from_millis(340);

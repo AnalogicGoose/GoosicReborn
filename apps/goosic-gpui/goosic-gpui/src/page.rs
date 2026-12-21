@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use goosic_gpui::state::{Place, Section};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
+use goosic_gpui_kit::motion::arrive;
+use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow,
     Segmented, Shelf, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
@@ -244,6 +246,11 @@ fn cards<'a>(
         )
         .round(artist)
         .position(i + 1, count);
+        view = match &card.action {
+            Some(CardAction::Play(_)) => view.badge(Icon::Play),
+            Some(CardAction::Show(_)) => view.badge(Icon::Forward),
+            None => view,
+        };
         if wide {
             view = view.wide();
         }
@@ -327,6 +334,7 @@ fn shelf(
     let items = cards(&key, shelf, scale, choose);
     Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
+        .place(index)
         .items(items)
         .into_any_element()
 }
@@ -384,6 +392,7 @@ fn columns(
         .pr(insets.right)
         .py(Space::XS)
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .children(
             tracks
                 .chunks(Size::TRACK_COLUMN_ROWS)
@@ -798,6 +807,7 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
         .w(px(420.))
         .max_h(height)
         .overflow_y_scroll()
+        .restrict_scroll_to_axis()
         .p(Space::S)
         .flex()
         .flex_col()
@@ -835,12 +845,13 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .gap(Space::XL)
             .child(sections_bar(*section, choose))
             .children(page.shelves.first().map(|shelf| {
-                div()
+                let grid = div()
                     .flex()
                     .flex_wrap()
                     .gap_x(Space::CARD_GAP)
                     .gap_y(Space::GRID_ROW_GAP)
-                    .children(cards("library", shelf, scale, choose))
+                    .children(cards("library", shelf, scale, choose));
+                arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
             }))
             .into_any_element()];
     }
@@ -858,58 +869,61 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
     };
     if !page.tracks.is_empty() {
         if let Some(kind) = kind {
-            sections.push(collection(showing, kind, choose, theme));
+            let top = collection(showing, kind, choose, theme);
+            sections.push(arrive("collection", ARRIVAL_HEADING_RISE, top).into_any_element());
         }
         let secondary = theme.text(TextRole::Secondary);
         let count = showing.count.clone().filter(|_| kind.is_none());
-        sections.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(Space::S)
-                .pl(insets.left)
-                .pr(insets.right)
-                .map(|list| {
-                    if page.artist.is_some() {
-                        list.child(heading("top-songs".into(), "Top Songs", theme))
-                    } else {
-                        list.when_some(count, |list, count| {
-                            list.child(
-                                div()
-                                    .text_size(secondary.size)
-                                    .text_color(secondary.color)
-                                    .child(count),
-                            )
-                        })
-                    }
-                })
-                .children(
-                    showing
-                        .find
-                        .map(|(field, order)| tools(field, order, choose)),
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(Space::S)
+            .pl(insets.left)
+            .pr(insets.right)
+            .map(|list| {
+                if page.artist.is_some() {
+                    list.child(heading("top-songs".into(), "Top Songs", theme))
+                } else {
+                    list.when_some(count, |list, count| {
+                        list.child(
+                            div()
+                                .text_size(secondary.size)
+                                .text_color(secondary.color)
+                                .child(count),
+                        )
+                    })
+                }
+            })
+            .children(
+                showing
+                    .find
+                    .map(|(field, order)| tools(field, order, choose)),
+            )
+            .when(tracks.is_empty(), |list| {
+                list.child(
+                    div()
+                        .py(Space::XL)
+                        .text_color(secondary.color)
+                        .child("No songs here match that."),
                 )
-                .when(tracks.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .py(Space::XL)
-                            .text_color(secondary.color)
-                            .child("No songs here match that."),
-                    )
-                })
-                .child(rows("tracks", &page.title, showing, tracks, false, choose))
-                .when_some(page.all_tracks_id.clone(), |list, id| {
-                    let (choose, title) = (choose.clone(), page.title.clone());
-                    list.child(
-                        div().flex().pt(Space::S).child(
-                            Button::new("show-all", "Show all")
-                                .capsule(px(96.))
-                                .on_click(move |_, window, cx| {
-                                    let all = EntityReference::Playlist(id.clone());
-                                    choose(Choice::Open(all, title.clone()), window, cx)
-                                }),
-                        ),
-                    )
-                })
+            })
+            .child(rows("tracks", &page.title, showing, tracks, false, choose))
+            .when_some(page.all_tracks_id.clone(), |list, id| {
+                let (choose, title) = (choose.clone(), page.title.clone());
+                list.child(
+                    div().flex().pt(Space::S).child(
+                        Button::new("show-all", "Show all")
+                            .capsule(px(96.))
+                            .on_click(move |_, window, cx| {
+                                let all = EntityReference::Playlist(id.clone());
+                                choose(Choice::Open(all, title.clone()), window, cx)
+                            }),
+                    ),
+                )
+            });
+        sections.push(
+            arrive("songs", ARRIVAL_ITEM_RISE, list)
+                .nth(1)
                 .into_any_element(),
         );
     }
@@ -921,11 +935,16 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     Some(CardAction::Show(EntityReference::Category(_)))
                 )
             });
+        let rises = |section| {
+            arrive(("section", i), ARRIVAL_ITEM_RISE, section)
+                .nth(i)
+                .into_any_element()
+        };
         sections.push(if all_categories {
-            categories(i, section, insets, width, choose, theme)
+            rises(categories(i, section, insets, width, choose, theme))
         } else if let Place::Search { filter, .. } = showing.place {
             let filtered = *filter != SearchFilter::All;
-            found(i, section, filtered, showing, choose, theme)
+            rises(found(i, section, filtered, showing, choose, theme))
         } else {
             shelf(i, section, insets, scale, choose, theme)
         });
