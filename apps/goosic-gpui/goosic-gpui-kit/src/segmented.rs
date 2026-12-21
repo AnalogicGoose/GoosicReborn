@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Window};
+use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Toggled, Window};
 
 use crate::components::{focus_ring, focus_state};
 use crate::glass::glass_surface;
@@ -81,6 +81,13 @@ impl RenderOnce for Segmented {
                 .role(Role::RadioButton)
                 .aria_label(item.clone())
                 .aria_selected(is_selected)
+                // A radio button is checked, not only selected; UI Automation and AT-SPI read
+                // the two separately.
+                .aria_toggled(if is_selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .flex()

@@ -11,7 +11,7 @@
 //!
 //! Nothing here logs a URL: a failure logs a fixed code, because a URL can carry an identifier.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -27,7 +27,6 @@ const MAX_REDIRECTS: u32 = 3;
 
 /// Edge sizes (pixels) the image host is asked for. A request is rounded up to the next one so
 /// the same picture is shared by neighbouring layouts and never drawn blurry.
-#[allow(dead_code)] // used by the screens that ask for sized covers
 const BUCKETS: [u32; 7] = [120, 226, 288, 544, 720, 1080, 1440];
 
 /// Whether `raw` may be requested at all: https, no credentials in the URL, the default port,
@@ -44,7 +43,6 @@ pub fn is_fetchable(raw: &str) -> bool {
 }
 
 /// The pixel edge to ask for: logical size times the display scale, rounded up.
-#[allow(dead_code)] // the screens that draw covers call it
 pub fn pixels_for(logical: f32, scale_factor: f32) -> u32 {
     let wanted = (logical * scale_factor).ceil();
     if wanted.is_finite() && wanted > 0.0 {
@@ -61,7 +59,6 @@ pub fn pixels_for(logical: f32, scale_factor: f32) -> u32 {
 /// `=s226-...`; only that leading token changes, so crop and format options after it are kept.
 /// A URL with neither token (a `i.ytimg.com` frame, say) is returned unchanged. This is the rule
 /// `goosic-catalog` applies when it parses a response, kept in step with it.
-#[allow(dead_code)] // the screens that draw covers call it
 pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     if !is_fetchable(url) {
         return None;
@@ -74,7 +71,6 @@ pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     Some(with_size(url, edge))
 }
 
-#[allow(dead_code)] // the screens that draw covers call it
 fn with_size(url: &str, edge: u32) -> String {
     let Some((base, options)) = url.rsplit_once('=') else {
         return url.to_owned();
@@ -108,32 +104,35 @@ pub fn request_headers() -> [(&'static str, &'static str); 2] {
     [("User-Agent", USER_AGENT), ("Accept", "image/*")]
 }
 
-/// A counting gate so a dense screen cannot open hundreds of connections at once.
-struct Slots {
-    free: Mutex<usize>,
-    wake: Condvar,
-}
+type Answer = futures::channel::oneshot::Sender<Result<(u16, Vec<u8>)>>;
 
-impl Slots {
-    fn take(&self) {
-        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        while *free == 0 {
-            free = self.wake.wait(free).unwrap_or_else(|e| e.into_inner());
-        }
-        *free -= 1;
+/// A fixed set of workers, so a dense page costs neither hundreds of connections nor hundreds of
+/// threads. They end when the client, which holds the only sender, is dropped.
+fn spawn_workers(agent: &ureq::Agent) -> mpsc::Sender<(String, Answer)> {
+    let (jobs, queue) = mpsc::channel::<(String, Answer)>();
+    let queue = Arc::new(Mutex::new(queue));
+    for _ in 0..MAX_CONCURRENT_FETCHES {
+        let agent = agent.clone();
+        let queue = queue.clone();
+        // A machine that cannot start a thread has fewer workers; with none, `send` refuses.
+        let _ = std::thread::Builder::new()
+            .name("goosic-artwork".into())
+            .spawn(move || loop {
+                let job = queue.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((target, answer)) = job else { return };
+                // The picture may have scrolled away while it waited.
+                if !answer.is_canceled() {
+                    let _ = answer.send(fetch(&agent, target));
+                }
+            });
     }
-
-    fn give(&self) {
-        *self.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        self.wake.notify_one();
-    }
+    jobs
 }
 
 /// The `HttpClient` GPUI fetches artwork through.
 pub struct AnonymousImageClient {
-    agent: ureq::Agent,
     user_agent: http::HeaderValue,
-    slots: Arc<Slots>,
+    jobs: mpsc::Sender<(String, Answer)>,
 }
 
 impl AnonymousImageClient {
@@ -147,12 +146,8 @@ impl AnonymousImageClient {
             .user_agent(USER_AGENT)
             .build();
         Self {
-            agent: config.new_agent(),
             user_agent: http::HeaderValue::from_static(USER_AGENT),
-            slots: Arc::new(Slots {
-                free: Mutex::new(MAX_CONCURRENT_FETCHES),
-                wake: Condvar::new(),
-            }),
+            jobs: spawn_workers(&config.new_agent()),
         }
     }
 }
@@ -217,18 +212,9 @@ impl HttpClient for AnonymousImageClient {
             return Box::pin(async { Err(anyhow!("artwork: refused host")) });
         }
         let (sender, receiver) = futures::channel::oneshot::channel();
-        let agent = self.agent.clone();
-        let slots = self.slots.clone();
-        let spawned = std::thread::Builder::new()
-            .name("goosic-artwork".into())
-            .spawn(move || {
-                slots.take();
-                let result = fetch(&agent, target);
-                slots.give();
-                let _ = sender.send(result);
-            });
+        let queued = self.jobs.send((target, sender));
         Box::pin(async move {
-            spawned.map_err(|_| anyhow!("artwork: fetch failed"))?;
+            queued.map_err(|_| anyhow!("artwork: fetch failed"))?;
             let (status, bytes) = receiver
                 .await
                 .map_err(|_| anyhow!("artwork: fetch failed"))?

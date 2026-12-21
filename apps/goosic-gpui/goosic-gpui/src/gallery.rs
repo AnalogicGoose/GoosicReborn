@@ -7,7 +7,7 @@ use goosic_gpui_kit::{
     Theme, Toast,
 };
 use gpui::{
-    div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size, App, Bounds,
+    div, img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size, App, Bounds,
     Context, Entity, SharedString, Window, WindowBounds, WindowOptions,
 };
 
@@ -163,7 +163,8 @@ impl Render for Gallery {
                         let this = this.clone();
                         Switch::new("sw-dark", "Dark appearance", self.dark).on_change(
                             move |dark, _, cx| {
-                                cx.set_global(Theme::new(dark));
+                                let tint = cx.global::<Theme>().glass_tint;
+                                cx.set_global(Theme::new(dark).with_glass_tint(tint));
                                 this.update(cx, |g, cx| {
                                     g.dark = dark;
                                     cx.notify();
@@ -281,69 +282,89 @@ impl Render for Gallery {
             .child(shelf)
             .child(rows);
 
-        let glass = section("h-glass", "Glass").child(
-            backdrop()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(20.))
-                        .top(px(20.))
-                        .w(px(220.))
-                        .h(px(48.))
-                        .relative()
-                        .child(glass_surface(Glass::Capsule, &theme))
-                        .child(
-                            div()
-                                .relative()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(theme.colors.text_primary)
-                                .child("Capsule"),
+        let glass = section("h-glass", "Glass")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child("Clear")
+                    .child(
+                        div().w(px(240.)).child(
+                            Slider::new("sl-tint", "Liquid Glass tint", theme.glass_tint)
+                                .value_text(format!("{:.0}% tinted", theme.glass_tint * 100.))
+                                .on_change(|tint, _, cx| {
+                                    let theme = cx.global::<Theme>().clone();
+                                    cx.set_global(theme.with_glass_tint(tint));
+                                    cx.refresh_windows();
+                                }),
                         ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(280.))
-                        .top(px(16.))
-                        .size(px(56.))
-                        .child(glass_surface(Glass::Control, &theme)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(20.))
-                        .top(px(90.))
-                        .w(px(200.))
-                        .h(px(100.))
-                        .child(glass_surface(Glass::Card, &theme))
-                        .child(
-                            div()
-                                .absolute()
-                                .p_3()
-                                .text_color(theme.colors.text_primary)
-                                .child("Card"),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(20.))
-                        .top(px(200.))
-                        .w(px(480.))
-                        .h(px(48.))
-                        .child(glass_surface(Glass::PlayerPill, &theme))
-                        .child(
-                            div()
-                                .absolute()
-                                .p_3()
-                                .text_color(theme.colors.text_primary)
-                                .child("Player pill"),
-                        ),
-                ),
-        );
+                    )
+                    .child("Tinted"),
+            )
+            .child(
+                backdrop()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(20.))
+                            .top(px(20.))
+                            .w(px(220.))
+                            .h(px(48.))
+                            .relative()
+                            .child(glass_surface(Glass::Capsule, &theme))
+                            .child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(theme.colors.text_primary)
+                                    .child("Capsule"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(280.))
+                            .top(px(16.))
+                            .size(px(56.))
+                            .child(glass_surface(Glass::Control, &theme)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(20.))
+                            .top(px(90.))
+                            .w(px(200.))
+                            .h(px(100.))
+                            .child(glass_surface(Glass::Card, &theme))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .p_3()
+                                    .text_color(theme.colors.text_primary)
+                                    .child("Card"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(20.))
+                            .top(px(200.))
+                            .w(px(480.))
+                            .h(px(48.))
+                            .child(glass_surface(Glass::PlayerPill, &theme))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .p_3()
+                                    .text_color(theme.colors.text_primary)
+                                    .child("Player pill"),
+                            ),
+                    ),
+            );
 
         let left = div()
             .flex()
@@ -364,19 +385,23 @@ impl Render for Gallery {
             .child(fields)
             .child(segmented)
             .child(content);
-        let hero = goosic_gpui_kit::decor::HeroHeader::new(
-            "hero",
-            "Rick Astley",
-            Artwork::Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg".into()),
-        )
-        .subtitle("4.2M monthly audience")
-        .height(px(300.))
-        .tint(rgb(0x3a2a24).into())
-        .child(
-            Button::new("hero-play", "Play")
-                .style(ButtonStyle::Primary)
-                .on_click(|_, _, _| {}),
-        );
+        let hero = {
+            use goosic_gpui_kit::decor::{hero_backdrop, HeroHeader};
+            let size = (px(512.), px(300.));
+            let art = Artwork::Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg".into());
+            let tint = rgb(0x3a2a24).into();
+            hero_backdrop(art, false, size, 1., tint, &theme).child(
+                div().absolute().top_0().left_0().size_full().child(
+                    HeroHeader::new("hero", "Rick Astley", size.1)
+                        .subtitle("4.2M monthly audience")
+                        .child(
+                            Button::new("hero-play", "Play")
+                                .style(ButtonStyle::Primary)
+                                .on_click(|_, _, _| {}),
+                        ),
+                ),
+            )
+        };
         let skeletons = div()
             .flex()
             .gap_4()
@@ -440,10 +465,75 @@ impl Render for Gallery {
     }
 }
 
+/// One piece of glass over a picture and nothing else, for comparing with the Mac's own over the
+/// same picture. `GOOSIC_GLASS_BACKDROP=<png>` draws the player over an 840 by 168 one, and with
+/// `GOOSIC_GLASS_SIDEBAR=1` the docked sidebar over an 800 by 612 one.
+struct GlassReference {
+    picture: std::path::PathBuf,
+    sidebar: bool,
+}
+
+impl GlassReference {
+    fn size(&self) -> gpui::Size<gpui::Pixels> {
+        if self.sidebar {
+            size(px(800.), px(612.))
+        } else {
+            size(px(840.), px(168.))
+        }
+    }
+}
+
+impl Render for GlassReference {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let picture = self.size();
+        let surface = if self.sidebar {
+            div()
+                .top_0()
+                .left_0()
+                .w(px(210.))
+                .h_full()
+                .child(glass_surface(Glass::Sidebar, &theme))
+        } else {
+            div()
+                .left(px(50.))
+                .top(px(50.))
+                .w(px(740.))
+                .h(px(68.))
+                .child(glass_surface(Glass::PlayerPill, &theme))
+        };
+        div()
+            .relative()
+            .size_full()
+            .child(img(self.picture.clone()).w(picture.width).h(picture.height))
+            .child(surface.absolute())
+    }
+}
+
+fn open_reference(picture: std::path::PathBuf, cx: &mut App) {
+    let reference = GlassReference {
+        picture,
+        sidebar: std::env::var_os("GOOSIC_GLASS_SIDEBAR").is_some(),
+    };
+    let bounds = Bounds::centered(None, reference.size(), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            ..Default::default()
+        },
+        move |_, cx| cx.new(|_| reference),
+    )
+    .detach_and_log_err(cx);
+}
+
 pub fn open(cx: &mut App) {
     let dark = std::env::var_os("GOOSIC_KIT_DARK").is_some_and(|v| v == "1");
-    goosic_gpui_kit::init(cx);
-    cx.set_global(Theme::new(dark));
+    let tint = crate::appearance::glass_tint().unwrap_or(0.5);
+    cx.set_global(Theme::new(dark).with_glass_tint(tint));
+    if let Some(picture) = std::env::var_os("GOOSIC_GLASS_BACKDROP") {
+        return open_reference(picture.into(), cx);
+    }
     let bounds = Bounds::centered(None, size(px(1400.), px(1000.)), cx);
     cx.open_window(
         WindowOptions {

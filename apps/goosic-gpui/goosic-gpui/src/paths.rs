@@ -33,9 +33,15 @@ pub fn service() -> OsString {
 }
 
 /// `goosic-web-host`: `GOOSIC_WEB_HOST_PATH`, then beside this program. It is a member of this
-/// workspace, so a development build puts it there already.
+/// workspace, so a development build puts it there already; failing that, the release build.
 pub fn web_host() -> OsString {
     std::env::var_os("GOOSIC_WEB_HOST_PATH")
         .or_else(|| beside_this_program("goosic-web-host").map(Into::into))
-        .unwrap_or_else(|| executable("goosic-web-host").into())
+        .unwrap_or_else(|| {
+            // Never a bare name, which the system would look up on `PATH`.
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/release")
+                .join(executable("goosic-web-host"))
+                .into()
+        })
 }
