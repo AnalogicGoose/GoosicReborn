@@ -1,0 +1,302 @@
+//! A song in a list, as Music draws one: by number on an album, by its cover elsewhere.
+
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Pixels, Role, SharedString, Window};
+
+use crate::components::{draw_glyph, focus_ring, focus_state, picture, Artwork, OnClick};
+use crate::icons::Icon;
+use crate::motion::hover_fill;
+use crate::tokens::{Radius, Size, Space, TextRole, Theme};
+
+/// What a row leads with.
+pub enum Lead {
+    Number(usize),
+    Cover(Artwork),
+}
+
+/// Pressing it once selects it and twice plays it; Return and Space play it, and Up and Down move
+/// between rows. The number or cover becomes a Play button under the pointer, and a speaker on
+/// the song that is playing.
+#[derive(IntoElement)]
+pub struct TrackRow {
+    id: ElementId,
+    title: SharedString,
+    lead: Lead,
+    detail: SharedString,
+    album: Option<SharedString>,
+    duration: SharedString,
+    explicit: bool,
+    /// The song playing now, and whether it is sounding.
+    playing: Option<bool>,
+    last: bool,
+    position: (usize, usize),
+    on_play: OnClick,
+}
+
+impl TrackRow {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        lead: Lead,
+        on_play: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            lead,
+            detail: SharedString::default(),
+            album: None,
+            duration: SharedString::default(),
+            explicit: false,
+            playing: None,
+            last: false,
+            position: (1, 1),
+            on_play: Rc::new(on_play),
+        }
+    }
+
+    /// The line under the title.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    /// A column of its own for the album, on a playlist.
+    pub fn album(mut self, album: impl Into<SharedString>) -> Self {
+        self.album = Some(album.into());
+        self
+    }
+
+    pub fn duration(mut self, duration: impl Into<SharedString>) -> Self {
+        self.duration = duration.into();
+        self
+    }
+
+    pub fn explicit(mut self, explicit: bool) -> Self {
+        self.explicit = explicit;
+        self
+    }
+
+    pub fn playing(mut self, playing: Option<bool>) -> Self {
+        self.playing = playing;
+        self
+    }
+
+    /// Its place, one-based, and how many rows there are. The last has no line under it.
+    pub fn position(mut self, index: usize, of: usize) -> Self {
+        self.position = (index, of);
+        self.last = index == of;
+        self
+    }
+}
+
+const LEAD_NUMBER: Pixels = px(28.);
+const DURATION: Pixels = px(44.);
+
+impl RenderOnce for TrackRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let colors = theme.colors.clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        let chosen = focus.is_focused(window);
+        let hover = colors.fill_hover;
+        let group: SharedString = format!("row-{:?}", self.id).into();
+        let small = theme.text(TextRole::Secondary);
+        let quiet = |text: SharedString| {
+            div()
+                .text_size(small.size)
+                .line_height(small.line_height)
+                .text_color(small.color)
+                .truncate()
+                .child(text)
+        };
+
+        let (numbered, width) = match &self.lead {
+            Lead::Number(_) => (true, LEAD_NUMBER),
+            Lead::Cover(_) => (false, Size::ROW_ARTWORK),
+        };
+        let mark = if numbered {
+            colors.text_primary
+        } else {
+            gpui::white()
+        };
+        let speaker = self.playing.map(|sounding| {
+            let icon = if sounding {
+                Icon::VolumeHigh
+            } else {
+                Icon::VolumeLow
+            };
+            draw_glyph(icon.into(), px(15.), mark)
+        });
+        let playing = self.playing.is_some();
+        let over = || {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(Radius::ROW_ARTWORK)
+        };
+        let play = self.on_play.clone();
+        let lead = div()
+            .id((self.id.clone(), "play"))
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(width)
+            .h(if numbered { px(30.) } else { width })
+            .child(match self.lead {
+                Lead::Number(number) => div()
+                    .when(playing, |n| n.opacity(0.))
+                    .group_hover(group.clone(), |n| n.opacity(0.))
+                    .child(quiet(number.to_string().into()))
+                    .into_any_element(),
+                Lead::Cover(art) => picture(art, (width, width), Radius::ROW_ARTWORK, &theme),
+            })
+            .child(match speaker {
+                Some(speaker) => over()
+                    .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
+                    .child(speaker),
+                None => over()
+                    .opacity(0.)
+                    .group_hover(group.clone(), |shade| shade.opacity(1.))
+                    .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
+                    .child(draw_glyph(Icon::Play.into(), px(18.), mark)),
+            })
+            .on_click(move |event, window, cx| {
+                // The second press of a double-click has already been answered by the first.
+                if event.click_count() == 1 {
+                    play(event, window, cx);
+                }
+                cx.stop_propagation();
+            });
+
+        let title = theme.text(TextRole::Body);
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(Space::XXS)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(title.size)
+                            .line_height(title.line_height)
+                            .when(playing, |t| t.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .text_color(title.color)
+                            .child(self.title.clone()),
+                    )
+                    .when(self.explicit, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .size(px(12.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(2.5))
+                                .bg(colors.text_secondary)
+                                .text_size(px(9.))
+                                .line_height(px(12.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(colors.background)
+                                .child("E"),
+                        )
+                    }),
+            )
+            .child(quiet(self.detail.clone()));
+
+        let mut announced = self.detail.to_string();
+        for part in [
+            self.explicit.then(|| "Explicit".to_owned()),
+            self.album.as_ref().map(ToString::to_string),
+            Some(self.duration.to_string()),
+            self.playing.map(|on| {
+                if on {
+                    "Playing"
+                } else {
+                    "Current track, paused"
+                }
+                .to_owned()
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        {
+            announced.push_str(", ");
+            announced.push_str(&part);
+        }
+
+        let play = self.on_play;
+        let id = self.id.clone();
+        let row = div()
+            .id(self.id)
+            .group(group)
+            .role(Role::ListItem)
+            .aria_label(self.title)
+            .aria_description(announced)
+            .aria_selected(chosen)
+            .aria_position_in_set(self.position.0)
+            .aria_size_of_set(self.position.1)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(Space::M)
+            .px(Space::S)
+            .py(px(if numbered { 10. } else { 6. }))
+            .rounded(Radius::ROW)
+            .track_focus(&focus)
+            .when(chosen, |row| row.bg(colors.selection))
+            .when(!chosen, |row| {
+                row.child(hover_fill(&id, Radius::ROW, hover))
+            })
+            .on_click(move |event, window, cx| {
+                if event.is_keyboard() || event.click_count() == 2 {
+                    play(event, window, cx);
+                }
+            })
+            .on_key_down(|event, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "down" => window.focus_next(cx),
+                    "up" => window.focus_prev(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            })
+            .child(lead)
+            .child(words)
+            .when_some(self.album, |row, album| {
+                row.child(quiet(album).flex_1().min_w_0())
+            })
+            .child(
+                quiet(self.duration)
+                    .flex_none()
+                    .min_w(DURATION)
+                    .text_right(),
+            )
+            .when(ring, |row| row.child(focus_ring(&theme, Radius::ROW)));
+        div().flex().flex_col().child(row).when(!self.last, |list| {
+            // The line starts under the title, not under the number or the cover.
+            list.child(
+                div()
+                    .ml(Space::S + width + Space::M)
+                    .h(px(1.))
+                    .bg(colors.hairline.opacity(0.6)),
+            )
+        })
+    }
+}

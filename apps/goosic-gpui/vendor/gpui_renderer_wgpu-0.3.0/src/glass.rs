@@ -2,8 +2,9 @@
 //!
 //! SparkGlass v0.2.0 (MIT, github.com/AnalogicGoose/SparkGlass) ships its material as GLSL ES
 //! 1.00 fragment shaders for a host-owned GL context. Its calibration lives in those shaders, so
-//! they are used unchanged (`src/spark_glass/*.frag`, byte-identical to the v0.2.0 tag) and
-//! restated here, at load time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
+//! they are used as shipped (`src/spark_glass/*.frag`, identical to the v0.2.0 tag except for the
+//! `u_detail` uniform and its two uses in `glass.frag`, all marked) and restated here, at load
+//! time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
 //! loose uniforms become one std140 block, each `sampler2D` becomes a texture plus a shared
 //! sampler, and `texture2D` becomes an explicit-LOD sample so it is valid in non-uniform control
 //! flow. The pass order mirrors `GlGlassRenderer::render`: for each surface, blur what is below
@@ -21,6 +22,13 @@ use gpui::{DevicePixels, PaintGlass, Size, GLASS_MARGIN};
 const GLASS_FRAG: &str = include_str!("spark_glass/glass.frag");
 const BLUR_FRAG: &str = include_str!("spark_glass/blur.frag");
 const MASK_FRAG: &str = include_str!("spark_glass/glass_mask.frag");
+const SIDEBAR_FRAG: &str = include_str!("sidebar.frag");
+
+/// The sidebar's glow is a 60-point blur, drawn this many times smaller than the frame.
+const GLOW_SHRINK: u32 = 8;
+const GLOW_SIGMA: f32 = 60.;
+/// The sidebar's own blur in points: what its `frost` is a multiple of, by the display's scale.
+const SIDEBAR_BLUR: f32 = 14.5;
 
 /// Uniform slots are this far apart, the alignment every backend accepts for a buffer offset.
 const SLOT: u64 = 256;
@@ -397,6 +405,52 @@ impl Target {
     }
 }
 
+/// Part of the frame, in its own pixels: x0, y0, x1, y1.
+///
+/// Every pass is limited to what its glass can show. Without that a small round button cost as
+/// much as a glass the size of the window, and a page of shelves has a pair of them on each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Region([f32; 4]);
+
+impl Region {
+    fn around(shape: &gpui::Bounds<gpui::ScaledPixels>) -> Self {
+        let (x, y) = (shape.origin.x.0, shape.origin.y.0);
+        Self([x, y, x + shape.size.width.0, y + shape.size.height.0])
+    }
+
+    fn grown(self, by_x: f32, by_y: f32) -> Self {
+        let [x0, y0, x1, y1] = self.0;
+        Self([x0 - by_x, y0 - by_y, x1 + by_x, y1 + by_y])
+    }
+
+    fn within(self, width: f32, height: f32) -> Self {
+        self.and(Self([0., 0., width, height]))
+    }
+
+    fn and(self, other: Self) -> Self {
+        let ([a0, b0, a1, b1], [c0, d0, c1, d1]) = (self.0, other.0);
+        Self([a0.max(c0), b0.max(d0), a1.min(c1), b1.min(d1)])
+    }
+
+    fn is_empty(self) -> bool {
+        self.0[2] <= self.0[0] || self.0[3] <= self.0[1]
+    }
+
+    /// The whole pixels it touches on a target drawn `shrink` times smaller than the frame.
+    fn scissor(self, shrink: f32, target: (f32, f32)) -> (u32, u32, u32, u32) {
+        let [x0, y0, x1, y1] = self.0.map(|edge| edge / shrink);
+        let x0 = x0.floor().clamp(0., target.0);
+        let y0 = y0.floor().clamp(0., target.1);
+        let x1 = x1.ceil().clamp(x0, target.0);
+        let y1 = y1.ceil().clamp(y0, target.1);
+        (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
+    }
+}
+
+/// How far outside its own shape a glass reads the frame: the lens, the rim's reflection and the
+/// taps of its frost.
+const READS_BEYOND: f32 = GLASS_MARGIN;
+
 struct Targets {
     width: u32,
     height: u32,
@@ -406,6 +460,10 @@ struct Targets {
     mask: Target,
     mask_blur: Target,
     mask_blur_tmp: Target,
+    glow: Target,
+    glow_tmp: Target,
+    /// Stands for a stack mask with no glass in it.
+    no_mask: Target,
 }
 
 pub(crate) struct GlassRenderer {
@@ -416,10 +474,13 @@ pub(crate) struct GlassRenderer {
     glass: Program,
     blur: Program,
     mask: Program,
+    sidebar: Program,
     uniforms: wgpu::Buffer,
     slots: u64,
     next_slot: u64,
     targets: Option<Targets>,
+    /// Where this frame's glasses are so far, which is where the stack mask is not empty.
+    drawn: Vec<Region>,
 }
 
 impl GlassRenderer {
@@ -432,6 +493,7 @@ impl GlassRenderer {
         let glass = Program::new(&device, "spark_glass", GLASS_FRAG, format, alpha_blend);
         let blur = Program::new(&device, "spark_glass_blur", BLUR_FRAG, format, None);
         let mask = Program::new(&device, "spark_glass_mask", MASK_FRAG, format, None);
+        let sidebar = Program::new(&device, "goosic_sidebar", SIDEBAR_FRAG, format, alpha_blend);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark_glass"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -450,10 +512,12 @@ impl GlassRenderer {
             glass,
             blur,
             mask,
+            sidebar,
             uniforms,
             slots,
             next_slot: 0,
             targets: None,
+            drawn: Vec::new(),
         }
     }
 
@@ -478,13 +542,15 @@ impl GlassRenderer {
         glass_count: usize,
     ) {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
-        // Six draws per surface: two three-draw blurs (backdrop and mask), the glass, the mask.
+        // Eight draws per surface: two three-draw blurs (backdrop and mask), the glass, the mask.
+        // A sidebar takes seven: two three-draw blurs (near and glow) and itself.
         let needed = (glass_count as u64 * 8).max(8);
         if needed > self.slots {
             self.slots = needed.next_power_of_two();
             self.uniforms = Self::uniform_buffer(&self.device, self.slots);
         }
         self.next_slot = 0;
+        self.drawn.clear();
         if self
             .targets
             .as_ref()
@@ -502,6 +568,16 @@ impl GlassRenderer {
                 mask: Target::new(d, "glass_mask", f, width, height),
                 mask_blur: Target::new(d, "glass_mask_blur", f, hw, hh),
                 mask_blur_tmp: Target::new(d, "glass_mask_blur_tmp", f, hw, hh),
+                glow: Target::new(d, "glass_glow", f, width / GLOW_SHRINK, height / GLOW_SHRINK),
+                glow_tmp: Target::new(
+                    d,
+                    "glass_glow_tmp",
+                    f,
+                    width / GLOW_SHRINK,
+                    height / GLOW_SHRINK,
+                ),
+                // A new texture is zeroed, which is an empty mask.
+                no_mask: Target::new(d, "glass_no_mask", f, 1, 1),
             });
         }
         let targets = self.targets.as_ref().expect("glass targets");
@@ -593,7 +669,10 @@ impl GlassRenderer {
     }
 
     /// `blur_into` from SparkGlass: downsample `source` into `output`, then a horizontal and a
-    /// vertical Gaussian pass through `scratch`.
+    /// vertical Gaussian pass through `scratch`. Only `region` of the result is right: each pass
+    /// covers that and what the next one reads around it. `shrink` is how much smaller than the
+    /// frame the output is.
+    #[allow(clippy::too_many_arguments)]
     fn blur_into(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -601,8 +680,15 @@ impl GlassRenderer {
         output: &Target,
         scratch: &Target,
         sigma: f32,
+        region: Region,
+        shrink: f32,
     ) {
         let (hw, hh) = output.size();
+        // The shader's taps reach three sigma, and linear sampling one texel more.
+        let reach = (3. * sigma + 2.) * shrink;
+        let read = Some(region.grown(reach, reach).scissor(shrink, (hw, hh)));
+        let across = Some(region.grown(0., reach).scissor(shrink, (hw, hh)));
+        let shown = Some(region.scissor(shrink, (hw, hh)));
         let layout = &self.blur.layout;
         let mut copy = Uniforms::new(layout);
         copy.set("u_rect", &[0.0, 0.0, hw, hh])
@@ -629,11 +715,63 @@ impl GlassRenderer {
         let h_at = self.write_slot(&horizontal);
         let v_at = self.write_slot(&vertical);
         let bind = self.bind(&self.blur, copy_at, &[source]);
-        self.draw(encoder, &self.blur, &output.view, &bind, None);
+        self.draw(encoder, &self.blur, &output.view, &bind, read);
         let bind = self.bind(&self.blur, h_at, &[&output.view]);
-        self.draw(encoder, &self.blur, &scratch.view, &bind, None);
+        self.draw(encoder, &self.blur, &scratch.view, &bind, across);
         let bind = self.bind(&self.blur, v_at, &[&scratch.view]);
-        self.draw(encoder, &self.blur, &output.view, &bind, None);
+        self.draw(encoder, &self.blur, &output.view, &bind, shown);
+    }
+
+    /// Draws the sidebar's own material over the frame, whose near blur is already in `targets`.
+    fn draw_sidebar(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame_view: &wgpu::TextureView,
+        glass: &PaintGlass,
+        page: [f32; 3],
+        targets: &Targets,
+        region: Region,
+        scissor: Option<(u32, u32, u32, u32)>,
+    ) {
+        let params = glass.params;
+        let scale = params.frost / SIDEBAR_BLUR;
+        // The near blur is smooth enough to shrink without aliasing.
+        self.blur_into(
+            encoder,
+            &targets.blur.view,
+            &targets.glow,
+            &targets.glow_tmp,
+            GLOW_SIGMA * scale / GLOW_SHRINK as f32,
+            region,
+            GLOW_SHRINK as f32,
+        );
+        let (width, height) = (targets.width as f32, targets.height as f32);
+        let shape = glass.shape;
+        let (w, h) = (shape.size.width.0, shape.size.height.0);
+        let mut uniforms = Uniforms::new(&self.sidebar.layout);
+        uniforms
+            .set(
+                "u_rect",
+                &[
+                    shape.origin.x.0 - GLASS_MARGIN,
+                    shape.origin.y.0 - GLASS_MARGIN,
+                    w + 2.0 * GLASS_MARGIN,
+                    h + 2.0 * GLASS_MARGIN,
+                ],
+            )
+            .set("u_ndc_size", &[width, height])
+            .set("u_center", &[shape.origin.x.0 + w * 0.5, shape.origin.y.0 + h * 0.5])
+            .set("u_size", &[w, h])
+            .set("u_radius", &[glass.corner_radius.0])
+            .set("u_scale", &[scale])
+            .set("u_shadow", &[params.shadow])
+            .set("u_dark", &[if params.dark_tint { 1.0 } else { 0.0 }])
+            .set("u_opacity", &[params.opacity])
+            .set("u_page", &[page[0], page[1], page[2], 1.0]);
+        let bytes = uniforms.bytes;
+        let at = self.write_slot(&bytes);
+        let bind = self.bind(&self.sidebar, at, &[&targets.blur.view, &targets.glow.view]);
+        self.draw(encoder, &self.sidebar, frame_view, &bind, scissor);
     }
 
     /// Draws one surface over `frame`, which must be the texture behind `frame_view`.
@@ -646,26 +784,73 @@ impl GlassRenderer {
     ) {
         let targets = self.targets.take().expect("begin_frame before draw_glass");
         let (width, height) = (targets.width as f32, targets.height as f32);
+        let params = glass.params;
+        let frost = params.frost;
+        let sigma = frost * 0.5;
+        let clip = Region::around(&glass.content_mask.bounds).within(width, height);
+        let shape = Region::around(&glass.shape);
+        let painted = shape.grown(GLASS_MARGIN, GLASS_MARGIN).and(clip);
+        if painted.is_empty() {
+            self.targets = Some(targets);
+            return;
+        }
+        let scissor = Some(painted.scissor(1., (width, height)));
+        let region = shape
+            .and(clip.grown(READS_BEYOND, READS_BEYOND))
+            .grown(READS_BEYOND, READS_BEYOND)
+            .within(width, height);
+        // The sidebar's glow is a blur of this blur, and reaches much further.
+        let near = if params.sidebar_page.is_some() {
+            let glow = 3. * GLOW_SIGMA * frost / SIDEBAR_BLUR + 4. * GLOW_SHRINK as f32;
+            region.grown(glow, glow)
+        } else {
+            region
+        };
+        let reads = (3. * sigma + 4.) * 2.;
+        let (x, y, w, h) = near.grown(reads, reads).scissor(1., (width, height));
+        let part = |texture| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
         encoder.copy_texture_to_texture(
-            frame.as_image_copy(),
-            targets.scene.texture.as_image_copy(),
+            part(frame),
+            part(&targets.scene.texture),
             wgpu::Extent3d {
-                width: targets.width.min(frame.width()),
-                height: targets.height.min(frame.height()),
+                width: w.min(frame.width().saturating_sub(x)),
+                height: h.min(frame.height().saturating_sub(y)),
                 depth_or_array_layers: 1,
             },
         );
-
-        let params = glass.params;
-        let frost = params.frost;
-        self.blur_into(encoder, &targets.scene.view, &targets.blur, &targets.blur_tmp, frost * 0.5);
         self.blur_into(
             encoder,
-            &targets.mask.view,
-            &targets.mask_blur,
-            &targets.mask_blur_tmp,
-            frost * 0.5,
+            &targets.scene.view,
+            &targets.blur,
+            &targets.blur_tmp,
+            sigma,
+            near,
+            2.,
         );
+        if let Some(page) = params.sidebar_page {
+            self.draw_sidebar(encoder, frame_view, glass, page, &targets, region, scissor);
+            self.targets = Some(targets);
+            return;
+        }
+        let seen = region.grown(reads, reads);
+        let stacked = self.drawn.iter().any(|other| !other.and(seen).is_empty());
+        if stacked {
+            self.blur_into(
+                encoder,
+                &targets.mask.view,
+                &targets.mask_blur,
+                &targets.mask_blur_tmp,
+                sigma,
+                region,
+                2.,
+            );
+        }
+        self.drawn.push(painted);
 
         let shape = glass.shape;
         let center = [
@@ -706,6 +891,8 @@ impl GlassRenderer {
             .set("u_adaptive_response", &[params.adaptive_response])
             .set("u_ambient_reflection", &[params.ambient_reflection])
             .set("u_interaction", &[params.interaction])
+            .set("u_detail", &[params.detail])
+            .set("u_opacity", &[params.opacity])
             .set("u_merge", &[0.0]);
         let glass_bytes = glass_uniforms.bytes;
         let glass_at = self.write_slot(&glass_bytes);
@@ -721,22 +908,15 @@ impl GlassRenderer {
         let mask_bytes = mask_uniforms.bytes;
         let mask_at = self.write_slot(&mask_bytes);
 
-        let clip = glass.content_mask.bounds;
-        let x0 = clip.origin.x.0.max(0.0).floor();
-        let y0 = clip.origin.y.0.max(0.0).floor();
-        let x1 = (clip.origin.x.0 + clip.size.width.0).min(width).ceil();
-        let y1 = (clip.origin.y.0 + clip.size.height.0).min(height).ceil();
-        let scissor = Some((
-            x0 as u32,
-            y0 as u32,
-            (x1 - x0).max(0.0) as u32,
-            (y1 - y0).max(0.0) as u32,
-        ));
-
+        let mask_blur = if stacked {
+            &targets.mask_blur
+        } else {
+            &targets.no_mask
+        };
         let bind = self.bind(
             &self.glass,
             glass_at,
-            &[&targets.scene.view, &targets.blur.view, &targets.mask_blur.view],
+            &[&targets.scene.view, &targets.blur.view, &mask_blur.view],
         );
         self.draw(encoder, &self.glass, frame_view, &bind, scissor);
         let bind = self.bind(&self.mask, mask_at, &[]);
@@ -751,9 +931,9 @@ mod tests {
 
     #[test]
     fn translates_every_spark_glass_shader() {
-        for source in [GLASS_FRAG, BLUR_FRAG, MASK_FRAG] {
+        for source in [GLASS_FRAG, BLUR_FRAG, MASK_FRAG, SIDEBAR_FRAG] {
             let translated = translate(source);
-            assert!(!translated.fragment.contains("texture2D"));
+            assert!(!translated.fragment.contains("texture2D("));
             assert!(!translated.fragment.contains("gl_FragColor"));
             assert!(!translated.fragment.contains("sampler2D tex"));
             for (source, stage) in [
@@ -771,6 +951,18 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{error:?}"));
             }
         }
+    }
+
+    #[test]
+    fn a_region_covers_whole_pixels_and_stays_on_its_target() {
+        let button = Region([101., 41., 157., 97.]);
+        assert_eq!(button.scissor(1., (800., 600.)), (101, 41, 56, 56));
+        // Half-size targets round outwards, so nothing the glass shows is left stale.
+        assert_eq!(button.scissor(2., (400., 300.)), (50, 20, 29, 29));
+        assert_eq!(button.grown(200., 0.).scissor(1., (300., 600.)), (0, 41, 300, 56));
+        assert!(button.and(Region([0., 200., 800., 600.])).is_empty());
+        let gone = Region([900., 700., 950., 750.]).scissor(1., (800., 600.));
+        assert_eq!((gone.2, gone.3), (0, 0));
     }
 
     #[test]

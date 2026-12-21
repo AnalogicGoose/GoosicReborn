@@ -5487,9 +5487,14 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radius: Pixels,
-        params: crate::GlassParams,
+        mut params: crate::GlassParams,
     ) {
         self.invalidator.debug_assert_paint();
+        // GOOSIC-SPIKE: glass fades with the element that draws it.
+        params.opacity = self.element_opacity();
+        if params.opacity <= 0. {
+            return;
+        }
         let shape = self.snap_bounds(bounds);
         let margin = ScaledPixels(crate::GLASS_MARGIN);
         let outer = Bounds {
