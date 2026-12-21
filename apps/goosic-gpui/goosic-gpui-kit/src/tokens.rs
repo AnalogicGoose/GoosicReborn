@@ -25,6 +25,9 @@ pub struct Theme {
     pub reduce_motion: bool,
     /// Glass becomes a solid, readable surface.
     pub reduce_transparency: bool,
+    /// The Liquid Glass slider, from 0 (clear) to 1 (tinted), as in macOS's Appearance settings
+    /// and the GTK shell's. See [`Theme::with_glass_tint`].
+    pub glass_tint: f32,
     /// Removes blur and edge fades; strengthens scrims and borders.
     pub increase_contrast: bool,
 }
@@ -42,8 +45,21 @@ impl Theme {
             },
             reduce_motion: false,
             reduce_transparency: false,
+            glass_tint: 0.5,
             increase_contrast: false,
         }
+    }
+
+    /// How tinted glass is: clear shows the most of what is behind it, tinted frosts and fills it.
+    /// The middle, SparkGlass's regular glass, until the listener moves the slider; a value outside
+    /// the range is brought into it.
+    pub fn with_glass_tint(mut self, tint: f32) -> Self {
+        self.glass_tint = if tint.is_finite() {
+            tint.clamp(0., 1.)
+        } else {
+            0.5
+        };
+        self
     }
 
     /// The size, weight, line height and colour of a role.
@@ -51,22 +67,14 @@ impl Theme {
         let (size, weight, secondary) = role.spec();
         TextStyle {
             size: px(size),
-            line_height: px((size * 1.3).round()),
+            // Apple's own: 13 on 16, 11 on 14, 15 on 18, 30 on 36.
+            line_height: px((size * 1.2).ceil()),
             weight,
             color: if secondary {
                 self.colors.text_secondary
             } else {
                 self.colors.text_primary
             },
-        }
-    }
-
-    /// How long a motion takes: zero under reduced motion, which lands on the final state at once.
-    pub fn duration(&self, motion: Motion) -> std::time::Duration {
-        if self.reduce_motion {
-            std::time::Duration::ZERO
-        } else {
-            motion.duration()
         }
     }
 }
@@ -168,30 +176,29 @@ pub enum TextRole {
     CollectionTitle,
     /// The artist's name over the hero: 52 bold (MainWindow.xaml:92).
     ArtistName,
-    /// A shelf or section title: 20 semibold (MainWindow.xaml:935; UI_DESIGN.md names no size,
-    /// and this is the Windows reference the shell replaces).
+    /// A shelf or section title: 15 semibold, the Mac's `.title3`.
     ShelfTitle,
-    /// Under a page title: 14, secondary (MainWindow.xaml:174).
+    /// Under a page title: 11, secondary, the Mac's `.subheadline`.
     PageSubtitle,
-    /// 14 medium (MainWindow.xaml:994).
+    /// 11, the Mac's `.subheadline`.
     CardTitle,
-    /// 12, secondary (MainWindow.xaml:996).
+    /// 10, secondary, the Mac's `.caption`.
     CardSubtitle,
-    /// Row titles and running text: 14.
+    /// Row titles and running text: 13, the Mac's `.body`.
     Body,
-    /// Secondary row text, counts, durations: 12, secondary.
+    /// Secondary row text, counts, durations: 12, secondary, the Mac's `.callout`.
     Secondary,
-    /// Button labels: 14 medium.
+    /// Button labels: 13 medium.
     Control,
-    /// Player bar title: 14 semibold (MainWindow.xaml:1421).
+    /// Player bar title: 13 semibold.
     PlayerTitle,
-    /// Player bar artist: 12, secondary (MainWindow.xaml:1423).
+    /// Player bar artist: 12, secondary.
     PlayerSubtitle,
-    /// Elapsed and remaining time: 11, secondary, tabular.
+    /// Elapsed and remaining time: 10, secondary, tabular.
     Time,
-    /// A sidebar entry: 15 (Controls.xaml:226,309).
-    SidebarItem,
-    /// A sidebar section header: 12 semibold, secondary (Controls.xaml:318-321).
+    /// The account's name at the foot of the sidebar: 11 semibold.
+    SidebarAccount,
+    /// A sidebar section header: 11 semibold, secondary.
     SidebarHeader,
     /// Full-player lyrics: 48 bold (UI_DESIGN.md).
     LyricsFull,
@@ -207,18 +214,18 @@ impl TextRole {
             Self::PageTitle => (30., W::BOLD, false),
             Self::CollectionTitle => (32., W::BOLD, false),
             Self::ArtistName => (52., W::BOLD, false),
-            Self::ShelfTitle => (20., W::SEMIBOLD, false),
-            Self::PageSubtitle => (14., W::NORMAL, true),
-            Self::CardTitle => (14., W::MEDIUM, false),
-            Self::CardSubtitle => (12., W::NORMAL, true),
-            Self::Body => (14., W::NORMAL, false),
+            Self::ShelfTitle => (15., W::SEMIBOLD, false),
+            Self::PageSubtitle => (11., W::NORMAL, true),
+            Self::CardTitle => (11., W::NORMAL, false),
+            Self::CardSubtitle => (10., W::NORMAL, true),
+            Self::Body => (13., W::NORMAL, false),
             Self::Secondary => (12., W::NORMAL, true),
-            Self::Control => (14., W::MEDIUM, false),
-            Self::PlayerTitle => (14., W::SEMIBOLD, false),
+            Self::Control => (13., W::MEDIUM, false),
+            Self::PlayerTitle => (13., W::SEMIBOLD, false),
             Self::PlayerSubtitle => (12., W::NORMAL, true),
-            Self::Time => (11., W::NORMAL, true),
-            Self::SidebarItem => (15., W::NORMAL, false),
-            Self::SidebarHeader => (12., W::SEMIBOLD, true),
+            Self::Time => (10., W::NORMAL, true),
+            Self::SidebarAccount => (11., W::SEMIBOLD, false),
+            Self::SidebarHeader => (11., W::SEMIBOLD, true),
             Self::LyricsFull => (48., W::BOLD, false),
             Self::LyricsPanel => (25., W::BOLD, false),
         }
@@ -265,15 +272,28 @@ impl Space {
 pub struct Size;
 
 impl Size {
-    /// The smallest a pointer target may be: the Mac's control canvas is 30-34; Windows'
-    /// transport buttons are 44, which `TRANSPORT` keeps.
+    /// The smallest a pointer target may be: the Mac's control canvas is 30-34, and Play
+    /// and the panel buttons take the larger of the two.
     pub const MIN_HIT_TARGET: Pixels = px(32.);
-    pub const TRANSPORT: Pixels = px(44.);
+    pub const TRANSPORT: Pixels = px(34.);
     pub const CONTROL_HEIGHT: Pixels = px(32.);
     /// A sidebar entry or a list row: 44 high (Controls.xaml).
     pub const ROW_HEIGHT: Pixels = px(44.);
+    /// The account's picture in the sidebar.
+    pub const AVATAR: Pixels = px(34.);
     /// A track row's artwork: 40 (NativeMacCatalogSurface.swift).
     pub const ROW_ARTWORK: Pixels = px(40.);
+    /// Quick picks: columns of up to four songs, each 300 by 56 with 48 artwork, 6 between rows
+    /// and 18 between columns (NativeMacCatalogSurface.swift, NativeMacTrackColumns).
+    pub const TRACK_COLUMN_ROWS: usize = 4;
+    pub const TRACK_COLUMN_WIDTH: Pixels = px(300.);
+    pub const TRACK_COLUMN_ROW: Pixels = px(56.);
+    pub const TRACK_COLUMN_ARTWORK: Pixels = px(48.);
+    /// A mood or genre: 48 high, 170 to 260 wide, with a 6 stripe (NativeMacCategoryGrid).
+    pub const TILE_HEIGHT: Pixels = px(48.);
+    pub const TILE_MIN_WIDTH: Pixels = px(170.);
+    pub const TILE_MAX_WIDTH: Pixels = px(260.);
+    pub const TILE_STRIPE: Pixels = px(6.);
     /// A card's square artwork: 158 (UI_DESIGN.md: align density to the Mac; WinUI's 196 is
     /// the recorded gap). Video cards are 280 by 158.
     pub const CARD: Pixels = px(158.);
@@ -284,24 +304,36 @@ impl Size {
     pub const PLAYER_SIDE_CLEARANCE: Pixels = px(20.);
     pub const PLAYER_BOTTOM_CLEARANCE: Pixels = px(12.);
     pub const PLAYER_COVER: Pixels = px(34.);
-    /// The sidebar: a 64 rail below the docking width, 236 docked (280 when wide), inset 8 and
-    /// rounded 14 while it floats.
+    /// The song and its timeline, between the transport and the panel buttons.
+    pub const PLAYER_SONG_MAX_WIDTH: Pixels = px(370.);
+    pub const PLAYER_VOLUME_SLIDER: Pixels = px(110.);
+    /// With less room than this the pill puts its buttons on a row under the song, and grows to
+    /// the stacked height (WindowLayout.cs, MainWindow.Layout.cs:109).
+    pub const PLAYER_SINGLE_ROW_MINIMUM: Pixels = px(540.);
+    pub const PLAYER_STACKED_HEIGHT: Pixels = px(102.);
+    /// The sidebar: 212 expanded, as on the Mac, with entries 32 high. Below the docking width it
+    /// is the 64 rail WinUI has, with 44 entries, inset 8 and rounded 14 while it floats.
     pub const SIDEBAR_RAIL: Pixels = px(64.);
-    pub const SIDEBAR_DOCKED: Pixels = px(236.);
-    pub const SIDEBAR_WIDE: Pixels = px(280.);
+    pub const SIDEBAR_WIDTH: Pixels = px(212.);
+    pub const SIDEBAR_ROW: Pixels = px(32.);
     pub const SIDEBAR_INSET: Pixels = px(8.);
+    /// The band along the window's top edge that moves the window. The page runs up under it and
+    /// fades out, so there is no bar: the Mac's unified toolbar height.
+    pub const TITLE_BAR: Pixels = px(52.);
+    /// Minimise, maximise and close, where the shell draws them: Windows' own caption size.
+    pub const CAPTION_WIDTH: Pixels = px(46.);
+    pub const CAPTION_HEIGHT: Pixels = px(32.);
     /// The side panel (Up Next, lyrics): 360.
-    pub const SIDE_PANEL: Pixels = px(360.);
+    pub const SIDE_PANEL: Pixels = px(320.);
     /// The search field: at most 620 wide, at least 40 high.
     pub const SEARCH_MAX_WIDTH: Pixels = px(620.);
     pub const SEARCH_HEIGHT: Pixels = px(40.);
     /// The window: at least 552 by 560 (WindowLayout.cs:21,41).
     pub const WINDOW_MIN_WIDTH: Pixels = px(552.);
     pub const WINDOW_MIN_HEIGHT: Pixels = px(560.);
-    /// Below 820 the layout is narrow; from 1008 the sidebar docks; from 1200 it is wide.
+    /// Below 820 the layout is narrow; from 1008 the sidebar docks.
     pub const NARROW_BELOW: Pixels = px(820.);
     pub const SIDEBAR_DOCKS_FROM: Pixels = px(1008.);
-    pub const WIDE_FROM: Pixels = px(1200.);
     /// The mini player at rest: 320 by 154.
     pub const MINI_PLAYER_WIDTH: Pixels = px(320.);
     pub const MINI_PLAYER_HEIGHT: Pixels = px(154.);
@@ -316,8 +348,10 @@ impl Radius {
     pub const ARTWORK: Pixels = px(8.);
     /// Row artwork: 5.
     pub const ROW_ARTWORK: Pixels = px(5.);
-    /// Row hover and selection, sidebar selection: 8 (the WinUI value).
+    /// Row hover and selection: 8.
     pub const ROW: Pixels = px(8.);
+    /// The sidebar's selection: 6.
+    pub const SIDEBAR_ROW: Pixels = px(6.);
     pub const CONTROL: Pixels = px(8.);
     /// The search field: 8 on Windows and Linux; the Mac keeps its capsule (UI_DESIGN.md).
     pub const SEARCH: Pixels = px(8.);
@@ -395,37 +429,123 @@ impl Glass {
 
 // ── Motion ──────────────────────────────────────────────────────────────────────────────────
 
-/// Named motions. Under reduced motion every one of them lands at once ([`Theme::duration`]).
+/// Named motions, with the Mac shell's durations and curves. Under reduced motion every one of
+/// them lands at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
-    /// The full player slides up from the bottom edge as one piece: 300 ms ease-in-out.
+    /// The full player slides from the window's foot, and back, as one piece.
     FullPlayerSlide,
-    /// Hover on a card, a glyph or the volume control: 180 ms ease-out.
+    /// Light under the pointer, and the volume capsule.
     Hover,
-    /// Page arrival: headings rise 22, items 44, over 240 ms decelerating.
+    /// Page arrival: headings rise 22 and items 44.
     PageArrival,
-    /// Hiding something: 150 ms.
-    Hide,
-    /// The sidebar marker's trailing edge: 280 ms (its leading edge takes 80).
-    SidebarMarker,
-    /// Swapping the side panel: 250 ms.
+    /// A menu, a dialog, a popover or the sidebar over the page.
+    Popup,
+    /// The edge of a selection marker that moves first, and the one that catches up.
+    MarkerLeads,
+    MarkerFollows,
+    /// The side panel, and the full player's own.
     PanelSwap,
-    /// The active lyric line: 450 ms.
+    /// A lyric line lit or dimmed.
     LyricsLine,
+    /// A button pressed and let go.
+    Press,
+    /// One symbol takes another's place.
+    Symbol,
+    /// A switch's knob, and the timeline as it thickens.
+    Toggle,
+    /// A notice rises from the player.
+    Notice,
+    /// The full player's cover steps back while paused, and springs forward.
+    Cover,
+    /// The player bar's cover under the pointer.
+    Lift,
+    /// One song's artwork behind the page gives way to the next's.
+    Backdrop,
+    /// A shelf's arrow.
+    Shelf,
+}
+
+enum Curve {
+    EaseOut,
+    EaseInOut,
+    /// SwiftUI's spring: its duration is the period, and it bounces by this much.
+    Spring(f32),
 }
 
 impl Motion {
-    pub fn duration(self) -> std::time::Duration {
-        let ms = match self {
-            Self::FullPlayerSlide => 300,
-            Self::Hover => 180,
-            Self::PageArrival => 240,
-            Self::Hide => 150,
-            Self::SidebarMarker => 280,
-            Self::PanelSwap => 250,
-            Self::LyricsLine => 450,
-        };
-        std::time::Duration::from_millis(ms)
+    pub const ALL: [Motion; 16] = [
+        Self::FullPlayerSlide,
+        Self::Hover,
+        Self::PageArrival,
+        Self::Popup,
+        Self::MarkerLeads,
+        Self::MarkerFollows,
+        Self::PanelSwap,
+        Self::LyricsLine,
+        Self::Press,
+        Self::Symbol,
+        Self::Toggle,
+        Self::Notice,
+        Self::Cover,
+        Self::Lift,
+        Self::Backdrop,
+        Self::Shelf,
+    ];
+
+    fn shape(self) -> (u64, Curve) {
+        match self {
+            Self::FullPlayerSlide => (300, Curve::EaseInOut),
+            Self::Hover => (180, Curve::EaseOut),
+            Self::PageArrival => (240, Curve::EaseOut),
+            Self::Popup => (160, Curve::EaseOut),
+            Self::MarkerLeads => (80, Curve::EaseOut),
+            Self::MarkerFollows => (280, Curve::EaseOut),
+            Self::PanelSwap => (250, Curve::EaseInOut),
+            Self::LyricsLine => (400, Curve::Spring(0.)),
+            Self::Press => (220, Curve::Spring(0.25)),
+            Self::Symbol => (220, Curve::EaseInOut),
+            Self::Toggle => (240, Curve::Spring(0.15)),
+            Self::Notice => (300, Curve::Spring(0.)),
+            Self::Cover => (500, Curve::Spring(0.25)),
+            Self::Lift => (240, Curve::Spring(0.3)),
+            Self::Backdrop => (600, Curve::EaseInOut),
+            Self::Shelf => (380, Curve::Spring(0.)),
+        }
+    }
+
+    /// How long until it has visibly arrived. A spring goes on past its period.
+    pub fn settles(self) -> std::time::Duration {
+        let (ms, curve) = self.shape();
+        std::time::Duration::from_millis(match curve {
+            Curve::Spring(_) => ms * 3 / 2,
+            _ => ms,
+        })
+    }
+
+    /// The part of the way covered after `elapsed`, or nothing once it has arrived.
+    pub fn progress(self, elapsed: std::time::Duration) -> Option<f32> {
+        if elapsed >= self.settles() {
+            return None;
+        }
+        let (ms, curve) = self.shape();
+        let part = elapsed.as_secs_f32() * 1000. / ms as f32;
+        Some(match curve {
+            Curve::EaseOut => 1. - (1. - part).powi(3),
+            Curve::EaseInOut => part * part * (3. - 2. * part),
+            Curve::Spring(bounce) => {
+                let turned = part * std::f32::consts::TAU;
+                let damping = 1. - bounce;
+                let fades = (-damping * turned).exp();
+                if bounce <= 0. {
+                    1. - fades * (1. + turned)
+                } else {
+                    let swing = (1. - damping * damping).sqrt();
+                    let (sin, cos) = (turned * swing).sin_cos();
+                    1. - fades * (cos + damping / swing * sin)
+                }
+            }
+        })
     }
 }
 
@@ -449,14 +569,6 @@ mod tests {
                 "the accent is the neutral primary"
             );
         }
-    }
-
-    #[test]
-    fn reduced_motion_lands_at_once() {
-        let mut theme = Theme::new(true);
-        assert!(!theme.duration(Motion::FullPlayerSlide).is_zero());
-        theme.reduce_motion = true;
-        assert!(theme.duration(Motion::FullPlayerSlide).is_zero());
     }
 
     #[test]

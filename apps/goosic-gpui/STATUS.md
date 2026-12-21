@@ -15,59 +15,77 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-21):** kit additions on `feature/gpui-kit-more`, stacked on #412: icon set,
-focus rings, `Skeleton`, `HeroHeader`, and anonymous artwork loading in the shell.
+**Doing (2026-12-21):** accounts, the library, menus, Settings, lyrics, and the full and mini
+players, on `feature/gpui-accounts`, which stands on #430 and everything that one stands on. The
+owner asked this lead to carry the shell's state and the host as well while Codex was out of usage;
+the handover is below.
 
-- Open: #406 (scaffold, contract; both reviews addressed, waiting for re-review), #412 (kit core,
-  Windows on wgpu).
-- Reviewed: #407 and #408 (approve; both need a rebase onto `feature/gpui-scaffold`), #409
-  (merged into the scaffold), #410 (C1, approve; `personal.page` items need artist, duration,
-  explicit and thumbnail before phase 2).
+**Works on the Mac, against the real page, as a guest:** every catalog page, Search, Up Next, song,
+card and player menus, sorting and finding in a playlist, timed lyrics, the full and mini players,
+the artwork behind the page, Settings, the saved queue and the keyboard shortcuts.
+
+**Built, but not tried with a real account:** everything that needs one. That is sign-in to the
+end, switching and signing out, Liked Music, the library's lists, history, likes, subscriptions and
+playlist editing. The host's reads and changes have tests on recorded answers only.
 
 **Next up:**
 
-1. Check Tab focus rings live (the Tab binding is new; the first capture was cropped wrong).
-2. Migrate `helper.rs` to C1 once #410 merges.
-3. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
-4. Screens: the player bar on C2, with seek, volume and like.
-5. Screens: Home on C2 with real artwork.
-6. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
-   artist pages, context menus.
-7. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
+1. What a first real sign-in shows.
+2. Rows that are only drawn when seen, for lists of several hundred songs.
+3. Editing a playlist's description, which the host cannot do yet.
+
+**Handover to Codex (2026-12-21):**
+
+- `state/accounts.rs`, `library.rs`, `lyrics.rs` and `preferences.rs` are the account operations,
+  the library and its changes, lyrics, and the confirmed preference writes, which were in your
+  queue. They follow C2, and need your review.
+- The host answers `personal.read` and `personal.change` inside the account's own web view. No
+  cookie or header crosses its pipe.
+- `goosic-shell-support` gains `track_order`, which sorts and finds in a playlist. The Swift and C#
+  shells keep their copies for now, held to the same cases.
+
+- `state/playing.rs` is the only way to the queue. It keeps the song behind each entry, asks for
+  radio itself, and leaves an `Order` for the shell to carry out; the queue operations no longer
+  return `Outcome`.
+- `state/place.rs` gives an album, a playlist, an artist or a category a route of its own, so
+  `browse`, the history and Try again treat them as they treat Home.
+- C1 gained `title` on `playback.load` and the event `movedOn`, because the official page can leave
+  the granted song for its own next one and the queue then never advanced. Both are additions, and
+  need your review and Gemini's.
+- What this shell alone remembers is in `preferences.rs`, in `gpui-shell.json` beside the service's
+  settings. So far that is the recent searches; Gemini's settings can join them.
 
 **Awaiting live check:**
 
-- Windows drawing through wgpu (`vendor/gpui_platform_windows-0.3.0/src/wgpu_graphics.rs`): first
-  Gemini's Windows CI build, then a window with glass on a real Windows machine.
+- Windows: drawing through wgpu, and the window without a system title bar: dragging it,
+  double-clicking the band, Snap Layouts on Maximize, and the three buttons.
+- Linux: the same frame on a desktop that leaves decorations to the application (GNOME) and on one
+  that does not, and resizing from the edges.
 - `TextField` with a Japanese input method, on all three systems.
 
-**Blocked on:** C2 (`ShellState`, Codex) for the screens. The layout rules in PARITY.md
-(`WindowLayout.Classify`, `SidebarDocks`, `PlayerPlacement`, two-row pill) are rules, so they
-belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit work above.
+**Asks of Codex** (what a screen needs and must not work out for itself):
 
-**Asks of Codex** (rules I draw but must not copy into the shell):
-
-- The full player's mesh: palette extraction, seeded layout and drift motion live only in the
-  WinUI and Swift copies (`ViewModels/NowPlayingMesh.cs`, `Core/NowPlayingMesh.swift`, both GPL
-  with the previous Goosic's notice). Phase 3 needs it in `goosic-shell-support`.
-- The window layout rules above.
+- The full player's mesh, in `goosic-shell-support`.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
+**State progress:** C2 #413–415 merged. Account and settings reads on
+`feature/gpui-state-snapshots`. Next, confirmed preference writes and login coordination
+with #424–426. The GPUI client still needs Claude’s C1 binding.
 
-**Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
+**Doing:** C1 #410, dispatch #411, observer #417, C2 #413 and navigation #414–415
+merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operations connected.
 
 **Next up:**
 
-1. C2 #413, navigation #414 and continuation #415 await review. Guest dispatch #411 uses C1 #410.
-2. Observer target parameterised on `feature/gpui-host-transport`. Next, bootstrap volume.
-3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
-   WebKitGTK; per-account profiles.
-4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
-5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.
+1. Layout #419, host #420–423, staging #424–425. Login on `feature/gpui-host-login`.
+2. Connect account operations to the shell service. Remove the guest compatibility
+   command once Claude migrates the shell client to C1.
+3. Sign-in, private catalog, likes, library and playlist editing.
+4. Lyrics, saved queue, sleep timer, stall recovery, page swaps and player mesh.
 
-**Awaiting live check:** guest transport on Windows and Linux after client migration.
+**Awaiting live check:** guest playback, sign-in, cancellation, profile isolation and first-sound volume on Windows and Linux.
 
-**Blocked on:** both leads’ approvals for the contracts. Continue on stacked branches.
+**Blocked on:** nothing.
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 

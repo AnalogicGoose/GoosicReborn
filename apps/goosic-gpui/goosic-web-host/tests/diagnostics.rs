@@ -15,12 +15,16 @@ fn invalid_command_does_not_echo_input() {
         .expect("start web host");
     let mut stdin = child.stdin.take().expect("piped stdin");
     writeln!(stdin, "{{\"command\":\"{SENTINEL}\"}}").unwrap();
+    let other = "123e4567-e89b-42d3-a456-426614174000";
     for command in [
         serde_json::json!({"command":"playback.play", "generation":1}),
         serde_json::json!({"command":"profile.open", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
-        serde_json::json!({"command":"login.begin", "requestId":3}),
+        serde_json::json!({"command":"profile.open","webkitProfileId":other}),
+        serde_json::json!({"command":"profile.close","webkitProfileId":other}),
+        serde_json::json!({"command":"personal.read","requestId":3,"reader":{"kind":"browse","browseId":"test"},"cursor":null}),
         serde_json::json!({"command":"playback.pause", "generation":1}),
         serde_json::json!({"command":"profile.close", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
+        serde_json::json!({"command":"login.begin","requestId":4}),
         serde_json::json!({"command":"quit"}),
     ] {
         writeln!(stdin, "{command}").unwrap();
@@ -54,9 +58,9 @@ fn invalid_command_does_not_echo_input() {
     );
     assert!(
         events.iter().any(|event| event["event"] == "error"
-            && event["code"] == "unavailable"
+            && event["code"] == "noProfile"
             && event["requestId"] == 3),
-        "missing unavailable: {stdout}"
+        "a read outlived its profile: {stdout}"
     );
     assert!(
         events
@@ -64,6 +68,24 @@ fn invalid_command_does_not_echo_input() {
             .any(|event| event["event"] == "rejected" && event["reason"] == "staleGeneration"),
         "missing staleGeneration: {stdout}"
     );
+    let codes: Vec<_> = events
+        .iter()
+        .filter_map(|event| event["code"].as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "invalidCommand",
+            "noProfile",
+            "invalidCommand",
+            "noProfile",
+            "noProfile",
+            "noProfile"
+        ]
+    );
+    assert!(events
+        .iter()
+        .any(|event| event["requestId"] == 4 && event["code"] == "noProfile"));
     assert!(!stdout.contains(SENTINEL), "stdout echoed input");
     assert!(!stderr.contains(SENTINEL), "stderr echoed input");
 }

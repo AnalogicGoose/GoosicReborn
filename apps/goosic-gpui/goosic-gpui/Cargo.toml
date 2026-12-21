@@ -19,16 +19,9 @@ uuid.workspace = true
 env_logger = "0.11"
 log = "0.4"
 futures = "0.3"
-raw-window-handle = "0.6"
+# The blurred cover behind the page (backdrop.rs) is a picture GPUI draws; this is GPUI's own version.
+image = { version = "0.25", default-features = false }
 # Anonymous artwork fetching (artwork.rs). Cookies are a cargo feature of ureq and stay off, so the
 # agent has no jar to share. http_client is the crate GPUI's own HttpClient trait comes from.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 http_client = { package = "gpui_http_client", version = "=0.3.0" }
-
-# The in-process WKWebView host from the spike, kept for comparison with goosic-web-host
-# (GOOSIC_SPIKE_IN_PROCESS=1). macOS is a development platform for this shell, not a product one.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSJSONSerialization", "NSData", "NSString", "NSURL", "NSURLRequest", "NSUUID", "NSError", "NSGeometry", "NSObject"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder"] }
-objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKScriptMessage", "WKScriptMessageHandler", "WKFrameInfo", "WKSecurityOrigin", "WKWebsiteDataStore", "WKNavigation"] }

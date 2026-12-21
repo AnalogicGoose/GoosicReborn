@@ -123,6 +123,12 @@ impl SearchFilter {
             SearchFilter::Videos => "videos",
         }
     }
+
+    pub fn from_protocol_name(name: &str) -> Option<SearchFilter> {
+        SearchFilter::ALL
+            .into_iter()
+            .find(|filter| filter.protocol_name() == name)
+    }
 }
 
 /// Identifies one catalog page the shell has asked for.
@@ -267,6 +273,11 @@ mod tests {
         assert_eq!(SearchFilter::All.protocol_name(), "all");
         assert_eq!(SearchFilter::Songs.protocol_name(), "songs");
         assert_eq!(SearchFilter::Playlists.protocol_name(), "playlists");
+        for filter in SearchFilter::ALL {
+            let name = filter.protocol_name();
+            assert_eq!(SearchFilter::from_protocol_name(name), Some(filter));
+        }
+        assert_eq!(SearchFilter::from_protocol_name("podcasts"), None);
     }
 
     #[test]

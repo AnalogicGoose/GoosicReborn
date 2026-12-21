@@ -2,10 +2,11 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Window};
+use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Toggled, Window};
 
 use crate::components::{focus_ring, focus_state};
 use crate::glass::glass_surface;
+use crate::motion::{hover_fill, Marker, MarkerStyle};
 use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 
 /// The index a Left or Right key moves to, or `None` at an end (the selection does not wrap).
@@ -56,6 +57,28 @@ impl RenderOnce for Segmented {
         let id = self.id.clone();
         let on_select = self.on_select;
         let (focus, ring) = focus_state(&self.id, window, cx);
+        // The Mac's picker lifts the chosen segment; it does not fill it with a colour. The lift
+        // slides from the last segment chosen to the next.
+        let marker = Marker::default();
+        let lifted = if theme.dark {
+            MarkerStyle {
+                color: gpui::white().opacity(0.22),
+                radius: Size::CONTROL_HEIGHT / 2.,
+                shadow: Vec::new(),
+            }
+        } else {
+            MarkerStyle {
+                color: gpui::white(),
+                radius: Size::CONTROL_HEIGHT / 2.,
+                shadow: vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(0.14),
+                    offset: gpui::point(gpui::px(0.), gpui::px(1.)),
+                    blur_radius: gpui::px(4.),
+                    spread_radius: gpui::px(0.),
+                    inset: false,
+                }],
+            }
+        };
 
         let mut capsule = div()
             .id(self.id)
@@ -69,6 +92,7 @@ impl RenderOnce for Segmented {
             .p(Space::XS)
             .rounded_full()
             .child(glass_surface(Glass::Segmented, &theme))
+            .child(marker.track((id.clone(), "marker"), lifted))
             .when(ring, |capsule| {
                 capsule.child(focus_ring(&theme, Radius::PLAYER))
             });
@@ -76,11 +100,20 @@ impl RenderOnce for Segmented {
         for (i, item) in self.items.into_iter().enumerate() {
             let is_selected = i == selected;
             let style = theme.text(TextRole::Control);
+            let segment_id = ElementId::NamedInteger(format!("{id}").into(), i as u64);
             let mut segment = div()
-                .id(ElementId::NamedInteger(format!("{id}").into(), i as u64))
+                .id(segment_id.clone())
+                .relative()
                 .role(Role::RadioButton)
                 .aria_label(item.clone())
                 .aria_selected(is_selected)
+                // A radio button is checked, not only selected; UI Automation and AT-SPI read
+                // the two separately.
+                .aria_toggled(if is_selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .flex()
@@ -94,15 +127,18 @@ impl RenderOnce for Segmented {
                 .line_height(style.line_height)
                 .font_weight(style.weight)
                 .text_color(if is_selected {
-                    theme.colors.on_accent
+                    theme.colors.text_primary
                 } else {
-                    style.color
+                    theme.colors.text_secondary
                 });
             segment = if is_selected {
-                segment.bg(theme.colors.accent)
+                segment.child(marker.here())
             } else {
-                let hover = theme.colors.fill_hover;
-                segment.hover(move |s| s.bg(hover))
+                segment.child(hover_fill(
+                    &segment_id,
+                    Size::CONTROL_HEIGHT / 2.,
+                    theme.colors.fill_hover,
+                ))
             };
             if let Some(handler) = on_select.clone() {
                 segment = segment.on_click(move |_, window, cx| handler(i, window, cx));
