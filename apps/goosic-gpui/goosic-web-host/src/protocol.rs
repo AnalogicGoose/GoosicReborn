@@ -1,8 +1,9 @@
 //! C1. See docs/WEB_HOST_PROTOCOL.md. Never serialise a bridge event directly.
+use goosic_protocol::CatalogPage;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Command {
     #[serde(rename = "profile.open")]
@@ -12,6 +13,13 @@ pub enum Command {
     },
     #[serde(rename = "profile.close")]
     Close {
+        #[serde(deserialize_with = "profile")]
+        webkit_profile_id: String,
+    },
+    /// Signing out: deletes everything the engine keeps for an account, which is its sign-in.
+    /// The profile must be closed. The guest's is never deleted.
+    #[serde(rename = "profile.erase")]
+    Erase {
         #[serde(deserialize_with = "profile")]
         webkit_profile_id: String,
     },
@@ -57,11 +65,17 @@ pub enum Command {
         reader: Reader,
         cursor: Option<NonZeroU64>,
     },
+    /// One named change to the account. The shell never composes an authenticated request.
+    #[serde(rename = "personal.change")]
+    Change {
+        request_id: NonZeroU64,
+        change: Change,
+    },
     #[serde(rename = "quit")]
     Quit {},
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -72,11 +86,134 @@ pub enum Reader {
     Browse {
         #[serde(deserialize_with = "identifier")]
         browse_id: String,
+        #[serde(default, skip_serializing_if = "Shape::is_auto")]
+        shape: Shape,
     },
     Radio {
         #[serde(deserialize_with = "video")]
         video_id: String,
     },
+}
+
+/// How a page is to be read, which its answer alone does not settle: an album and an artist are
+/// both shelves of rows to a parser. Only the caller knows which it asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Shape {
+    #[default]
+    Auto,
+    Tracks,
+    Shelves,
+}
+
+impl Shape {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+/// Everything the shell can ask to be changed. The names and the arguments are the reader
+/// program's own (`PersonalCatalog.js`), so the two cannot disagree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Change {
+    RateTrack {
+        #[serde(deserialize_with = "video")]
+        video_id: String,
+        status: Rating,
+    },
+    /// Saving a playlist, or an album by its playlist id, into the library.
+    RatePlaylist {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        saved: bool,
+    },
+    SetSubscription {
+        #[serde(deserialize_with = "identifier")]
+        channel_id: String,
+        subscribed: bool,
+    },
+    AddToPlaylist {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        #[serde(deserialize_with = "video")]
+        video_id: String,
+    },
+    /// `set_video_id` names one entry: a playlist can hold the same song twice.
+    RemoveFromPlaylist {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        #[serde(deserialize_with = "video")]
+        video_id: String,
+        #[serde(deserialize_with = "identifier")]
+        set_video_id: String,
+    },
+    /// Moves an entry before another, or to the end when there is no successor.
+    MovePlaylistItem {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        #[serde(deserialize_with = "identifier")]
+        set_video_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        successor_set_video_id: Option<String>,
+    },
+    CreatePlaylist {
+        #[serde(deserialize_with = "name")]
+        title: String,
+        privacy: Privacy,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        video_ids: Vec<String>,
+    },
+    RenamePlaylist {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        #[serde(deserialize_with = "name")]
+        title: String,
+    },
+    SetPlaylistPrivacy {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+        privacy: Privacy,
+    },
+    DeletePlaylist {
+        #[serde(deserialize_with = "identifier")]
+        playlist_id: String,
+    },
+    /// Changes nothing: the playlists this account may edit.
+    ListUserPlaylists {},
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Rating {
+    Like,
+    Dislike,
+    Indifferent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Privacy {
+    Private,
+    Unlisted,
+    Public,
+}
+
+/// A playlist the account owns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnPlaylist {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,9 +266,26 @@ pub enum Event {
     #[serde(rename = "personal.page")]
     Page {
         request_id: NonZeroU64,
-        items: Vec<Item>,
+        /// The anonymous catalog's own shape: titles, ids, durations and artwork addresses.
+        /// Its `nextCursor` is always absent; `cursor` is the way on.
+        page: Box<CatalogPage>,
+        /// Beside each of the page's `tracks`, the playlist entry it is, or nothing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entries: Vec<Option<String>>,
         cursor: Option<NonZeroU64>,
-        truncated: bool,
+    },
+    #[serde(rename = "personal.changed")]
+    Changed {
+        request_id: NonZeroU64,
+        /// The playlist a creation made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        playlist_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        playlists: Vec<OwnPlaylist>,
+    },
+    #[serde(rename = "profile.erased")]
+    Erased {
+        webkit_profile_id: String,
     },
     NavigationRefused {
         surface: Surface,
@@ -209,15 +363,6 @@ impl StagedAccount {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Item {
-    pub kind: Kind,
-    #[serde(deserialize_with = "identifier")]
-    pub id: String,
-    pub title: String,
-}
-
-#[derive(Serialize, Deserialize)]
 pub enum Engine {
     WKWebView,
     WebView2,
@@ -226,7 +371,7 @@ pub enum Engine {
 
 macro_rules! choices {
  ($name:ident: $($value:ident),+) => {
- #[derive(Serialize,Deserialize)]
+ #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
  #[serde(rename_all="camelCase")]
  pub enum $name { $($value),+ }
  };
@@ -237,8 +382,7 @@ choices!(Moved: Ended,Refused);
 choices!(Rejection: InvalidSample,StaleGeneration,InvalidCommand);
 choices!(LoginState: SignedIn,Cancelled,Failed);
 choices!(Surface: Playback,Login,Personal);
-choices!(Code: Unavailable,InvalidCommand,NoProfile,Timeout);
-choices!(Kind: Track,Album,Artist,Playlist);
+choices!(Code: Unavailable,InvalidCommand,NoProfile,Timeout,SignedOut);
 
 macro_rules! checked {
     ($name:ident,$ty:ty,$valid:expr) => {
@@ -263,3 +407,6 @@ checked!(identifier, String, |s: &String| (1..=256)
         .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)));
 checked!(seconds, f64, |v: &f64| v.is_finite() && *v >= 0.0);
 checked!(gain, f64, |v: &f64| (0.0..=1.0).contains(v));
+checked!(name, String, |s: &String| {
+    !s.trim().is_empty() && s.len() <= 600 && !s.chars().any(char::is_control)
+});

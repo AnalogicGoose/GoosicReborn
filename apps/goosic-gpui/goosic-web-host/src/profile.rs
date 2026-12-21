@@ -53,3 +53,31 @@ impl Profile {
         builder
     }
 }
+
+/// Deletes everything the engine keeps for a closed profile, and says whether it did.
+#[cfg(target_os = "macos")]
+pub fn erase(id: Uuid, done: impl FnOnce(bool) + Send + 'static) {
+    use wry::WebViewExtDarwin;
+    if id == goosic_shell_support::bridge::GUEST_PROFILE_ID || !objc2::available!(macos = 14.0) {
+        return done(false);
+    }
+    wry::WebView::remove_data_store(id.as_bytes(), move |result| done(result.is_ok()));
+}
+
+/// The engine's processes let go of their files a moment after the last view closes, so this tries
+/// for a while. What is still left then is finished at the next start.
+#[cfg(not(target_os = "macos"))]
+pub fn erase(id: Uuid, done: impl FnOnce(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        let base = dirs::data_local_dir();
+        let erased = base.is_some_and(|base| {
+            (0..20).any(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                crate::storage::erase(&base, id).is_ok()
+            })
+        });
+        done(erased);
+    });
+}

@@ -12,8 +12,6 @@ The [wire types](../apps/goosic-gpui/goosic-web-host/src/protocol.rs) and exact
 Unknown fields and variants are refused. Invalid commands must cause no side effects.
 A capability still under construction answers `error` with code `unavailable`.
 The host limits commands to 65,536 bytes before LF and closes on oversized or incomplete input.
-The scaffold client still sends the spike’s guest load until
-the two endpoints migrate.
 
 ## Profile and lifetime
 
@@ -23,6 +21,12 @@ One profile is active at a time. Both `profile.open` and `profile.close` carry
 guest UUID. Process commands in order. Refuse a different profile until close. Close
 invalidates pending work, views and cursor handles before the next open. Never fall back
 to a shared profile. Refuse a command requiring an absent profile with `noProfile`.
+
+`profile.erase` deletes everything the engine keeps for an account, which is its sign-in. The
+profile must be closed first and the guest's is never erased. It answers `profile.erased` once
+the store is gone, or `error` with `unavailable`. An engine can hold its files for a while after
+its views close, so the host marks the store before it deletes it and finishes an interrupted
+deletion the next time it starts. The shell removes the account's metadata before it asks.
 
 ## Playback
 
@@ -81,21 +85,40 @@ uncommitted storage. A stale commit must never retain a later login. A login
 that started has at most one terminal login.state (signedIn, cancelled or failed).
 An unavailable implementation refuses before opening a window. The
 [staging tests](../apps/goosic-gpui/goosic-web-host/tests/staging.rs) specify the
-wire examples. The Windows and Linux host stages this flow in a dedicated window. The macOS
-development host refuses login until it has a frame-aware sign-in delegate and
-a named staging store. The SwiftUI app retains its existing sign-in path.
+wire examples. Every host stages this flow in a dedicated window. On macOS the page is judged
+when its main document commits, because WKWebView reports a frame's navigation the same way as
+the document's; a foreign document closes the attempt. The SwiftUI app retains its own sign-in.
 
-A personal.read reader is either browse with browseId or radio with videoId. Start with
-a null cursor. For the next page echo only the positive numeric handle issued for this
-profile and reader. Keep the upstream continuation in the host. personal.page returns
-requestId, items (kind, id and display title only), cursor and truncated. Only project
-catalog metadata from the validated reader. Never use a title for diagnostics. A cursor
-means more pages are available. A truncated list remains partial and says “100+ songs”
-for 100 tracks. Discard late replies after a profile change.
+A personal.read reader is either browse with browseId or radio with videoId. A browse may name
+its `shape`, `tracks` or `shelves`, because an album and an artist look the same to a parser and
+only the caller knows which it asked for. Start with a null cursor. For the next page echo only
+the positive numeric handle issued for this profile and reader. The upstream continuation stays
+in the host.
+
+The reader is a hidden page in the account's own profile, made when that profile opens and let go
+after a quiet spell. The program it runs is the SwiftUI shell's `PersonalCatalog.js`, compiled in
+from its one copy. The cookies that sign a request are read inside the document and never leave
+it. personal.page returns requestId, page, entries and cursor. `page` is the anonymous catalog's
+own shape: titles, ids, durations and artwork addresses. Its `nextCursor` is always absent, since
+`cursor` is the way on. `entries` runs beside the page's tracks and names the playlist entry each
+one is, which is what removing or moving a song needs: a playlist can hold a song twice. Never
+use a title for diagnostics. A cursor means more pages are available. A truncated list remains
+partial and says “100+ songs” for 100 tracks. Discard late replies after a profile change.
+
+personal.change carries one named change: rateTrack, ratePlaylist, setSubscription,
+addToPlaylist, removeFromPlaylist, movePlaylistItem, createPlaylist, renamePlaylist,
+setPlaylistPrivacy or deletePlaylist, with typed arguments. The shell never composes an
+authenticated request. listUserPlaylists changes nothing and lists the playlists this account
+may edit. personal.changed answers with requestId, the playlistId a creation made, and playlists.
+What YouTube Music said about the change is not repeated. Nothing is retried, so a change either
+happened or was reported as failed.
+
+A read or change the page answers as signed out is refused with `signedOut`. The session has
+ended; the shell keeps the account and offers to sign in again.
 
 ## Refusals
 
 rejected carries invalidSample, staleGeneration or invalidCommand. navigationRefused
 identifies only the playback, login or personal surface. error carries invalidCommand,
-noProfile, unavailable or timeout and the requestId when known, otherwise null.
+noProfile, unavailable, timeout or signedOut and the requestId when known, otherwise null.
 No event accepts an arbitrary diagnostic string.

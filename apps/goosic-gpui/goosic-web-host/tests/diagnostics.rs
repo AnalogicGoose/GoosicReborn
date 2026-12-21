@@ -58,9 +58,9 @@ fn invalid_command_does_not_echo_input() {
     );
     assert!(
         events.iter().any(|event| event["event"] == "error"
-            && event["code"] == "unavailable"
+            && event["code"] == "noProfile"
             && event["requestId"] == 3),
-        "missing unavailable: {stdout}"
+        "a read outlived its profile: {stdout}"
     );
     assert!(
         events
@@ -79,7 +79,7 @@ fn invalid_command_does_not_echo_input() {
             "noProfile",
             "invalidCommand",
             "noProfile",
-            "unavailable",
+            "noProfile",
             "noProfile"
         ]
     );

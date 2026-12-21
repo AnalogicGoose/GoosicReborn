@@ -10,7 +10,10 @@ fn events_round_trip_with_exact_wire_fields() {
         json!({"event":"movedOn", "generation":1, "outcome":"ended"}),
         json!({"event":"rejected", "reason":"invalidSample"}),
         json!({"event":"login.state", "requestId":1, "state":"cancelled"}),
-        json!({"event":"personal.page", "requestId":1, "items":[], "cursor":null, "truncated":true}),
+        json!({"event":"personal.page", "requestId":1, "page":{"id":"p", "title":"Mine", "subtitle":""}, "entries":["a", null], "cursor":3}),
+        json!({"event":"personal.changed", "requestId":1, "playlistId":"PL1"}),
+        json!({"event":"profile.erased", "webkitProfileId":"123e4567-e89b-12d3-a456-426614174000"}),
+        json!({"event":"error", "code":"signedOut", "requestId":1}),
         json!({"event":"navigationRefused", "surface":"playback"}),
         json!({"event":"error", "code":"unavailable", "requestId":null}),
     ];

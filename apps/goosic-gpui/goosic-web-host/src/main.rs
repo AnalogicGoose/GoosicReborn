@@ -18,6 +18,7 @@
 mod input;
 mod login;
 mod navigation;
+mod personal;
 mod play;
 mod profile;
 mod storage;
@@ -50,6 +51,8 @@ fn error(code: Code) {
 
 enum UserEvent {
     Login(login::Reply),
+    Personal(personal::Reply),
+    Erased(uuid::Uuid, bool),
     PlayResult(uuid::Uuid, Outcome),
     SeekFailed(String),
     NavigationRefused(String),
@@ -179,10 +182,17 @@ struct Lease {
 }
 
 fn main() {
-    #[cfg(not(target_os = "macos"))]
     if let Some(base) = dirs::data_local_dir() {
-        if storage::sweep(&base).is_err() {
-            eprintln!("goosic-web-host: staged profile cleanup unavailable");
+        match storage::sweep(&base) {
+            Ok(abandoned) => {
+                #[cfg(target_os = "macos")]
+                for id in abandoned {
+                    profile::erase(id, |_| {});
+                }
+                #[cfg(not(target_os = "macos"))]
+                drop(abandoned);
+            }
+            Err(_) => eprintln!("goosic-web-host: staged profile cleanup unavailable"),
         }
     }
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -203,20 +213,31 @@ fn main() {
         .build(&event_loop)
         .expect("the playback window");
 
+    // The account's reader has a window of its own: on a Mac each view fills its window.
+    let library = WindowBuilder::new()
+        .with_title("Goosic library")
+        .with_visible(false)
+        .build(&event_loop)
+        .expect("the library window");
+    let mut reader = personal::Reader::default();
+
     let mut web_view: Option<wry::WebView> = None;
     let mut load: Option<Load> = None;
     let mut lease: Option<Lease> = None;
 
     let mut profile: Option<Profile> = None;
     let mut session: Option<login::Session> = None;
+    #[cfg(target_os = "macos")]
+    let mut signing_in = false;
     event_loop.run(move |event, target, control_flow| {
-        *control_flow = wake(&load, &session);
+        *control_flow = wake(&load, &session, &reader);
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
                 session = None;
                 web_view = None;
+                reader = personal::Reader::default();
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::PlayResult(id, outcome)) => {
@@ -243,8 +264,36 @@ fn main() {
             Event::UserEvent(UserEvent::Login(reply)) => {
                 login::Session::receive(&mut session, reply)
             }
+            Event::UserEvent(UserEvent::Personal(reply)) => {
+                reader.receive(reply);
+                reader.tick(profile.as_mut(), &library, &proxy);
+            }
+            Event::UserEvent(UserEvent::Erased(id, erased)) => {
+                if erased {
+                    report(&Report::Erased {
+                        webkit_profile_id: id.to_string(),
+                    });
+                } else {
+                    error(Code::Unavailable);
+                }
+            }
+            Event::UserEvent(UserEvent::Command(Command::Erase { webkit_profile_id })) => {
+                let id = uuid::Uuid::parse_str(&webkit_profile_id).ok().filter(|id| {
+                    *id != bridge::GUEST_PROFILE_ID
+                        && !profile.as_ref().is_some_and(|open| open.id == *id)
+                });
+                let Some(id) = id else {
+                    error(Code::InvalidCommand);
+                    return;
+                };
+                let sender = proxy.clone();
+                profile::erase(id, move |erased| {
+                    let _ = sender.send_event(UserEvent::Erased(id, erased));
+                });
+            }
             Event::MainEventsCleared => {
                 login::Session::tick(&mut session, &proxy);
+                reader.tick(profile.as_mut(), &library, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
                     if let Some(pending) = &mut current.listener {
                         let now = Instant::now();
@@ -296,8 +345,13 @@ fn main() {
                     return;
                 }
                 profile = Profile::open(id);
-                if profile.is_none() {
-                    error(Code::Unavailable);
+                match profile.as_mut() {
+                    // Ready before the first page asks: loading it takes seconds.
+                    Some(active) if id != bridge::GUEST_PROFILE_ID => {
+                        reader.warm(active, &library, &proxy);
+                    }
+                    Some(_) => {}
+                    None => error(Code::Unavailable),
                 }
             }
             Event::UserEvent(UserEvent::Command(command)) if profile.is_none() => {
@@ -305,7 +359,8 @@ fn main() {
                     Command::Begin { request_id }
                     | Command::Commit { request_id }
                     | Command::Cancel { request_id }
-                    | Command::Read { request_id, .. } => Some(request_id),
+                    | Command::Read { request_id, .. }
+                    | Command::Change { request_id, .. } => Some(request_id),
                     _ => None,
                 };
                 report(&Report::Error {
@@ -323,6 +378,7 @@ fn main() {
                 }
                 web_view = None;
                 load = None;
+                reader.close();
                 login::Session::finish(&mut session, None, false);
                 profile = None;
             }
@@ -335,12 +391,17 @@ fn main() {
             Event::UserEvent(UserEvent::Command(Command::Cancel { request_id })) => {
                 login::Session::finish(&mut session, Some(request_id), false)
             }
-            Event::UserEvent(UserEvent::Command(Command::Read { request_id, .. })) => {
-                // TODO(contract C1): private reads need an account-scoped reader.
-                report(&Report::Error {
-                    code: Code::Unavailable,
-                    request_id: Some(request_id),
-                });
+            Event::UserEvent(UserEvent::Command(Command::Read {
+                request_id,
+                reader: source,
+                cursor,
+            })) => {
+                reader.read(request_id, source, cursor);
+                reader.tick(profile.as_mut(), &library, &proxy);
+            }
+            Event::UserEvent(UserEvent::Command(Command::Change { request_id, change })) => {
+                reader.change(request_id, &change);
+                reader.tick(profile.as_mut(), &library, &proxy);
             }
             Event::UserEvent(UserEvent::Load {
                 video_id,
@@ -591,18 +652,40 @@ fn main() {
             _ => {}
         }
         if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
-            *control_flow = wake(&load, &session);
+            *control_flow = wake(&load, &session, &reader);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Only a sign-in is something to type into, and only then is this an app one can see.
+            use tao::platform::macos::{ActivationPolicy, EventLoopWindowTargetExtMacOS};
+            let open = session.as_ref().is_some_and(login::Session::is_open);
+            if std::mem::replace(&mut signing_in, open) != open {
+                target.set_activation_policy_at_runtime(if open {
+                    ActivationPolicy::Regular
+                } else {
+                    ActivationPolicy::Prohibited
+                });
+                if open {
+                    target.show_application();
+                    session.as_ref().inspect(|session| session.focus());
+                }
+            }
         }
     });
 }
 
-fn wake(load: &Option<Load>, session: &Option<login::Session>) -> ControlFlow {
+fn wake(
+    load: &Option<Load>,
+    session: &Option<login::Session>,
+    reader: &personal::Reader,
+) -> ControlFlow {
     let play = load
         .as_ref()
         .and_then(|l| l.listener.as_ref())
         .map(|p| p.deadline);
     play.into_iter()
         .chain(session.as_ref().map(login::Session::wake))
+        .chain(reader.wake())
         .min()
         .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
@@ -786,21 +869,7 @@ fn build_web_view(
     #[cfg(any(target_os = "macos", windows))]
     let builder = navigation::protect(builder, refused);
 
-    #[cfg(target_os = "macos")]
-    let builder = {
-        builder
-            // WKWebView's own agent names no browser, and YouTube Music then serves a page with
-            // no player. The Mac host appends the Safari suffix; `wry` can only replace the
-            // whole agent, so this is WKWebView's default with that suffix.
-            .with_user_agent(format!(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
-                 (KHTML, like Gecko) {}",
-                bridge::SAFARI_USER_AGENT_SUFFIX
-            ))
-    };
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let builder = builder.with_user_agent(linux_user_agent());
+    let builder = with_user_agent(builder);
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -861,6 +930,22 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);
     });
+}
+
+/// The browser each surface says it is. WebView2's own agent is a browser's already.
+fn with_user_agent(builder: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
+    // WKWebView's own agent names no browser, and YouTube Music then serves a page with no player.
+    // The Mac host appends the Safari suffix; `wry` can only replace the whole agent, so this is
+    // WKWebView's default with that suffix.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_user_agent(format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+         (KHTML, like Gecko) {}",
+        bridge::SAFARI_USER_AGENT_SUFFIX
+    ));
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let builder = builder.with_user_agent(linux_user_agent());
+    builder
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

@@ -162,13 +162,51 @@ impl Drop for Stage {
     }
 }
 
-/// Ignore live stages and unrelated files. Never follow a symlink to a profile.
+fn eraser(root: &Path, id: Uuid) -> PathBuf {
+    root.join(format!("erase-{id}"))
+}
+
+/// Deletes an account's store. The marker is written first: an engine that has not let go of its
+/// files yet, or a crash, leaves something for the next start to finish.
 #[cfg(any(not(target_os = "macos"), test))]
-pub fn sweep(base: &Path) -> io::Result<()> {
+pub fn erase(base: &Path, id: Uuid) -> io::Result<()> {
+    if id == goosic_shell_support::bridge::GUEST_PROFILE_ID {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let root = root(base)?;
+    fs::write(eraser(&root, id), b"")?;
+    finish_erasing(&root, id)
+}
+
+fn finish_erasing(root: &Path, id: Uuid) -> io::Result<()> {
+    let path = root.join(id.to_string());
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => fs::remove_dir_all(path)?,
+        Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::remove_file(eraser(root, id))
+}
+
+/// Ignore live stages and unrelated files. Never follow a symlink to a profile. Returns the
+/// abandoned stages it removed, whose stores the Mac's engine keeps itself.
+pub fn sweep(base: &Path) -> io::Result<Vec<Uuid>> {
+    let root = root(base)?;
+    let mut removed = Vec::new();
     for entry in fs::read_dir(&root)? {
         let entry = entry?;
         let name = entry.file_name();
+        if let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("erase-"))
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            if entry.file_type()?.is_file() && name.to_str() == Some(&format!("erase-{id}")) {
+                let _ = finish_erasing(&root, id);
+            }
+            continue;
+        }
         let Some(raw) = name
             .to_str()
             .and_then(|s| s.strip_prefix("pending-"))
@@ -211,8 +249,27 @@ pub fn sweep(base: &Path) -> io::Result<()> {
         }
         drop(lock);
         let _ = fs::remove_file(entry.path());
+        removed.push(id);
     }
-    Ok(())
+    Ok(removed)
+}
+
+#[test]
+fn an_erased_store_is_gone_and_an_interrupted_one_is_finished_later() {
+    let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let (kept, gone, late) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for id in [kept, gone, late] {
+        fs::write(directory(&base, id).unwrap().join("fixture"), b"test").unwrap();
+    }
+    erase(&base, gone).unwrap();
+    let root = root(&base).unwrap();
+    assert!(!root.join(gone.to_string()).exists());
+    fs::write(eraser(&root, late), b"").unwrap();
+    assert!(sweep(&base).unwrap().is_empty());
+    assert!(!root.join(late.to_string()).exists() && !eraser(&root, late).exists());
+    assert!(root.join(kept.to_string()).exists());
+    assert!(erase(&base, goosic_shell_support::bridge::GUEST_PROFILE_ID).is_err());
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]

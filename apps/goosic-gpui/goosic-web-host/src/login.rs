@@ -60,16 +60,31 @@ fn open_window(
     let mut profile = Profile::staged(stage)?;
     let id = stage.id();
     let sender = proxy.clone();
+    #[cfg(not(target_os = "macos"))]
     let builder = profile.builder().with_on_page_load_handler(move |_, _| {
         let _ = sender.send_event(UserEvent::Login(Reply::Navigated(id)));
     });
+    // `wry` asks its navigation handler about every frame on a Mac without saying which, and
+    // Google's page has frames of its own. The main document alone is judged, as it commits.
+    #[cfg(target_os = "macos")]
+    let builder =
+        crate::with_user_agent(profile.builder()).with_on_page_load_handler(move |_, url| {
+            let allowed = url == "about:blank" || is_allowed_login_url(&url);
+            let _ = sender.send_event(UserEvent::Login(if allowed {
+                Reply::Navigated(id)
+            } else {
+                Reply::Refused(id)
+            }));
+        });
     #[cfg(windows)]
     let builder = {
         // Preserve WebView2's default SmartScreen protection on the sign-in surface.
         use wry::WebViewBuilderExtWindows;
         builder.with_additional_browser_args("")
     };
+    #[cfg(not(target_os = "macos"))]
     let sender = proxy.clone();
+    #[cfg(not(target_os = "macos"))]
     let refused = move || {
         let _ = sender.send_event(UserEvent::Login(Reply::Refused(id)));
     };
@@ -84,7 +99,9 @@ fn open_window(
         crate::navigation::protect(&view, is_allowed_login_url, refused);
         view
     };
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    let view = builder.build(&window).ok()?;
+    #[cfg(windows)]
     let view = builder
         .with_navigation_handler(move |url| {
             let allow = url == "about:blank" || is_allowed_login_url(&url);
@@ -111,12 +128,6 @@ impl Session {
         target: &EventLoopWindowTarget<UserEvent>,
         proxy: &EventLoopProxy<UserEvent>,
     ) {
-        // WKWebView requires a named store and a frame-aware native login
-        // delegate. macOS is a development host and must not fall back to guest.
-        if cfg!(target_os = "macos") {
-            failure(request, Code::Unavailable);
-            return;
-        }
         if slot.is_some() {
             failure(request, Code::InvalidCommand);
             return;
@@ -148,6 +159,20 @@ impl Session {
         }
     }
 
+    /// Whether the sign-in window is on screen.
+    #[cfg(target_os = "macos")]
+    pub fn is_open(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn focus(&self) {
+        if let Some(browser) = &self.browser {
+            browser.window.set_focus();
+            let _ = browser.view.focus();
+        }
+    }
+
     pub fn owns(&self, id: WindowId) -> bool {
         self.browser.as_ref().is_some_and(|b| b.window.id() == id)
     }
@@ -172,7 +197,12 @@ impl Session {
                 LoginState::Failed
             }
         } else {
+            #[cfg(target_os = "macos")]
+            let abandoned = session.stage.id();
             drop(session);
+            // The Mac's engine keeps the store itself, by the stage's identity.
+            #[cfg(target_os = "macos")]
+            crate::profile::erase(abandoned, |_| {});
             if commit {
                 LoginState::Failed
             } else {
