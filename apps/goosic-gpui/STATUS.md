@@ -47,11 +47,11 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. Next, C1 and C2.
+**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. C1 wire types and fixtures on `feature/gpui-contract-web-host` above #409.
 
 **Next up** (Codex rewrites this list as it goes):
 
-1. C1, `docs/WEB_HOST_PROTOCOL.md`, and the web host speaking it.
+1. Wire C1 into the host and coordinate the shell client migration with Claude.
 2. C2, `ShellState`, with routes, catalog pages, queue and player.
 3. The web host at transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
    WebKitGTK; per-account profiles.
