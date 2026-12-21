@@ -16,17 +16,21 @@
 //! never needs to host a web engine itself.
 
 mod input;
+mod login;
+mod navigation;
 mod play;
+mod profile;
+mod storage;
 use goosic_web_host::protocol::Outcome;
 use std::io::Write;
 use std::time::Instant;
 
 use goosic_shell_support::{bridge, official_seek::OfficialSeek};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
+use profile::Profile;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
 
 // Remove when the scaffold client migrates to C1. Only its guest load is accepted.
 #[derive(serde::Deserialize)]
@@ -44,8 +48,10 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    Login(login::Reply),
     PlayResult(uuid::Uuid, Outcome),
     SeekFailed(String),
+    NavigationRefused(String),
     Load {
         video_id: String,
         generation: u64,
@@ -99,6 +105,12 @@ struct Lease {
 }
 
 fn main() {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(base) = dirs::data_local_dir() {
+        if storage::sweep(&base).is_err() {
+            eprintln!("goosic-web-host: staged profile cleanup unavailable");
+        }
+    }
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     {
@@ -121,16 +133,15 @@ fn main() {
     let mut load: Option<Load> = None;
     let mut lease: Option<Lease> = None;
 
-    let mut guest = false;
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = load
-            .as_ref()
-            .and_then(|l| l.listener.as_ref())
-            .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline));
+    let mut profile: Option<Profile> = None;
+    let mut session: Option<login::Session> = None;
+    event_loop.run(move |event, target, control_flow| {
+        *control_flow = wake(&load, &session);
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
+                session = None;
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
             }
@@ -148,7 +159,11 @@ fn main() {
                     }
                 }
             }
+            Event::WindowEvent { window_id, event: tao::event::WindowEvent::CloseRequested, .. }
+                if session.as_ref().is_some_and(|s| s.owns(window_id)) => login::Session::finish(&mut session, None, false),
+            Event::UserEvent(UserEvent::Login(reply)) => login::Session::receive(&mut session, reply),
             Event::MainEventsCleared => {
+                login::Session::tick(&mut session, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
                     if let Some(pending) = &mut current.listener {
                         let now = Instant::now();
@@ -173,6 +188,15 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::NavigationRefused(token)) => {
+                if load.as_ref().is_some_and(|l| l.token == token) {
+                    web_view = None;
+                    load = None;
+                    report(&Report::NavigationRefused {
+                        surface: goosic_web_host::protocol::Surface::Playback,
+                    });
+                }
+            }
             Event::UserEvent(UserEvent::SeekFailed(token)) => {
                 if load.as_ref().is_some_and(|l| l.token == token) {
                     error(Code::Unavailable);
@@ -180,16 +204,25 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Invalid) => error(Code::InvalidCommand),
             Event::UserEvent(UserEvent::Command(Command::Open { webkit_profile_id })) => {
-                if webkit_profile_id == bridge::GUEST_PROFILE_ID.to_string() {
-                    guest = true;
-                } else {
-                    // TODO(contract C1): never open a personal account in the guest store.
+                let Ok(id) = uuid::Uuid::parse_str(&webkit_profile_id) else {
+                    error(Code::InvalidCommand);
+                    return;
+                };
+                if let Some(active) = &profile {
+                    if active.id != id {
+                        error(Code::InvalidCommand);
+                    }
+                    return;
+                }
+                profile = Profile::open(id);
+                if profile.is_none() {
                     error(Code::Unavailable);
                 }
             }
-            Event::UserEvent(UserEvent::Command(command)) if !guest => {
+            Event::UserEvent(UserEvent::Command(command)) if profile.is_none() => {
                 let request_id = match command {
                     Command::Begin { request_id }
+                    | Command::Commit { request_id }
                     | Command::Cancel { request_id }
                     | Command::Read { request_id, .. } => Some(request_id),
                     _ => None,
@@ -200,20 +233,26 @@ fn main() {
                 });
             }
             Event::UserEvent(UserEvent::Command(Command::Close { webkit_profile_id })) => {
-                if webkit_profile_id != bridge::GUEST_PROFILE_ID.to_string() {
+                if !profile
+                    .as_ref()
+                    .is_some_and(|p| p.id.to_string() == webkit_profile_id)
+                {
                     error(Code::NoProfile);
                     return;
                 }
-                guest = false;
                 web_view = None;
                 load = None;
+                login::Session::finish(&mut session, None, false);
+                profile = None;
             }
-            Event::UserEvent(UserEvent::Command(
-                Command::Begin { request_id }
-                | Command::Cancel { request_id }
-                | Command::Read { request_id, .. },
-            )) => {
-                // TODO(contract C1): private reads and sign-in need isolated profiles.
+            Event::UserEvent(UserEvent::Command(Command::Begin { request_id })) =>
+                login::Session::begin(&mut session, request_id, target, &proxy),
+            Event::UserEvent(UserEvent::Command(Command::Commit { request_id })) =>
+                login::Session::finish(&mut session, Some(request_id), true),
+            Event::UserEvent(UserEvent::Command(Command::Cancel { request_id })) =>
+                login::Session::finish(&mut session, Some(request_id), false),
+            Event::UserEvent(UserEvent::Command(Command::Read { request_id, .. })) => {
+                // TODO(contract C1): private reads need an account-scoped reader.
                 report(&Report::Error {
                     code: Code::Unavailable,
                     request_id: Some(request_id),
@@ -225,8 +264,13 @@ fn main() {
                 start_position,
                 volume,
             }) => {
-                if !guest {
+                let Some(active) = profile.as_mut() else {
                     error(Code::NoProfile);
+                    return;
+                };
+                // A spike load is guest-only even if its preceding open was refused.
+                if volume.is_none() && active.id != bridge::GUEST_PROFILE_ID {
+                    error(Code::InvalidCommand);
                     return;
                 }
                 if lease.as_ref().is_some_and(|l| generation < l.generation) {
@@ -251,13 +295,19 @@ fn main() {
                     &video_id,
                     bridge::ObserverTarget::Wry,
                 );
+                // Wry installs initialisation scripts on subsequent navigations too.
+                // Never initialise the bridge in a subframe or on a different origin.
+                let observer = format!(
+                    "if (window === window.top && location.origin === 'https://{}') {{\n{observer}\n}}",
+                    bridge::ALLOWED_HOST
+                );
                 // The spike has no volume preference. Do not override the page's
                 // saved level until the shell supplies a C1 gain.
                 let observer = match volume {
                     Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
                     None => observer,
                 };
-                match build_web_view(&window, &video_id, &observer, proxy.clone()) {
+                match build_web_view(active, &window, &video_id, &observer, token.clone(), proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
                         error(Code::Unavailable);
@@ -380,22 +430,27 @@ fn main() {
             }
             _ => {}
         }
-        if let Some(pending) = load.as_ref().and_then(|l| l.listener.as_ref()) {
-            if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
-                *control_flow = ControlFlow::WaitUntil(pending.deadline);
-            }
+        if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
+            *control_flow = wake(&load, &session);
         }
     });
+}
+
+fn wake(load: &Option<Load>, session: &Option<login::Session>) -> ControlFlow {
+    let play = load
+        .as_ref()
+        .and_then(|l| l.listener.as_ref())
+        .map(|p| p.deadline);
+    play.into_iter()
+        .chain(session.as_ref().map(login::Session::wake))
+        .min()
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
 /// The same two checks the native hosts make, in the same order: where the message came from,
 /// then the shared validation against this load.
 fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent, String> {
-    let from_official_page = url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .is_some_and(|host| host == bridge::ALLOWED_HOST || host == "music.youtube.com:443");
-    if !from_official_page {
+    if !goosic_shell_support::login::is_exact_completion_origin(url) {
         return Err("it did not come from the official page".into());
     }
     let event = bridge::parse_event(body.as_bytes()).ok_or("an invalid bridge message")?;
@@ -436,14 +491,20 @@ fn seek(view: &wry::WebView, script: &str, token: &str, proxy: EventLoopProxy<Us
 }
 
 fn build_web_view(
+    profile: &mut Profile,
     window: &tao::window::Window,
     video_id: &str,
     observer: &str,
+    token: String,
     proxy: EventLoopProxy<UserEvent>,
 ) -> wry::Result<wry::WebView> {
     let url = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
-    let builder = WebViewBuilder::new()
-        .with_url(url)
+    let sender = proxy.clone();
+    let refused = move || {
+        let _ = sender.send_event(UserEvent::NavigationRefused(token.clone()));
+    };
+    let builder = profile
+        .builder()
         .with_autoplay(true)
         .with_initialization_script_for_main_only(observer, true)
         .with_ipc_handler(move |request| {
@@ -453,12 +514,12 @@ fn build_web_view(
             });
         });
 
+    #[cfg(any(target_os = "macos", windows))]
+    let builder = navigation::protect(builder, refused);
+
     #[cfg(target_os = "macos")]
     let builder = {
-        use wry::WebViewBuilderExtDarwin;
-        // The same guest profile and user agent as the Mac shell's host.
         builder
-            .with_data_store_identifier(*bridge::GUEST_PROFILE_ID.as_bytes())
             // WKWebView's own agent names no browser, and YouTube Music then serves a page with
             // no player. The Mac host appends the Safari suffix; `wry` can only replace the
             // whole agent, so this is WKWebView's default with that suffix.
@@ -470,14 +531,7 @@ fn build_web_view(
     };
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let builder = builder.with_user_agent(format!(
-        // The GTK shell's rule (web_profile.rs on platform/linux): name Safari, and name Linux,
-        // because an agent that claims a Mac has the player's attestation refused about forty
-        // seconds in.
-        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
-        std::env::consts::ARCH,
-        bridge::SAFARI_USER_AGENT_SUFFIX
-    ));
+    let builder = builder.with_user_agent(linux_user_agent());
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -485,10 +539,13 @@ fn build_web_view(
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("tao's GTK container");
-        return builder.build_gtk(vbox);
+        let view = builder.build_gtk(vbox)?;
+        navigation::protect(&view, bridge::allows_player_document, refused);
+        view.load_url(&url)?;
+        Ok(view)
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    builder.build(window)
+    builder.with_url(url).build(window)
 }
 
 fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
@@ -532,6 +589,18 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);
     });
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn linux_user_agent() -> String {
+    format!(
+        // The GTK shell's rule (web_profile.rs on platform/linux): name Safari, and name Linux,
+        // because an agent that claims a Mac has the player's attestation refused about forty
+        // seconds in.
+        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        std::env::consts::ARCH,
+        bridge::SAFARI_USER_AGENT_SUFFIX
+    )
 }
 
 #[cfg(test)]

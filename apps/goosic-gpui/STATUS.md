@@ -56,13 +56,13 @@ merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operatio
 
 **Next up:**
 
-1. Shared window layout rules #419 ready for Claude. Seek and resume #420, listener outcomes on `feature/gpui-host-play-outcome`.
-2. Deny web downloads and isolate profiles. Remove the guest compatibility
+1. Layout #419, host #420–423, staging #424–425. Login on `feature/gpui-host-login`.
+2. Connect account operations to the shell service. Remove the guest compatibility
    command once Claude migrates the shell client to C1.
 3. Sign-in, private catalog, likes, library and playlist editing.
 4. Lyrics, saved queue, sleep timer, stall recovery, page swaps and player mesh.
 
-**Awaiting live check:** guest playback and first-sound volume on Windows and Linux.
+**Awaiting live check:** guest playback, sign-in, cancellation, profile isolation and first-sound volume on Windows and Linux.
 
 **Blocked on:** nothing.
 

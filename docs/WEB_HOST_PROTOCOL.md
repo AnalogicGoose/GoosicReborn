@@ -49,10 +49,30 @@ page's play attempt and grants no authority.
 
 ## Accounts and private reads
 
-Use a fresh positive u64 requestId for each login.begin and personal.read. login.cancel
-names the pending login. A single login.state completes it with signedIn, cancelled or
-failed. Credentials, cookies, signing material, media URLs and raw upstream responses stay
-inside the host. A signedIn result refers to the open profile.
+Use a fresh positive u64 requestId for each login.begin and personal.read. A login
+starts in a new temporary profile while the previous profile stays open. A second
+begin cannot take over a pending attempt. Only the official completion origin and a
+validated identity can produce login.staged. The account object contains accountId,
+webkitProfileId and displayName. The first two are distinct, non-guest UUIDs generated
+by the host. The label is cleaned display text and can include a user’s email address.
+Never log it. No account-menu response, separate email, avatar URL, cookies, signing
+material, media URLs or credentials are forwarded.
+
+The shell stores the metadata with accounts.upsert, quiesces playback under Rust
+authority and waits for accounts.activate to succeed. It sends login.commit with
+the original requestId only after those steps succeed. The host keeps the staged
+profile on commit and reports login.state signedIn. The shell can then close the
+old profile and open the new one. The completion itself never switches playback.
+
+If storage or activation fails, send login.cancel and roll back any incomplete
+metadata. Cancellation, window dismissal, timeout, profile close and EOF discard
+uncommitted storage. A stale commit must never retain a later login. A login
+that started has at most one terminal login.state (signedIn, cancelled or failed).
+An unavailable implementation refuses before opening a window. The
+[staging tests](../apps/goosic-gpui/goosic-web-host/tests/staging.rs) specify the
+wire examples. The Windows and Linux host stages this flow in a dedicated window. The macOS
+development host refuses login until it has a frame-aware sign-in delegate and
+a named staging store. The SwiftUI app retains its existing sign-in path.
 
 A personal.read reader is either browse with browseId or radio with videoId. Start with
 a null cursor. For the next page echo only the positive numeric handle issued for this

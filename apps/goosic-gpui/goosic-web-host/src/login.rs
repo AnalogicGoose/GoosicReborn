@@ -1,0 +1,340 @@
+//! A login has its own web view and storage. No IPC handler is installed.
+//! Only the main-document completion probe can return account metadata.
+use crate::{profile::Profile, report, storage::Stage, UserEvent};
+use goosic_shell_support::login::{self, is_allowed_login_url, is_exact_completion_origin};
+use goosic_web_host::protocol::{Code, Event, LoginState, StagedAccount, Surface};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
+use tao::{
+    event_loop::{EventLoopProxy, EventLoopWindowTarget},
+    window::{Window, WindowBuilder, WindowId},
+};
+use uuid::Uuid;
+
+const LOGIN: &str =
+    "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com";
+const POLL: Duration = Duration::from_millis(500);
+
+struct Browser {
+    view: wry::WebView,
+    window: Window,
+    _profile: Profile,
+}
+
+pub struct Session {
+    browser: Option<Browser>,
+    stage: Stage,
+    account: Uuid,
+    request: NonZeroU64,
+    next: Instant,
+    deadline: Instant,
+    polling: Option<Uuid>,
+}
+
+pub enum Reply {
+    Navigated(Uuid),
+    Refused(Uuid),
+    Probe(Uuid, Option<StagedAccount>),
+}
+
+fn failure(request: NonZeroU64, code: Code) {
+    report(&Event::Error {
+        code,
+        request_id: Some(request),
+    });
+}
+
+fn open_window(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    stage: &Stage,
+) -> Option<Browser> {
+    let window = WindowBuilder::new()
+        .with_title("Sign in to YouTube Music")
+        .with_inner_size(tao::dpi::LogicalSize::new(760., 720.))
+        .with_visible(false)
+        .build(target)
+        .ok()?;
+    let mut profile = Profile::staged(stage)?;
+    let id = stage.id();
+    let sender = proxy.clone();
+    let builder = profile.builder().with_on_page_load_handler(move |_, _| {
+        let _ = sender.send_event(UserEvent::Login(Reply::Navigated(id)));
+    });
+    #[cfg(windows)]
+    let builder = {
+        // Preserve WebView2's default SmartScreen protection on the sign-in surface.
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args("")
+    };
+    let sender = proxy.clone();
+    let refused = move || {
+        let _ = sender.send_event(UserEvent::Login(Reply::Refused(id)));
+    };
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let view = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let view = builder
+            .with_user_agent(crate::linux_user_agent())
+            .build_gtk(window.default_vbox()?)
+            .ok()?;
+        crate::navigation::protect(&view, is_allowed_login_url, refused);
+        view
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let view = builder
+        .with_navigation_handler(move |url| {
+            let allow = url == "about:blank" || is_allowed_login_url(&url);
+            if !allow {
+                refused();
+            }
+            allow
+        })
+        .build(&window)
+        .ok()?;
+    view.load_url(LOGIN).ok()?;
+    window.set_visible(true);
+    Some(Browser {
+        view,
+        window,
+        _profile: profile,
+    })
+}
+
+impl Session {
+    pub fn begin(
+        slot: &mut Option<Self>,
+        request: NonZeroU64,
+        target: &EventLoopWindowTarget<UserEvent>,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        // WKWebView requires a named store and a frame-aware native login
+        // delegate. macOS is a development host and must not fall back to guest.
+        if cfg!(target_os = "macos") {
+            failure(request, Code::Unavailable);
+            return;
+        }
+        if slot.is_some() {
+            failure(request, Code::InvalidCommand);
+            return;
+        }
+        *slot = dirs::data_local_dir().and_then(|base| {
+            let stage = Stage::begin(&base).ok()?;
+            let browser = open_window(target, proxy, &stage)?;
+            let now = Instant::now();
+            Some(Self {
+                browser: Some(browser),
+                stage,
+                account: Uuid::new_v4(),
+                request,
+                next: now + POLL,
+                deadline: now + login::COMPLETION_TIMEOUT,
+                polling: None,
+            })
+        });
+        if slot.is_none() {
+            failure(request, Code::Unavailable);
+        }
+    }
+
+    pub fn wake(&self) -> Instant {
+        if self.browser.is_none() || self.polling.is_some() {
+            self.deadline
+        } else {
+            self.next.min(self.deadline)
+        }
+    }
+
+    pub fn owns(&self, id: WindowId) -> bool {
+        self.browser.as_ref().is_some_and(|b| b.window.id() == id)
+    }
+
+    pub fn finish(slot: &mut Option<Self>, request: Option<NonZeroU64>, commit: bool) {
+        let Some(active) = slot.as_ref() else {
+            if let Some(id) = request {
+                failure(id, Code::InvalidCommand);
+            }
+            return;
+        };
+        if request.is_some_and(|id| id != active.request) || (commit && active.browser.is_some()) {
+            failure(request.unwrap_or(active.request), Code::InvalidCommand);
+            return;
+        }
+        let Some(session) = slot.take() else { return };
+        let request_id = session.request;
+        let state = if commit && Instant::now() < session.deadline {
+            if session.stage.promote().is_ok() {
+                LoginState::SignedIn
+            } else {
+                LoginState::Failed
+            }
+        } else {
+            drop(session);
+            if commit {
+                LoginState::Failed
+            } else {
+                LoginState::Cancelled
+            }
+        };
+        report(&Event::Login { request_id, state });
+    }
+
+    pub fn tick(slot: &mut Option<Self>, proxy: &EventLoopProxy<UserEvent>) {
+        let Some(active) = slot.as_mut() else { return };
+        let now = Instant::now();
+        if now >= active.deadline {
+            Self::finish(slot, None, false);
+            return;
+        }
+        let Some(browser) = active.browser.as_ref() else {
+            return;
+        };
+        if active.polling.is_some() || now < active.next {
+            return;
+        }
+        active.next = now + POLL;
+        let Ok(origin) = browser.view.url() else {
+            return;
+        };
+        if !is_exact_completion_origin(&origin) {
+            return;
+        }
+        let probe = Uuid::new_v4();
+        active.polling = Some(probe);
+        let account = active.account;
+        let id = active.stage.id();
+        let sender = proxy.clone();
+        let script = probe_script();
+        if browser
+            .view
+            .evaluate_script_with_callback(&script, move |raw| {
+                let result = completion(account, id, &raw, &origin);
+                let _ = sender.send_event(UserEvent::Login(Reply::Probe(probe, result)));
+            })
+            .is_err()
+        {
+            active.polling = None;
+        }
+    }
+
+    pub fn receive(slot: &mut Option<Self>, reply: Reply) {
+        let Some(active) = slot.as_mut() else { return };
+        let Some(browser) = active.browser.as_ref() else {
+            return;
+        };
+        let id = active.stage.id();
+        match reply {
+            Reply::Navigated(target) if target == id => {
+                active.polling = None;
+                active.deadline = Instant::now() + login::COMPLETION_TIMEOUT;
+            }
+            Reply::Refused(target) if target == id => {
+                report(&Event::NavigationRefused {
+                    surface: Surface::Login,
+                });
+                Self::finish(slot, None, false);
+            }
+            Reply::Probe(target, result) if active.polling == Some(target) => {
+                active.polling = None;
+                let Some(account) = result else { return };
+                if Instant::now() >= active.deadline
+                    || !browser
+                        .view
+                        .url()
+                        .is_ok_and(|url| is_exact_completion_origin(&url))
+                {
+                    return;
+                }
+                active.browser = None;
+                active.deadline = Instant::now() + login::COMPLETION_TIMEOUT;
+                report(&Event::Staged {
+                    request_id: active.request,
+                    account,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn probe_script() -> String {
+    let body = login::COMPLETION_SCRIPT;
+    format!(
+        r#"(() => {{
+        if (window !== window.top || location.origin !== 'https://music.youtube.com') return '';
+        const previous = window.goosicLoginProbe;
+        if (previous?.pending) return '';
+        if (previous?.value) return previous.value;
+        const probe = {{pending:true}};
+        window.goosicLoginProbe = probe;
+        (async () => {{ {body}
+        }})().then(value => {{probe.value = value;}}).catch(() => {{}}).finally(() => {{probe.pending=false;}});
+        return '';
+    }})()"#
+    )
+}
+
+fn completion(account: Uuid, profile: Uuid, raw: &str, origin: &str) -> Option<StagedAccount> {
+    if raw.len() > login::MAX_METADATA_BYTES * 2 {
+        return None;
+    }
+    let text = serde_json::from_str::<String>(raw).ok()?;
+    StagedAccount::from_completion(account, profile, text.as_bytes(), origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_bounded_official_completion_survives() {
+        let account = Uuid::new_v4();
+        let profile = Uuid::new_v4();
+        let raw =
+            serde_json::to_string(r#"{"displayName":"Example","channel":"@example"}"#).unwrap();
+        let check = |value, origin| completion(account, profile, value, origin);
+        assert!(check(&raw, "https://music.youtube.com/").is_some());
+        assert!(check(&raw, "https://accounts.google.com/").is_none());
+        assert!(check("null", "https://music.youtube.com/").is_none());
+        assert!(check(
+            &" ".repeat(login::MAX_METADATA_BYTES * 3),
+            "https://music.youtube.com/"
+        )
+        .is_none());
+    }
+
+    #[test]
+    #[ignore = "requires Node.js for the official completion script"]
+    fn probe_checks_main_document_and_signed_in_marker() {
+        let probe = probe_script();
+        let js = format!(
+            r#"
+            const assert = require('node:assert/strict');
+            const location = {{origin:'https://music.youtube.com'}};
+            const window = {{ytcfg:{{get:() => true}}}};
+            const document = {{querySelectorAll: () => [], querySelector: selector => selector.startsWith('#account-name')
+                ? {{textContent:'Example'}} : selector.startsWith('#channel-handle')
+                ? {{textContent:'@example'}} : null}};
+            const poll = () => {probe};
+            assert.equal(poll(),'');
+            assert.equal(window.goosicLoginProbe,undefined);
+            window.top=window;
+            assert.equal(poll(),'');
+            setImmediate(() => {{
+                assert.equal(JSON.parse(poll()).displayName,'Example');
+                location.origin='https://other.example';
+                assert.equal(poll(),'');
+            }});
+        "#
+        );
+        assert!(std::process::Command::new("node")
+            .arg("-e")
+            .arg(js)
+            .status()
+            .unwrap()
+            .success());
+    }
+}
