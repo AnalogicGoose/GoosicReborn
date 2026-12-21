@@ -2244,7 +2244,9 @@ dependencies = [
 name = "goosic-web-host"
 version = "0.0.0"
 dependencies = [
+ "dirs 6.0.0",
  "goosic-shell-support",
+ "objc2 0.6.5",
  "serde",
  "serde_json",
  "tao",

@@ -17,16 +17,17 @@
 
 mod input;
 mod play;
+mod profile;
 use goosic_web_host::protocol::Outcome;
 use std::io::Write;
 use std::time::Instant;
 
 use goosic_shell_support::{bridge, official_seek::OfficialSeek};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
+use profile::Profile;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
 
 // Remove when the scaffold client migrates to C1. Only its guest load is accepted.
 #[derive(serde::Deserialize)]
@@ -121,7 +122,7 @@ fn main() {
     let mut load: Option<Load> = None;
     let mut lease: Option<Lease> = None;
 
-    let mut guest = false;
+    let mut profile: Option<Profile> = None;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = load
             .as_ref()
@@ -180,14 +181,22 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Invalid) => error(Code::InvalidCommand),
             Event::UserEvent(UserEvent::Command(Command::Open { webkit_profile_id })) => {
-                if webkit_profile_id == bridge::GUEST_PROFILE_ID.to_string() {
-                    guest = true;
-                } else {
-                    // TODO(contract C1): never open a personal account in the guest store.
+                let Ok(id) = uuid::Uuid::parse_str(&webkit_profile_id) else {
+                    error(Code::InvalidCommand);
+                    return;
+                };
+                if let Some(active) = &profile {
+                    if active.id != id {
+                        error(Code::InvalidCommand);
+                    }
+                    return;
+                }
+                profile = Profile::open(id);
+                if profile.is_none() {
                     error(Code::Unavailable);
                 }
             }
-            Event::UserEvent(UserEvent::Command(command)) if !guest => {
+            Event::UserEvent(UserEvent::Command(command)) if profile.is_none() => {
                 let request_id = match command {
                     Command::Begin { request_id }
                     | Command::Cancel { request_id }
@@ -200,20 +209,23 @@ fn main() {
                 });
             }
             Event::UserEvent(UserEvent::Command(Command::Close { webkit_profile_id })) => {
-                if webkit_profile_id != bridge::GUEST_PROFILE_ID.to_string() {
+                if !profile
+                    .as_ref()
+                    .is_some_and(|p| p.id.to_string() == webkit_profile_id)
+                {
                     error(Code::NoProfile);
                     return;
                 }
-                guest = false;
                 web_view = None;
                 load = None;
+                profile = None;
             }
             Event::UserEvent(UserEvent::Command(
                 Command::Begin { request_id }
                 | Command::Cancel { request_id }
                 | Command::Read { request_id, .. },
             )) => {
-                // TODO(contract C1): private reads and sign-in need isolated profiles.
+                // TODO(contract C1): private reads and sign-in need their own views.
                 report(&Report::Error {
                     code: Code::Unavailable,
                     request_id: Some(request_id),
@@ -225,8 +237,13 @@ fn main() {
                 start_position,
                 volume,
             }) => {
-                if !guest {
+                let Some(active) = profile.as_mut() else {
                     error(Code::NoProfile);
+                    return;
+                };
+                // A spike load is guest-only even if its preceding open was refused.
+                if volume.is_none() && active.id != bridge::GUEST_PROFILE_ID {
+                    error(Code::InvalidCommand);
                     return;
                 }
                 if lease.as_ref().is_some_and(|l| generation < l.generation) {
@@ -251,13 +268,19 @@ fn main() {
                     &video_id,
                     bridge::ObserverTarget::Wry,
                 );
+                // Wry installs initialisation scripts on subsequent navigations too.
+                // Never initialise the bridge in a subframe or on a different origin.
+                let observer = format!(
+                    "if (window === window.top && location.origin === 'https://{}') {{\n{observer}\n}}",
+                    bridge::ALLOWED_HOST
+                );
                 // The spike has no volume preference. Do not override the page's
                 // saved level until the shell supplies a C1 gain.
                 let observer = match volume {
                     Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
                     None => observer,
                 };
-                match build_web_view(&window, &video_id, &observer, proxy.clone()) {
+                match build_web_view(active, &window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
                         error(Code::Unavailable);
@@ -436,13 +459,15 @@ fn seek(view: &wry::WebView, script: &str, token: &str, proxy: EventLoopProxy<Us
 }
 
 fn build_web_view(
+    profile: &mut Profile,
     window: &tao::window::Window,
     video_id: &str,
     observer: &str,
     proxy: EventLoopProxy<UserEvent>,
 ) -> wry::Result<wry::WebView> {
     let url = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
-    let builder = WebViewBuilder::new()
+    let builder = profile
+        .builder()
         .with_url(url)
         .with_autoplay(true)
         .with_initialization_script_for_main_only(observer, true)
@@ -455,10 +480,7 @@ fn build_web_view(
 
     #[cfg(target_os = "macos")]
     let builder = {
-        use wry::WebViewBuilderExtDarwin;
-        // The same guest profile and user agent as the Mac shell's host.
         builder
-            .with_data_store_identifier(*bridge::GUEST_PROFILE_ID.as_bytes())
             // WKWebView's own agent names no browser, and YouTube Music then serves a page with
             // no player. The Mac host appends the Safari suffix; `wry` can only replace the
             // whole agent, so this is WKWebView's default with that suffix.
