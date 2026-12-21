@@ -1,14 +1,20 @@
-//! A catalog page: Home, Explore, Charts, Moods & genres and New releases, drawn from the
-//! `PageView` in `ShellState`. The page is as wide as the window and scrolls beneath the sidebar
+//! A catalog page: Home and the sidebar's others, an album, a playlist, an artist or a category,
+//! drawn from the `PageView` in `ShellState`. The page is as wide as the window and scrolls beneath the sidebar
 //! and the player; `Insets` says how much of it they cover.
 
 use std::rc::Rc;
 
-use goosic_gpui_kit::decor::Skeleton;
-use goosic_gpui_kit::{Artwork, Card, ListRow, Shelf, Size, Space, TextRole, Theme, Tile};
+use goosic_gpui::state::Place;
+use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
+use goosic_gpui_kit::{
+    picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow, Shelf,
+    Size, Space, TextLink, TextRole, Theme, Tile, TrackRow,
+};
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::navigation::EntityReference;
-use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Pixels, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, rgb, AnyElement, App, ElementId, FontWeight, Pixels, SharedString, Window,
+};
 
 use crate::artwork::{pixels_for, sized_artwork_url};
 
@@ -18,7 +24,59 @@ pub struct Insets {
     pub right: Pixels,
 }
 
-pub type OnChoose = Rc<dyn Fn(&CardAction, &mut Window, &mut App)>;
+/// What a press on the page asks for.
+pub enum Choice {
+    Open(EntityReference, String),
+    /// A song on a shelf, which starts a station.
+    Station(Box<Track>),
+    /// The song at this row of the page's own list, which plays on from there.
+    Row(usize),
+    PlayPage,
+    ShufflePage,
+    /// Pause or resume the page's own list, which is playing already.
+    Toggle,
+    About,
+}
+
+pub type OnChoose = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
+
+fn chosen(action: &CardAction, title: &str) -> Choice {
+    match action {
+        CardAction::Play(track) => Choice::Station(track.clone()),
+        CardAction::Show(entity) => Choice::Open(entity.clone(), title.to_owned()),
+    }
+}
+
+/// A page and what the player is doing with it.
+pub struct Showing<'a> {
+    pub place: &'a Place,
+    pub page: &'a PageView,
+    /// "12 songs", or "100+ songs" while more are to come.
+    pub count: Option<String>,
+    pub has_more: bool,
+    /// The song playing now, and whether it is sounding.
+    pub current: Option<(&'a str, bool)>,
+    /// This page's list is the one the queue plays.
+    pub queued: bool,
+    pub insets: Insets,
+    pub width: Pixels,
+    pub scale: f32,
+}
+
+impl Showing<'_> {
+    fn sounding(&self) -> bool {
+        self.queued && self.current.is_some_and(|(_, sounding)| sounding)
+    }
+}
+
+/// What Play does on a page whose list may be playing already.
+fn play_or_pause(queued: bool) -> Choice {
+    if queued {
+        Choice::Toggle
+    } else {
+        Choice::PlayPage
+    }
+}
 
 /// A cover at the size it is drawn. A picture the shared rule does not allow is a neutral tile.
 pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
@@ -26,44 +84,56 @@ pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
         .map_or(Artwork::Empty, |url| Artwork::Image(url.into()))
 }
 
-fn row(
-    id: ElementId,
-    track: &Track,
-    at: (usize, usize),
-    (size, scale): (Pixels, f32),
-    choose: &OnChoose,
-) -> ListRow {
-    let choose = choose.clone();
-    let action = CardAction::Play(Box::new(track.clone()));
-    let mut line = track.secondary_text();
-    if track.explicit {
-        line = if line.is_empty() {
-            "Explicit".into()
-        } else {
-            format!("Explicit · {line}")
-        };
-    }
-    ListRow::new(id, track.title.clone())
-        .subtitle(line)
-        .artwork(cover(track.thumbnail.as_deref(), size, scale), false)
-        .trailing(track.duration.clone())
-        .position(at.0, at.1)
-        .on_click(move |_, window, cx| choose(&action, window, cx))
-}
-
-fn rows(key: &str, tracks: &[Track], scale: f32, choose: &OnChoose) -> gpui::Div {
+/// Album rows are numbered and leave the album out, since every row shares it; a playlist's have
+/// a column for it.
+fn rows(showing: &Showing, tracks: &[Track], choose: &OnChoose) -> impl IntoElement {
     let count = tracks.len();
+    let entity = match showing.place {
+        Place::Entity { entity, .. } => Some(entity),
+        Place::Route(_) => None,
+    };
+    let numbered = matches!(entity, Some(EntityReference::Album(_)));
+    let albums = matches!(entity, Some(EntityReference::Playlist(_)));
     div()
+        .id("tracks")
+        .role(gpui::Role::List)
+        .aria_label(SharedString::from(showing.page.title.clone()))
         .flex()
         .flex_col()
         .children(tracks.iter().enumerate().map(|(i, track)| {
-            row(
-                ElementId::NamedInteger(format!("{key}-row").into(), i as u64),
-                track,
-                (i + 1, count),
-                (Size::ROW_ARTWORK, scale),
-                choose,
+            let choose = choose.clone();
+            let lead = if numbered {
+                Lead::Number(i + 1)
+            } else {
+                let url = track.thumbnail.as_deref();
+                Lead::Cover(cover(url, Size::ROW_ARTWORK, showing.scale))
+            };
+            let detail = if (numbered || albums) && !track.artist.is_empty() {
+                track.artist.clone()
+            } else {
+                track.secondary_text()
+            };
+            let row = TrackRow::new(
+                ElementId::NamedInteger("track".into(), i as u64),
+                track.title.clone(),
+                lead,
+                move |_, window, cx| choose(Choice::Row(i), window, cx),
             )
+            .detail(detail)
+            .duration(track.duration.clone())
+            .explicit(track.explicit)
+            .playing(
+                showing
+                    .current
+                    .filter(|(id, _)| *id == track.video_id)
+                    .map(|(_, sounding)| sounding),
+            )
+            .position(i + 1, count);
+            if albums {
+                row.album(track.album.clone())
+            } else {
+                row
+            }
         }))
 }
 
@@ -110,20 +180,30 @@ fn shelf(
             card.action,
             Some(CardAction::Show(EntityReference::Artist(_)))
         );
+        // Music videos are drawn wide, in their own shape.
+        let wide = matches!(&card.action, Some(CardAction::Play(track)) if track.is_video);
+        let art = if wide {
+            Size::VIDEO_CARD_WIDTH
+        } else {
+            Size::CARD
+        };
         let mut view = Card::new(
             ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
             card.title.clone(),
-            cover(card.thumbnail.as_deref(), Size::CARD, scale),
+            cover(card.thumbnail.as_deref(), art, scale),
         )
         .round(artist)
         .position(i + 1, count);
+        if wide {
+            view = view.wide();
+        }
         if !card.subtitle.is_empty() {
             view = view.subtitle(card.subtitle.clone());
         }
         // A row this build does not understand stays visible but inert.
         if let Some(action) = card.action.clone() {
-            let choose = choose.clone();
-            view = view.on_click(move |_, window, cx| choose(&action, window, cx));
+            let (choose, title) = (choose.clone(), card.title.clone());
+            view = view.on_click(move |_, window, cx| choose(chosen(&action, &title), window, cx));
         }
         view
     });
@@ -131,6 +211,36 @@ fn shelf(
         .insets(insets.left, insets.right)
         .items(items)
         .into_any_element()
+}
+
+/// One of a shelf's songs, without its length, as the Mac's columns leave it out.
+fn pick(
+    id: ElementId,
+    track: &Track,
+    at: (usize, usize),
+    scale: f32,
+    choose: &OnChoose,
+) -> ListRow {
+    let (choose, song) = (choose.clone(), track.clone());
+    let mut line = track.secondary_text();
+    if track.explicit {
+        line = if line.is_empty() {
+            "Explicit".into()
+        } else {
+            format!("Explicit · {line}")
+        };
+    }
+    let art = cover(
+        track.thumbnail.as_deref(),
+        Size::TRACK_COLUMN_ARTWORK,
+        scale,
+    );
+    ListRow::new(id, track.title.clone())
+        .subtitle(line)
+        .artwork(art, false)
+        .position(at.0, at.1)
+        .on_click(move |_, window, cx| choose(Choice::Station(Box::new(song.clone())), window, cx))
+        .pick()
 }
 
 /// Quick picks and the like: songs in columns of four that scroll sideways.
@@ -172,21 +282,13 @@ fn columns(
                                 .flex()
                                 .flex_col()
                                 .justify_center()
-                                .child(
-                                    row(
-                                        ElementId::NamedInteger(
-                                            format!("{key}-row").into(),
-                                            at as u64,
-                                        ),
-                                        track,
-                                        (at + 1, count),
-                                        (Size::TRACK_COLUMN_ARTWORK, scale),
-                                        choose,
-                                    )
-                                    // The Mac's columns leave the length out.
-                                    .trailing("")
-                                    .pick(),
-                                )
+                                .child(pick(
+                                    ElementId::NamedInteger(format!("{key}-row").into(), at as u64),
+                                    track,
+                                    (at + 1, count),
+                                    scale,
+                                    choose,
+                                ))
                         }))
                 }),
         )
@@ -213,15 +315,16 @@ fn categories(
     let key = format!("shelf-{index}");
     let (_, each) = tiles_in(width - insets.left - insets.right);
     let tiles = shelf.cards.iter().enumerate().map(|(i, card)| {
-        // TODO(contract C2): `catalog::Card` drops the colour YouTube Music gives a category, so
-        // every stripe is neutral until it carries `CatalogItem::color`.
         let mut tile = Tile::new(
             ElementId::NamedInteger(format!("{key}-tile").into(), i as u64),
             card.title.clone(),
         );
+        if let Some([r, g, b]) = card.color.as_deref().and_then(catalog::category_color) {
+            tile = tile.stripe(rgb(u32::from_be_bytes([0, r, g, b])).into());
+        }
         if let Some(action) = card.action.clone() {
-            let choose = choose.clone();
-            tile = tile.on_click(move |_, window, cx| choose(&action, window, cx));
+            let (choose, title) = (choose.clone(), card.title.clone());
+            tile = tile.on_click(move |_, window, cx| choose(chosen(&action, &title), window, cx));
         }
         div().flex_none().w(each).child(tile)
     });
@@ -236,18 +339,272 @@ fn categories(
         .into_any_element()
 }
 
-pub fn loaded(
-    page: &PageView,
-    count: Option<String>,
-    insets: Insets,
-    (width, scale): (Pixels, f32),
+/// The top of an album or a playlist, as Music lays it out: a large cover, the title, who made
+/// it, a line of facts that says "100+" while more rows are to come, then Shuffle and Play.
+fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
+    let page = showing.page;
+    let (left, right) = (showing.insets.left + Space::S, px(48.));
+    // The side by side form needs its cover, the gap and room for a title.
+    let stacked = showing.width - left - right < px(270. + 34. + 280.);
+    let size = if stacked { Size::CARD } else { px(270.) };
+    let lines = catalog::CollectionLines::new(&page.subtitle, kind);
+
+    let title = theme.text(TextRole::CollectionTitle);
+    let name = if page.title.is_empty() {
+        kind.to_owned()
+    } else {
+        page.title.clone()
+    };
+    let mut facts = lines.facts;
+    if let Some(mut count) = showing.count.clone() {
+        if let Some(length) = catalog::total_length(&page.tracks).filter(|_| !showing.has_more) {
+            count = format!("{count}, {length}");
+        }
+        facts.push(count);
+    }
+    let small = theme.text(TextRole::PageSubtitle);
+    let byline = lines.byline.map(|maker| {
+        let artist = page
+            .tracks
+            .iter()
+            .find(|track| track.artist == maker)
+            .and_then(|track| track.artist_id.clone());
+        let line = div()
+            .text_size(px(24.))
+            .line_height(px(29.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.colors.accent)
+            .truncate();
+        match artist {
+            Some(id) => {
+                let (choose, name) = (choose.clone(), maker.clone());
+                line.flex()
+                    .child(TextLink::new("byline", maker, move |_, window, cx| {
+                        let artist = EntityReference::Artist(id.clone());
+                        choose(Choice::Open(artist, name.clone()), window, cx)
+                    }))
+            }
+            None => line.child(maker),
+        }
+    });
+
+    let (play, shuffle) = (choose.clone(), choose.clone());
+    let queued = showing.queued;
+    let sounding = showing.sounding();
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap(Space::M)
+        .pt(px(18.))
+        .child(
+            IconButton::new("page-shuffle", Icon::Shuffle, "Shuffle")
+                .style(ButtonStyle::Glass)
+                .size(Size::TRANSPORT)
+                .on_click(move |_, window, cx| shuffle(Choice::ShufflePage, window, cx)),
+        )
+        .child(
+            Button::new("page-play", if sounding { "Pause" } else { "Play" })
+                .icon(if sounding { Icon::Pause } else { Icon::Play })
+                .capsule(px(150.))
+                .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
+        );
+
+    let words = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .min_w_0()
+        .max_w(px(760.))
+        .when(!stacked, |words| words.flex_1())
+        .child(
+            div()
+                .id("page-title")
+                .role(gpui::Role::Heading)
+                .aria_level(1)
+                .aria_label(SharedString::from(name.clone()))
+                .text_size(title.size)
+                .line_height(title.line_height)
+                .font_weight(title.weight)
+                .text_color(title.color)
+                .line_clamp(3)
+                .child(name),
+        )
+        .children(byline)
+        .child(
+            div()
+                .text_size(small.size)
+                .line_height(small.line_height)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(small.color)
+                .truncate()
+                .child(facts.join(" · ")),
+        )
+        .child(actions);
+    let art = div()
+        .size(size)
+        .flex_none()
+        .rounded(px(10.))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::black().opacity(0.22),
+            offset: gpui::point(px(0.), px(10.)),
+            blur_radius: px(18.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(picture(
+            cover(page.cover(), size, showing.scale),
+            (size, size),
+            px(10.),
+            theme,
+        ));
+    div()
+        .pl(left)
+        .pr(right)
+        .pt(Space::S)
+        .pb(Space::S)
+        .flex()
+        .when(stacked, |header| header.flex_col().gap(px(20.)))
+        .when(!stacked, |header| header.items_end().gap(px(34.)))
+        .child(art)
+        .child(words)
+        .into_any_element()
+}
+
+/// The name over an artist's picture, with About, Play and room for Subscribe.
+pub fn artist(
+    name: &str,
+    showing: Option<&Showing>,
+    height: Pixels,
     choose: &OnChoose,
     theme: &Theme,
-) -> Vec<AnyElement> {
+) -> AnyElement {
+    let hero = HeroHeader::new("hero", name.to_owned(), height);
+    let header = showing.and_then(|showing| Some((showing, showing.page.artist.as_ref()?)));
+    let Some((showing, header)) = header else {
+        // The buttons' row stays empty, so the name does not move when they arrive.
+        return hero.child(div().h(px(72.))).into_any_element();
+    };
+    let sounding = showing.sounding();
+    let has_about = header.description.is_some() || header.subscribers.is_some();
+    let empty = showing.page.tracks.is_empty() && !showing.queued;
+    let (about, play) = (choose.clone(), choose.clone());
+    let queued = showing.queued;
+    let circle = |size: f32| {
+        div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+    };
+    let glass = if theme.reduce_transparency {
+        0.28
+    } else {
+        0.16
+    };
+    hero.when_some(header.audience.clone(), |hero, line| hero.subtitle(line))
+        .child(
+            circle(46.)
+                .bg(gpui::white().opacity(glass))
+                .border_1()
+                .border_color(gpui::white().opacity(0.18))
+                .child(
+                    IconButton::new("about", Icon::Info, "About")
+                        .size(px(44.))
+                        .glyph_size(px(22.))
+                        .disabled(!has_about)
+                        .on_click(move |_, window, cx| about(Choice::About, window, cx)),
+                ),
+        )
+        .child(
+            circle(72.).bg(gpui::white()).child(themed(
+                // Black on white, whatever the page is.
+                Theme::new(false),
+                IconButton::new(
+                    "page-play",
+                    if sounding { Icon::Pause } else { Icon::Play },
+                    if sounding {
+                        "Pause".to_owned()
+                    } else {
+                        format!("Play {name}")
+                    },
+                )
+                .size(px(72.))
+                .glyph_size(px(38.))
+                .disabled(empty)
+                .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
+            )),
+        )
+        // Subscribe needs an account; its place keeps Play under the name.
+        .child(circle(46.))
+        .into_any_element()
+}
+
+/// What About says: the artist's name, their numbers, and YouTube Music's own words.
+pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement {
+    let header = page.artist.clone().unwrap_or_default();
+    let facts: Vec<String> = header
+        .audience
+        .into_iter()
+        .chain(
+            header
+                .subscribers
+                .map(|count| format!("{count} subscribers")),
+        )
+        .collect();
+    let line = theme.text(TextRole::Body);
+    div()
+        .id("about-text")
+        .relative()
+        .w(px(420.))
+        .max_h(height)
+        .overflow_y_scroll()
+        .p(Space::S)
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .text_size(line.size)
+        .line_height(px(18.))
+        .text_color(theme.colors.text_primary)
+        .child(
+            div()
+                .text_size(px(17.))
+                .line_height(px(22.))
+                .font_weight(FontWeight::BOLD)
+                .child(page.title.clone()),
+        )
+        .when(!facts.is_empty(), |about| {
+            about.child(
+                div()
+                    .text_color(theme.colors.text_secondary)
+                    .child(facts.join(" · ")),
+            )
+        })
+        .children(header.description)
+}
+
+pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
+    let (page, insets, width, scale) = (showing.page, showing.insets, showing.width, showing.scale);
     let mut sections = Vec::new();
     let tracks = page.listed_tracks();
+    let kind = match showing.place {
+        Place::Entity {
+            entity: EntityReference::Album(_),
+            ..
+        } => Some("Album"),
+        Place::Entity {
+            entity: EntityReference::Playlist(_),
+            ..
+        } => Some("Playlist"),
+        _ => None,
+    };
     if !tracks.is_empty() {
+        if let Some(kind) = kind {
+            sections.push(collection(showing, kind, choose, theme));
+        }
         let secondary = theme.text(TextRole::Secondary);
+        let count = showing.count.clone().filter(|_| kind.is_none());
         sections.push(
             div()
                 .flex()
@@ -255,15 +612,34 @@ pub fn loaded(
                 .gap(Space::S)
                 .pl(insets.left)
                 .pr(insets.right)
-                .when_some(count, |list, count| {
+                .map(|list| {
+                    if page.artist.is_some() {
+                        list.child(heading("top-songs".into(), "Top Songs", theme))
+                    } else {
+                        list.when_some(count, |list, count| {
+                            list.child(
+                                div()
+                                    .text_size(secondary.size)
+                                    .text_color(secondary.color)
+                                    .child(count),
+                            )
+                        })
+                    }
+                })
+                .child(rows(showing, &tracks, choose))
+                .when_some(page.all_tracks_id.clone(), |list, id| {
+                    let (choose, title) = (choose.clone(), page.title.clone());
                     list.child(
-                        div()
-                            .text_size(secondary.size)
-                            .text_color(secondary.color)
-                            .child(count),
+                        div().flex().pt(Space::S).child(
+                            Button::new("show-all", "Show all")
+                                .capsule(px(96.))
+                                .on_click(move |_, window, cx| {
+                                    let all = EntityReference::Playlist(id.clone());
+                                    choose(Choice::Open(all, title.clone()), window, cx)
+                                }),
+                        ),
                     )
                 })
-                .child(rows("tracks", &tracks, scale, choose))
                 .into_any_element(),
         );
     }
@@ -284,16 +660,52 @@ pub fn loaded(
     sections
 }
 
-pub fn loading(insets: Insets) -> Vec<AnyElement> {
-    (0..3)
-        .map(|i| {
+/// Placeholders in the shape of what is coming.
+pub fn loading(place: Option<&Place>, insets: Insets) -> Vec<AnyElement> {
+    let entity = match place {
+        Some(Place::Entity { entity, .. }) => Some(entity),
+        _ => None,
+    };
+    let list = |count: usize| {
+        div()
+            .pl(insets.left)
+            .pr(insets.right)
+            .flex()
+            .flex_col()
+            .gap(Space::S)
+            .children((0..count).map(|i| Skeleton::row().id(("loading-row", i as u64))))
+            .into_any_element()
+    };
+    match entity {
+        Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => vec![
             div()
-                .pl(insets.left)
-                .overflow_hidden()
-                .child(Skeleton::shelf(8).id(("loading", i as u64)))
-                .into_any_element()
-        })
-        .collect()
+                .pl(insets.left + Space::S)
+                .flex()
+                .items_end()
+                .gap(px(34.))
+                .child(Skeleton::cover(px(270.)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Space::M)
+                        .child(Skeleton::text(px(260.)).id("loading-title"))
+                        .child(Skeleton::text(px(160.)).id("loading-byline")),
+                )
+                .into_any_element(),
+            list(8),
+        ],
+        Some(EntityReference::Artist(_)) => vec![list(6)],
+        _ => (0..3)
+            .map(|i| {
+                div()
+                    .pl(insets.left)
+                    .overflow_hidden()
+                    .child(Skeleton::shelf(8).id(("loading", i as u64)))
+                    .into_any_element()
+            })
+            .collect(),
+    }
 }
 
 /// A page with nothing to show, and what to do about it.

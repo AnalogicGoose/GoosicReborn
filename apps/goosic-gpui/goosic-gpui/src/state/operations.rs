@@ -25,8 +25,10 @@ macro_rules! pending {
 impl ShellState {
     /// ShellViewModel.Queue.cs:596 PlayFromPage. `index` is the row's place among the page's songs.
     pub fn play_from_page(&mut self, index: usize) {
-        let kind = Place::parse(&self.route).map_or(LaunchSurface::Shelf, |place| place.surface());
-        self.launch(Some(index), launch_kind_for(kind), None);
+        self.launch(Some(index), launch_kind_for(self.surface()), None);
+    }
+    fn surface(&self) -> LaunchSurface {
+        Place::parse(&self.route).map_or(LaunchSurface::Shelf, |place| place.surface())
     }
     /// ShellViewModel.Queue.cs:613 PlayFromShelf
     pub fn play_from_shelf(&mut self, track: Track) {
@@ -37,8 +39,15 @@ impl ShellState {
         self.launch(None, LaunchKind::Ordered, Some(shuffle));
     }
     fn launch(&mut self, start: Option<usize>, kind: LaunchKind, shuffle: Option<bool>) {
+        let surface = self.surface();
         let Some(page) = &self.page else { return };
-        let (songs, title) = (page.listed_tracks(), page.title.clone());
+        let (mut songs, title) = (page.listed_tracks(), page.title.clone());
+        if surface == LaunchSurface::Album {
+            // An album's rows leave out the cover they share, and the player still shows it.
+            for song in songs.iter_mut().filter(|song| song.thumbnail.is_none()) {
+                song.thumbnail = page.thumbnail.clone();
+            }
+        }
         if songs.is_empty() || !self.may_change_track() {
             return;
         }

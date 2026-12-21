@@ -94,3 +94,18 @@ fn a_page_that_failed_is_the_one_tried_again() {
     assert!(!state.finish_page(ticket, None));
     assert!(state.more_failed() && state.failed().is_none());
 }
+
+#[test]
+fn back_from_a_page_that_never_came_stays_on_the_one_showing() {
+    let mut state = ShellState::default();
+    let ticket = state.begin_page("home".into(), Direction::Push);
+    assert!(!state.stay_here(), "there is no page to stay on yet");
+    assert!(!state.finish_page(ticket, None));
+    succeed(&mut state, "home", Direction::Push);
+    let late = state.begin_page("charts".into(), Direction::Push);
+    assert!(state.stay_here());
+    assert_eq!((state.loading(), state.failed()), (None, None));
+    assert!(!state.finish_page(late, Some(Default::default())));
+    assert_eq!(state.route, "home");
+    assert!(state.history.is_empty() && !state.stay_here());
+}

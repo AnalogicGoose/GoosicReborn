@@ -84,6 +84,15 @@ fn an_album_plays_on_from_the_row_that_was_chosen() {
 }
 
 #[test]
+fn an_albums_songs_are_played_with_its_cover() {
+    let mut state = album(&["a"]);
+    let cover = Some("https://lh3.googleusercontent.com/cover".to_owned());
+    state.page.as_mut().unwrap().thumbnail = cover.clone();
+    state.play_page(false);
+    assert_eq!(state.current_track().unwrap().thumbnail, cover);
+}
+
+#[test]
 fn a_shelf_card_starts_a_station_that_fills_from_the_catalog() {
     let mut state = showing(EntityReference::Category("mood".into()), &["a", "b"]);
     let seed = state.page.as_ref().unwrap().tracks[0].clone();

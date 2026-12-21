@@ -128,6 +128,18 @@ impl ShellState {
         matches!(self.failed, Some((_, Direction::Continue)))
     }
 
+    /// Forgets a page that is on its way or did not load, when another is still on screen to
+    /// return to. This is what Back means there: nothing has been left yet.
+    pub fn stay_here(&mut self) -> bool {
+        if self.route.is_empty() || (self.loading().is_none() && self.failed().is_none()) {
+            return false;
+        }
+        self.pending = None;
+        self.failed = None;
+        self.page_failed = false;
+        true
+    }
+
     /// Asks again for what failed, the way it was asked for: a page that never arrived is still a
     /// step forward, and one Back was going to is still a step back.
     pub(super) fn retry(&mut self) -> Result<(), Unavailable> {

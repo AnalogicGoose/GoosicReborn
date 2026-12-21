@@ -15,17 +15,35 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** the window frame, the sidebar, the pages and the player bar, on
-`feature/gpui-screens-frame`. The shell now plays through `goosic-web-host` and draws the Mac's
-design whole (owner's decision; docs/UI_DESIGN.md, "The GPUI shell on Windows and Linux"), except
-for the narrow window's rail, which stays Windows'.
+**Doing (2026-12-20):** playing from any page, on `feature/gpui-play-queue`, which stands on #428
+and on Codex's #418, #420 to #427. Codex is out of usage until 2026-12-21, so the owner asked this
+lead to carry the shell's state and the host as well; the handover is below.
+
+**Works on the Mac, against the real page:** albums, playlists, artists and categories open; a song
+plays on through its list, a shelf's song starts a station; Next, Previous, shuffle, repeat, seeking
+and the stored volume. The next song starts by itself when one ends.
 
 **Next up:**
 
-1. Search, and the album, playlist and artist pages, with context menus.
-2. Settings, with the Liquid Glass slider, and its stored value on Windows and Linux.
-3. The artwork of the playing song behind the page, as the Mac has it, once a page can play a song.
-4. Full player with backdrop, mini player, lyrics effects, motion.
+1. Search, and the Up Next panel.
+2. Sign-in and the library, once #422 to #427 are merged. Until then the player opens the guest
+   profile only, and `report_playback` refuses its samples if the service has an active account.
+3. Menus on songs and cards; Settings, with the Liquid Glass slider and its stored value.
+4. The artwork of the playing song behind the page, stall recovery, lyrics, the full and mini
+   players, motion.
+
+**Handover to Codex (2026-12-20):**
+
+- `state/playing.rs` is the only way to the queue. It keeps the song behind each entry, asks for
+  radio itself, and leaves an `Order` for the shell to carry out; the queue operations no longer
+  return `Outcome`.
+- `state/place.rs` gives an album, a playlist, an artist or a category a route of its own, so
+  `browse`, the history and Try again treat them as they treat Home.
+- C1 gained `title` on `playback.load` and the event `movedOn`, because the official page can leave
+  the granted song for its own next one and the queue then never advanced. Both are additions, and
+  need your review and Gemini's.
+- A personal radio answers `RadioFailed`, so the engine falls back to the catalog's. It needs the
+  host's `personal.read`.
 
 **Awaiting live check:**
 
@@ -37,13 +55,7 @@ for the narrow window's rail, which stays Windows'.
 
 **Asks of Codex** (what a screen needs and must not work out for itself):
 
-- `catalog::Card` and `Track`: the category's `color`, and whether a song is a video. The Mac's
-  music videos are 280 wide and its categories have coloured stripes; ours cannot tell.
-- `ShellState`: whether a page is loading, a retry that repeats the page that failed, and the
-  title, position, duration and advertisement of what is playing.
-- Providers for `play_from_shelf`, `play_from_page` and `open_entity`, in that order.
-- The window layout rule, with the side panel, and the full player's mesh, in
-  `goosic-shell-support`.
+- The full player's mesh, in `goosic-shell-support`.
 - A stored Liquid Glass tint, from 0 to 1, with 0.5 as the default.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra

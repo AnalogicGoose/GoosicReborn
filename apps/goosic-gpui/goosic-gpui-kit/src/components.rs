@@ -9,18 +9,18 @@
 //! Components read the [`Theme`](crate::Theme) global and never Goosic's state: they take values
 //! and callbacks, and the shell binds them to `ShellState`.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, img, point, prelude::*, px, AccessibleAction, App, Bounds, ClickEvent, ElementId,
-    FocusHandle, FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, ObjectFit, Pixels,
-    Role, ScrollHandle, SharedString, Toggled, Window,
+    div, img, point, prelude::*, px, AccessibleAction, App, ClickEvent, ElementId, FocusHandle,
+    FontWeight, Hsla, ImageSource, MouseButton, ObjectFit, Pixels, Role, ScrollHandle,
+    SharedString, Toggled, Window,
 };
 
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
 use crate::overlay::tooltip;
+use crate::timeline::Drag;
 use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 
 /// What a click does. Shared so a component can hand it to more than one element.
@@ -143,6 +143,7 @@ pub struct Button {
     label: SharedString,
     icon: Option<Glyph>,
     style: ButtonStyle,
+    capsule: Option<Pixels>,
     disabled: bool,
     on_click: Option<OnClick>,
 }
@@ -155,6 +156,7 @@ impl Button {
             label: label.into(),
             icon: None,
             style: ButtonStyle::default(),
+            capsule: None,
             disabled: false,
             on_click: None,
         }
@@ -169,6 +171,13 @@ impl Button {
 
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// A glass capsule `width` wide: a page's main action.
+    pub fn capsule(mut self, width: Pixels) -> Self {
+        self.capsule = Some(width);
+        self.style = ButtonStyle::Glass;
         self
     }
 
@@ -203,6 +212,11 @@ impl RenderOnce for Button {
             }
         };
         let (focus, ring) = focus_state(&self.id, window, cx);
+        let radius = if self.capsule.is_some() {
+            Size::TRANSPORT / 2.
+        } else {
+            Radius::CONTROL
+        };
         let mut button = div()
             .id(self.id)
             .role(Role::Button)
@@ -215,11 +229,19 @@ impl RenderOnce for Button {
             .h(Size::CONTROL_HEIGHT)
             .min_w(Size::MIN_HIT_TARGET)
             .px(Space::M)
-            .rounded(Radius::CONTROL)
+            .rounded(radius)
+            .when_some(self.capsule, |button, width| {
+                button.w(width).h(Size::TRANSPORT).flex_none()
+            })
             .text_color(fg)
             .when_some(fill, |button, fill| button.bg(fill));
         if self.style == ButtonStyle::Glass {
-            button = button.child(glass_surface(Glass::Control, &theme));
+            let glass = if self.capsule.is_some() {
+                Glass::Capsule
+            } else {
+                Glass::Control
+            };
+            button = button.child(glass_surface(glass, &theme));
         }
         if self.disabled {
             return button
@@ -236,9 +258,7 @@ impl RenderOnce for Button {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(label_row(self.icon, self.label, &theme, fg))
-            .when(ring, |button| {
-                button.child(focus_ring(&theme, Radius::CONTROL))
-            })
+            .when(ring, |button| button.child(focus_ring(&theme, radius)))
     }
 }
 
@@ -546,8 +566,11 @@ impl RenderOnce for Slider {
                     .opacity(0.)
                     .group_hover(group.clone(), |style| style.opacity(1.))
             });
-        let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-        let measured = bounds.clone();
+        let on_change = self.on_change;
+        let moved: OnChange<f32> = on_change
+            .clone()
+            .unwrap_or_else(|| Rc::new(|_, _: &mut Window, _: &mut App| {}));
+        let drag = Drag::new(&self.id, moved, Rc::new(|_, _, _| {}), window, cx);
         let value_text = self
             .value_text
             .unwrap_or_else(|| format!("{}%", (value * 100.).round()).into());
@@ -569,15 +592,8 @@ impl RenderOnce for Slider {
                     .bg(filled),
             )
             .child(thumb)
-            .child(
-                canvas(move |b, _, _| measured.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            );
+            .child(drag.area());
 
-        let on_change = self.on_change;
         let mut slider = div()
             .id(self.id)
             .role(Role::Slider)
@@ -599,16 +615,6 @@ impl RenderOnce for Slider {
                 slider.child(focus_ring(&theme, Radius::CONTROL))
             });
         if let Some(handler) = on_change {
-            let from_pointer = {
-                let handler = handler.clone();
-                move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                    if let Some(b) = bounds.get() {
-                        let x = f32::from(event.position.x - b.origin.x);
-                        let width = f32::from(b.size.width).max(1.);
-                        handler((x / width).clamp(0., 1.), window, cx);
-                    }
-                }
-            };
             let up = handler.clone();
             let keys = handler.clone();
             let down = handler;
@@ -620,7 +626,7 @@ impl RenderOnce for Slider {
                         cx.stop_propagation();
                     }
                 })
-                .on_mouse_down(MouseButton::Left, from_pointer)
+                .on_mouse_down(MouseButton::Left, drag.press())
                 .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
                     up((value + step).min(1.), window, cx)
                 })
@@ -660,17 +666,29 @@ pub enum Artwork {
 /// The picture itself, `size` square, for screens that place one outside a card or a row.
 pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::AnyElement {
     let radius = if round { size / 2. } else { Radius::ARTWORK };
+    picture(art, (size, size), radius, theme)
+}
+
+/// The same at any size and corner, for a wide video, a small row or a page's large cover.
+pub fn picture(
+    art: Artwork,
+    (width, height): (Pixels, Pixels),
+    radius: Pixels,
+    theme: &Theme,
+) -> gpui::AnyElement {
     match art {
         Artwork::Image(source) => img(source)
             .object_fit(ObjectFit::Cover)
-            .size(size)
+            .w(width)
+            .h(height)
             .rounded(radius)
             .flex_none()
             // Shown until the picture arrives, and kept if it never does.
             .bg(theme.colors.fill)
             .into_any_element(),
         Artwork::Gradient { from, to, angle } => div()
-            .size(size)
+            .w(width)
+            .h(height)
             .rounded(radius)
             .flex_none()
             .bg(gpui::linear_gradient(
@@ -680,11 +698,54 @@ pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::
             ))
             .into_any_element(),
         Artwork::Empty => div()
-            .size(size)
+            .w(width)
+            .h(height)
             .rounded(radius)
             .flex_none()
             .bg(theme.colors.fill)
             .into_any_element(),
+    }
+}
+
+/// Text that opens a page, such as the artist under an album's title. It takes the size and
+/// weight of the text around it.
+#[derive(IntoElement)]
+pub struct TextLink {
+    id: ElementId,
+    text: SharedString,
+    on_click: OnClick,
+}
+
+impl TextLink {
+    pub fn new(
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            on_click: Rc::new(on_click),
+        }
+    }
+}
+
+impl RenderOnce for TextLink {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        let on_click = self.on_click;
+        div()
+            .id(self.id)
+            .role(Role::Link)
+            .aria_label(self.text.clone())
+            .relative()
+            .cursor_pointer()
+            .track_focus(&focus)
+            .on_click(move |event, window, cx| on_click(event, window, cx))
+            .hover(|link| link.opacity(0.7))
+            .child(div().truncate().child(self.text))
+            .when(ring, |link| link.child(focus_ring(&theme, Radius::CONTROL)))
     }
 }
 
@@ -697,6 +758,7 @@ pub struct Card {
     art: Artwork,
     round: bool,
     size: Pixels,
+    width: Pixels,
     position: Option<(usize, usize)>,
     on_click: Option<OnClick>,
 }
@@ -711,6 +773,7 @@ impl Card {
             art,
             round: false,
             size: Size::CARD,
+            width: Size::CARD,
             position: None,
             on_click: None,
         }
@@ -728,7 +791,13 @@ impl Card {
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
+        (self.size, self.width) = (size, size);
+        self
+    }
+
+    /// A music video, in its picture's own shape.
+    pub fn wide(mut self) -> Self {
+        self.width = Size::VIDEO_CARD_WIDTH;
         self
     }
 
@@ -767,7 +836,7 @@ impl RenderOnce for Card {
             .flex()
             .flex_col()
             .flex_none()
-            .w(self.size)
+            .w(self.width)
             .when(interactive, |card| {
                 card.cursor_pointer().track_focus(&focus)
             })
@@ -787,7 +856,16 @@ impl RenderOnce for Card {
                         .h(self.size + RING * 2.),
                 )
             })
-            .child(artwork(self.art, self.size, self.round, &theme))
+            .child(picture(
+                self.art,
+                (self.width, self.size),
+                if self.round {
+                    self.size / 2.
+                } else {
+                    Radius::ARTWORK
+                },
+                &theme,
+            ))
             .child(
                 text(TextRole::CardTitle, &theme)
                     .pt(Space::CARD_STACK_GAP)

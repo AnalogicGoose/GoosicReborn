@@ -35,11 +35,14 @@ pub mod overlay;
 pub mod scroll;
 pub mod segmented;
 pub mod text_field;
+pub mod themed;
+pub mod timeline;
 pub mod tokens;
+pub mod track_row;
 
 pub use components::{
-    artwork, AccountRow, Artwork, Button, ButtonStyle, Card, Glyph, Heading, IconButton, ListRow,
-    OnChange, OnClick, Shelf, Slider, Switch, Tile,
+    artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Glyph, Heading, IconButton,
+    ListRow, OnChange, OnClick, Shelf, Slider, Switch, TextLink, Tile,
 };
 pub use glass::glass_surface;
 pub use icons::{icon, Assets, Icon};
@@ -49,4 +52,7 @@ pub use scroll::ScrollView;
 pub use segmented::Segmented;
 pub use spark_glass::GlassPreset;
 pub use text_field::{TextField, TextFieldEvent};
+pub use themed::themed;
+pub use timeline::Timeline;
 pub use tokens::{Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme};
+pub use track_row::{Lead, TrackRow};

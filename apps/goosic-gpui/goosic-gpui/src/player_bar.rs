@@ -3,17 +3,19 @@
 //! little room the buttons take a row under the song; none is dropped.
 //!
 //! A button whose part of `ShellState` is not connected is disabled, and announced so.
-//! TODO(contract C2): shuffle, repeat, previous, next, more, lyrics and queue.
-//! TODO(contract C1): the timeline seeks once the host's advertisement-safe seek lands.
+//! TODO(contract C2): more, lyrics and queue.
 
+use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
     artwork, glass_surface, Glass, Icon, IconButton, Radius, Size, Slider, Space, TextRole, Theme,
+    Timeline,
 };
+use goosic_shell_support::navigation::RepeatMode;
 use goosic_shell_support::playback::time_text;
-use gpui::{div, prelude::*, px, relative, App, Entity, Pixels, Role, SharedString, Window};
+use gpui::{div, prelude::*, px, App, Entity, Pixels, Role, SharedString, Window};
 
 use crate::page::cover;
-use crate::player::{Player, Progress};
+use crate::player::Player;
 
 /// The glyphs' sizes, which draw them as large as the Mac's symbols: 15 for a mode, 17 to skip, 19
 /// for Play and 16 in the panel buttons.
@@ -28,75 +30,10 @@ fn panel_button(id: &'static str, icon: Icon, label: &'static str) -> IconButton
         .glyph_size(PANEL_GLYPH)
 }
 
-/// A hairline that thickens under the pointer and shows the times at either end. They sit on the
-/// line's own row, so only the line shortens and nothing else moves.
-fn timeline(
-    progress: Option<Progress>,
-    theme: &Theme,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let hovered = window.use_keyed_state("timeline-hover", cx, |_, _| false);
-    let shows_times = *hovered.read(cx) && progress.is_some();
-    let (position, duration) =
-        progress.map_or((0., 0.), |progress| (progress.position, progress.duration));
-    let part = if duration > 0. {
-        (position / duration).clamp(0., 1.) as f32
-    } else {
-        0.
-    };
-    let time = theme.text(TextRole::Time);
-    let label = |text: String| {
-        div()
-            .flex_none()
-            .text_size(px(10.))
-            .line_height(px(10.))
-            .text_color(time.color)
-            .child(text)
-    };
-    div()
-        .id("timeline")
-        .role(Role::ProgressIndicator)
-        .aria_label("Playback position")
-        .aria_value(format!(
-            "{} of {}",
-            time_text(position),
-            time_text(duration)
-        ))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .h(px(10.))
-        .on_hover(move |over, _, cx| {
-            let over = *over;
-            hovered.update(cx, |hovered, cx| {
-                *hovered = over;
-                cx.notify();
-            });
-        })
-        .when(shows_times, |row| row.child(label(time_text(position))))
-        .child(
-            div()
-                .flex_1()
-                .h(px(if shows_times { 4. } else { 3. }))
-                .rounded_full()
-                .bg(theme.colors.text_primary.opacity(0.15))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(part))
-                        .rounded_full()
-                        .bg(theme.colors.text_primary.opacity(0.6)),
-                ),
-        )
-        .when(shows_times, |row| {
-            row.child(label(format!("−{}", time_text(duration - position))))
-        })
-}
-
 #[derive(IntoElement)]
 pub struct PlayerBar {
     pub player: Entity<Player>,
+    pub state: Entity<ShellState>,
     /// How much room there is between the panels.
     pub available: Pixels,
     /// Whether the volume capsule covers the panel buttons.
@@ -108,11 +45,11 @@ impl RenderOnce for PlayerBar {
         let theme = cx.global::<Theme>().clone();
         let stacked = self.available < Size::PLAYER_SINGLE_ROW_MINIMUM;
         let volume_open = *self.volume_open.read(cx);
+        let queue = self.state.read(cx).queue();
+        let advertisement = self.state.read(cx).advertisement;
         let player = self.player.read(cx);
-        let progress = player.progress;
-        let advertisement = progress.is_some_and(|progress| progress.advertisement);
         let title: SharedString = match &player.song {
-            Some(song) => song.title.clone(),
+            Some(song) => song.title.clone().into(),
             None => "Nothing playing".into(),
         };
         let subtitle: SharedString = if let Some(problem) = &player.problem {
@@ -121,7 +58,7 @@ impl RenderOnce for PlayerBar {
             "Advertisement".into()
         } else {
             match &player.song {
-                Some(song) => song.subtitle.clone(),
+                Some(song) => song.secondary_text().into(),
                 None => "Choose a song to start listening".into(),
             }
         };
@@ -143,6 +80,32 @@ impl RenderOnce for PlayerBar {
             window.scale_factor(),
         );
 
+        let position = player.position();
+        let mut timeline = Timeline::new("timeline", position, player.duration(), time_text);
+        if player.can_seek() {
+            let seek = self.player.clone();
+            timeline = timeline.on_seek(move |to, _, cx| {
+                seek.update(cx, |player, cx| player.seek(to, cx));
+            });
+        }
+        let can_toggle = player.can_toggle();
+        // The queue answers each with orders the shell carries out.
+        let ask = |ask: fn(&mut ShellState, f64)| {
+            let state = self.state.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                state.update(cx, |state, cx| {
+                    ask(state, position);
+                    cx.notify();
+                });
+            }
+        };
+        let (repeat_icon, repeat) = match queue.repeat {
+            RepeatMode::Off => (Icon::Repeat, "Repeat"),
+            RepeatMode::All => (Icon::Repeat, "Repeat all"),
+            RepeatMode::One => (Icon::RepeatOne, "Repeat one"),
+        };
+        let nothing = queue.current.is_none();
+
         let toggle = self.player.clone();
         let transport = div()
             .flex()
@@ -151,19 +114,21 @@ impl RenderOnce for PlayerBar {
             .child(
                 IconButton::new("shuffle", Icon::Shuffle, "Shuffle")
                     .glyph_size(MODE_GLYPH)
-                    .disabled(true),
+                    .selected(queue.shuffle)
+                    .on_click(ask(|state, _| state.toggle_shuffle())),
             )
             .child(
                 IconButton::new("previous", Icon::Previous, "Previous")
                     .glyph_size(SKIP_GLYPH)
-                    .disabled(true),
+                    .disabled(nothing || advertisement)
+                    .on_click(ask(|state, at| state.move_track(false, false, at))),
             )
             .child(
                 div().when(loading, |button| button.opacity(0.5)).child(
                     IconButton::new("play", icon, action)
                         .size(Size::TRANSPORT)
                         .glyph_size(PLAY_GLYPH)
-                        .disabled(!player.can_toggle())
+                        .disabled(!can_toggle)
                         .on_click(move |_, _, cx| {
                             toggle.update(cx, |player, cx| player.toggle(cx));
                         }),
@@ -172,12 +137,14 @@ impl RenderOnce for PlayerBar {
             .child(
                 IconButton::new("next", Icon::Next, "Next")
                     .glyph_size(SKIP_GLYPH)
-                    .disabled(true),
+                    .disabled(nothing || advertisement)
+                    .on_click(ask(|state, at| state.move_track(true, false, at))),
             )
             .child(
-                IconButton::new("repeat", Icon::Repeat, "Repeat")
+                IconButton::new("repeat", repeat_icon, repeat)
                     .glyph_size(MODE_GLYPH)
-                    .disabled(true),
+                    .selected(queue.repeat != RepeatMode::Off)
+                    .on_click(ask(|state, _| state.cycle_repeat())),
             );
 
         let name = theme.text(TextRole::PlayerTitle);
@@ -225,7 +192,7 @@ impl RenderOnce for PlayerBar {
                             ),
                     ),
             )
-            .child(timeline(progress, &theme, window, cx));
+            .child(timeline);
 
         let volume_icon = match volume {
             0. => Icon::VolumeOff,

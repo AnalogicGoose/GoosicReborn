@@ -9,6 +9,7 @@ mod appearance;
 mod artwork;
 mod frame;
 mod gallery;
+mod hero;
 mod page;
 mod paths;
 mod player;
