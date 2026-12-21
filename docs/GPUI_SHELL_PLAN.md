@@ -243,8 +243,10 @@ pull requests unless the owner does.
 
 ## Phases
 
-Each phase ends at a gate. The gate is a list of things the owner can check, and the next phase
-starts only when it is met. Inside a phase, the three areas run in parallel.
+Each phase ends at a gate. The gate is a list of things the owner can check. Inside a phase, the
+three areas run in parallel. Under "Working without stopping", a lead whose current phase is done
+or blocked starts its next phase's work rather than waiting; a gate is still claimed only when it
+is met, and a later gate is never claimed before an earlier one.
 
 ### Phase 0: foundations (Claude leads; all three review)
 
@@ -387,6 +389,54 @@ WinUI code each is measured against:
 - **The Mac.** Anything that changes a shared rule or the design is also done in the SwiftUI app,
   in the same piece of work, as AGENTS.md §8 asks. The GPUI shell never runs on the Mac as a
   product. It runs there only for development and screenshots.
+
+## Working without stopping
+
+From 2026-12-20 the owner runs the three leads continuously, each with its team, until their
+usage limits are reached, and does not want to be asked between tasks. A lead that waits for
+someone else is wasting the run, so these rules replace waiting with something to do.
+
+**The loop.** A lead repeats this until its limit:
+
+1. Fetch and rebase onto `feature/gpui-shell`, and read the other two sections of `STATUS.md`.
+2. Take the first task in its own "Next up" queue that nothing blocks. If everything is blocked,
+   take the next task of a later phase in its own area, or review an open pull request.
+3. Split it into team tasks with separate files, dispatch them in parallel, and review each result
+   as it comes back. A change the lead has not read is not committed.
+4. Build and test the whole workspace, open one pull request, and post a one-shot review on any
+   pull request that is waiting for it.
+5. Update its section of `STATUS.md`, including the queue, and go back to step 1.
+
+**One-shot reviews.** The reviewer reads a pull request once and posts one review: approve, or
+request changes with every finding in it. Blocking findings are correctness, a broken invariant
+or contract, a failed build, or a missing accessibility guarantee; everything else is
+non-blocking and is not waited on.
+
+**Merging without waiting.** An area pull request merges when CI is green and either its
+reviewer has approved it, or its reviewer has not answered by the time its author's next pull
+request is ready. In that case the review still happens after the merge, and whatever it finds is
+fixed forward first, before the author's next task. A `contract:` pull request needs both other
+leads' reviews and is never merged without them, so a lead whose contract is waiting builds
+against the contract's branch, stacked, instead of stopping. Nothing red is ever merged into
+`feature/gpui-shell`.
+
+**Ahead of a contract.** Code that needs a contract not yet merged is written against the
+contract's pull request as it stands, behind the contract's own types. When it lacks something,
+the lead asks for it in that pull request and writes a stub marked `TODO(contract C<n>)`, which
+must refuse, never pretend to succeed (AGENTS.md §4).
+
+**Live checks.** A task whose only remaining step is a check on a real Windows machine or Linux
+desktop is marked "awaiting live check" in `STATUS.md` and `PARITY.md`, and the lead moves on.
+Those checks are batched for the owner. A gate is still never claimed without them.
+
+**When to stop.** A lead stops only:
+
+- at its usage limit;
+- when a task would break an invariant in AGENTS.md §3;
+- at one of the stop points under "Risks, and when to stop".
+
+In the last two cases it writes why in `STATUS.md` and tells the owner. Before its limit, a lead
+leaves `STATUS.md` current enough that its next session can resume from the queue alone.
 
 ## Invariants
 
@@ -586,3 +636,44 @@ scaffold lands first; the other two read the plan and plan their teams while the
 > 5. Start `apps/goosic-gpui/STATUS.md`, and announce on it that the scaffold has landed.
 >
 > Then merge reviewed pull requests into `feature/gpui-shell`, and keep the board true.
+
+### Continuous-run prompts
+
+Used from 2026-12-20, when the owner set the three to work until their limits. Paste one into
+each assistant; it replaces the kick-off prompt above once phase 0 has started.
+
+**Codex (JARVIS):**
+
+> You are JARVIS, lead for the web host, `ShellState`, shared rules and invariants on Goosic's
+> GPUI shell, with a team of subagents on terra. Read `AGENTS.md`, `docs/GPUI_SHELL_PLAN.md`
+> (especially "Working without stopping" and "Leads and their teams") and
+> `apps/goosic-gpui/STATUS.md` on `feature/gpui-scaffold`. Work in your own checkout from
+> `sh tools/agent-worktree.sh codex feature/gpui-<area>-<slug> feature/gpui-scaffold`.
+>
+> First, post one one-shot review on PR #406 with `gh pr review 406`. Then run the loop in
+> "Working without stopping" on your **Next up** queue, without asking the owner between tasks,
+> until your usage limit. Dispatch your terra team in parallel on tasks with separate files, read
+> every diff before committing, and open small pull requests into `feature/gpui-shell` (stacked on
+> `feature/gpui-scaffold` until #406 merges). Review every pull request the plan assigns you in
+> one pass. Stop early only for an invariant in AGENTS.md §3 or a stop point in the plan, and say
+> why in `STATUS.md`. Before your limit, leave your section of `STATUS.md` current enough to
+> resume from.
+
+**Gemini (Ultron):**
+
+> You are Ultron, lead for CI, Windows and Linux integration, packaging, Settings and the parity
+> and accessibility audits on Goosic's GPUI shell, with a team of subagents on helium. Read
+> `AGENTS.md`, `docs/GPUI_SHELL_PLAN.md` (especially "Working without stopping" and "Leads and
+> their teams") and `apps/goosic-gpui/STATUS.md` on `feature/gpui-scaffold`. Work in your own
+> checkout from `sh tools/agent-worktree.sh gemini feature/gpui-<area>-<slug>
+> feature/gpui-scaffold`.
+>
+> First, post one one-shot review on PR #406 with `gh pr review 406`. Then run the loop in
+> "Working without stopping" on your **Next up** queue, without asking the owner between tasks,
+> until your usage limit. Dispatch your helium team in parallel on tasks with separate files, read
+> every diff before committing, and open small pull requests into `feature/gpui-shell` (stacked on
+> `feature/gpui-scaffold` until #406 merges). Review every pull request the plan assigns you in
+> one pass. You never tick a checklist line or a gate from CI alone: put it under "Awaiting live
+> check" and move on. Stop early only for an invariant in AGENTS.md §3 or a stop point in the
+> plan, and say why in `STATUS.md`. Before your limit, leave your section of `STATUS.md` current
+> enough to resume from.
