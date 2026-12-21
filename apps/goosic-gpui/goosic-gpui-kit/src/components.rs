@@ -18,19 +18,15 @@ use gpui::{
     Toggled, Window,
 };
 
-use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 use crate::glass::glass_surface;
-
-/// GPUI 0.3.0 cannot mark an element disabled in its accessibility tree, so a disabled control
-/// says so in its description until the fork gains it (phase 1).
-const UNAVAILABLE: &str = "Unavailable";
+use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 
 /// What a click does. Shared so a component can hand it to more than one element.
 pub type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// What a value change does: a slider's new position, a switch's new state.
 pub type OnChange<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
-fn text(role: TextRole, theme: &Theme) -> gpui::Div {
+pub(crate) fn text(role: TextRole, theme: &Theme) -> gpui::Div {
     let style = theme.text(role);
     div()
         .text_size(style.size)
@@ -97,7 +93,10 @@ impl Button {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -108,9 +107,15 @@ impl RenderOnce for Button {
         let theme = cx.global::<Theme>().clone();
         let colors = &theme.colors;
         let (fill, fg, hover) = match self.style {
-            ButtonStyle::Primary => (Some(colors.accent), colors.on_accent, colors.accent.opacity(0.85)),
+            ButtonStyle::Primary => (
+                Some(colors.accent),
+                colors.on_accent,
+                colors.accent.opacity(0.85),
+            ),
             ButtonStyle::Secondary => (Some(colors.fill), colors.text_primary, colors.fill_hover),
-            ButtonStyle::Glass | ButtonStyle::Plain => (None, colors.text_primary, colors.fill_hover),
+            ButtonStyle::Glass | ButtonStyle::Plain => {
+                (None, colors.text_primary, colors.fill_hover)
+            }
         };
         let mut button = div()
             .id(self.id)
@@ -132,9 +137,9 @@ impl RenderOnce for Button {
         }
         if self.disabled {
             return button
-                .aria_description(UNAVAILABLE)
+                .aria_disabled(true)
                 .opacity(0.4)
-                .child(label_row(self.icon, self.label, &theme));
+                .child(label_row(self.icon, self.label, &theme, fg));
         }
         let on_click = self.on_click;
         button
@@ -144,12 +149,20 @@ impl RenderOnce for Button {
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .child(label_row(self.icon, self.label, &theme))
+            .child(label_row(self.icon, self.label, &theme, fg))
     }
 }
 
-fn label_row(icon: Option<SharedString>, label: SharedString, theme: &Theme) -> gpui::Div {
+/// The label takes the button's foreground, not the role's colour: a primary button's text sits on
+/// the accent.
+fn label_row(
+    icon: Option<SharedString>,
+    label: SharedString,
+    theme: &Theme,
+    color: Hsla,
+) -> gpui::Div {
     text(TextRole::Control, theme)
+        .text_color(color)
         .relative()
         .flex()
         .items_center()
@@ -211,7 +224,10 @@ impl IconButton {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -236,13 +252,17 @@ impl RenderOnce for IconButton {
             .size(self.size)
             .rounded_full()
             .text_size(self.size * 0.5)
-            .text_color(if selected { theme.colors.accent } else { theme.colors.text_primary });
+            .text_color(if selected {
+                theme.colors.accent
+            } else {
+                theme.colors.text_primary
+            });
         if self.style == ButtonStyle::Glass {
             button = button.child(glass_surface(Glass::Control, &theme));
         }
         let icon = div().relative().child(self.icon);
         if self.disabled {
-            return button.aria_description(UNAVAILABLE).opacity(0.4).child(icon);
+            return button.aria_disabled(true).opacity(0.4).child(icon);
         }
         let on_click = self.on_click;
         button
@@ -269,7 +289,12 @@ pub struct Switch {
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Self {
-        Self { id: id.into(), label: label.into(), on, on_change: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            on,
+            on_change: None,
+        }
     }
 
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -282,14 +307,23 @@ impl RenderOnce for Switch {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let on = self.on;
-        let track = if on { theme.colors.accent } else { theme.colors.fill_strong };
+        let track = if on {
+            theme.colors.accent
+        } else {
+            theme.colors.fill_strong
+        };
         let knob = div()
             .absolute()
             .top(px(2.))
             .left(if on { px(20.) } else { px(2.) })
             .size(px(18.))
             .rounded_full()
-            .bg(gpui::white())
+            // On the accent the knob takes the colour that reads on it: black on a white track.
+            .bg(if on {
+                theme.colors.on_accent
+            } else {
+                gpui::white()
+            })
             .shadow_sm();
         let toggle = div()
             .relative()
@@ -379,7 +413,24 @@ impl RenderOnce for Slider {
         let value = self.value;
         let step = self.step;
         let track_height = if self.seek { px(4.) } else { px(5.) };
-        let filled: Hsla = if self.seek { gpui::white() } else { theme.colors.accent };
+        let filled: Hsla = theme.colors.accent;
+        // The thumb is always shown on a value slider; a timeline shows it while hovered, as
+        // the Mac and Windows players do.
+        let group: SharedString = format!("slider-{:?}", self.id).into();
+        let thumb = div()
+            .absolute()
+            .top(track_height / 2. - px(6.))
+            .left(gpui::relative(value))
+            .ml(px(-6.))
+            .size(px(12.))
+            .rounded_full()
+            .bg(theme.colors.accent)
+            .shadow_sm()
+            .when(self.seek, |thumb| {
+                thumb
+                    .opacity(0.)
+                    .group_hover(group.clone(), |style| style.opacity(1.))
+            });
         let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         let measured = bounds.clone();
         let value_text = self
@@ -402,9 +453,12 @@ impl RenderOnce for Slider {
                     .rounded_full()
                     .bg(filled),
             )
+            .child(thumb)
             .child(
                 canvas(move |b, _, _| measured.set(Some(b)), |_, _, _, _| {})
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
             );
 
@@ -412,6 +466,7 @@ impl RenderOnce for Slider {
         let mut slider = div()
             .id(self.id)
             .role(Role::Slider)
+            .group(group)
             .aria_label(self.label)
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(0.)
@@ -542,7 +597,10 @@ impl Card {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -556,7 +614,9 @@ impl RenderOnce for Card {
             .id(self.id)
             .role(Role::ListItem)
             .aria_label(self.title.clone())
-            .when_some(self.subtitle.clone(), |card, subtitle| card.aria_description(subtitle))
+            .when_some(self.subtitle.clone(), |card, subtitle| {
+                card.aria_description(subtitle)
+            })
             .when_some(self.position, |card, (index, of)| {
                 card.aria_position_in_set(index).aria_size_of_set(of)
             })
@@ -599,7 +659,12 @@ pub struct Shelf {
 
 impl Shelf {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), count_text: None, items: Vec::new() }
+        Self {
+            id: id.into(),
+            title: title.into(),
+            count_text: None,
+            items: Vec::new(),
+        }
     }
 
     /// Shown beside the title. A partial list must say so ("100+"); the shell decides the text.
@@ -609,7 +674,8 @@ impl Shelf {
     }
 
     pub fn items(mut self, items: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.items.extend(items.into_iter().map(IntoElement::into_any_element));
+        self.items
+            .extend(items.into_iter().map(IntoElement::into_any_element));
         self
     }
 }
@@ -707,7 +773,10 @@ impl ListRow {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -723,7 +792,9 @@ impl RenderOnce for ListRow {
             .role(Role::ListItem)
             .aria_label(self.title.clone())
             .aria_selected(self.selected)
-            .when_some(self.subtitle.clone(), |row, subtitle| row.aria_description(subtitle))
+            .when_some(self.subtitle.clone(), |row, subtitle| {
+                row.aria_description(subtitle)
+            })
             .when_some(self.position, |row, (index, of)| {
                 row.aria_position_in_set(index).aria_size_of_set(of)
             })
@@ -735,7 +806,9 @@ impl RenderOnce for ListRow {
             .rounded(Radius::ROW)
             .when(self.selected, |row| row.bg(theme.colors.selection))
             .when(on_click.is_some(), |row| {
-                row.cursor_pointer().focusable().hover(move |style| style.bg(hover))
+                row.cursor_pointer()
+                    .focusable()
+                    .hover(move |style| style.bg(hover))
             })
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
@@ -751,7 +824,9 @@ impl RenderOnce for ListRow {
                     .min_w_0()
                     .child(
                         text(TextRole::Body, &theme)
-                            .when(self.selected, |title| title.font_weight(FontWeight::SEMIBOLD))
+                            .when(self.selected, |title| {
+                                title.font_weight(FontWeight::SEMIBOLD)
+                            })
                             .truncate()
                             .child(self.title),
                     )
@@ -775,14 +850,22 @@ pub struct Heading {
 
 impl Heading {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>, level: usize) -> Self {
-        Self { id: id.into(), text: text.into(), level: level.clamp(1, 6) }
+        Self {
+            id: id.into(),
+            text: text.into(),
+            level: level.clamp(1, 6),
+        }
     }
 }
 
 impl RenderOnce for Heading {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let role = if self.level == 1 { TextRole::PageTitle } else { TextRole::ShelfTitle };
+        let role = if self.level == 1 {
+            TextRole::PageTitle
+        } else {
+            TextRole::ShelfTitle
+        };
         text(role, &theme)
             .id(self.id)
             .role(Role::Heading)

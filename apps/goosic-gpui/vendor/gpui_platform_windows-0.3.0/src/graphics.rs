@@ -1,12 +1,16 @@
-#[cfg(feature = "d3d11")]
+// GOOSIC-SPIKE: the wgpu renderer, which draws glass, wins over Direct3D 11 when both are on.
+#[cfg(feature = "wgpu")]
+pub(crate) use crate::wgpu_graphics::{GraphicsRenderer, GraphicsSession};
+
+#[cfg(all(feature = "d3d11", not(feature = "wgpu")))]
 pub(crate) use gpui_renderer_d3d11::{
     D3D11Renderer as GraphicsRenderer, D3D11Session as GraphicsSession,
 };
 
-#[cfg(not(feature = "d3d11"))]
+#[cfg(not(any(feature = "d3d11", feature = "wgpu")))]
 pub(crate) use unavailable::{GraphicsRenderer, GraphicsSession};
 
-#[cfg(not(feature = "d3d11"))]
+#[cfg(not(any(feature = "d3d11", feature = "wgpu")))]
 mod unavailable {
     use std::sync::Arc;
 

@@ -18,8 +18,14 @@ purpose and in one pull request, never piecemeal.
 | `gpui_renderer_wgpu` | `wgpu_context.rs`: Metal and DX12 backends allowed, not only Vulkan and GL; `Cargo.toml`: wgpu's `glsl` feature | one renderer on every system |
 | `gpui_platform_macos` | `wgpu_mac_renderer.rs` (new), used instead of the Metal renderer | macOS draws with the same renderer as Linux, for development |
 | `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
-| `gpui_platform_windows` | `Cargo.toml`: the `d3d11` feature is off by default | its renderer is not vendored and has no arm for the glass primitive, so it does not compile against the fork. Until the wgpu renderer lands, Windows builds but cannot open a window |
+| `gpui` | `elements/div.rs`: `aria_disabled`, which sets AccessKit's disabled flag | a control that is present but unavailable must say so to screen readers |
+| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. **Not yet built on Windows**: no Windows target on the Mac that wrote it |
 
-Known gaps in the fork, each owned by the rendering lead: no disabled state in the
-accessibility tree (`aria_*` has none), and the accessibility tree is published only on the frame
-after the first request (prototypes/gpui-shell/FINDINGS.md, question 3).
+Known gaps in the fork, owned by the rendering lead:
+
+- The spike saw the accessibility tree published only on the frame after the first request
+  (prototypes/gpui-shell/FINDINGS.md, question 3). On 2026-12-20 an idle window answered its
+  first query with the whole tree (47 lines), so the gap did not reproduce on macOS. It stays
+  on the Narrator and Orca audit list until those confirm it.
+- Windows windows are opaque under wgpu. A transparent window needs wgpu to present through
+  DirectComposition, which the adapter does not do yet.

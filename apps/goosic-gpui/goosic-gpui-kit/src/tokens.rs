@@ -35,7 +35,11 @@ impl Theme {
     pub fn new(dark: bool) -> Self {
         Self {
             dark,
-            colors: if dark { Colors::dark() } else { Colors::light() },
+            colors: if dark {
+                Colors::dark()
+            } else {
+                Colors::light()
+            },
             reduce_motion: false,
             reduce_transparency: false,
             increase_contrast: false,
@@ -49,7 +53,11 @@ impl Theme {
             size: px(size),
             line_height: px((size * 1.3).round()),
             weight,
-            color: if secondary { self.colors.text_secondary } else { self.colors.text_primary },
+            color: if secondary {
+                self.colors.text_secondary
+            } else {
+                self.colors.text_primary
+            },
         }
     }
 
@@ -376,7 +384,11 @@ impl Glass {
             Self::PlayerPill => Some(Radius::PLAYER),
             Self::PlayerStacked | Self::Card => Some(Radius::POPOVER),
             Self::Search => Some(Radius::SEARCH),
-            Self::Segmented | Self::Capsule | Self::Control | Self::ClearCapsule | Self::ClearCircle => None,
+            Self::Segmented
+            | Self::Capsule
+            | Self::Control
+            | Self::ClearCapsule
+            | Self::ClearCircle => None,
         }
     }
 }
@@ -432,7 +444,10 @@ mod tests {
     #[test]
     fn there_is_no_colour_accent() {
         for colors in [Colors::dark(), Colors::light()] {
-            assert_eq!(colors.accent, colors.text_primary, "the accent is the neutral primary");
+            assert_eq!(
+                colors.accent, colors.text_primary,
+                "the accent is the neutral primary"
+            );
         }
     }
 
@@ -448,8 +463,18 @@ mod tests {
     fn every_glass_surface_has_a_preset() {
         use Glass::*;
         for glass in [
-            Sidebar, SidebarOverlay, SidePanel, PlayerPill, PlayerStacked, Search, Segmented,
-            Capsule, Control, ClearCapsule, ClearCircle, Card,
+            Sidebar,
+            SidebarOverlay,
+            SidePanel,
+            PlayerPill,
+            PlayerStacked,
+            Search,
+            Segmented,
+            Capsule,
+            Control,
+            ClearCapsule,
+            ClearCircle,
+            Card,
         ] {
             let _ = glass.preset();
         }
