@@ -48,12 +48,13 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
 **Doing:** #409 merged into #406, security finding resolved at 66b09bb. C1 #410,
-guest dispatch #411 and C2 on `feature/gpui-contract-state` await review.
-C2 maps 93 operations. Eight use QueueEngine and 85 explicitly refuse.
+guest dispatch #411 and C2 #413 await review. Reviewed #412, requested accessibility fixes.
+C2 maps 93 operations. The navigation branch connects guest browse, Back, cancellation
+and playback acknowledgements. 81 providers still refuse.
 
 **Next up:**
 
-1. Connect routes, page history and service-acknowledged player state to C2.
+1. Wire the C2 entity into the screen coordinator with Claude. Add continuation and retry.
 2. Finish C1 volume bootstrap, ad-safe seek, play outcomes and isolated profiles.
    Remove the spike guest load when Claude migrates helper.rs.
 3. Sign-in, private catalog, likes, library, playlist editing and continuation counts.
