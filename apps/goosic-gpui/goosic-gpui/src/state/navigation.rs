@@ -1,11 +1,13 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
-use super::{ShellState, Unavailable};
+use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
-use goosic_protocol::{CatalogPage, RequestPayload};
+use goosic_protocol::{CatalogPage, RequestPayload, ResponseEnvelope};
 use goosic_shell_support::catalog::PageView;
-use goosic_shell_support::{client::ServiceClient, navigation::Route};
+use goosic_shell_support::client::ServiceClient;
+use goosic_shell_support::navigation::Route;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Push,
     Replace,
@@ -21,8 +23,20 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Connection {
-    client: Arc<ServiceClient>,
-    replies: mpsc::UnboundedSender<(u64, Option<CatalogPage>)>,
+    pub(super) client: Arc<ServiceClient>,
+    pub(super) replies: mpsc::UnboundedSender<Reply>,
+}
+
+/// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
+/// empty page, not one to try again.
+fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
+    if answer
+        .error
+        .is_some_and(|error| error.code == "catalogEmpty")
+    {
+        return Some(CatalogPage::default());
+    }
+    answer.payload.filter(|_| answer.ok)?.catalog
 }
 
 impl ShellState {
@@ -30,11 +44,10 @@ impl ShellState {
     pub fn connected(client: Arc<ServiceClient>, cx: &mut gpui::Context<Self>) -> Self {
         let (replies, mut receiver) = mpsc::unbounded();
         cx.spawn(async move |this, cx| {
-            while let Some((ticket, page)) = receiver.next().await {
+            while let Some(reply) = receiver.next().await {
                 if this
                     .update(cx, |state, cx| {
-                        if state.pending.as_ref().is_some_and(|p| p.ticket == ticket) {
-                            state.finish_page(ticket, page);
+                        if state.apply_reply(reply) {
                             cx.notify();
                         }
                     })
@@ -56,8 +69,15 @@ impl ShellState {
         route: String,
         direction: Direction,
     ) -> Result<(), Unavailable> {
-        let id = Route::from_raw(&route)
-            .and_then(Route::catalog_route)
+        let place = Place::parse(&route);
+        if place == Some(Place::Route(Route::Search)) {
+            // The Search page before a search is the shell's own; there is nothing to read.
+            let ticket = self.begin_page(route, direction);
+            self.finish_page(ticket, Some(CatalogPage::default()));
+            return Ok(());
+        }
+        let (read, asked) = place
+            .and_then(|place| place.read())
             .ok_or(Unavailable("catalog route"))?;
         let connection = self.connection.as_ref().ok_or(Unavailable("service"))?;
         let client = connection.client.clone();
@@ -66,7 +86,7 @@ impl ShellState {
         let command = if matches!(direction, Direction::Continue) {
             if self.pending.is_some()
                 || self.page.is_none()
-                || self.page_epoch != self.accounts.as_ref().map(|a| a.epoch)
+                || self.page_epoch != self.account_scope()
             {
                 return Err(Unavailable("continuation"));
             }
@@ -78,18 +98,14 @@ impl ShellState {
             );
             "catalog.continue"
         } else {
-            request.catalog_id = Some(id.into());
-            "catalog.browse"
+            request = asked;
+            read
         };
         let ticket = self.begin_page(route, direction);
         if client
             .send(command, request, move |result| {
-                let page = result
-                    .ok()
-                    .filter(|r| r.ok)
-                    .and_then(|r| r.payload)
-                    .and_then(|p| p.catalog);
-                let _ = replies.unbounded_send((ticket, page));
+                let page = result.ok().and_then(answered);
+                let _ = replies.unbounded_send(Reply::Page(ticket, page));
             })
             .is_none()
         {
@@ -99,18 +115,73 @@ impl ShellState {
         Ok(())
     }
 
+    pub(super) fn current_page_request(&self, ticket: u64) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.ticket == ticket)
+    }
+
+    /// The page on its way, before it replaces the one on screen.
+    pub fn loading(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .filter(|p| p.direction != Direction::Continue)
+            .map(|p| p.route.as_str())
+    }
+
+    /// The page asked for last, when it did not load.
+    pub fn failed(&self) -> Option<&str> {
+        let (route, direction) = self.failed.as_ref()?;
+        (*direction != Direction::Continue).then_some(route)
+    }
+
+    pub fn loading_more(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.direction == Direction::Continue)
+    }
+
+    /// The next part of the page on screen did not load.
+    pub fn more_failed(&self) -> bool {
+        matches!(self.failed, Some((_, Direction::Continue)))
+    }
+
+    /// Forgets a page that is on its way or did not load, when another is still on screen to
+    /// return to. This is what Back means there: nothing has been left yet.
+    pub fn stay_here(&mut self) -> bool {
+        if self.route.is_empty() || (self.loading().is_none() && self.failed().is_none()) {
+            return false;
+        }
+        self.pending = None;
+        self.failed = None;
+        self.page_failed = false;
+        true
+    }
+
+    /// Asks again for what failed, the way it was asked for: a page that never arrived is still a
+    /// step forward, and one Back was going to is still a step back.
+    pub(super) fn retry(&mut self) -> Result<(), Unavailable> {
+        let (route, direction) = self
+            .failed
+            .clone()
+            .unwrap_or_else(|| (self.route.clone(), Direction::Replace));
+        self.browse(route, direction)
+    }
+
     pub(super) fn begin_page(&mut self, route: String, direction: Direction) -> u64 {
         self.revision = self
             .revision
             .checked_add(1)
             .expect("page revision exhausted");
+        if let Some(Place::Search { query, filter }) = Place::parse(&route) {
+            (self.search_query, self.search_filter) = (query, Some(filter));
+        }
         self.pending = Some(Pending {
             ticket: self.revision,
             route,
             direction,
-            epoch: self.accounts.as_ref().map(|a| a.epoch),
+            epoch: self.account_scope(),
         });
         self.page_failed = false;
+        self.failed = None;
         self.revision
     }
 
@@ -118,14 +189,15 @@ impl ShellState {
         let Some(request) = self.pending.take_if(|p| p.ticket == ticket) else {
             return false;
         };
-        if request.epoch != self.accounts.as_ref().map(|a| a.epoch) {
+        if request.epoch != self.account_scope() {
             return false;
         }
         let Some(page) = page else {
             self.page_failed = true;
+            self.failed = Some((request.route, request.direction));
             return false;
         };
-        let mut view = PageView::from_wire(&page);
+        let mut view = self.shown(PageView::from_wire(&page));
         let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
         match request.direction {
             Direction::Continue => {

@@ -47,6 +47,7 @@ pub struct ScrollView {
     horizontal: bool,
     track: Option<ScrollHandle>,
     fade_edges: bool,
+    under_title_bar: bool,
     top: Pixels,
     bottom: Pixels,
     children: Vec<AnyElement>,
@@ -61,6 +62,7 @@ impl ScrollView {
             horizontal: false,
             track: None,
             fade_edges: true,
+            under_title_bar: false,
             top: px(0.),
             bottom: default_bottom_inset(),
             children: Vec::new(),
@@ -82,6 +84,13 @@ impl ScrollView {
 
     pub fn fade_edges(mut self, fade: bool) -> Self {
         self.fade_edges = fade;
+        self
+    }
+
+    /// The page of the window: it runs up under the title bar, where whatever has scrolled there
+    /// fades out over the bar's height, and it runs off the bottom edge without a fade.
+    pub fn under_title_bar(mut self) -> Self {
+        self.under_title_bar = true;
         self
     }
 
@@ -165,22 +174,21 @@ impl RenderOnce for ScrollView {
                 }
             } else {
                 let f = fades_for(f32::from(offset.y), f32::from(max.y));
+                let fade = if self.under_title_bar {
+                    Size::TITLE_BAR
+                } else {
+                    VERTICAL_FADE
+                };
                 if f.start {
-                    root = root.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top_0()
-                            .h(VERTICAL_FADE)
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(background, 0.),
-                                linear_color_stop(clear, 1.),
-                            )),
-                    );
+                    root = root.child(div().absolute().left_0().right_0().top_0().h(fade).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(background, 0.),
+                            linear_color_stop(clear, 1.),
+                        ),
+                    ));
                 }
-                if f.end {
+                if f.end && !self.under_title_bar {
                     root = root.child(
                         div()
                             .absolute()

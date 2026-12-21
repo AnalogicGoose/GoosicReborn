@@ -7,6 +7,7 @@ fn commands_round_trip_with_exact_wire_fields() {
         json!({"command":"profile.open", "webkitProfileId":"123e4567-e89b-12d3-a456-426614174000"}),
         json!({"command":"profile.close", "webkitProfileId":"123e4567-e89b-12d3-a456-426614174000"}),
         json!({"command":"playback.load", "generation":1, "videoId":"abcdefghijk", "startPosition":0.0, "volume":0.5}),
+        json!({"command":"playback.load", "generation":1, "videoId":"abcdefghijk", "startPosition":0.0, "volume":0.5, "title":"A song"}),
         json!({"command":"playback.play", "generation":1}),
         json!({"command":"playback.pause", "generation":1}),
         json!({"command":"playback.seek", "generation":1, "position":1.0}),

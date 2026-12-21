@@ -1218,7 +1218,10 @@ impl From<PaintSurface> for Primitive {
 
 /// GOOSIC-SPIKE: the SparkGlass material for one surface, in SparkGlass's own units. Lengths
 /// (`depth`, `frost`) are device pixels, as SparkGlass's calibration expects. GPUI does not
-/// interpret these; the renderer hands them to SparkGlass's shader unchanged.
+/// interpret these; the renderer hands them to SparkGlass's shader unchanged. `detail` is Goosic's
+/// own: it scales the share of the sharp backdrop kept under the frost, 1 for SparkGlass's own.
+/// With `sidebar_page` set, the surface is Goosic's sidebar material over a page of that sRGB
+/// colour, and only `frost`, `dark_tint` and `shadow` apply.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[allow(missing_docs)]
 pub struct GlassParams {
@@ -1240,6 +1243,8 @@ pub struct GlassParams {
     pub adaptive_response: f32,
     pub ambient_reflection: f32,
     pub interaction: f32,
+    pub detail: f32,
+    pub sidebar_page: Option<[f32; 3]>,
 }
 
 /// GOOSIC-SPIKE: how far a glass surface reaches outside its shape: its drop shadow, outline

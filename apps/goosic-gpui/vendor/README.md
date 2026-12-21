@@ -13,6 +13,8 @@ purpose and in one pull request, never piecemeal.
 | `gpui` | `scene.rs`: a `Glass` primitive (`PaintGlass`, `GlassParams`, `GLASS_MARGIN`), ordered and batched like the others | GPUI's fixed primitives cannot sample what is behind them |
 | `gpui` | `window.rs`: `Window::paint_glass(bounds, radius, params)` | how an element asks for glass |
 | `gpui_renderer_wgpu` | `glass.rs` (new) and `spark_glass/` (SparkGlass's MIT shaders): translates SparkGlass's GLSL to Vulkan-style GLSL 450 at startup and runs its passes | SparkGlass's look, unported by hand |
+| `gpui`, `gpui_renderer_wgpu` | `GlassParams::detail` and `glass.frag`'s `u_detail`: scales the sharp share of the backdrop under the frost and how much a busy backdrop dims the glass; the only change to SparkGlass's shaders | macOS's Liquid Glass slider changes it, and SparkGlass has no parameter for it; it belongs upstream |
+| `gpui`, `gpui_renderer_wgpu` | `GlassParams::sidebar_page` and `sidebar.frag` (new): the sidebar's own material, fitted to macOS 27.3's | the Mac's sidebar is not Regular glass: it has no lens or rim, and takes in the colour of the covers beside it |
 | `gpui_renderer_wgpu` | `wgpu_renderer.rs`: the main pass resumes after each glass; depth is kept (no transient attachment) when a frame has glass; surface may be copied from; `new_from_core_animation_layer` on macOS | the glass pass needs the frame drawn so far |
 | `gpui_renderer_wgpu` | `shaders.wgsl`: opaque quads draw in paint order when a frame has glass | glass must see what was painted before it |
 | `gpui_renderer_wgpu` | `wgpu_context.rs`: Metal and DX12 backends allowed, not only Vulkan and GL; `Cargo.toml`: wgpu's `glsl` feature | one renderer on every system |

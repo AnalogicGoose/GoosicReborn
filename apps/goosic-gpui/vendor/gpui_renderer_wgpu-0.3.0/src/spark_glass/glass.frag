@@ -52,6 +52,10 @@ uniform float u_ambient_reflection; // 0 = rim glow color is fixed, not sampled 
 // see glass.rs's interaction_energy()) is a no-op.
 uniform float u_interaction;
 
+// GOOSIC-SPIKE: scales the share of the softened backdrop kept under the frost, which is what
+// the clear half of macOS's Liquid Glass slider changes. 1 = SparkGlass's own share.
+uniform float u_detail;
+
 // Phase 9.3 (docs/SparkGlass_ROADMAP.md): "Shared/Merged SDF" — blends
 // this surface's SDF with a nearby GlassGroup member's (glass.rs's
 // GlassScene::merge_partner picks which one and how strongly) so two
@@ -584,6 +588,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     // fixed share. Glass seen through glass stays diffuse.
     float pill_share = mix(PILL_SOFT_LIGHT, PILL_SOFT_DARK, u_tint_mode);
     float soft_share = mix(CLEAR_SOFT_SHARE, mix(PANEL_SOFT_SHARE, pill_share, compact), reg_amt) * (1.0 - stack_response);
+    soft_share = clamp(soft_share * u_detail, 0.0, 1.0); // GOOSIC-SPIKE
     vec3 col = mix(soft, blurred, frost * (1.0 - soft_share));
 
     float local_busyness = clamp(length(soft - blurred) * 2.0, 0.0, 1.0) * u_adaptive_response;
@@ -618,6 +623,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float shade = body_shading(p, half_size, d, nr, ca, sa) * mix(1.0, BODY_DARK_SCALE, u_tint_mode);
     tinted *= 1.0 - reg_amt * compact * shade;
     float busy = abs(dot(soft - blurred, LUMA_709)) * (1.0 - stack_response);
+    busy *= min(u_detail, 1.0); // GOOSIC-SPIKE: detail that does not show cannot be adapted to.
     vec2 adapt = mix(mix(PANEL_ADAPT_LIGHT, CONTROL_ADAPT_LIGHT, compact),
         mix(PANEL_ADAPT_DARK, CONTROL_ADAPT_DARK, compact), u_tint_mode);
     tinted = clamp(tinted + reg_amt * busy * (adapt.x + adapt.y * tinted), 0.0, 1.0);

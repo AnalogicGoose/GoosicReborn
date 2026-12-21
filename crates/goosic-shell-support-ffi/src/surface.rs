@@ -518,6 +518,7 @@ pub unsafe extern "C" fn goosic_media_project(
         duration: String::new(),
         video_id: String::new(),
         explicit: false,
+        is_video: false,
         thumbnail: None,
     });
     let snapshot = MediaSnapshot {

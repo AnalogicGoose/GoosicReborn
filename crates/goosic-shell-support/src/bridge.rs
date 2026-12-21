@@ -479,6 +479,46 @@ const OBSERVER_END: &str = r#"
 })();
 "#;
 
+/// The official main document and its empty staging page. Embedded frames
+/// are outside this decision. A blank document is never a bridge origin.
+pub fn allows_player_document(url: &str) -> bool {
+    url == "about:blank" || crate::login::is_exact_completion_origin(url)
+}
+
+#[test]
+fn player_documents_are_restricted_to_the_official_origin() {
+    assert!(allows_player_document("about:blank"));
+    assert!(allows_player_document(
+        "https://music.youtube.com:443/watch?v=abcdefghijk"
+    ));
+    for value in [
+        "http://music.youtube.com",
+        "https://music.youtube.com:444/",
+        "https://music.youtube.com.example/",
+        "https://other@music.youtube.com/",
+        "data:text/html,example",
+        "file:///test",
+        "about:blank?x",
+    ] {
+        assert!(!allows_player_document(value));
+    }
+}
+
+/// Same document-start preference as OfficialVolumeBootstrap.swift and WinUI's
+/// PrimeVolumeAsync. Apply it to every element, including advertisements.
+pub fn volume_bootstrap(gain: f64, muted: bool) -> String {
+    let gain = crate::playback::clamp_volume(gain).unwrap_or(0.0);
+    let script = include_str!("volume_bootstrap.js");
+    format!("({script})({gain}, {muted});")
+}
+
+#[test]
+fn volume_bootstrap_never_injects_invalid_gain() {
+    for (input, expected) in [(f64::NAN, 0.0), (-1.0, 0.0), (1.5, 1.0), (0.45, 0.45)] {
+        assert!(volume_bootstrap(input, true).ends_with(&format!(")({expected}, true);")));
+    }
+}
+
 /// Clears the page's Media Session metadata and action handlers so the operating system has one
 /// owner of its media controls: the shell's adapter. The script carries no Goosic state, URLs, or
 /// credentials.
