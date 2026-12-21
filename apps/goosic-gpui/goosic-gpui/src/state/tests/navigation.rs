@@ -61,7 +61,11 @@ fn cancellation_and_account_changes_invalidate_outstanding_reads() {
     state.cancel_pending_navigation_except_search().unwrap();
     assert!(!state.finish_page(ticket, Some(CatalogPage::default())));
     let ticket = state.begin_page("charts".into(), Direction::Push);
-    state.accounts = Some(goosic_protocol::AccountsSnapshot::default());
+    state.accounts = Some(goosic_protocol::AccountsSnapshot {
+        active_account_id: Some("other".into()),
+        epoch: 1,
+        ..Default::default()
+    });
     assert!(!state.finish_page(ticket, Some(CatalogPage::default())));
     assert!(state.page.is_none());
     assert!(state.history.is_empty());

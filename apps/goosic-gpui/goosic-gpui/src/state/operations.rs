@@ -122,8 +122,17 @@ impl ShellState {
         self.browse(self.route.clone(), Direction::Replace)
     }
 
+    /// ShellViewModel.Account.cs:257 RefreshAccountsAsync
+    pub fn refresh_accounts(&mut self) -> Result<(), Unavailable> {
+        self.read_snapshot(super::snapshots::Read::Accounts)
+    }
+
+    /// ShellViewModel.Settings.cs:167 LoadSettingsAsync
+    pub fn load_settings(&mut self) -> Result<(), Unavailable> {
+        self.read_snapshot(super::snapshots::Read::Settings)
+    }
+
     pending! {
-        "ShellViewModel.Account.cs:257 RefreshAccountsAsync" => refresh_accounts() -> ();
         "ShellViewModel.Account.cs:347 SignInAsync" => sign_in() -> ();
         "ShellViewModel.Account.cs:423 SwitchAccountAsync" => switch_account(account_id: Option<String>) -> ();
         "ShellViewModel.Account.cs:480 SignOutAsync" => sign_out() -> ();
@@ -171,7 +180,6 @@ impl ShellState {
         "ShellViewModel.Search.cs:83 RefilterSearchAsync" => refilter_search(filter: String) -> ();
         "ShellViewModel.Settings.cs:78 OpenSettingsSection" => open_settings_section(key: Option<String>, title: Option<String>) -> ();
         "ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync" => open_library_section(browse_id: String) -> ();
-        "ShellViewModel.Settings.cs:167 LoadSettingsAsync" => load_settings() -> ();
         "ShellViewModel.Settings.cs:226 RememberVolume" => remember_volume(volume: f64, muted: bool) -> ();
         "ShellViewModel.Settings.cs:244 SetAutoplayAsync" => set_autoplay(value: bool) -> ();
         "ShellViewModel.Settings.cs:251 SetArtworkBackgroundAsync" => set_artwork_background(value: bool) -> ();

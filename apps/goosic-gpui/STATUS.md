@@ -53,6 +53,9 @@ belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit wor
 - The window layout rules above.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
+**State progress:** C2 #413–415 merged. Account and settings reads on
+`feature/gpui-state-snapshots`. Next, confirmed preference writes and login coordination
+with #424–426. The GPUI client still needs Claude’s C1 binding.
 
 **Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
 

@@ -7,6 +7,7 @@ use goosic_shell_support::{player_text, queue_engine::QueueEngine};
 
 mod navigation;
 mod operations;
+mod snapshots;
 
 #[derive(Default)]
 pub enum UpdateStatus {
@@ -21,6 +22,10 @@ pub enum UpdateStatus {
 /// The account snapshot includes the profile UUID. No web credentials belong here.
 #[derive(Default)]
 pub struct ShellState {
+    pub accounts_failed: bool,
+    pub settings_failed: bool,
+    accounts_read: Option<uuid::Uuid>,
+    settings_read: Option<uuid::Uuid>,
     pub accounts: Option<AccountsSnapshot>,
     connection: Option<navigation::Connection>,
     pending: Option<navigation::Pending>,
