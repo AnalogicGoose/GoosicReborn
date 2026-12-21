@@ -633,8 +633,38 @@ failures and correction are recorded in [LINUX_SHELL.md](LINUX_SHELL.md#linux-al
 
 These are implementation seams, not permission to change product composition or action meaning.
 A platform without blur still has a floating capsule; a platform without SF Symbols still has
-Play/Pause in the same role. Never reintroduce SwiftCrossUI or a shared view runtime to obtain
-parity. Shared rules belong in Rust/protocol contracts, and each native shell renders them.
+Play/Pause in the same role. Never reintroduce SwiftCrossUI or a view runtime shared with the
+Mac to obtain parity. Shared rules belong in Rust/protocol contracts, and each native shell
+renders them.
+
+### The GPUI shell on Windows and Linux
+
+On 2026-12-20 the owner chose one shell for Windows and Linux: `apps/goosic-gpui`, in Rust on
+GPUI, with its glass drawn by SparkGlass ([GPUI_SHELL_PLAN.md](GPUI_SHELL_PLAN.md)). It replaces
+the WinUI shell at full parity, and the GTK shell. The Mac keeps SwiftUI and Apple's glass, so
+the rule above still holds where it matters: no view runtime is shared with the Mac. For the
+GPUI shell, the Windows and Linux columns of the table above read:
+
+- **Shell and window:** a GPUI window with the system's decorations.
+- **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
+- **Icons:** one icon set for both systems, to be chosen in phase 1.
+- **Motion:** the kit's named motions.
+- **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
+
+Its tokens live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`. Where this document gives
+no number, these choices were made there, and they are recorded here so the next change starts
+from them:
+
+- **Shelf title: 20 semibold.** The WinUI reference; the Mac uses its 15-point title style.
+- **Page title: 30, collection title: 32,** as this document says. The WinUI 36 is not carried
+  over.
+- **Cards: 158,** following this document's call to align density with the Mac. The gaps are 16
+  in a carousel, and 18 and 22 in a grid, with a 24 gutter. WinUI's 196, 14 and 26 are not
+  carried over.
+- **Search field radius: 8,** the Windows correction; the Mac keeps its capsule.
+- **Sidebar:** a 64 rail below 1008 points of window width, 236 docked, and 280 from 1200, as
+  on Windows.
+- **Tertiary text: the primary colour at 45 %.** No source names one yet.
 
 The audit combines static source review, the user's macOS screenshots and corrections, and
 synthetic GTK desktop captures from the October 9 parity branch. Earlier Linux observations

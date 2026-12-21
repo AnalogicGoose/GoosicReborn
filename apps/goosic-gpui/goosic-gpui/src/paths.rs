@@ -1,0 +1,38 @@
+//! Where the shell finds the two programs it starts.
+//!
+//! An installed shell runs them from beside its own executable, found by path and never on
+//! `PATH`, as the GTK shell runs `goosic-service`. A development build falls back to the
+//! repository's build folders. An environment variable overrides both, for tests.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn beside_this_program(name: &str) -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?.parent()?.join(executable(name));
+    path.is_file().then_some(path)
+}
+
+/// `goosic-service`: `GOOSIC_SERVICE_PATH`, then beside this program, then the root
+/// workspace's release build.
+pub fn service() -> OsString {
+    std::env::var_os("GOOSIC_SERVICE_PATH")
+        .or_else(|| beside_this_program("goosic-service").map(Into::into))
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/release")
+                .join(executable("goosic-service"))
+                .into()
+        })
+}
+
+/// `goosic-web-host`: `GOOSIC_WEB_HOST_PATH`, then beside this program. It is a member of this
+/// workspace, so a development build puts it there already.
+pub fn web_host() -> OsString {
+    std::env::var_os("GOOSIC_WEB_HOST_PATH")
+        .or_else(|| beside_this_program("goosic-web-host").map(Into::into))
+        .unwrap_or_else(|| executable("goosic-web-host").into())
+}
