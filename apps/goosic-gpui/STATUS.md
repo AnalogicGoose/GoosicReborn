@@ -47,7 +47,7 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** one-shot review of #406, then C1 and C2 stacked on `feature/gpui-scaffold`.
+**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. Next, C1 and C2.
 
 **Next up** (Codex rewrites this list as it goes):
 
@@ -64,17 +64,16 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
-**Doing (2026-12-20):** reviewed #406 (flagged Windows `gpui_renderer_d3d11` `PrimitiveBatch::Glasses` match error and missing Linux `wayland`/`x11` features on `gpui_platform`); opened CI pull request (`feature/gpui-ci`); landing `PARITY.md` next.
+**Doing (2026-12-20):** reviewed #406; opened #407 (CI for `apps/goosic-gpui`) and `PARITY.md` (`feature/gpui-parity`); starting Phase 1 headless wgpu glass snapshots, Windows installer + Linux Flatpak packaging, and SMTC + MPRIS transport next.
 
 **Next up:**
 
-1. `PARITY.md` from the WinUI sources (`feature/gpui-parity`).
-2. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
-3. SMTC and MPRIS for play, pause, next and previous.
-4. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
-5. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
+1. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
+2. SMTC and MPRIS for play, pause, next and previous.
+3. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
+4. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
    Narrator and Orca audits.
 
 **Awaiting live check:** nothing yet.
 
-**Blocked on:** #406 cross-platform fork/feature fixes before `shell-gpui` can pass on Windows and build the Wayland/X11 + wgpu path on Linux.
+**Blocked on:** #406 cross-platform fork/feature fixes before `shell-gpui` passes on Windows and compiles the Wayland/X11 + wgpu path on Linux.

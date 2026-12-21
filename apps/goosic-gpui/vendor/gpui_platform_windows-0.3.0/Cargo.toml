@@ -31,9 +31,10 @@ ignored = ["scap"]
 
 [features]
 d3d11 = ["dep:gpui_renderer_d3d11"]
+# GOOSIC-SPIKE: Direct3D 11 is off. Its renderer is not vendored and cannot draw the fork's glass
+# primitive (its match over PrimitiveBatch has no Glasses arm). Windows draws through wgpu instead.
 default = [
     "gpui/default",
-    "d3d11",
 ]
 screen-capture = [
     "gpui/screen-capture",
