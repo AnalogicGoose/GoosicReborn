@@ -1,0 +1,29 @@
+[package]
+name = "goosic-gpui"
+description = "Goosic's shell for Windows and Linux, on GPUI with SparkGlass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+goosic-gpui-kit = { path = "../goosic-gpui-kit" }
+gpui.workspace = true
+gpui_platform.workspace = true
+goosic-protocol.workspace = true
+goosic-shell-support.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+env_logger = "0.11"
+futures = "0.3"
+raw-window-handle = "0.6"
+
+# The in-process WKWebView host from the spike, kept for comparison with goosic-web-host
+# (GOOSIC_SPIKE_IN_PROCESS=1). macOS is a development platform for this shell, not a product one.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSJSONSerialization", "NSData", "NSString", "NSURL", "NSURLRequest", "NSUUID", "NSError", "NSGeometry", "NSObject"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder"] }
+objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKScriptMessage", "WKScriptMessageHandler", "WKFrameInfo", "WKSecurityOrigin", "WKWebsiteDataStore", "WKNavigation"] }

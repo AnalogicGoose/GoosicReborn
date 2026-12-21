@@ -1,22 +1,25 @@
-//! Goosic GPUI shell spike. See FINDINGS.md.
+//! Goosic's shell for Windows and Linux. See docs/GPUI_SHELL_PLAN.md.
+//!
+//! Still the spike's single Home screen; phase 1 replaces it with real screens on `ShellState`.
 //!
 //! A Home screen laid out like the Mac app's: a glass sidebar, shelves of cards, and a floating
 //! glass player pill. The glass is SparkGlass, drawn by the spike's patched GPUI wgpu renderer.
 
-mod glass;
+mod paths;
 mod helper;
 mod playback;
 
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, rgb, size, App, Bounds, Context,
-    FontWeight, Hsla, Role, SharedString, Window, WindowBounds, WindowOptions,
+    prelude::*, div, px, rgb, size, App, Bounds, Context, Role, SharedString, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_platform::application;
-use spark_glass::GlassPreset;
+use goosic_gpui_kit::{
+    glass_surface, Artwork, ButtonStyle, Card, Glass, Heading, IconButton, ListRow, Radius, Shelf,
+    Size, Slider, Space, TextRole, Theme,
+};
 
-use crate::glass::glass;
-
-struct Card {
+struct Sample {
     title: &'static str,
     subtitle: &'static str,
     from: u32,
@@ -24,28 +27,30 @@ struct Card {
     angle: f32,
 }
 
-const LISTEN_AGAIN: &[Card] = &[
-    Card { title: "So High", subtitle: "Song • Doja Cat", from: 0x8e2de2, to: 0xf000ff, angle: 135. },
-    Card { title: "夜に駆ける", subtitle: "Song • YOASOBI", from: 0xff0844, to: 0xffb199, angle: 200. },
-    Card { title: "봄날", subtitle: "Song • BTS", from: 0x43e97b, to: 0x38f9d7, angle: 45. },
-    Card { title: "تملي معاك", subtitle: "أغنية • عمرو دياب", from: 0xfa709a, to: 0xfee140, angle: 90. },
-    Card { title: "🔥 Hot Hits 🎧", subtitle: "Playlist • 50 songs", from: 0x30cfd0, to: 0x330867, angle: 160. },
-    Card { title: "Perfect Strangers", subtitle: "Song • Jonas Blue", from: 0x00c6fb, to: 0x005bea, angle: 300. },
+const LISTEN_AGAIN: &[Sample] = &[
+    Sample { title: "So High", subtitle: "Song • Doja Cat", from: 0x8e2de2, to: 0xf000ff, angle: 135. },
+    Sample { title: "夜に駆ける", subtitle: "Song • YOASOBI", from: 0xff0844, to: 0xffb199, angle: 200. },
+    Sample { title: "봄날", subtitle: "Song • BTS", from: 0x43e97b, to: 0x38f9d7, angle: 45. },
+    Sample { title: "تملي معاك", subtitle: "أغنية • عمرو دياب", from: 0xfa709a, to: 0xfee140, angle: 90. },
+    Sample { title: "🔥 Hot Hits 🎧", subtitle: "Playlist • 50 songs", from: 0x30cfd0, to: 0x330867, angle: 160. },
+    Sample { title: "Perfect Strangers", subtitle: "Song • Jonas Blue", from: 0x00c6fb, to: 0x005bea, angle: 300. },
 ];
 
-const DAILY: &[Card] = &[
-    Card { title: "Discover Mix", subtitle: "RAAHIIM, Jackson 5", from: 0x2b5876, to: 0x4e4376, angle: 120. },
-    Card { title: "Purpose Is Glorious", subtitle: "Natalie Holt • 8.8M plays", from: 0xf6d365, to: 0xfda085, angle: 30. },
-    Card { title: "SI NO ES CONTIGO", subtitle: "Cris Mj, Kali Uchis", from: 0x0f2027, to: 0x2c5364, angle: 180. },
-    Card { title: "아무노래", subtitle: "Zico • 120M plays", from: 0xa18cd1, to: 0xfbc2eb, angle: 250. },
-    Card { title: "GIRLS", subtitle: "The Kid LAROI • 69M plays", from: 0xff9a9e, to: 0xfecfef, angle: 10. },
-    Card { title: "Mind Over Matter", subtitle: "Young the Giant", from: 0x13547a, to: 0x80d0c7, angle: 330. },
+const DAILY: &[Sample] = &[
+    Sample { title: "Discover Mix", subtitle: "RAAHIIM, Jackson 5", from: 0x2b5876, to: 0x4e4376, angle: 120. },
+    Sample { title: "Purpose Is Glorious", subtitle: "Natalie Holt • 8.8M plays", from: 0xf6d365, to: 0xfda085, angle: 30. },
+    Sample { title: "SI NO ES CONTIGO", subtitle: "Cris Mj, Kali Uchis", from: 0x0f2027, to: 0x2c5364, angle: 180. },
+    Sample { title: "아무노래", subtitle: "Zico • 120M plays", from: 0xa18cd1, to: 0xfbc2eb, angle: 250. },
+    Sample { title: "GIRLS", subtitle: "The Kid LAROI • 69M plays", from: 0xff9a9e, to: 0xfecfef, angle: 10. },
+    Sample { title: "Mind Over Matter", subtitle: "Young the Giant", from: 0x13547a, to: 0x80d0c7, angle: 330. },
 ];
 
 /// A public song; any YouTube Music video id works.
 const VIDEO_ID: &str = "dQw4w9WgXcQ";
 
 struct Shell {
+    /// Appearance now lives in the kit's `Theme` global; kept so `Shell::new` is unchanged.
+    #[allow(dead_code)]
     dark: bool,
     status: playback::Status,
     client: Option<std::sync::Arc<goosic_shell_support::ServiceClient>>,
@@ -275,77 +280,44 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn card(card: &Card) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .w(px(180.))
-        .flex_none()
-        .child(
-            div()
-                .size(px(180.))
-                .rounded(px(8.))
-                .bg(linear_gradient(
-                    card.angle,
-                    linear_color_stop(rgb(card.from), 0.),
-                    linear_color_stop(rgb(card.to), 1.),
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .truncate()
-                .child(card.title),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(0x6b6b70))
-                .truncate()
-                .child(card.subtitle),
-        )
+fn gradient(from: u32, to: u32, angle: f32) -> Artwork {
+    Artwork::Gradient { from: rgb(from).into(), to: rgb(to).into(), angle }
 }
 
-fn shelf(title: &'static str, cards: &'static [Card]) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().flex().gap_4().children(cards.iter().map(card)))
+fn shelf(id: &'static str, title: &'static str, samples: &'static [Sample]) -> Shelf {
+    let count = samples.len();
+    Shelf::new(id, title).items(samples.iter().enumerate().map(move |(i, sample)| {
+        Card::new(
+            SharedString::from(format!("{id}-{i}")),
+            sample.title,
+            gradient(sample.from, sample.to, sample.angle),
+        )
+        .subtitle(sample.subtitle)
+        .position(i + 1, count)
+    }))
 }
 
-fn nav_item(label: &'static str, selected: bool) -> impl IntoElement {
-    div()
-        .id(label)
-        .role(Role::Button)
-        .aria_label(label)
-        .px_3()
-        .py(px(7.))
-        .rounded(px(8.))
-        .text_size(px(15.))
-        .when(selected, |item| {
-            item.bg(Hsla::from(rgb(0x000000)).opacity(0.07))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .child(label)
-}
-
-fn section(label: &'static str) -> impl IntoElement {
+fn sidebar_header(label: &'static str, theme: &Theme) -> impl IntoElement {
+    let style = theme.text(TextRole::SidebarHeader);
     div()
         .px_3()
         .pt_4()
         .pb_1()
-        .text_size(px(12.))
-        .text_color(rgb(0x7a7a80))
+        .text_size(style.size)
+        .font_weight(style.weight)
+        .text_color(style.color)
         .child(label)
 }
 
+fn sidebar_row(label: &'static str, selected: bool) -> impl IntoElement {
+    ListRow::new(SharedString::from(format!("nav-{label}")), label)
+        .selected(selected)
+        .on_click(|_, _, _| {})
+}
+
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = self.dark;
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
         let now_playing = if self.status.state.is_empty() {
             "Never Gonna Give You Up".to_owned()
         } else {
@@ -360,13 +332,18 @@ impl Render for Shell {
             "{}  ·  Rust acknowledged {} samples",
             self.status.line, self.status.samples_accepted
         );
+        let title = theme.text(TextRole::PlayerTitle);
+        let subtitle = theme.text(TextRole::PlayerSubtitle);
+
         let sidebar = div()
             .absolute()
-            .top(px(8.))
-            .left(px(8.))
-            .bottom(px(8.))
-            .w(px(220.))
-            .child(glass(GlassPreset::Card, dark))
+            .top(Size::SIDEBAR_INSET)
+            .left(Size::SIDEBAR_INSET)
+            .bottom(Size::SIDEBAR_INSET)
+            .w(Size::SIDEBAR_DOCKED)
+            .rounded(Radius::SIDEBAR)
+            .relative()
+            .child(glass_surface(Glass::SidebarOverlay, &theme))
             .child(
                 div()
                     .relative()
@@ -374,94 +351,89 @@ impl Render for Shell {
                     .flex_col()
                     .p_2()
                     .pt(px(44.))
-                    .child(nav_item("Search", false))
-                    .child(nav_item("Home", true))
-                    .child(section("Discover"))
-                    .child(nav_item("Explore", false))
-                    .child(nav_item("Charts", false))
-                    .child(nav_item("Moods & genres", false))
-                    .child(nav_item("New releases", false))
-                    .child(section("Library"))
-                    .child(nav_item("Liked Music", false))
-                    .child(nav_item("Artists", false))
-                    .child(nav_item("Albums", false))
-                    .child(nav_item("History", false))
-                    .child(section("Playlists"))
-                    .child(nav_item("chill", false))
-                    .child(nav_item("日本のポップ", false))
-                    .child(nav_item("케이팝", false))
-                    .child(nav_item("أغاني عربية", false)),
+                    .child(sidebar_row("Search", false))
+                    .child(sidebar_row("Home", true))
+                    .child(sidebar_header("Discover", &theme))
+                    .child(sidebar_row("Explore", false))
+                    .child(sidebar_row("Charts", false))
+                    .child(sidebar_row("Moods & genres", false))
+                    .child(sidebar_row("New releases", false))
+                    .child(sidebar_header("Library", &theme))
+                    .child(sidebar_row("Liked Music", false))
+                    .child(sidebar_row("Artists", false))
+                    .child(sidebar_row("Albums", false))
+                    .child(sidebar_row("History", false))
+                    .child(sidebar_header("Playlists", &theme))
+                    .child(sidebar_row("chill", false))
+                    .child(sidebar_row("日本のポップ", false))
+                    .child(sidebar_row("케이팝", false))
+                    .child(sidebar_row("أغاني عربية", false)),
             );
 
         let content = div()
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(236.))
+            .left(Size::SIDEBAR_INSET + Size::SIDEBAR_DOCKED + Space::S)
             .right_0()
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap_6()
+            .gap(Space::SHELF_GAP)
             .pt(px(40.))
-            .pl(px(28.))
-            .child(
-                div()
-                    .id("home-heading")
-                    .role(Role::Heading)
-                    .aria_level(1)
-                    .aria_label("Home")
-                    .text_size(px(30.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Home"),
-            )
-            .child(shelf("Listen again", LISTEN_AGAIN))
-            .child(shelf("Your daily discover", DAILY));
+            .pl(Space::GUTTER)
+            .child(Heading::new("home-heading", "Home", 1))
+            .child(shelf("listen-again", "Listen again", LISTEN_AGAIN))
+            .child(shelf("daily-discover", "Your daily discover", DAILY));
 
         let player = div()
             .absolute()
             // Over the second shelf, as when the page scrolls beneath the player.
             .bottom(px(110.))
             .left(px(360.))
-            .w(px(620.))
-            .h(px(64.))
-            .child(glass(GlassPreset::PlayerPill, dark))
+            .w(Size::PLAYER_MAX_WIDTH)
+            .h(Size::PLAYER_HEIGHT)
+            .relative()
+            .child(glass_surface(Glass::PlayerPill, &theme))
             .child(
                 div()
                     .relative()
                     .size_full()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap_3()
                     .px_5()
+                    .child(IconButton::new("previous", "⏮", "Previous").on_click(|_, _, _| {}))
+                    .child(IconButton::new("pause", "⏸", "Pause").on_click(|_, _, _| {}))
+                    .child(IconButton::new("next", "⏭", "Next").on_click(|_, _, _| {}))
                     .child(
                         div()
-                            .flex()
-                            .gap_3()
-                            .text_size(px(18.))
-                            .child(div().id("previous").role(Role::Button).aria_label("Previous").child("⏮"))
-                            .child(div().id("pause").role(Role::Button).aria_label("Pause").child("⏸"))
-                            .child(div().id("next").role(Role::Button).aria_label("Next").child("⏭")),
-                    )
-                    .child(
-                        div()
-                            .size(px(40.))
-                            .rounded(px(6.))
-                            .bg(linear_gradient(
-                                135.,
-                                linear_color_stop(rgb(0x8e2de2), 0.),
-                                linear_color_stop(rgb(0xf000ff), 1.),
-                            )),
+                            .size(Size::PLAYER_COVER)
+                            .rounded(Radius::ARTWORK)
+                            .overflow_hidden()
+                            .flex_none()
+                            .child(match gradient(0x8e2de2, 0xf000ff, 135.) {
+                                Artwork::Gradient { from, to, angle } => div()
+                                    .size_full()
+                                    .bg(gpui::linear_gradient(
+                                        angle,
+                                        gpui::linear_color_stop(from, 0.),
+                                        gpui::linear_color_stop(to, 1.),
+                                    )),
+                                _ => div(),
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(title.size)
+                                    .font_weight(title.weight)
+                                    .text_color(title.color)
                                     .id("now-playing")
                                     .role(Role::Label)
                                     .aria_label(SharedString::from(now_playing.clone()))
@@ -469,40 +441,34 @@ impl Render for Shell {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(0x55555a))
+                                    .text_size(subtitle.size)
+                                    .text_color(subtitle.color)
                                     .truncate()
                                     .child(status_line),
                             ),
                     )
-                    .child(div().text_size(px(16.)).child("•••   🔊")),
+                    .child(div().w(px(100.)).flex_none().child(Slider::new("volume", "Volume", 0.8))),
+            );
+
+        let like = div()
+            .absolute()
+            .top(px(196.))
+            .left(px(402.))
+            .child(
+                IconButton::new("like", "♥", "Like")
+                    .size(px(44.))
+                    .style(ButtonStyle::Glass)
+                    .on_click(|_, _, _| {}),
             );
 
         div()
             .size_full()
             .relative()
-            .bg(rgb(if dark { 0x1c1c1e } else { 0xf3f3f5 }))
-            .text_color(rgb(if dark { 0xf5f5f7 } else { 0x1d1d1f }))
+            .bg(theme.colors.background)
+            .text_color(theme.colors.text_primary)
             .font_family(".SystemUIFont")
             .child(content)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(196.))
-                    .left(px(402.))
-                    .size(px(44.))
-                    .child(glass(GlassPreset::Circle, dark))
-                    .child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(18.))
-                            .child("♥"),
-                    ),
-            )
+            .child(like)
             .child(sidebar)
             .child(player)
     }
@@ -511,10 +477,12 @@ impl Render for Shell {
 fn main() {
     env_logger::init();
     application().run(|cx: &mut App| {
+        cx.set_global(Theme::new(false));
         let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Shell::new(window, cx)),
