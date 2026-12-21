@@ -2251,6 +2251,7 @@ dependencies = [
  "serde_json",
  "tao",
  "uuid",
+ "webkit2gtk",
  "wry",
 ]
 

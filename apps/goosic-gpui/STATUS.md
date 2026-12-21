@@ -59,8 +59,8 @@ merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operatio
 
 **Next up:**
 
-1. Layout #419, seek #420, outcomes #421. Profile isolation and download denial on `feature/gpui-host-profiles`.
-2. Main-frame navigation policy. Remove the guest compatibility
+1. Layout #419, seek #420, outcomes #421, profiles #422. Playback navigation on `feature/gpui-host-navigation`.
+2. Stage sign-in in a fresh profile. Remove the guest compatibility
    command once Claude migrates the shell client to C1.
 3. Sign-in, private catalog, likes, library and playlist editing.
 4. Lyrics, saved queue, sleep timer, stall recovery, page swaps and player mesh.

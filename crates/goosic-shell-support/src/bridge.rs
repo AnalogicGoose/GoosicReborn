@@ -479,6 +479,31 @@ const OBSERVER_END: &str = r#"
 })();
 "#;
 
+/// The official main document and its empty staging page. Embedded frames
+/// are outside this decision. A blank document is never a bridge origin.
+pub fn allows_player_document(url: &str) -> bool {
+    url == "about:blank" || crate::login::is_exact_completion_origin(url)
+}
+
+#[test]
+fn player_documents_are_restricted_to_the_official_origin() {
+    assert!(allows_player_document("about:blank"));
+    assert!(allows_player_document(
+        "https://music.youtube.com:443/watch?v=abcdefghijk"
+    ));
+    for value in [
+        "http://music.youtube.com",
+        "https://music.youtube.com:444/",
+        "https://music.youtube.com.example/",
+        "https://other@music.youtube.com/",
+        "data:text/html,example",
+        "file:///test",
+        "about:blank?x",
+    ] {
+        assert!(!allows_player_document(value));
+    }
+}
+
 /// Same document-start preference as OfficialVolumeBootstrap.swift and WinUI's
 /// PrimeVolumeAsync. Apply it to every element, including advertisements.
 pub fn volume_bootstrap(gain: f64, muted: bool) -> String {

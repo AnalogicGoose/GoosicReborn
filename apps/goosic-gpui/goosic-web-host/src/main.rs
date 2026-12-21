@@ -16,6 +16,7 @@
 //! never needs to host a web engine itself.
 
 mod input;
+mod navigation;
 mod play;
 mod profile;
 use goosic_web_host::protocol::Outcome;
@@ -47,6 +48,7 @@ fn error(code: Code) {
 enum UserEvent {
     PlayResult(uuid::Uuid, Outcome),
     SeekFailed(String),
+    NavigationRefused(String),
     Load {
         video_id: String,
         generation: u64,
@@ -174,6 +176,15 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::NavigationRefused(token)) => {
+                if load.as_ref().is_some_and(|l| l.token == token) {
+                    web_view = None;
+                    load = None;
+                    report(&Report::NavigationRefused {
+                        surface: goosic_web_host::protocol::Surface::Playback,
+                    });
+                }
+            }
             Event::UserEvent(UserEvent::SeekFailed(token)) => {
                 if load.as_ref().is_some_and(|l| l.token == token) {
                     error(Code::Unavailable);
@@ -280,7 +291,7 @@ fn main() {
                     Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
                     None => observer,
                 };
-                match build_web_view(active, &window, &video_id, &observer, proxy.clone()) {
+                match build_web_view(active, &window, &video_id, &observer, token.clone(), proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
                         error(Code::Unavailable);
@@ -414,11 +425,7 @@ fn main() {
 /// The same two checks the native hosts make, in the same order: where the message came from,
 /// then the shared validation against this load.
 fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent, String> {
-    let from_official_page = url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .is_some_and(|host| host == bridge::ALLOWED_HOST || host == "music.youtube.com:443");
-    if !from_official_page {
+    if !goosic_shell_support::login::is_exact_completion_origin(url) {
         return Err("it did not come from the official page".into());
     }
     let event = bridge::parse_event(body.as_bytes()).ok_or("an invalid bridge message")?;
@@ -463,12 +470,16 @@ fn build_web_view(
     window: &tao::window::Window,
     video_id: &str,
     observer: &str,
+    token: String,
     proxy: EventLoopProxy<UserEvent>,
 ) -> wry::Result<wry::WebView> {
     let url = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
+    let sender = proxy.clone();
+    let refused = move || {
+        let _ = sender.send_event(UserEvent::NavigationRefused(token.clone()));
+    };
     let builder = profile
         .builder()
-        .with_url(url)
         .with_autoplay(true)
         .with_initialization_script_for_main_only(observer, true)
         .with_ipc_handler(move |request| {
@@ -477,6 +488,9 @@ fn build_web_view(
                 body: request.into_body(),
             });
         });
+
+    #[cfg(any(target_os = "macos", windows))]
+    let builder = navigation::protect(builder, refused);
 
     #[cfg(target_os = "macos")]
     let builder = {
@@ -507,10 +521,13 @@ fn build_web_view(
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("tao's GTK container");
-        return builder.build_gtk(vbox);
+        let view = builder.build_gtk(vbox)?;
+        navigation::protect(&view, refused);
+        view.load_url(&url)?;
+        Ok(view)
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    builder.build(window)
+    builder.with_url(url).build(window)
 }
 
 fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
