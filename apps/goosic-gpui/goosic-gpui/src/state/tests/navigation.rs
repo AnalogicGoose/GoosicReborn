@@ -70,3 +70,27 @@ fn cancellation_and_account_changes_invalidate_outstanding_reads() {
     assert!(state.page.is_none());
     assert!(state.history.is_empty());
 }
+
+#[test]
+fn a_page_that_failed_is_the_one_tried_again() {
+    let mut state = ShellState::default();
+    let ticket = state.begin_page("home".into(), Direction::Push);
+    assert_eq!(state.loading(), Some("home"));
+    assert!(!state.finish_page(ticket, None));
+    assert_eq!((state.loading(), state.failed()), (None, Some("home")));
+
+    succeed(&mut state, "home", Direction::Push);
+    assert_eq!(state.failed(), None);
+    let ticket = state.begin_page("charts".into(), Direction::Push);
+    assert!(!state.finish_page(ticket, None));
+    // The page on screen has not changed, but Try again is about the one that did not come.
+    assert_eq!(
+        (state.route.as_str(), state.failed()),
+        ("home", Some("charts"))
+    );
+
+    let ticket = state.begin_page("home".into(), Direction::Continue);
+    assert!(state.loading_more() && state.loading().is_none());
+    assert!(!state.finish_page(ticket, None));
+    assert!(state.more_failed() && state.failed().is_none());
+}

@@ -1,11 +1,12 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
-use super::{snapshots::Reply, ShellState, Unavailable};
+use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
 use goosic_protocol::{CatalogPage, RequestPayload};
 use goosic_shell_support::catalog::PageView;
-use goosic_shell_support::{client::ServiceClient, navigation::Route};
+use goosic_shell_support::client::ServiceClient;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Push,
     Replace,
@@ -55,8 +56,8 @@ impl ShellState {
         route: String,
         direction: Direction,
     ) -> Result<(), Unavailable> {
-        let id = Route::from_raw(&route)
-            .and_then(Route::catalog_route)
+        let (read, id) = Place::parse(&route)
+            .and_then(|place| place.read())
             .ok_or(Unavailable("catalog route"))?;
         let connection = self.connection.as_ref().ok_or(Unavailable("service"))?;
         let client = connection.client.clone();
@@ -77,8 +78,8 @@ impl ShellState {
             );
             "catalog.continue"
         } else {
-            request.catalog_id = Some(id.into());
-            "catalog.browse"
+            request.catalog_id = Some(id);
+            read
         };
         let ticket = self.begin_page(route, direction);
         if client
@@ -102,6 +103,41 @@ impl ShellState {
         self.pending.as_ref().is_some_and(|p| p.ticket == ticket)
     }
 
+    /// The page on its way, before it replaces the one on screen.
+    pub fn loading(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .filter(|p| p.direction != Direction::Continue)
+            .map(|p| p.route.as_str())
+    }
+
+    /// The page asked for last, when it did not load.
+    pub fn failed(&self) -> Option<&str> {
+        let (route, direction) = self.failed.as_ref()?;
+        (*direction != Direction::Continue).then_some(route)
+    }
+
+    pub fn loading_more(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.direction == Direction::Continue)
+    }
+
+    /// The next part of the page on screen did not load.
+    pub fn more_failed(&self) -> bool {
+        matches!(self.failed, Some((_, Direction::Continue)))
+    }
+
+    /// Asks again for what failed, the way it was asked for: a page that never arrived is still a
+    /// step forward, and one Back was going to is still a step back.
+    pub(super) fn retry(&mut self) -> Result<(), Unavailable> {
+        let (route, direction) = self
+            .failed
+            .clone()
+            .unwrap_or_else(|| (self.route.clone(), Direction::Replace));
+        self.browse(route, direction)
+    }
+
     pub(super) fn begin_page(&mut self, route: String, direction: Direction) -> u64 {
         self.revision = self
             .revision
@@ -114,6 +150,7 @@ impl ShellState {
             epoch: self.account_scope(),
         });
         self.page_failed = false;
+        self.failed = None;
         self.revision
     }
 
@@ -126,9 +163,10 @@ impl ShellState {
         }
         let Some(page) = page else {
             self.page_failed = true;
+            self.failed = Some((request.route, request.direction));
             return false;
         };
-        let mut view = PageView::from_wire(&page);
+        let mut view = self.shown(PageView::from_wire(&page));
         let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
         match request.direction {
             Direction::Continue => {

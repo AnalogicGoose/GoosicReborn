@@ -1,13 +1,20 @@
 //! C2. Hold one `gpui::Entity<ShellState>` per session. Screens read snapshots and
-//! call the mapped operations inside entity updates. Only the coordinator may
-//! translate queue effects into service requests. A Play effect is never a lease.
+//! call the mapped operations inside entity updates, then carry out `take_orders`.
+//! An order to play is never a lease: the player asks Rust for one first.
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
 use goosic_protocol::{AccountsSnapshot, LyricsDocument, PlaybackState, SettingsSnapshot};
+use goosic_shell_support::catalog::Track;
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
+use std::collections::HashMap;
 
 mod navigation;
 mod operations;
+mod place;
+mod playing;
 mod snapshots;
+
+pub use place::Place;
+pub use playing::Order;
 
 #[derive(Default)]
 pub enum UpdateStatus {
@@ -31,12 +38,18 @@ pub struct ShellState {
     pending: Option<navigation::Pending>,
     revision: u64,
     pub page_failed: bool,
+    failed: Option<(String, navigation::Direction)>,
     pub route: String,
     pub history: Vec<String>,
     pub page: Option<goosic_shell_support::catalog::PageView>,
     pub next_cursor: Option<String>,
     page_epoch: Option<u64>,
     queue: QueueEngine,
+    /// The song behind each of the queue's entries.
+    entries: HashMap<u64, Track>,
+    orders: Vec<Order>,
+    /// The page is playing an advertisement, by the player's last acknowledged sample.
+    pub advertisement: bool,
     /// Populated only from a service acknowledgement, never from an optimistic click.
     pub player: Option<PlaybackState>,
     pub lyrics: Option<LyricsDocument>,

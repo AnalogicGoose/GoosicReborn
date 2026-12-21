@@ -13,6 +13,7 @@ pub(super) enum Read {
 
 pub(super) enum Reply {
     Page(u64, Option<CatalogPage>),
+    Radio(u64, Option<CatalogPage>),
     Accounts(Uuid, Option<AccountsSnapshot>),
     Settings(Uuid, Option<SettingsSnapshot>),
 }
@@ -63,6 +64,7 @@ impl ShellState {
             Reply::Page(ticket, page) if self.current_page_request(ticket) => {
                 self.finish_page(ticket, page);
             }
+            Reply::Radio(request, page) => self.radio_answered(request, page),
             Reply::Accounts(ticket, answer) if self.accounts_read == Some(ticket) => {
                 self.accounts_read = None;
                 let Some(snapshot) = answer else {
@@ -89,16 +91,22 @@ impl ShellState {
                     self.pending = None;
                     self.page = None;
                     self.page_failed = false;
+                    self.failed = None;
+                    self.advertisement = false;
                     self.page_epoch = None;
                     self.next_cursor = None;
                     self.history.clear();
                     self.route.clear();
                     self.player = None;
                     self.lyrics = None;
-                    self.queue.handle(Command::Reset);
-                    self.queue.handle(Command::SetRadioAccount {
-                        account_id: snapshot.active_account_id.clone(),
-                    });
+                    self.dispatch(Command::Reset, Vec::new());
+                    self.orders.clear();
+                    self.dispatch(
+                        Command::SetRadioAccount {
+                            account_id: snapshot.active_account_id.clone(),
+                        },
+                        Vec::new(),
+                    );
                 }
                 self.accounts = Some(snapshot);
                 self.accounts_failed = false;
@@ -110,15 +118,20 @@ impl ShellState {
                     return true;
                 };
                 if self.settings.is_none() {
-                    self.queue.handle(Command::Configure {
-                        shuffle: settings.shuffle,
-                        repeat: RepeatMode::from_raw(&settings.repeat_mode)
-                            .unwrap_or(RepeatMode::Off),
-                        autoplay: settings.autoplay,
-                    });
+                    self.dispatch(
+                        Command::Configure {
+                            shuffle: settings.shuffle,
+                            repeat: RepeatMode::from_raw(&settings.repeat_mode)
+                                .unwrap_or(RepeatMode::Off),
+                            autoplay: settings.autoplay,
+                        },
+                        Vec::new(),
+                    );
                 }
                 self.settings = Some(settings);
                 self.settings_failed = false;
+                // Home can arrive before the settings that say what to leave out of it.
+                self.page = self.page.take().map(|page| self.shown(page));
             }
             _ => return false,
         }

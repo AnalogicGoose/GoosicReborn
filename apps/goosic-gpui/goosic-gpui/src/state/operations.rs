@@ -1,7 +1,12 @@
 use super::navigation::Direction;
-use super::{ShellState, Unavailable};
-use goosic_protocol::{CatalogItem, LyricsDocument, PlaybackState};
-use goosic_shell_support::queue_engine::{Command, Outcome, QueueTrack};
+use super::playing::{queued, Order};
+use super::{Place, ShellState, Unavailable};
+use goosic_protocol::{CatalogItem, LyricsDocument, PlaybackState, PreferencesPatch};
+use goosic_shell_support::catalog::Track;
+use goosic_shell_support::navigation::EntityReference;
+use goosic_shell_support::queue_engine::{
+    launch_kind_for, Command, LaunchKind, LaunchSurface, QueueTrack,
+};
 
 // TODO(contract C2): replace each refusal as its provider is connected.
 // A disconnected operation must not alter the visible snapshot or report success.
@@ -18,45 +23,133 @@ macro_rules! pending {
 }
 
 impl ShellState {
+    /// ShellViewModel.Queue.cs:596 PlayFromPage. `index` is the row's place among the page's songs.
+    pub fn play_from_page(&mut self, index: usize) {
+        let kind = Place::parse(&self.route).map_or(LaunchSurface::Shelf, |place| place.surface());
+        self.launch(Some(index), launch_kind_for(kind), None);
+    }
+    /// ShellViewModel.Queue.cs:613 PlayFromShelf
+    pub fn play_from_shelf(&mut self, track: Track) {
+        self.start_station(track);
+    }
+    /// ShellViewModel.Queue.cs:870 PlayPage
+    pub fn play_page(&mut self, shuffle: bool) {
+        self.launch(None, LaunchKind::Ordered, Some(shuffle));
+    }
+    fn launch(&mut self, start: Option<usize>, kind: LaunchKind, shuffle: Option<bool>) {
+        let Some(page) = &self.page else { return };
+        let (songs, title) = (page.listed_tracks(), page.title.clone());
+        if songs.is_empty() || !self.may_change_track() {
+            return;
+        }
+        self.dispatch(
+            Command::Launch {
+                tracks: songs.iter().map(queued).collect(),
+                start,
+                kind,
+                source_title: Some(title).filter(|title| !title.is_empty()),
+                source_key: Some(self.route.clone()),
+                shuffle,
+            },
+            songs,
+        );
+    }
+    /// ShellViewModel.Queue.cs:744 StartStation
+    pub fn start_station(&mut self, seed: Track) {
+        if self.may_change_track() {
+            self.dispatch(
+                Command::StartRadio {
+                    track: queued(&seed),
+                },
+                vec![seed],
+            );
+        }
+    }
+    /// ShellViewModel.Queue.cs:625 Enqueue
+    pub fn enqueue(&mut self, track: Track, next: bool) {
+        let song = queued(&track);
+        let command = if next {
+            Command::PlayNext { track: song }
+        } else {
+            Command::AddToQueue { track: song }
+        };
+        self.dispatch(command, vec![track]);
+    }
+    /// ShellViewModel.Queue.cs:702 MoveAsync. A natural end is the page's own doing and never
+    /// falls inside an advertisement, so it is not held back by one.
+    pub fn move_track(&mut self, forward: bool, natural: bool, position: f64) {
+        if !natural && !self.may_change_track() {
+            return;
+        }
+        let command = match (natural, forward) {
+            (true, _) => Command::Ended,
+            (_, true) => Command::Next,
+            (_, false) => Command::Previous { position },
+        };
+        self.dispatch(command, Vec::new());
+    }
     /// ShellViewModel.Queue.cs:616 JumpTo
-    #[must_use]
-    pub fn jump_to(&mut self, entry: u64) -> Outcome {
-        self.queue.handle(Command::Jump { entry })
+    pub fn jump_to(&mut self, entry: u64) {
+        if self.may_change_track() {
+            self.dispatch(Command::Jump { entry }, Vec::new());
+        }
     }
     /// ShellViewModel.Queue.cs:635 RemoveFromQueue
-    #[must_use]
-    pub fn remove_from_queue(&mut self, entry: u64) -> Outcome {
-        self.queue.handle(Command::Remove { entry })
+    pub fn remove_from_queue(&mut self, entry: u64) {
+        self.dispatch(Command::Remove { entry }, Vec::new());
     }
     /// ShellViewModel.Queue.cs:645 ClearUpcoming
-    #[must_use]
-    pub fn clear_upcoming(&mut self, now: f64) -> Outcome {
-        self.queue.handle(Command::ClearUpcoming { now })
+    pub fn clear_upcoming(&mut self, now: f64) {
+        self.dispatch(Command::ClearUpcoming { now }, Vec::new());
     }
     /// ShellViewModel.Queue.cs:663 UndoClear
-    #[must_use]
-    pub fn undo_clear(&mut self, now: f64) -> Outcome {
-        self.queue.handle(Command::UndoClear { now })
+    pub fn undo_clear(&mut self, now: f64) {
+        self.dispatch(Command::UndoClear { now }, Vec::new());
     }
     /// ShellViewModel.Queue.cs:675 ToggleShuffle
-    #[must_use]
-    pub fn toggle_shuffle(&mut self) -> Outcome {
-        self.queue.handle(Command::ToggleShuffle)
+    pub fn toggle_shuffle(&mut self) {
+        self.dispatch(Command::ToggleShuffle, Vec::new());
     }
     /// ShellViewModel.Queue.cs:683 CycleRepeat
-    #[must_use]
-    pub fn cycle_repeat(&mut self) -> Outcome {
-        self.queue.handle(Command::CycleRepeat)
+    pub fn cycle_repeat(&mut self) {
+        self.dispatch(Command::CycleRepeat, Vec::new());
     }
     /// ShellViewModel.Queue.cs:692 SetSleepAtEndOfSong
-    #[must_use]
-    pub fn set_sleep_at_end_of_song(&mut self, enabled: bool) -> Outcome {
-        self.queue.handle(Command::SetSleepAtEnd { enabled })
+    pub fn set_sleep_at_end_of_song(&mut self, enabled: bool) {
+        self.dispatch(Command::SetSleepAtEnd { enabled }, Vec::new());
     }
     /// ShellViewModel.cs:1185 ReportRefused
-    #[must_use]
-    pub fn report_refused(&mut self, video_id: String) -> Outcome {
-        self.queue.handle(Command::Refused { video_id })
+    pub fn report_refused(&mut self, track: &Track) {
+        self.dispatch(
+            Command::Refused {
+                video_id: track.video_id.clone(),
+            },
+            Vec::new(),
+        );
+        self.orders.push(Order::Say(format!(
+            "“{}” isn’t available to play here, so it was skipped.",
+            track.title
+        )));
+    }
+    /// ShellViewModel.cs:903 CanChangeTrack
+    pub fn can_change_track(&self) -> bool {
+        !self.advertisement
+    }
+    /// ShellViewModel.cs:1644 OpenEntityAsync
+    pub fn open_entity(
+        &mut self,
+        entity: EntityReference,
+        title: String,
+    ) -> Result<(), Unavailable> {
+        self.browse(Place::Entity { entity, title }.key(), Direction::Push)
+    }
+    /// ShellViewModel.Settings.cs:226 RememberVolume
+    pub fn remember_volume(&mut self, volume: f64, muted: bool) {
+        self.save(PreferencesPatch {
+            volume: Some(volume),
+            muted: Some(muted),
+            ..Default::default()
+        });
     }
 
     /// ShellViewModel.cs:1458 LoadRouteAsync
@@ -119,7 +212,7 @@ impl ShellState {
 
     /// ShellViewModel.cs:1971 RetryPageAsync
     pub fn retry_page(&mut self) -> Result<(), Unavailable> {
-        self.browse(self.route.clone(), Direction::Replace)
+        self.retry()
     }
 
     /// ShellViewModel.Account.cs:257 RefreshAccountsAsync
@@ -160,16 +253,10 @@ impl ShellState {
         "ShellViewModel.PlaylistEditing.cs:123 RemoveSelectedAsync" => remove_selected() -> ();
         "ShellViewModel.PlaylistEditing.cs:169 MoveSelectedAsync" => move_selected(up: bool) -> ();
         "ShellViewModel.Queue.cs:251 MoveUpNext" => move_up_next(entry: QueueTrack, delta: i32) -> bool;
-        "ShellViewModel.Queue.cs:596 PlayFromPage" => play_from_page(row: QueueTrack) -> Option<QueueTrack>;
-        "ShellViewModel.Queue.cs:613 PlayFromShelf" => play_from_shelf(card: CatalogItem) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:621 IsQueueEntry" => is_queue_entry(track: QueueTrack) -> bool;
-        "ShellViewModel.Queue.cs:625 Enqueue" => enqueue(track: QueueTrack, next: bool) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:632 Enqueue" => enqueue_card(card: CatalogItem, next: bool) -> Option<QueueTrack>;
-        "ShellViewModel.Queue.cs:702 MoveAsync" => move_track(forward: bool, natural: bool) -> Outcome;
-        "ShellViewModel.Queue.cs:744 StartStation" => start_station(seed: QueueTrack) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:762 StartStation" => start_station_card(card: CatalogItem) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:829 PlayEntityAsync" => play_entity(kind: String, id: String, shuffle: bool) -> Option<QueueTrack>;
-        "ShellViewModel.Queue.cs:870 PlayPage" => play_page(shuffle: bool) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:881 ArtworkFileAsync" => artwork_file_for_track(track: QueueTrack) -> Option<String>;
         "ShellViewModel.Queue.cs:979 LinkFor" => link_for(track: QueueTrack) -> String;
         "ShellViewModel.Queue.cs:983 LinkFor" => link_for_card(card: CatalogItem) -> String;
@@ -180,7 +267,6 @@ impl ShellState {
         "ShellViewModel.Search.cs:83 RefilterSearchAsync" => refilter_search(filter: String) -> ();
         "ShellViewModel.Settings.cs:78 OpenSettingsSection" => open_settings_section(key: Option<String>, title: Option<String>) -> ();
         "ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync" => open_library_section(browse_id: String) -> ();
-        "ShellViewModel.Settings.cs:226 RememberVolume" => remember_volume(volume: f64, muted: bool) -> ();
         "ShellViewModel.Settings.cs:244 SetAutoplayAsync" => set_autoplay(value: bool) -> ();
         "ShellViewModel.Settings.cs:251 SetArtworkBackgroundAsync" => set_artwork_background(value: bool) -> ();
         "ShellViewModel.Settings.cs:257 SetHideExplicitAsync" => set_hide_explicit(value: bool) -> ();
@@ -198,7 +284,6 @@ impl ShellState {
         "ShellViewModel.cs:740 NoteSystemWoke" => note_system_woke() -> ();
         "ShellViewModel.cs:743 NoteListenerPlayback" => note_listener_playback() -> ();
         "ShellViewModel.cs:746 AllowsSystemPlay" => allows_system_play() -> bool;
-        "ShellViewModel.cs:903 CanChangeTrack" => can_change_track() -> bool;
         "ShellViewModel.cs:921 CanAdjustSound" => can_adjust_sound() -> bool;
         "ShellViewModel.cs:1060 ReportLoading" => report_loading(loading: bool) -> ();
         "ShellViewModel.cs:1202 ConfirmEndedByPage" => confirm_ended_by_page(video_id: String) -> bool;
@@ -206,7 +291,6 @@ impl ShellState {
         "ShellViewModel.cs:1379 ReportStatus" => report_status(message: String) -> ();
         "ShellViewModel.cs:1410 DismissToast" => dismiss_toast() -> ();
         "ShellViewModel.cs:1428 StartAsync" => start() -> ();
-        "ShellViewModel.cs:1644 OpenEntityAsync" => open_entity(kind: String, id: String, title: String, remember: bool) -> ();
         "ShellViewModel.cs:1796 SearchAsync" => search(query: String, filter: String, remember: bool, update_input: bool) -> ();
         "ShellViewModel.cs:1895 ReportDetail" => report_detail(message: String) -> ();
         "ShellViewModel.cs:2004 RememberEntityThumbnail" => remember_entity_thumbnail(kind: String, id: String, thumbnail: Option<String>) -> ();
