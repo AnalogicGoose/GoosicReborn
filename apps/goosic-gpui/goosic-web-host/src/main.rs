@@ -16,7 +16,10 @@
 //! never needs to host a web engine itself.
 
 mod input;
+mod play;
+use goosic_web_host::protocol::Outcome;
 use std::io::Write;
+use std::time::Instant;
 
 use goosic_shell_support::{bridge, official_seek::OfficialSeek};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
@@ -41,6 +44,7 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    PlayResult(uuid::Uuid, Outcome),
     SeekFailed(String),
     Load {
         video_id: String,
@@ -78,6 +82,7 @@ const ENGINE: Engine = if cfg!(target_os = "macos") {
 
 /// The current load: its identity, and the checks every bridge message has to pass.
 struct Load {
+    listener: Option<play::Pending>,
     seek: OfficialSeek,
     token: String,
     generation: u64,
@@ -118,13 +123,55 @@ fn main() {
 
     let mut guest = false;
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        *control_flow = load
+            .as_ref()
+            .and_then(|l| l.listener.as_ref())
+            .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline));
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::PlayResult(id, outcome)) => {
+                if let Some(current) = load.as_mut() {
+                    if current
+                        .listener
+                        .take_if(|pending| pending.matches(id))
+                        .is_some()
+                    {
+                        report(&Report::PlayOutcome {
+                            generation: current.generation,
+                            outcome,
+                        });
+                    }
+                }
+            }
+            Event::MainEventsCleared => {
+                if let (Some(view), Some(current)) = (&web_view, &mut load) {
+                    if let Some(pending) = &mut current.listener {
+                        let now = Instant::now();
+                        if let Some((id, script)) = pending.read(now) {
+                            let sender = proxy.clone();
+                            if view
+                                .evaluate_script_with_callback(&script, move |raw| {
+                                    let _ = sender
+                                        .send_event(UserEvent::PlayResult(id, play::decode(&raw)));
+                                })
+                                .is_err()
+                            {
+                                current.listener = None;
+                                error(Code::Unavailable);
+                                return;
+                            }
+                        } else if now >= pending.deadline {
+                            current.listener = None;
+                            error(Code::Timeout);
+                            return;
+                        }
+                    }
+                }
             }
             Event::UserEvent(UserEvent::SeekFailed(token)) => {
                 if load.as_ref().is_some_and(|l| l.token == token) {
@@ -218,6 +265,7 @@ fn main() {
                     }
                 }
                 load = Some(Load {
+                    listener: None,
                     seek: OfficialSeek::new(start_position),
                     token,
                     generation,
@@ -234,12 +282,18 @@ fn main() {
                     });
                     return;
                 };
+                let is_play = matches!(command, Command::Play { .. });
                 let script = match command {
                     Command::Play { generation } if generation == current.generation => {
-                        bridge::play_script(true)
+                        current.play_requests = bridge::PLAY_ATTEMPTS;
+                        let pending = play::Pending::new(Instant::now());
+                        let script = pending.script();
+                        current.listener = Some(pending);
+                        script
                     }
                     Command::Pause { generation } if generation == current.generation => {
                         current.play_requests = bridge::PLAY_ATTEMPTS;
+                        current.listener = None;
                         bridge::PAUSE_SCRIPT.into()
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
@@ -264,6 +318,9 @@ fn main() {
                     }
                 };
                 if view.evaluate_script(&script).is_err() {
+                    if is_play {
+                        current.listener = None;
+                    }
                     error(Code::Unavailable);
                 }
             }
@@ -322,6 +379,11 @@ fn main() {
                 }
             }
             _ => {}
+        }
+        if let Some(pending) = load.as_ref().and_then(|l| l.listener.as_ref()) {
+            if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
+                *control_flow = ControlFlow::WaitUntil(pending.deadline);
+            }
         }
     });
 }
@@ -479,6 +541,7 @@ mod tests {
     #[test]
     fn page_data_never_becomes_a_diagnostic_or_state() {
         let mut load = Load {
+            listener: None,
             seek: OfficialSeek::default(),
             token: "private".into(),
             generation: 1,
