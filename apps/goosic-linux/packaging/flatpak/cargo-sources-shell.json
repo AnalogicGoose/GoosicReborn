@@ -2,8 +2,8 @@
     {
         "type": "git",
         "url": "https://github.com/analogicgoose/sparkglass",
-        "commit": "e14a40a067a1795eaf9f9135cdba7eba2d6c0a2e",
-        "dest": "flatpak-cargo/git/sparkglass-e14a40a"
+        "commit": "bb11105e3d0167cd97a0ce63a0f0a8b652b7b814",
+        "dest": "flatpak-cargo/git/sparkglass-bb11105"
     },
     {
         "type": "archive",
@@ -1139,12 +1139,12 @@
     {
         "type": "shell",
         "commands": [
-            "cp -r --reflink=auto \"flatpak-cargo/git/sparkglass-e14a40a/.\" \"cargo/vendor/spark_glass\""
+            "cp -r --reflink=auto \"flatpak-cargo/git/sparkglass-bb11105/.\" \"cargo/vendor/spark_glass\""
         ]
     },
     {
         "type": "inline",
-        "contents": "[package]\nname = \"spark_glass\"\nversion = \"0.2.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\ndescription = \"Production GPU Liquid Glass material engine in Rust for native desktop apps \u2014 powers GoosicReborn.\"\nlicense = \"MIT\"\nauthors = [\"Analogic Goose\"]\nrepository = \"https://github.com/AnalogicGoose/SparkGlass\"\nreadme = \"README.md\"\nkeywords = [\"graphics\", \"opengl\", \"liquid-glass\", \"shader\", \"ui\"]\ncategories = [\"graphics\", \"rendering\"]\nexclude = [\".github/\", \"AGENTS.md\", \"CLAUDE.md\", \"c_smoke/\", \"docs/\", \"platform/\", \"scripts/\", \"tests/\"]\n\n[lib]\ncrate-type = [\"rlib\", \"cdylib\"]\n\n[[bin]]\nname = \"spark_glass\"\npath = \"src/main.rs\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"sandbox\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"ffi_smoke\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"gtk_glarea\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"gtk_glarea_overlay\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"visual_regression\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"parameter_sweep\"\nrequired-features = [\"test-features\"]\n\n[features]\ndefault = [\"gl\"]\ngl = [\"dep:glow\"]\nffi = [\"gl\"]\nreference = [\"dep:macroquad\", \"dep:image\"]\ntest-features = [\"gl\", \"ffi\", \"reference\"]\n\n[dependencies]\nglam = \"0.27\"\n\n[dependencies.glow]\nversion = \"0.14\"\noptional = true\n\n[dependencies.macroquad]\nversion = \"0.4.16\"\noptional = true\n\n[dependencies.image]\nversion = \"0.24\"\noptional = true\n\n[dev-dependencies]\nimage = \"0.24\"\nwinit = \"0.30\"\nglutin = \"0.32\"\nglutin-winit = \"0.5\"\nraw-window-handle = \"0.6\"\nlibloading = \"0.8\"\n\n[target.\"cfg(target_os = \\\"linux\\\")\".dev-dependencies]\ngtk4 = \"0.11.4\"\n",
+        "contents": "[package]\nname = \"spark_glass\"\nversion = \"0.3.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\ndescription = \"Production GPU Liquid Glass material engine in Rust for native desktop apps \u2014 powers GoosicReborn.\"\nlicense = \"MIT\"\nauthors = [\"Analogic Goose\"]\nrepository = \"https://github.com/AnalogicGoose/SparkGlass\"\nreadme = \"README.md\"\nkeywords = [\"graphics\", \"opengl\", \"liquid-glass\", \"shader\", \"ui\"]\ncategories = [\"graphics\", \"rendering\"]\nexclude = [\".github/\", \"AGENTS.md\", \"CLAUDE.md\", \"c_smoke/\", \"docs/\", \"platform/\", \"scripts/\", \"tests/\"]\n\n[lib]\ncrate-type = [\"rlib\", \"cdylib\"]\n\n[[bin]]\nname = \"spark_glass\"\npath = \"src/main.rs\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"sandbox\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"ffi_smoke\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"gtk_glarea\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"gtk_glarea_overlay\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"visual_regression\"\nrequired-features = [\"test-features\"]\n\n[[example]]\nname = \"parameter_sweep\"\nrequired-features = [\"test-features\"]\n\n[features]\ndefault = [\"gl\"]\ngl = [\"dep:glow\"]\nffi = [\"gl\"]\nreference = [\"dep:macroquad\", \"dep:image\"]\ntest-features = [\"gl\", \"ffi\", \"reference\"]\n\n[dependencies]\nglam = \"0.27\"\n\n[dependencies.glow]\nversion = \"0.14\"\noptional = true\n\n[dependencies.macroquad]\nversion = \"0.4.16\"\noptional = true\n\n[dependencies.image]\nversion = \"0.24\"\noptional = true\n\n[dev-dependencies]\nimage = \"0.24\"\nwinit = \"0.30\"\nglutin = \"0.32\"\nglutin-winit = \"0.5\"\nraw-window-handle = \"0.6\"\nlibloading = \"0.8\"\n\n[target.\"cfg(target_os = \\\"linux\\\")\".dev-dependencies]\ngtk4 = \"0.11.4\"\n",
         "dest": "cargo/vendor/spark_glass",
         "dest-filename": "Cargo.toml"
     },
@@ -1676,7 +1676,7 @@
     },
     {
         "type": "inline",
-        "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"https://github.com/analogicgoose/sparkglass\"]\ngit = \"https://github.com/analogicgoose/sparkglass\"\nreplace-with = \"vendored-sources\"\ntag = \"v0.2.0\"\n",
+        "contents": "[source.vendored-sources]\ndirectory = \"cargo/vendor\"\n\n[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.\"https://github.com/analogicgoose/sparkglass\"]\ngit = \"https://github.com/analogicgoose/sparkglass\"\nreplace-with = \"vendored-sources\"\ntag = \"v0.3.0\"\n",
         "dest": "cargo",
         "dest-filename": "config"
     }

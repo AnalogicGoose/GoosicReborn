@@ -15,7 +15,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
 use crate::liquid_glass::{FrameGlass, Material};
-use spark_glass::GlassStyle;
+use spark_glass::{GlassStyle, MenuStyle};
 
 thread_local! {
     /// Prevents recursive glass snapshots if an underlay ever references a widget containing glass.
@@ -187,7 +187,8 @@ impl GlassKind {
             Self::SegmentedPill => 24.0,
             Self::Capsule | Self::ClearCapsule => 26.0,
             Self::Circle | Self::ClearCircle => 22.0,
-            Self::Card | Self::Menu => 24.0,
+            Self::Card => 24.0,
+            Self::Menu => MenuStyle::new(true).fallback_blur_radius,
         }
     }
 
@@ -205,7 +206,7 @@ impl GlassKind {
             // The icon rail is a full capsule, like the round glass buttons: half its 64 px width.
             Self::SidebarRail => 32.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
-            Self::Menu => 12.0_f32.min(height / 2.0),
+            Self::Menu => MenuStyle::new(true).metrics.panel_radius.min(height / 2.0),
         }
     }
 
@@ -230,8 +231,10 @@ impl GlassKind {
             (Self::ClearCapsule | Self::ClearCircle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.10),
             (Self::Card, false) => gdk::RGBA::new(0.157, 0.157, 0.157, 0.56),
             (Self::Card, true) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.72),
-            (Self::Menu, false) => gdk::RGBA::new(0.157, 0.157, 0.165, 0.74),
-            (Self::Menu, true) => gdk::RGBA::new(0.976, 0.976, 0.984, 0.80),
+            (Self::Menu, light) => {
+                let tint = MenuStyle::new(!light).fallback_tint;
+                gdk::RGBA::new(tint.x, tint.y, tint.z, tint.w)
+            }
         }
     }
 

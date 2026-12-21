@@ -1072,22 +1072,13 @@ popover.goosic-popover > contents {
 }
 /* A glass menu: SparkGlass draws the material inside, so the popover keeps only its shape and the
    soft drop shadow that also sizes its surface, as a macOS menu floats. */
+/* Radius, shadow, text and the selection highlight come from SparkGlass's menu tokens
+   (theme::glass_menu_css, appended after this file). */
 popover.goosic-glass-menu > contents {
   background: transparent;
   border: 0;
   padding: 0;
-  border-radius: 12px;
-  box-shadow: 0 10px 32px alpha(black, 0.38), 0 0 0 1px alpha(black, 0.10);
 }
-.goosic-light popover.goosic-glass-menu > contents {
-  box-shadow: 0 8px 28px alpha(black, 0.18), 0 0 0 1px alpha(black, 0.06);
-}
-popover.goosic-glass-menu goosic-glass label { color: #f6f6f9; }
-.goosic-light popover.goosic-glass-menu goosic-glass label { color: #1d1d24; }
-popover.goosic-glass-menu button.goosic-menu-item:hover { background: #0a84ff; }
-.goosic-light popover.goosic-glass-menu button.goosic-menu-item:hover { background: #007aff; }
-popover.goosic-glass-menu button.goosic-menu-item:hover label,
-popover.goosic-glass-menu button.goosic-menu-item:hover image { color: #ffffff; }
 popover.goosic-popover button {
   background: transparent;
   border: 0;
@@ -1095,22 +1086,8 @@ popover.goosic-popover button {
   padding: 6px 10px;
   box-shadow: none;
 }
-/* A menu row as macOS draws one: glyph and title on the left, a short rounded highlight. */
-popover.goosic-popover button.goosic-menu-item {
-  padding: 5px 10px;
-  min-height: 22px;
-  font-weight: normal;
-}
-popover.goosic-popover button.goosic-menu-item image { opacity: 0.85; }
-popover.goosic-popover button.goosic-menu-item:disabled { opacity: 0.45; }
-popover.goosic-popover separator.goosic-menu-separator {
-  margin: 4px 10px;
-  min-height: 1px;
-  background: alpha(white, 0.10);
-}
-.goosic-light popover.goosic-popover separator.goosic-menu-separator {
-  background: alpha(black, 0.10);
-}
+/* Menu rows and separators, as macOS draws them, are styled from SparkGlass's menu tokens
+   in theme::glass_menu_css. */
 popover.goosic-popover button:hover {
   background: alpha(white, 0.10);
 }
