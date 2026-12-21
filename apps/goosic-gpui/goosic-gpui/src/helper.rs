@@ -58,7 +58,8 @@ impl PlaybackHelper {
                             return;
                         }
                     }
-                    Err(error) => eprintln!("gpui spike: unreadable helper line: {error}"),
+                    // A parse error can quote the line, which may carry page data.
+                    Err(_) => eprintln!("goosic-gpui: unreadable web host line"),
                 }
             }
             let _ = events.unbounded_send(HelperEvent::Gone);

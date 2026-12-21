@@ -18,7 +18,7 @@ purpose and in one pull request, never piecemeal.
 | `gpui_renderer_wgpu` | `wgpu_context.rs`: Metal and DX12 backends allowed, not only Vulkan and GL; `Cargo.toml`: wgpu's `glsl` feature | one renderer on every system |
 | `gpui_platform_macos` | `wgpu_mac_renderer.rs` (new), used instead of the Metal renderer | macOS draws with the same renderer as Linux, for development |
 | `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
-| `gpui_platform_windows` | not yet changed. Phase 1 replaces `src/graphics.rs`'s Direct3D 11 renderer with the wgpu one | Windows draws glass |
+| `gpui_platform_windows` | `Cargo.toml`: the `d3d11` feature is off by default | its renderer is not vendored and has no arm for the glass primitive, so it does not compile against the fork. Until the wgpu renderer lands, Windows builds but cannot open a window |
 
 Known gaps in the fork, each owned by the rendering lead: no disabled state in the
 accessibility tree (`aria_*` has none), and the accessibility tree is published only on the frame
