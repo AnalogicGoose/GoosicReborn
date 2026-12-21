@@ -4,9 +4,10 @@ Instructions for AI coding agents working in this repository. Read this before m
 change; it is short because everything in it is load-bearing.
 
 GoosicReborn is a native rewrite of Goosic: a Rust playback authority with SwiftUI/AppKit
-on macOS, GTK 4 in Rust on Linux, and WinUI 3 on Windows. SwiftCrossUI is removed. Rust decides
-what is allowed; each native shell renders and asks. See [docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md)
-and [docs/LINUX_SHELL.md](docs/LINUX_SHELL.md).
+on macOS and WinUI 3 on Windows, which a GPUI shell drawn with SparkGlass is replacing on
+Windows and Linux ([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed.
+Rust decides what is allowed; each native shell renders and asks. See
+[docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md).
 
 ## 1. Check what branch you are on first
 
@@ -87,8 +88,9 @@ Each native shell owns its platform integrations:
 apps/goosic-swift/Sources/GoosicSwift/
     Core/                 macOS model, protocol DTOs and tested rules
     Platform/macOS/       SwiftUI, AppKit, WebKit, AVFoundation, MediaPlayer
-apps/goosic-linux/         GTK 4, WebKitGTK, GStreamer, MPRIS
-apps/goosic-windows/       WinUI 3, WebView2, Windows media controls
+apps/goosic-linux/         GTK 4, WebKitGTK, GStreamer, MPRIS (superseded by goosic-gpui)
+apps/goosic-windows/       WinUI 3, WebView2, Windows media controls (until goosic-gpui ships)
+apps/goosic-gpui/          GPUI + SparkGlass for Windows and Linux; goosic-web-host (wry)
 ```
 
 Swift platform files keep unique base names (`OfficialPlaybackHost+macOS.swift` and
@@ -161,6 +163,27 @@ without asking:
 
 It lives on `platform/linux`. Anything it needs from `goosic-shell-support` or the protocol
 lands on `development` first.
+
+### The GPUI shell for Windows and Linux
+
+`apps/goosic-gpui` is the shell that replaces WinUI on Windows and GTK on Linux. It is built by
+three assistants to [docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md), which says who owns which
+part; read it before you touch the directory. These are settled and not yours to reopen without
+asking:
+
+- It lives on the `feature/gpui-shell` integration branch until `development` reopens. Work
+  branches are cut from it and return to it through pull requests.
+- It is its own Cargo workspace, for the same reason as the GTK shell: GPUI, WebView2 and
+  WebKitGTK must never enter the root workspace.
+- It links `goosic-shell-support` and `goosic-protocol` and nothing else from `crates/`, and
+  never links `goosic-core`. Rules go into `goosic-shell-support`; the shell keeps no copy.
+- Only `goosic-web-host` holds a web engine. It is a private child of the shell, like the
+  service, and credentials never cross its pipe.
+- GPUI is vendored and patched under `vendor/`. Every change there is marked and listed in
+  `vendor/README.md`, and only the rendering owner changes it.
+- The Mac keeps its SwiftUI shell. The GPUI shell runs on macOS only for development.
+- It replaces the WinUI shell only at full parity, recorded in `apps/goosic-gpui/PARITY.md`.
+  Until then WinUI ships and receives fixes only.
 
 ## 5. Keep the working copy tidy
 
@@ -254,11 +277,12 @@ kept on Windows but skipped on the Mac for two months. So the rule is absolute: 
 person can see or hear is not finished until both macOS and Windows have it.** Fixing it on the
 platform where it was reported and leaving the other for later is not done; it is half done.
 
-**Linux is out of scope for now.** The GTK shell is not yet a working product, so a change does
-not wait for it and an agent does not port to it unless the user asks. Bringing Linux to parity
-is a later job of its own; until then, its line in the Parity section says "out of scope for
-now". When the user brings Linux into scope, this paragraph is removed and the rule covers all
-three shells.
+**Linux comes with the GPUI shell.** The owner brought Linux into scope on 2026-12-20 through
+the GPUI shell, which is one codebase for Windows and Linux, so a change made there reaches both
+at once. The GTK shell is superseded and is not ported to. While the GPUI shell is being built,
+a change on `development` still needs macOS and Windows (the WinUI shell); Linux's line in the
+Parity section names the GPUI pull request or says "with the GPUI shell". A change on
+`feature/gpui-shell` that a person can see or hear needs the Mac too, in the same piece of work.
 
 1. **Find the same behavior in the other shells.** Read their code; do not assume. The paths
    in section 4 say where each shell keeps it.
@@ -277,7 +301,8 @@ three shells.
    until the issue is closed. An agent never decides on its own that the other platform can wait.
 5. **Record the answer** in the pull request's Parity section, one line per shell: changed,
    with its pull request; already behaves this way; does not apply, and why; or deferred, with
-   its issue; for Linux, "out of scope for now". Leaving it blank is not an answer.
+   its issue; for Linux, the GPUI pull request or "with the GPUI shell". Leaving it blank is not
+   an answer.
 
 ## 9. Work in your own checkout
 

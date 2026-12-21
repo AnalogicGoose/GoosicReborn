@@ -1,0 +1,40 @@
+# The GPUI shell for Windows and Linux. See docs/GPUI_SHELL_PLAN.md.
+#
+# Its own workspace on purpose, like apps/goosic-linux: GPUI is pre-1.0 and tracks the latest
+# stable Rust, the web host needs WebView2 or WebKitGTK, and neither may enter the root workspace
+# that CI tests on every platform. It links goosic-shell-support and goosic-protocol from
+# crates/ and nothing else; it never links goosic-core.
+[workspace]
+resolver = "2"
+members = ["goosic-gpui", "goosic-gpui-kit", "goosic-web-host"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+spark_glass = { git = "https://github.com/AnalogicGoose/SparkGlass", tag = "v0.2.0", default-features = false }
+goosic-protocol = { path = "../../crates/goosic-protocol" }
+goosic-shell-support = { path = "../../crates/goosic-shell-support" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+# The GPUI fork. Each vendored crate is the crates.io 0.3.0 release with Goosic's changes, every
+# one marked GOOSIC-SPIKE in the source; vendor/README.md lists them.
+[patch.crates-io]
+gpui = { path = "vendor/gpui-0.3.0" }
+gpui_platform = { path = "vendor/gpui_platform-0.3.0" }
+gpui_platform_macos = { path = "vendor/gpui_platform_macos-0.3.0" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple-0.3.0" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows-0.3.0" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu-0.3.0" }
+
+[profile.release]
+debug = 1
