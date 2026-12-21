@@ -35,7 +35,8 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             let scale = window.scale_factor();
             let width = f32::from(bounds.size.width) * scale;
             let height = f32::from(bounds.size.height) * scale;
-            let built = preset.build_surface(0, vec2(0., 0.), vec2(width, height), dark, 1.0, scale);
+            let built =
+                preset.build_surface(0, vec2(0., 0.), vec2(width, height), dark, 1.0, scale);
             // SparkGlass's square presets (the docked sidebar) have a radius of zero, which the
             // glass pass's shape does not survive: it frosts the whole margin around the surface.
             // The design's own radius is used when larger, and never less than half a point.

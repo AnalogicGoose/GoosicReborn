@@ -2183,6 +2183,7 @@ version = "0.0.0"
 dependencies = [
  "gpui",
  "spark_glass",
+ "unicode-segmentation",
 ]
 
 [[package]]
