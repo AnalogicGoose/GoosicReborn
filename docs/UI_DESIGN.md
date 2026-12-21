@@ -185,8 +185,9 @@ midpoint each tint closes toward opaque; above it, each opens toward 15 percent 
 opacity and no further, because labels over bare album art would stop being readable. The choice
 is kept with the Windows shell's local preferences. Where Windows draws acrylic solid (transparency
 effects off, or a contrast theme), the slider is disabled and says why rather than moving nothing.
-macOS and GTK take the system material's own transparency and have no equivalent control; that is
-a recorded platform difference, not a precedent.
+macOS has its own: since macOS 27, System Settings › Appearance has a Liquid Glass slider from
+clear to tinted, which the Mac's glass follows without Goosic doing anything. GTK stores a Liquid
+Glass tint of its own.
 
 The listener can customize the Windows sidebar. A Sidebar actions button beside the menu action
 (and a Sidebar row in Settings › General) opens Edit Sidebar, where each Discover and Library
@@ -645,26 +646,52 @@ the WinUI shell at full parity, and the GTK shell. The Mac keeps SwiftUI and App
 the rule above still holds where it matters: no view runtime is shared with the Mac. For the
 GPUI shell, the Windows and Linux columns of the table above read:
 
-- **Shell and window:** a GPUI window with the system's decorations.
+- **Shell and window:** a GPUI window with no title bar of the system's. The page and the sidebar
+  run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
+  Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
+  frame to the application, where it also draws the edges to resize by.
 - **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
-- **Icons:** one icon set for both systems, to be chosen in phase 1.
+- **Icons:** one set for both systems, drawn for Goosic after the vocabulary the Mac takes from
+  SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions.
 - **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
 
-Its tokens live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`. Where this document gives
-no number, these choices were made there, and they are recorded here so the next change starts
-from them:
+The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an earlier build that
+mixed Windows' sizes and rows with the Mac's page read as neither. The SwiftUI shell is therefore
+the reference for every size, and where this document or the WinUI shell differs, the Mac's value
+wins. One thing is kept from Windows by the same decision, because the Mac's window never gets that
+small: how the sidebar gives way in a narrow window.
 
-- **Shelf title: 20 semibold.** The WinUI reference; the Mac uses its 15-point title style.
-- **Page title: 30, collection title: 32,** as this document says. The WinUI 36 is not carried
-  over.
-- **Cards: 158,** following this document's call to align density with the Mac. The gaps are 16
-  in a carousel, and 18 and 22 in a grid, with a 24 gutter. WinUI's 196, 14 and 26 are not
-  carried over.
+- **Type:** the Mac's styles. Page title 30 bold, shelf title 15 semibold, body and row titles 13,
+  secondary row text 12, card titles 11, captions and card subtitles 10. Lines are 1.2 times the
+  size, rounded up, which is what makes a page land where the Mac's does.
+- **Expanded sidebar:** 212 wide at every window width. Entries are 32 high with a 6-point rounded
+  selection fill and no marker, under 11-point headings. The account sits below a line across the
+  whole panel, and its menu leads to Settings, which is not an entry. The one addition to the Mac's
+  is a button level with the window's own that collapses the sidebar to the rail.
+- **Rail, from Windows:** below 1,008 points of window width the sidebar is the 64-point floating
+  rail described above, with 44-point targets, the leading marker and Settings, and it expands as
+  a temporary overlay. The overlay is the Mac's list on the rail's floating panel.
+- **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
+  slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
+  its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
+- **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
+  tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
+  sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The
+  curve was measured from macOS 27.3 at five positions. On a Mac it is read from the system;
+  a stored setting for Windows and Linux is still to come.
+- **Scrolled pages** fade out over the 52 points at the top, and run off the bottom edge.
+- **Back** sits in the top band, level with the window's buttons, and only on a page that another
+  page opened. A page the sidebar leads to has none.
+- **Shelves:** 158 cards 16 apart with a 24 gutter; a grid's gaps are 18 and 22. Two 30-point
+  arrows beside the title move three cards. Quick picks are columns of four 300-point songs, and
+  moods and genres are 48-point tiles with a coloured stripe.
+- **Player:** the cover and the song sit over a thin timeline that thickens and shows the times
+  under the pointer. Skip is a pair of triangles each way.
 - **Search field radius: 8,** the Windows correction; the Mac keeps its capsule.
-- **Sidebar:** a 64 rail below 1008 points of window width, 236 docked, and 280 from 1200, as
-  on Windows.
 - **Tertiary text: the primary colour at 45 %.** No source names one yet.
+
+These live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`.
 
 The audit combines static source review, the user's macOS screenshots and corrections, and
 synthetic GTK desktop captures from the October 9 parity branch. Earlier Linux observations

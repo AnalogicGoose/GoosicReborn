@@ -17,12 +17,14 @@ pub enum Icon {
     Charts,
     Check,
     ChevronDown,
+    ChevronUpDown,
     Close,
     Edit,
     Explore,
     Filter,
     Forward,
     FullPlayer,
+    Grid,
     Heart,
     HeartFilled,
     History,
@@ -56,6 +58,9 @@ pub enum Icon {
     VolumeHigh,
     VolumeLow,
     VolumeOff,
+    WindowMaximize,
+    WindowMinimize,
+    WindowRestore,
 }
 
 impl Icon {
@@ -68,12 +73,14 @@ impl Icon {
         Icon::Charts,
         Icon::Check,
         Icon::ChevronDown,
+        Icon::ChevronUpDown,
         Icon::Close,
         Icon::Edit,
         Icon::Explore,
         Icon::Filter,
         Icon::Forward,
         Icon::FullPlayer,
+        Icon::Grid,
         Icon::Heart,
         Icon::HeartFilled,
         Icon::History,
@@ -107,6 +114,9 @@ impl Icon {
         Icon::VolumeHigh,
         Icon::VolumeLow,
         Icon::VolumeOff,
+        Icon::WindowMaximize,
+        Icon::WindowMinimize,
+        Icon::WindowRestore,
     ];
 
     /// The asset path to hand to `svg().path(..)`.
@@ -119,12 +129,14 @@ impl Icon {
             Icon::Charts => "icons/charts.svg",
             Icon::Check => "icons/check.svg",
             Icon::ChevronDown => "icons/chevron-down.svg",
+            Icon::ChevronUpDown => "icons/chevron-up-down.svg",
             Icon::Close => "icons/close.svg",
             Icon::Edit => "icons/edit.svg",
             Icon::Explore => "icons/explore.svg",
             Icon::Filter => "icons/filter.svg",
             Icon::Forward => "icons/forward.svg",
             Icon::FullPlayer => "icons/full-player.svg",
+            Icon::Grid => "icons/grid.svg",
             Icon::Heart => "icons/heart.svg",
             Icon::HeartFilled => "icons/heart-filled.svg",
             Icon::History => "icons/history.svg",
@@ -158,6 +170,9 @@ impl Icon {
             Icon::VolumeHigh => "icons/volume-high.svg",
             Icon::VolumeLow => "icons/volume-low.svg",
             Icon::VolumeOff => "icons/volume-off.svg",
+            Icon::WindowMaximize => "icons/window-maximize.svg",
+            Icon::WindowMinimize => "icons/window-minimize.svg",
+            Icon::WindowRestore => "icons/window-restore.svg",
         }
     }
 
@@ -170,12 +185,14 @@ impl Icon {
             Icon::Charts => include_bytes!("../assets/icons/charts.svg"),
             Icon::Check => include_bytes!("../assets/icons/check.svg"),
             Icon::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
+            Icon::ChevronUpDown => include_bytes!("../assets/icons/chevron-up-down.svg"),
             Icon::Close => include_bytes!("../assets/icons/close.svg"),
             Icon::Edit => include_bytes!("../assets/icons/edit.svg"),
             Icon::Explore => include_bytes!("../assets/icons/explore.svg"),
             Icon::Filter => include_bytes!("../assets/icons/filter.svg"),
             Icon::Forward => include_bytes!("../assets/icons/forward.svg"),
             Icon::FullPlayer => include_bytes!("../assets/icons/full-player.svg"),
+            Icon::Grid => include_bytes!("../assets/icons/grid.svg"),
             Icon::Heart => include_bytes!("../assets/icons/heart.svg"),
             Icon::HeartFilled => include_bytes!("../assets/icons/heart-filled.svg"),
             Icon::History => include_bytes!("../assets/icons/history.svg"),
@@ -209,6 +226,9 @@ impl Icon {
             Icon::VolumeHigh => include_bytes!("../assets/icons/volume-high.svg"),
             Icon::VolumeLow => include_bytes!("../assets/icons/volume-low.svg"),
             Icon::VolumeOff => include_bytes!("../assets/icons/volume-off.svg"),
+            Icon::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
+            Icon::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
+            Icon::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
         }
     }
 }

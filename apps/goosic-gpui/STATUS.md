@@ -15,42 +15,36 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-21):** kit additions on `feature/gpui-kit-more`, stacked on #412: icon set,
-focus rings, `Skeleton`, `HeroHeader`, and anonymous artwork loading in the shell.
-
-- Open: #406 (scaffold, contract; both reviews addressed, waiting for re-review), #412 (kit core,
-  Windows on wgpu).
-- Reviewed: #407 and #408 (approve; both need a rebase onto `feature/gpui-scaffold`), #409
-  (merged into the scaffold), #410 (C1, approve; `personal.page` items need artist, duration,
-  explicit and thumbnail before phase 2).
+**Doing (2026-12-20):** the window frame, the sidebar, the pages and the player bar, on
+`feature/gpui-screens-frame`. The shell now plays through `goosic-web-host` and draws the Mac's
+design whole (owner's decision; docs/UI_DESIGN.md, "The GPUI shell on Windows and Linux"), except
+for the narrow window's rail, which stays Windows'.
 
 **Next up:**
 
-1. Check Tab focus rings live (the Tab binding is new; the first capture was cropped wrong).
-2. Migrate `helper.rs` to C1 once #410 merges.
-3. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
-4. Screens: the player bar on C2, with seek, volume and like.
-5. Screens: Home on C2 with real artwork.
-6. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
-   artist pages, context menus.
-7. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
+1. Search, and the album, playlist and artist pages, with context menus.
+2. Settings, with the Liquid Glass slider, and its stored value on Windows and Linux.
+3. The artwork of the playing song behind the page, as the Mac has it, once a page can play a song.
+4. Full player with backdrop, mini player, lyrics effects, motion.
 
 **Awaiting live check:**
 
-- Windows drawing through wgpu (`vendor/gpui_platform_windows-0.3.0/src/wgpu_graphics.rs`): first
-  Gemini's Windows CI build, then a window with glass on a real Windows machine.
+- Windows: drawing through wgpu, and the window without a system title bar: dragging it,
+  double-clicking the band, Snap Layouts on Maximize, and the three buttons.
+- Linux: the same frame on a desktop that leaves decorations to the application (GNOME) and on one
+  that does not, and resizing from the edges.
 - `TextField` with a Japanese input method, on all three systems.
 
-**Blocked on:** C2 (`ShellState`, Codex) for the screens. The layout rules in PARITY.md
-(`WindowLayout.Classify`, `SidebarDocks`, `PlayerPlacement`, two-row pill) are rules, so they
-belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit work above.
+**Asks of Codex** (what a screen needs and must not work out for itself):
 
-**Asks of Codex** (rules I draw but must not copy into the shell):
-
-- The full player's mesh: palette extraction, seeded layout and drift motion live only in the
-  WinUI and Swift copies (`ViewModels/NowPlayingMesh.cs`, `Core/NowPlayingMesh.swift`, both GPL
-  with the previous Goosic's notice). Phase 3 needs it in `goosic-shell-support`.
-- The window layout rules above.
+- `catalog::Card` and `Track`: the category's `color`, and whether a song is a video. The Mac's
+  music videos are 280 wide and its categories have coloured stripes; ours cannot tell.
+- `ShellState`: whether a page is loading, a retry that repeats the page that failed, and the
+  title, position, duration and advertisement of what is playing.
+- Providers for `play_from_shelf`, `play_from_page` and `open_entity`, in that order.
+- The window layout rule, with the side panel, and the full player's mesh, in
+  `goosic-shell-support`.
+- A stored Liquid Glass tint, from 0 to 1, with 0.5 as the default.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 

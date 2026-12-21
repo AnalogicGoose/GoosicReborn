@@ -14,7 +14,7 @@ use gpui::{
     Size as GpuiSize, Window,
 };
 
-use crate::components::{focus_ring, text};
+use crate::components::{draw_glyph, focus_ring, text, Glyph};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
 use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
@@ -197,7 +197,7 @@ enum MenuEntry {
 pub struct MenuItem {
     id: ElementId,
     label: SharedString,
-    icon: Option<SharedString>,
+    icon: Option<Glyph>,
     shortcut: Option<SharedString>,
     disabled: bool,
     destructive: bool,
@@ -226,8 +226,8 @@ impl MenuItem {
         item
     }
 
-    /// A glyph drawn before the label, as text, until the kit's icon set lands.
-    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+    /// Drawn before the label; every item has one, or a menu reads as ragged.
+    pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
         self.icon = Some(icon.into());
         self
     }
@@ -369,11 +369,11 @@ impl RenderOnce for Menu {
             }
             row = row
                 .child(
-                    text(TextRole::Body, &theme)
+                    div()
                         .w(px(20.))
                         .flex_none()
                         .text_color(fg)
-                        .children(item.icon),
+                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg))),
                 )
                 .child(
                     text(TextRole::Body, &theme)

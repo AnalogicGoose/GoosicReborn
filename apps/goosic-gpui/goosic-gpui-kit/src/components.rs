@@ -13,12 +13,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, img, prelude::*, px, AccessibleAction, App, Bounds, ClickEvent, ElementId,
-    FocusHandle, FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, Pixels, Role,
-    SharedString, Toggled, Window,
+    canvas, div, img, point, prelude::*, px, AccessibleAction, App, Bounds, ClickEvent, ElementId,
+    FocusHandle, FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, ObjectFit, Pixels,
+    Role, ScrollHandle, SharedString, Toggled, Window,
 };
 
 use crate::glass::glass_surface;
+use crate::icons::{icon, Icon};
+use crate::overlay::tooltip;
 use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 
 /// What a click does. Shared so a component can hand it to more than one element.
@@ -79,6 +81,45 @@ pub(crate) fn focus_ring(theme: &Theme, radius: Pixels) -> gpui::Div {
         .border_color(ring_color(theme))
 }
 
+// ── Glyphs ──────────────────────────────────────────────────────────────────────────────────
+
+/// What a control draws as its icon: one of the kit's icons, or a character.
+#[derive(Clone)]
+pub enum Glyph {
+    Icon(Icon),
+    Text(SharedString),
+}
+
+impl From<Icon> for Glyph {
+    fn from(icon: Icon) -> Self {
+        Self::Icon(icon)
+    }
+}
+
+impl From<&'static str> for Glyph {
+    fn from(text: &'static str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<SharedString> for Glyph {
+    fn from(text: SharedString) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// The glyph `size` high, in `color`. An SVG does not inherit the text colour, so it is given.
+pub(crate) fn draw_glyph(glyph: Glyph, size: Pixels, color: Hsla) -> gpui::AnyElement {
+    match glyph {
+        Glyph::Icon(which) => icon(which)
+            .size(size)
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+        Glyph::Text(text) => div().text_size(size).child(text).into_any_element(),
+    }
+}
+
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────
 
 /// How a button presents itself.
@@ -100,7 +141,7 @@ pub enum ButtonStyle {
 pub struct Button {
     id: ElementId,
     label: SharedString,
-    icon: Option<SharedString>,
+    icon: Option<Glyph>,
     style: ButtonStyle,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -121,7 +162,7 @@ impl Button {
 
     /// A symbol drawn before the label, as text (an SF Symbols-style glyph or an emoji) until
     /// the kit's icon set lands in phase 1.
-    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+    pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
         self.icon = Some(icon.into());
         self
     }
@@ -203,19 +244,16 @@ impl RenderOnce for Button {
 
 /// The label takes the button's foreground, not the role's colour: a primary button's text sits on
 /// the accent.
-fn label_row(
-    icon: Option<SharedString>,
-    label: SharedString,
-    theme: &Theme,
-    color: Hsla,
-) -> gpui::Div {
+fn label_row(icon: Option<Glyph>, label: SharedString, theme: &Theme, color: Hsla) -> gpui::Div {
     text(TextRole::Control, theme)
         .text_color(color)
         .relative()
         .flex()
         .items_center()
         .gap(Space::XS)
-        .when_some(icon, |row, icon| row.child(icon))
+        .when_some(icon, |row, glyph| {
+            row.child(draw_glyph(glyph, px(16.), color))
+        })
         .child(label)
 }
 
@@ -223,9 +261,10 @@ fn label_row(
 #[derive(IntoElement)]
 pub struct IconButton {
     id: ElementId,
-    icon: SharedString,
+    icon: Glyph,
     label: SharedString,
     size: Pixels,
+    glyph: Option<Pixels>,
     style: ButtonStyle,
     selected: Option<bool>,
     disabled: bool,
@@ -235,7 +274,7 @@ pub struct IconButton {
 impl IconButton {
     pub fn new(
         id: impl Into<ElementId>,
-        icon: impl Into<SharedString>,
+        icon: impl Into<Glyph>,
         label: impl Into<SharedString>,
     ) -> Self {
         Self {
@@ -243,6 +282,7 @@ impl IconButton {
             icon: icon.into(),
             label: label.into(),
             size: Size::CONTROL_HEIGHT,
+            glyph: None,
             style: ButtonStyle::Plain,
             selected: None,
             disabled: false,
@@ -253,6 +293,19 @@ impl IconButton {
     /// The square it occupies; never below the minimum hit target.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size.max(Size::MIN_HIT_TARGET);
+        self
+    }
+
+    /// How large the glyph is drawn, when half the button is not right for it.
+    pub fn glyph_size(mut self, size: Pixels) -> Self {
+        self.glyph = Some(size);
+        self
+    }
+
+    /// The Mac's shelf arrows are 30, a little under the minimum target; with 8 between them each
+    /// still has more than that to itself.
+    fn shelf_arrow(mut self) -> Self {
+        self.size = px(30.);
         self
     }
 
@@ -287,6 +340,11 @@ impl RenderOnce for IconButton {
         let hover = theme.colors.fill_hover;
         let (focus, ring) = focus_state(&self.id, window, cx);
         let selected = self.selected == Some(true);
+        let color = if selected {
+            theme.colors.accent
+        } else {
+            theme.colors.text_primary
+        };
         let mut button = div()
             .id(self.id)
             .role(Role::Button)
@@ -300,16 +358,18 @@ impl RenderOnce for IconButton {
             .justify_center()
             .size(self.size)
             .rounded_full()
-            .text_size(self.size * 0.5)
-            .text_color(if selected {
-                theme.colors.accent
-            } else {
-                theme.colors.text_primary
-            });
+            .text_color(color)
+            // The accent is the text colour, so a pressed toggle is told apart by its fill.
+            .when(selected, |button| button.bg(theme.colors.selection))
+            .tooltip(tooltip(self.label.clone()));
         if self.style == ButtonStyle::Glass {
             button = button.child(glass_surface(Glass::Control, &theme));
         }
-        let icon = div().relative().child(self.icon);
+        let icon = div().relative().child(draw_glyph(
+            self.icon,
+            self.glyph.unwrap_or(self.size * 0.5),
+            color,
+        ));
         if self.disabled {
             return button.aria_disabled(true).opacity(0.4).child(icon);
         }
@@ -597,13 +657,17 @@ pub enum Artwork {
     Empty,
 }
 
-fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::AnyElement {
+/// The picture itself, `size` square, for screens that place one outside a card or a row.
+pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::AnyElement {
     let radius = if round { size / 2. } else { Radius::ARTWORK };
     match art {
         Artwork::Image(source) => img(source)
+            .object_fit(ObjectFit::Cover)
             .size(size)
             .rounded(radius)
             .flex_none()
+            // Shown until the picture arrives, and kept if it never does.
+            .bg(theme.colors.fill)
             .into_any_element(),
         Artwork::Gradient { from, to, angle } => div()
             .size(size)
@@ -734,6 +798,7 @@ impl RenderOnce for Card {
             .when_some(self.subtitle, |card, subtitle| {
                 card.child(
                     text(TextRole::CardSubtitle, &theme)
+                        .pt(Space::CARD_STACK_GAP)
                         .truncate()
                         .when(self.round, |line| line.text_center())
                         .child(subtitle),
@@ -749,6 +814,7 @@ pub struct Shelf {
     title: SharedString,
     /// "100+" rather than a number when the shelf has more than it loaded.
     count_text: Option<SharedString>,
+    insets: (Pixels, Pixels),
     items: Vec<gpui::AnyElement>,
 }
 
@@ -758,6 +824,7 @@ impl Shelf {
             id: id.into(),
             title: title.into(),
             count_text: None,
+            insets: (px(0.), px(0.)),
             items: Vec::new(),
         }
     }
@@ -768,6 +835,13 @@ impl Shelf {
         self
     }
 
+    /// Space before the first card and after the last. The cards still scroll through it, so a
+    /// shelf as wide as the window slides beneath the sidebar's glass.
+    pub fn insets(mut self, left: Pixels, right: Pixels) -> Self {
+        self.insets = (left, right);
+        self
+    }
+
     pub fn items(mut self, items: impl IntoIterator<Item = impl IntoElement>) -> Self {
         self.items
             .extend(items.into_iter().map(IntoElement::into_any_element));
@@ -775,10 +849,59 @@ impl Shelf {
     }
 }
 
+/// How many cards a shelf's arrow moves by.
+const ARROW_CARDS: f32 = 3.;
+
+/// Where an arrow scrolls a shelf to: `cards` on (or back, when negative), kept inside the shelf.
+/// Offsets are zero at the start and negative after it, as GPUI's are.
+fn arrow_offset(offset: Pixels, max: Pixels, cards: f32) -> Pixels {
+    (offset - (Size::CARD + Space::CARD_GAP) * cards).clamp(-max.max(px(0.)), px(0.))
+}
+
 impl RenderOnce for Shelf {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let heading_id = ElementId::Name(format!("{}-heading", self.title).into());
+        let handle = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let (offset, max) = (handle.offset().x, handle.max_offset().x);
+        let arrow = |name: &'static str, icon: Icon, cards: f32, at_end: bool| {
+            let handle = handle.clone();
+            IconButton::new(
+                (self.id.clone(), name),
+                icon,
+                format!("{name} in {}", self.title),
+            )
+            .style(ButtonStyle::Glass)
+            .shelf_arrow()
+            .disabled(at_end)
+            .on_click(move |_, window, _| {
+                let x = arrow_offset(handle.offset().x, handle.max_offset().x, cards);
+                handle.set_offset(point(x, handle.offset().y));
+                window.refresh();
+            })
+        };
+        let arrows = (self.items.len() > 1).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .gap(Space::S)
+                .child(arrow(
+                    "Previous items",
+                    Icon::Back,
+                    -ARROW_CARDS,
+                    offset >= px(0.),
+                ))
+                .child(arrow(
+                    "More items",
+                    Icon::Forward,
+                    ARROW_CARDS,
+                    // Not measured yet on the first frame, when there is still more to see.
+                    max > px(0.) && offset <= -max,
+                ))
+        });
         div()
             .flex()
             .flex_col()
@@ -786,32 +909,132 @@ impl RenderOnce for Shelf {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(Space::S)
+                    .pl(self.insets.0)
+                    .pr(self.insets.1)
                     .child(
                         text(TextRole::ShelfTitle, &theme)
                             .id(heading_id)
                             .role(Role::Heading)
                             .aria_level(2)
                             .aria_label(self.title.clone())
+                            .truncate()
                             .child(self.title.clone()),
                     )
                     .when_some(self.count_text, |row, count| {
                         row.child(text(TextRole::Secondary, &theme).child(count))
-                    }),
+                    })
+                    .child(div().flex_1())
+                    .children(arrows),
             )
             .child(
                 div()
-                    .id(self.id)
+                    .id(self.id.clone())
                     .role(Role::List)
-                    .aria_label(self.title)
+                    .aria_label(self.title.clone())
+                    .track_scroll(&handle)
                     .flex()
                     .gap(Space::CARD_GAP)
+                    .pl(self.insets.0)
+                    .pr(self.insets.1)
+                    // Room for the focus ring, which a scroller would otherwise clip.
+                    .py(RING * 2.)
                     .overflow_x_scroll()
                     .children(self.items),
             )
     }
 }
+
+/// A mood or genre: its name beside a stripe of its own colour, on a neutral tile.
+#[derive(IntoElement)]
+pub struct Tile {
+    id: ElementId,
+    title: SharedString,
+    stripe: Option<Hsla>,
+    on_click: Option<OnClick>,
+}
+
+impl Tile {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            stripe: None,
+            on_click: None,
+        }
+    }
+
+    /// The category's own colour; without one the stripe is neutral.
+    pub fn stripe(mut self, color: Hsla) -> Self {
+        self.stripe = Some(color);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Tile {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let hover = theme.colors.fill_strong;
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.title.clone())
+            .relative()
+            .w_full()
+            .h(Size::TILE_HEIGHT)
+            .rounded(Radius::CONTROL)
+            .bg(theme.colors.fill)
+            .when_some(self.on_click, |tile, handler| {
+                tile.cursor_pointer()
+                    .track_focus(&focus)
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .rounded(Radius::CONTROL)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(Size::TILE_STRIPE)
+                            .h_full()
+                            .rounded_l(Radius::CONTROL)
+                            .bg(self.stripe.unwrap_or(theme.colors.text_secondary)),
+                    )
+                    .child(
+                        text(TextRole::Control, &theme)
+                            .flex_1()
+                            .min_w_0()
+                            .px(Space::M)
+                            .truncate()
+                            .child(self.title),
+                    ),
+            )
+            .when(ring, |tile| tile.child(focus_ring(&theme, Radius::CONTROL)))
+    }
+}
+
+/// Puts an 18-point icon in the middle of a 48-point row, so icons stay on one axis when the
+/// sidebar collapses to its rail.
+const RAIL_ROW_PADDING: Pixels = px(15.);
+/// An expanded entry's icon is centred 16.5 in and its text starts at 36, as in the Mac's sidebar.
+const ENTRY_PADDING: Pixels = px(7.);
+const ENTRY_ICON: Pixels = px(19.);
+const ENTRY_GAP: Pixels = px(10.);
 
 /// One line in a list: a song in a playlist, a sidebar entry, a search result.
 #[derive(IntoElement)]
@@ -820,6 +1043,10 @@ pub struct ListRow {
     title: SharedString,
     subtitle: Option<SharedString>,
     leading: Option<(Artwork, bool)>,
+    artwork_size: Pixels,
+    subtitle_role: TextRole,
+    icon: Option<Icon>,
+    compact: bool,
     trailing: Option<SharedString>,
     selected: bool,
     position: Option<(usize, usize)>,
@@ -833,6 +1060,10 @@ impl ListRow {
             title: title.into(),
             subtitle: None,
             leading: None,
+            artwork_size: Size::ROW_ARTWORK,
+            subtitle_role: TextRole::Secondary,
+            icon: None,
+            compact: false,
             trailing: None,
             selected: false,
             position: None,
@@ -848,6 +1079,26 @@ impl ListRow {
     /// Small artwork before the text; `round` for artists.
     pub fn artwork(mut self, art: Artwork, round: bool) -> Self {
         self.leading = Some((art, round));
+        self
+    }
+
+    /// A quick pick: a larger picture than a list's, and a caption for the second line.
+    pub fn pick(mut self) -> Self {
+        self.artwork_size = Size::TRACK_COLUMN_ARTWORK;
+        self.subtitle_role = TextRole::CardSubtitle;
+        self
+    }
+
+    /// An icon before the text, as a sidebar entry has.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Only the icon, larger to press and with the same accessible name, which becomes the
+    /// tooltip: the sidebar's rail.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -884,6 +1135,13 @@ impl RenderOnce for ListRow {
         let on_click = self.on_click;
         let interactive = on_click.is_some();
         let (focus, ring) = focus_state(&self.id, window, cx);
+        // An expanded sidebar entry takes the Mac's metrics; the rail keeps Windows'.
+        let entry = self.icon.is_some() && !self.compact;
+        let (height, radius) = if entry {
+            (Size::SIDEBAR_ROW, Radius::SIDEBAR_ROW)
+        } else {
+            (Size::ROW_HEIGHT, Radius::ROW)
+        };
         div()
             .id(self.id)
             .role(Role::ListItem)
@@ -898,46 +1156,183 @@ impl RenderOnce for ListRow {
             })
             .flex()
             .items_center()
-            .gap(Space::S)
-            .min_h(Size::ROW_HEIGHT)
-            .px(Space::S)
-            .rounded(Radius::ROW)
+            .gap(if entry { ENTRY_GAP } else { Space::S })
+            .min_h(height)
+            .px(match (entry, self.compact) {
+                (true, _) => ENTRY_PADDING,
+                (_, true) => RAIL_ROW_PADDING,
+                _ => Space::S,
+            })
+            .rounded(radius)
             .when(self.selected, |row| row.bg(theme.colors.selection))
+            .when(self.selected && self.compact, |row| {
+                // The current destination's marker, on the leading edge.
+                row.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top((Size::ROW_HEIGHT - px(16.)) / 2.)
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded_full()
+                        .bg(theme.colors.accent),
+                )
+            })
+            .when(self.compact, |row| row.tooltip(tooltip(self.title.clone())))
             .when(on_click.is_some(), |row| {
                 row.cursor_pointer()
                     .track_focus(&focus)
                     .hover(move |style| style.bg(hover))
             })
             .when(interactive && ring, |row| {
-                row.child(focus_ring(&theme, Radius::ROW))
+                row.child(focus_ring(&theme, radius))
             })
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .when_some(self.leading, |row, (art, round)| {
-                row.child(artwork(art, Size::ROW_ARTWORK, round, &theme))
+            .when_some(self.icon, |row, which| {
+                let size = if entry { ENTRY_ICON } else { px(18.) };
+                row.child(draw_glyph(which.into(), size, theme.colors.text_primary))
             })
+            .when_some(self.leading, |row, (art, round)| {
+                row.child(artwork(art, self.artwork_size, round, &theme))
+            })
+            .when(!self.compact, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            text(TextRole::Body, &theme)
+                                .when(self.selected, |title| {
+                                    title.font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .truncate()
+                                .child(self.title),
+                        )
+                        .when_some(self.subtitle, |column, subtitle| {
+                            column
+                                .child(text(self.subtitle_role, &theme).truncate().child(subtitle))
+                        }),
+                )
+            })
+            .when_some(self.trailing, |row, trailing| {
+                row.child(text(TextRole::Secondary, &theme).child(trailing))
+            })
+    }
+}
+
+/// The account at the foot of an expanded sidebar: a round picture, or the name's initial until
+/// there is one, the name over what state it is in, and the mark of a menu that opens upwards.
+#[derive(IntoElement)]
+pub struct AccountRow {
+    id: ElementId,
+    name: SharedString,
+    detail: SharedString,
+    picture: Option<Artwork>,
+    on_click: Option<OnClick>,
+}
+
+impl AccountRow {
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            detail: detail.into(),
+            picture: None,
+            on_click: None,
+        }
+    }
+
+    pub fn picture(mut self, picture: Artwork) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for AccountRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        let hover = theme.colors.fill_hover;
+        let picture = match self.picture {
+            Some(picture) => artwork(picture, Size::AVATAR, true, &theme),
+            None => div()
+                .size(Size::AVATAR)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.colors.text_secondary.opacity(0.3))
+                .child(
+                    text(TextRole::PlayerTitle, &theme).child(
+                        self.name
+                            .chars()
+                            .next()
+                            .map(|first| first.to_uppercase().to_string())
+                            .unwrap_or_default(),
+                    ),
+                )
+                .into_any_element(),
+        };
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(format!("Account: {}", self.name))
+            .aria_description(self.detail.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(Space::S + Space::XXS)
+            .px(Space::S + Space::XXS)
+            .py(Space::S)
+            .rounded(Radius::ROW)
+            .cursor_pointer()
+            .track_focus(&focus)
+            .hover(move |style| style.bg(hover))
+            .when(ring, |row| row.child(focus_ring(&theme, Radius::ROW)))
+            .when_some(self.on_click, |row, handler| {
+                row.on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .child(picture)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .gap(px(1.))
                     .child(
-                        text(TextRole::Body, &theme)
-                            .when(self.selected, |title| {
-                                title.font_weight(FontWeight::SEMIBOLD)
-                            })
+                        text(TextRole::SidebarAccount, &theme)
                             .truncate()
-                            .child(self.title),
+                            .child(self.name),
                     )
-                    .when_some(self.subtitle, |column, subtitle| {
-                        column.child(text(TextRole::Secondary, &theme).truncate().child(subtitle))
-                    }),
+                    .child(
+                        text(TextRole::CardSubtitle, &theme)
+                            .truncate()
+                            .child(self.detail),
+                    ),
             )
-            .when_some(self.trailing, |row, trailing| {
-                row.child(text(TextRole::Secondary, &theme).child(trailing))
-            })
+            .child(draw_glyph(
+                Icon::ChevronUpDown.into(),
+                px(12.),
+                theme.colors.text_tertiary,
+            ))
     }
 }
 
@@ -979,6 +1374,15 @@ impl RenderOnce for Heading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shelf_arrow_moves_three_cards_and_stops_at_the_ends() {
+        let step = px(3. * 174.);
+        assert_eq!(arrow_offset(px(0.), px(2000.), 3.), -step);
+        assert_eq!(arrow_offset(-step, px(2000.), -3.), px(0.));
+        assert_eq!(arrow_offset(px(-1900.), px(2000.), 3.), px(-2000.));
+        assert_eq!(arrow_offset(px(0.), px(0.), 3.), px(0.));
+    }
 
     #[test]
     fn arrows_step_a_slider_and_clamp_at_the_ends() {

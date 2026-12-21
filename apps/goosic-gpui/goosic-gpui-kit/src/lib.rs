@@ -11,14 +11,17 @@
 //!   surface and motion comes from it or from the constants beside it. A screen never writes a
 //!   colour or a size of its own.
 //! - **Components** ([`components`]): [`Button`], [`IconButton`], [`Switch`], [`Slider`],
-//!   [`Card`], [`Shelf`], [`ListRow`], [`Heading`], and [`glass_surface`]. Each interactive one
+//!   [`Card`], [`Shelf`], [`Tile`], [`ListRow`], [`Heading`], and [`glass_surface`]. Each interactive one
 //!   takes its accessible name in its constructor.
 //! - **Fields, scrolling and overlays:** [`TextField`] (an entity, with input-method support,
-//!   adapted from GPUI's `examples/input.rs`; call [`text_field::bind_keys`] once at start-up),
+//!   adapted from GPUI's `examples/input.rs`; [`init`] binds its keys),
 //!   [`ScrollView`] with edge fades, [`Segmented`], [`Popover`], [`Menu`] (also the context menu),
 //!   [`tooltip`] and [`Toast`].
-//! - **Still to come**, with these names: `Skeleton`, `HeroHeader`, the icon set, and focus
-//!   rings on every interactive component.
+//! - **Decor** ([`decor`]): `Skeleton` for loading pages and `HeroHeader` for an artist.
+//! - **Icons** ([`icons`]): [`Icon`], drawn by [`icon`] and taken by every control through
+//!   [`Glyph`]. The application must be given [`Assets`], or none of them draw.
+//! - **Keyboard** ([`keys`]): call [`init`] once at start-up and wrap each window's root in
+//!   [`focus_navigation`]; every control shows a ring for keyboard focus only.
 //!
 //! Changing a name or a signature here is a contract change: a pull request titled
 //! `contract: …` that Codex and Gemini approve.
@@ -35,12 +38,12 @@ pub mod text_field;
 pub mod tokens;
 
 pub use components::{
-    Artwork, Button, ButtonStyle, Card, Heading, IconButton, ListRow, OnChange, OnClick, Shelf,
-    Slider, Switch,
+    artwork, AccountRow, Artwork, Button, ButtonStyle, Card, Glyph, Heading, IconButton, ListRow,
+    OnChange, OnClick, Shelf, Slider, Switch, Tile,
 };
 pub use glass::glass_surface;
 pub use icons::{icon, Assets, Icon};
-pub use keys::{focus_navigation, init};
+pub use keys::{focus_navigation, focus_region, init};
 pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;
