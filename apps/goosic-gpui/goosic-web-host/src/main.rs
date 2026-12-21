@@ -69,26 +69,6 @@ const ENGINE: Engine = if cfg!(target_os = "macos") {
     Engine::WebKitGTK
 };
 
-/// The shared observer, pointed at `wry`'s message channel.
-///
-/// The observer in `goosic-shell-support` posts an object to
-/// `window.webkit.messageHandlers.goosicBridge`, which only WebKit has. `wry` gives every engine
-/// `window.ipc.postMessage(string)` instead. A real helper would have the shared crate take the
-/// post target as a parameter; the spike rewrites the two places and refuses to run if they move.
-fn observer_for_wry(token: &str, generation: u64, video_id: &str) -> Result<String, String> {
-    let script = bridge::observer_script(token, generation, video_id);
-    let guard = "!window.webkit?.messageHandlers?.goosicBridge";
-    let post = "window.webkit.messageHandlers.goosicBridge.postMessage({";
-    let close = "buffering, sampledAt\n    });";
-    if !(script.contains(guard) && script.contains(post) && script.contains(close)) {
-        return Err("the shared observer changed shape; update observer_for_wry".into());
-    }
-    Ok(script
-        .replace(guard, "!window.ipc")
-        .replace(post, "window.ipc.postMessage(JSON.stringify({")
-        .replace(close, "buffering, sampledAt\n    }));"))
-}
-
 /// The current load: its identity, and the checks every bridge message has to pass.
 struct Load {
     token: String,
@@ -206,13 +186,12 @@ fn main() {
                     return;
                 }
                 let token = uuid::Uuid::new_v4().to_string();
-                let observer = match observer_for_wry(&token, generation, &video_id) {
-                    Ok(observer) => observer,
-                    Err(_) => {
-                        error(Code::Unavailable);
-                        return;
-                    }
-                };
+                let observer = bridge::observer_script_for(
+                    &token,
+                    generation,
+                    &video_id,
+                    bridge::ObserverTarget::Wry,
+                );
                 match build_web_view(&window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {

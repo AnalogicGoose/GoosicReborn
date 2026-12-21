@@ -47,12 +47,12 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. C1 wire types and fixtures on `feature/gpui-contract-web-host` above #409.
+**Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
 
 **Next up** (Codex rewrites this list as it goes):
 
-1. C2 next. Guest dispatch on `feature/gpui-host-dispatch` above #410. Remove spike load once Claude migrates helper.rs.
-2. `ShellState`, with routes, catalog pages, queue and player.
+1. C2 #413, navigation #414 and continuation #415 await review. Guest dispatch #411 uses C1 #410.
+2. Observer target parameterised on `feature/gpui-host-transport`. Next, bootstrap volume.
 3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
    WebKitGTK; per-account profiles.
 4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
