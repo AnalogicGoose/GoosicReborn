@@ -42,7 +42,11 @@ impl Profile {
     }
 
     pub fn builder(&mut self) -> WebViewBuilder<'_> {
+        // These pages are never seen. WebKit puts a page nobody sees to sleep a few seconds after it
+        // is last heard, so a muted song would play on while its position stood still. The other
+        // engines ignore this.
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
         #[cfg(target_os = "macos")]
