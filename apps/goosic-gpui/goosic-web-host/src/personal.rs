@@ -456,9 +456,18 @@ mod tests {
                 title: "\"); alert(1); (\"".into(),
             },
         );
+        // The title stays inside its quotes. The keys come in whichever order this build has.
+        let call = &reader.jobs[0].call;
+        let sent = call
+            .strip_prefix("GoosicPersonalCatalog.mutate(...")
+            .and_then(|call| call.strip_suffix(")"))
+            .unwrap();
         assert_eq!(
-            reader.jobs[0].call,
-            r#"GoosicPersonalCatalog.mutate(...["renamePlaylist",{"playlistId":"PL1","title":"\"); alert(1); (\""}])"#
+            serde_json::from_str::<serde_json::Value>(sent).unwrap(),
+            serde_json::json!([
+                "renamePlaylist",
+                {"playlistId": "PL1", "title": "\"); alert(1); (\""}
+            ])
         );
         reader.change(
             request,
