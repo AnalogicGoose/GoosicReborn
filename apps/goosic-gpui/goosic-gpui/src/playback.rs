@@ -110,7 +110,14 @@ pub fn report_sample(
         owner: Some(Owner::OfficialWebView),
         generation: Some(generation),
         sequence: Some(sequence),
-        marker: Some(if advertisement { "advertisement" } else { "audio" }.into()),
+        marker: Some(
+            if advertisement {
+                "advertisement"
+            } else {
+                "audio"
+            }
+            .into(),
+        ),
         ..Default::default()
     };
     client.send("playback.sample", payload, move |result| {
@@ -180,11 +187,13 @@ pub mod mac {
     use goosic_shell_support::bridge;
     use objc2::rc::Retained;
     use objc2::runtime::{NSObject, ProtocolObject};
-    use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{
+        define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+    };
     use objc2_app_kit::NSView;
     use objc2_foundation::{
         NSJSONSerialization, NSJSONWritingOptions, NSObjectProtocol, NSPoint, NSRect, NSSize,
-        NSString, NSURL, NSURLRequest, NSUUID,
+        NSString, NSURLRequest, NSURL, NSUUID,
     };
     use objc2_web_kit::{
         WKAudiovisualMediaTypes, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
@@ -210,7 +219,11 @@ pub mod mac {
 
         unsafe impl WKScriptMessageHandler for BridgeHandler {
             #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-            fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            fn did_receive(
+                &self,
+                _controller: &WKUserContentController,
+                message: &WKScriptMessage,
+            ) {
                 // The same origin rule as `handleMessage`: the main frame of
                 // https://music.youtube.com and nothing else.
                 let frame = unsafe { message.frameInfo() };
@@ -221,7 +234,9 @@ pub mod mac {
                 let protocol = unsafe { origin.protocol() }.to_string();
                 let host = unsafe { origin.host() }.to_string();
                 let port = unsafe { origin.port() };
-                if protocol != "https" || host != bridge::ALLOWED_HOST || !(port == 0 || port == 443)
+                if protocol != "https"
+                    || host != bridge::ALLOWED_HOST
+                    || !(port == 0 || port == 443)
                 {
                     return;
                 }

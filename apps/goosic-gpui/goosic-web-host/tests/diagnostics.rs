@@ -1,3 +1,5 @@
+use goosic_shell_support::bridge::GUEST_PROFILE_ID;
+use goosic_web_host::protocol::Event;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -13,7 +15,16 @@ fn invalid_command_does_not_echo_input() {
         .expect("start web host");
     let mut stdin = child.stdin.take().expect("piped stdin");
     writeln!(stdin, "{{\"command\":\"{SENTINEL}\"}}").unwrap();
-    writeln!(stdin, "{{\"command\":\"quit\"}}").unwrap();
+    for command in [
+        serde_json::json!({"command":"playback.play", "generation":1}),
+        serde_json::json!({"command":"profile.open", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
+        serde_json::json!({"command":"login.begin", "requestId":3}),
+        serde_json::json!({"command":"playback.pause", "generation":1}),
+        serde_json::json!({"command":"profile.close", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
+        serde_json::json!({"command":"quit"}),
+    ] {
+        writeln!(stdin, "{command}").unwrap();
+    }
     drop(stdin);
 
     let output = child.wait_with_output().expect("wait for web host");
@@ -24,13 +35,34 @@ fn invalid_command_does_not_echo_input() {
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| {
+            let _: Event = serde_json::from_str(line).expect("stdout line is a C1 event");
+            serde_json::from_str(line).expect("stdout line is JSON")
+        })
+        .collect();
     assert!(
-        stdout.lines().any(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .is_some_and(|value| value["event"] == "ready")
-        }),
+        events.iter().any(|event| event["event"] == "ready"),
         "missing ready event: {stdout}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "error" && event["code"] == "noProfile"),
+        "missing noProfile: {stdout}"
+    );
+    assert!(
+        events.iter().any(|event| event["event"] == "error"
+            && event["code"] == "unavailable"
+            && event["requestId"] == 3),
+        "missing unavailable: {stdout}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "rejected" && event["reason"] == "staleGeneration"),
+        "missing staleGeneration: {stdout}"
     );
     assert!(!stdout.contains(SENTINEL), "stdout echoed input");
     assert!(!stderr.contains(SENTINEL), "stderr echoed input");
