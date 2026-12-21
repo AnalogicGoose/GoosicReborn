@@ -47,7 +47,7 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** one-shot review of #406, then C1 and C2 stacked on `feature/gpui-scaffold`.
+**Doing:** reviewed #406 and requested changes. Host diagnostics fixed on `feature/gpui-host-diagnostics`. Next, C1 and C2.
 
 **Next up** (Codex rewrites this list as it goes):
 
