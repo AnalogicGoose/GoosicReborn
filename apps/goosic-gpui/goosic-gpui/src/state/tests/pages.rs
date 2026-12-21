@@ -1,5 +1,6 @@
 use super::super::ShellState;
 use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage};
+use goosic_shell_support::catalog::PageView;
 
 #[test]
 fn disconnected_route_load_preserves_current_route() {
@@ -23,7 +24,7 @@ fn page() -> CatalogPage {
         album_id: None,
         duration: None,
         thumbnail: None,
-        video_id: None,
+        video_id: Some("abcdefghijk".into()),
         explicit: false,
         color: None,
     };
@@ -38,11 +39,16 @@ fn song_count_marks_incomplete_pages() {
     let mut state = ShellState::default();
     let mut cursor_page = page();
     cursor_page.next_cursor = Some("next".into());
-    state.page = Some(cursor_page);
+    state.next_cursor = Some("next".into());
+    state.page = Some(PageView::from_wire(&cursor_page));
     assert_eq!(state.song_count().as_deref(), Some("100+ songs"));
 
     let mut truncated_page = page();
     truncated_page.truncated = true;
-    state.page = Some(truncated_page);
+    state.next_cursor = None;
+    state.page = Some(PageView::from_wire(&truncated_page));
     assert_eq!(state.song_count().as_deref(), Some("100+ songs"));
+
+    state.page = Some(PageView::from_wire(&page()));
+    assert_eq!(state.song_count().as_deref(), Some("100 songs"));
 }

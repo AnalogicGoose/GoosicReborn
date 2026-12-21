@@ -2,9 +2,7 @@
 //! call the mapped operations inside entity updates. Only the coordinator may
 //! translate queue effects into service requests. A Play effect is never a lease.
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
-use goosic_protocol::{
-    AccountsSnapshot, CatalogPage, LyricsDocument, PlaybackState, SettingsSnapshot,
-};
+use goosic_protocol::{AccountsSnapshot, LyricsDocument, PlaybackState, SettingsSnapshot};
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
 
 mod navigation;
@@ -30,7 +28,9 @@ pub struct ShellState {
     pub page_failed: bool,
     pub route: String,
     pub history: Vec<String>,
-    pub page: Option<CatalogPage>,
+    pub page: Option<goosic_shell_support::catalog::PageView>,
+    pub next_cursor: Option<String>,
+    page_epoch: Option<u64>,
     queue: QueueEngine,
     /// Populated only from a service acknowledgement, never from an optimistic click.
     pub player: Option<PlaybackState>,
@@ -48,13 +48,14 @@ impl ShellState {
         let page = self.page.as_ref()?;
         Some(player_text::song_count(
             page.tracks.len(),
-            page.truncated || page.next_cursor.is_some(),
+            page.truncated || self.next_cursor.is_some(),
         ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod continuation;
     mod mapping;
     mod navigation;
     mod pages;
