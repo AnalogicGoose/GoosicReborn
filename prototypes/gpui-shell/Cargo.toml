@@ -17,6 +17,7 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 goosic-protocol = { path = "../../crates/goosic-protocol" }
 goosic-shell-support = { path = "../../crates/goosic-shell-support" }
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spark_glass = { git = "https://github.com/AnalogicGoose/SparkGlass", tag = "v0.2.0", default-features = false }
 env_logger = "0.11"

@@ -4,6 +4,7 @@
 //! glass player pill. The glass is SparkGlass, drawn by the spike's patched GPUI wgpu renderer.
 
 mod glass;
+mod helper;
 mod playback;
 
 use gpui::{
@@ -56,6 +57,8 @@ struct Shell {
     updates: futures::channel::mpsc::UnboundedSender<playback::Update>,
     #[cfg(target_os = "macos")]
     messages: futures::channel::mpsc::UnboundedSender<playback::mac::Message>,
+    /// The playback helper, unless GOOSIC_SPIKE_IN_PROCESS asks for the web view in this process.
+    helper: Option<helper::PlaybackHelper>,
 }
 
 impl Shell {
@@ -92,6 +95,26 @@ impl Shell {
         };
 
         let mut status = playback::Status::default();
+        let helper = if std::env::var_os("GOOSIC_SPIKE_IN_PROCESS").is_some() {
+            None
+        } else {
+            let (events, mut event_rx) = futures::channel::mpsc::unbounded();
+            cx.spawn(async move |this, cx| {
+                while let Some(event) = event_rx.next().await {
+                    if this.update(cx, |shell, cx| shell.helper_event(event, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            match helper::PlaybackHelper::spawn(events) {
+                Ok(helper) => Some(helper),
+                Err(error) => {
+                    status.line = format!("The playback helper did not start: {error}");
+                    None
+                }
+            }
+        };
         let client = match playback::spawn_service() {
             Ok(client) => {
                 let client = std::sync::Arc::new(client);
@@ -119,7 +142,45 @@ impl Shell {
             updates,
             #[cfg(target_os = "macos")]
             messages,
+            helper,
         }
+    }
+
+    fn helper_event(&mut self, event: helper::HelperEvent, cx: &mut Context<Self>) {
+        use helper::HelperEvent;
+        match event {
+            HelperEvent::Ready { engine } => {
+                self.status.line = format!("Playback helper ready ({engine}).");
+            }
+            HelperEvent::Sample { generation, sequence, state, position, duration, advertisement } => {
+                // The helper checked the message; Rust still decides whether the sample counts.
+                if let Some(client) = &self.client {
+                    playback::report_sample(
+                        client,
+                        generation,
+                        sequence,
+                        advertisement,
+                        self.updates.clone(),
+                    );
+                }
+                self.status.line = format!(
+                    "{} · helper · lease generation {generation} · sample {sequence}",
+                    if advertisement { "Advertisement" } else { "Official player" },
+                );
+                self.apply(
+                    playback::Update::Accepted { state, position, duration, advertisement },
+                    cx,
+                );
+                return;
+            }
+            HelperEvent::Rejected { reason } => {
+                self.status.rejected += 1;
+                self.status.line = format!("Helper refused a message: {reason}");
+            }
+            HelperEvent::Error { message } => self.status.line = format!("Helper: {message}"),
+            HelperEvent::Gone => self.status.line = "The playback helper exited.".into(),
+        }
+        cx.notify();
     }
 
     fn apply(&mut self, update: playback::Update, cx: &mut Context<Self>) {
@@ -129,6 +190,11 @@ impl Shell {
             Update::Granted(generation) => {
                 self.status.generation = Some(generation);
                 self.status.line = format!("Lease granted: generation {generation}. Loading…");
+                if let Some(helper) = &self.helper {
+                    helper.load(VIDEO_ID, generation);
+                    cx.notify();
+                    return;
+                }
                 let load = playback::Load::new(generation, VIDEO_ID);
                 #[cfg(target_os = "macos")]
                 if let Some(parent) = self.parent_view {

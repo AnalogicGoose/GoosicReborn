@@ -3,8 +3,8 @@
 **Verdict: go with conditions.** GPUI can carry Goosic's Windows and Linux shell with SparkGlass
 as its material, and the Mac can stay on SwiftUI with native glass, as the owner's design goal
 asks. The conditions are listed at the end. The largest are that Goosic would own a patched copy
-of GPUI's renderer, and that the Windows and Linux playback hosts are not yet proven inside a
-GPUI window.
+of GPUI's renderer, and that the shared playback helper, which plays on this Mac, is not yet
+proven on Windows and Linux.
 
 Everything below was built and run on one Mac (Apple M5 Pro, 24 GB, macOS 27.3, rustc 1.100.1)
 on 2026-12-20, against GPUI 0.3.0 from crates.io and SparkGlass v0.2.0. Nothing here ran on
@@ -71,18 +71,72 @@ not captured in a screenshot.
 
 ![The pill while playing](findings/pill-playing.png)
 
-**How GPUI hosts each system's web view.** The playback web view does not need to be visible,
-only in a window, so it does not need GPUI's help:
+**One playback helper for every system.** The shell does not host a web engine at all. Playback
+runs in `prototypes/playback-helper`, a small Goosic program built on `wry` and `tao`:
 
-- **macOS.** A one-pixel `WKWebView` is added under the window's `NSView`, taken from GPUI's
-  `raw-window-handle`. GPUI's own `NativeView` would also work, but only on macOS.
-- **Windows (not built).** The same idea is a WebView2 controller parented to the window's
-  `HWND`, which `raw-window-handle` also gives.
-- **Linux (not built).** This is the open risk. WebKitGTK needs GTK and a GLib main loop, and
-  GPUI on Linux is a Wayland or X11 client with neither. The likely answers are a hidden GTK
-  window with GLib's loop driven from GPUI's, or the web view in a small helper process. Neither
-  was tried. WebKitGTK and Widevine still matter for any later service that needs DRM, as noted
-  before this spike.
+- `wry` puts one Rust API over WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux.
+- `tao` runs each system's event loop, GTK's included, which removes the Linux problem of
+  running WebKitGTK inside a GPUI process.
+
+The shell starts the helper as a private child, as it starts `goosic-service`, and they speak
+one JSON object per line. The helper never talks to the service and decides nothing about the
+lease:
+
+1. The shell claims the lease from Rust.
+2. The shell sends the helper `load` with the generation Rust granted.
+3. The helper loads the page into a web view in a window that is never shown, with the shared
+   observer stamped with that generation and a fresh token.
+4. The helper checks each message's origin, then runs the shared `rejection_reason`.
+5. The helper asks the page to play until the page is heard playing.
+6. The helper sends the shell each accepted message as a numbered sample.
+7. The shell reports each sample to Rust as `playback.sample`, and Rust decides whether it
+   counts.
+
+Everything that has to behave the same everywhere is written once, so a fix to playback reaches
+every system together, which is the rule section 8 of `AGENTS.md` otherwise enforces by hand.
+
+Verified on this Mac:
+
+- **It plays through the GPUI shell.** The pill read `playing · 1:29 / 3:33`, with 189 samples
+  sent by the helper and acknowledged by Rust. That is past the forty-second mark at which
+  YouTube cuts off a player whose user agent contradicts its system.
+- **It plays on its own.** Driven by hand with no shell, it sent 47 samples with no rejections,
+  from a window that was never shown.
+- **It stops with the shell.** When the shell was killed with `SIGKILL`, the helper and the
+  service both exited, because their pipes closed.
+- **It is light.** The helper process uses 25 MB and 0.5% CPU. The WebKit processes behind it
+  are the same as before.
+
+![The pill while playing through the helper](findings/pill-helper.png)
+
+What the helper changed, or still needs:
+
+- **The observer's post target.** The shared observer posts an object to
+  `window.webkit.messageHandlers.goosicBridge`, which only WebKit has. `wry` gives every engine
+  `window.ipc.postMessage(string)` instead. The spike rewrites those two lines of the shared
+  observer and refuses to run if they move. The real change is a parameter in
+  `goosic-shell-support`, which lands on `development`.
+- **The user agent per system.** Without the Safari suffix, YouTube Music served a page with no
+  media element at all. `wry` can only replace the whole agent, so the helper sets WKWebView's
+  agent with the suffix on macOS, and the GTK shell's Linux agent on Linux. Windows keeps
+  WebView2's own Edge agent. That is not yet checked.
+- **Weaker origin checks than the native hosts.** `wry` reports the URL of the frame that sent
+  a message on macOS and Windows, but only the main frame's URL on Linux. It has no main-frame
+  flag, and no isolated script world like the GTK host's. The token, generation and sequence
+  checks are unchanged, but a page script can reach `window.ipc`.
+- **Profiles on Windows and Linux.** On the Mac, the helper uses the guest profile's data store
+  identifier. On Windows and Linux, each account needs a `wry` `WebContext` with its own data
+  folder. That is not wired up yet.
+- **No navigation policy.** The Swift host refuses navigations away from the official page. The
+  helper doesn't. A policy must not block advertisement frames, because advertisements are
+  reported, never bypassed.
+- **Untested off the Mac.** The Linux path (`build_gtk` in tao's GTK container, which works on
+  Wayland and X11) and the Windows path compile only on those systems, and neither has been
+  built.
+
+**The in-process host is still there.** Run with `GOOSIC_SPIKE_IN_PROCESS=1`, the shell plays
+through a one-pixel `WKWebView` under its own window, as described above. That was the first
+version, and it shows GPUI can host the web view itself on macOS too.
 
 Left out compared with the Swift host: navigation policy, volume bootstrap, Now Playing, stall
 recovery and page swaps. Sign-in was not tried. WebKit keeps data stores per application, so
@@ -200,10 +254,11 @@ then run on DX12 or Vulkan through the same code as macOS and Linux.
 1. **Goosic owns a GPUI fork.** It contains the glass primitive, the glass pass, and wgpu on
    every system, and it has an owner who rebases it on each GPUI release. Proposing the glass
    primitive upstream would shrink it.
-2. **Windows is proven on Windows.** That means the wgpu swap in `graphics.rs`, a WebView2
-   controller parented to the window, and glass screenshots compared with this Mac's.
-3. **Linux playback has a design.** WebKitGTK inside a GPUI process, or a helper process, built
-   and heard playing on a real desktop.
+2. **Windows is proven on Windows.** That means the wgpu swap in `graphics.rs`, and glass
+   screenshots compared with this Mac's.
+3. **The playback helper is proven on Windows and Linux.** It must be heard playing on a real
+   desktop on each, past forty seconds. It also needs the observer's post target as a shared
+   parameter, a profile per account, and a navigation policy that leaves advertisements alone.
 4. **Accessibility is a rule, not a default.** Every element gets a role and a label, and GPUI's
    first-activation gap is fixed (redraw on activation, or an upstream patch).
 5. **A text field with input-method support is built** and checked live in Japanese before any
@@ -215,7 +270,9 @@ then run on DX12 or Vulkan through the same code as macOS and Linux.
 
 ```sh
 cargo build -p goosic-service --release          # from the repository root
-cd prototypes/gpui-shell && cargo run --release  # plays one public song
+(cd prototypes/playback-helper && cargo build --release)
+cd prototypes/gpui-shell && cargo run --release  # plays one public song through the helper
+GOOSIC_SPIKE_IN_PROCESS=1 cargo run --release    # the web view in the shell's own window
 GOOSIC_SPIKE_IDLE=1 cargo run --release          # service started, nothing loaded
 GOOSIC_SPIKE_NO_GLASS=1 cargo run --release      # same shell without the glass pass
 ```
