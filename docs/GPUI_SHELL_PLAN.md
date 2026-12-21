@@ -479,7 +479,7 @@ scaffold lands first; the other two read the plan and plan their teams while the
 > 2. `docs/GPUI_SHELL_PLAN.md`, the whole plan, especially "Who does what" and "Leads and
 >    their teams"
 > 3. `prototypes/gpui-shell/FINDINGS.md`
-> 4. `prototypes/playback-helper/src/main.rs`
+> 4. `apps/goosic-gpui/goosic-web-host/src/main.rs` (the spike's playback helper)
 >
 > **You own:**
 > - the web host (`goosic-web-host`): playback, sign-in and the personal catalog, on WebView2
