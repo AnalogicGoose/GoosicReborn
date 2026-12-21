@@ -54,21 +54,20 @@ belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit wor
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** C1 #410, host #411 and #417, C2 #413–415 merged. Volume #418 open.
-Shared layout rules on `feature/gpui-rules-window-layout` for Claude.
+**Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
 
 **Next up:**
 
-1. Ad-safe seek and resume. Coordinate C1 client migration with Claude.
-2. Play outcomes and isolated profiles.
-3. Transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
+1. C2 #413, navigation #414 and continuation #415 await review. Guest dispatch #411 uses C1 #410.
+2. Observer target parameterised on `feature/gpui-host-transport`. Next, bootstrap volume.
+3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
    WebKitGTK; per-account profiles.
 4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
 5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.
 
 **Awaiting live check:** guest transport on Windows and Linux after client migration.
 
-**Blocked on:** nothing.
+**Blocked on:** both leads’ approvals for the contracts. Continue on stacked branches.
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
