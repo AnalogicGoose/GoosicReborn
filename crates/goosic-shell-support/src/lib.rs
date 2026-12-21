@@ -46,6 +46,7 @@ pub mod lyrics;
 pub mod lyrics_motion;
 pub mod media;
 pub mod navigation;
+pub mod official_seek;
 pub mod page_swap;
 pub mod playback;
 pub mod player_text;

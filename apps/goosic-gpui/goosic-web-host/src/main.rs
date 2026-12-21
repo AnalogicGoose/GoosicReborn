@@ -16,9 +16,12 @@
 //! never needs to host a web engine itself.
 
 mod input;
+mod play;
+use goosic_web_host::protocol::Outcome;
 use std::io::Write;
+use std::time::Instant;
 
-use goosic_shell_support::bridge;
+use goosic_shell_support::{bridge, official_seek::OfficialSeek};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -41,6 +44,14 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    PlayResult(uuid::Uuid, Outcome),
+    SeekFailed(String),
+    Load {
+        video_id: String,
+        generation: u64,
+        start_position: f64,
+        volume: Option<f64>,
+    },
     Command(Command),
     StdinClosed,
     Invalid,
@@ -71,6 +82,8 @@ const ENGINE: Engine = if cfg!(target_os = "macos") {
 
 /// The current load: its identity, and the checks every bridge message has to pass.
 struct Load {
+    listener: Option<play::Pending>,
+    seek: OfficialSeek,
     token: String,
     generation: u64,
     video_id: String,
@@ -110,13 +123,60 @@ fn main() {
 
     let mut guest = false;
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        *control_flow = load
+            .as_ref()
+            .and_then(|l| l.listener.as_ref())
+            .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline));
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::PlayResult(id, outcome)) => {
+                if let Some(current) = load.as_mut() {
+                    if current
+                        .listener
+                        .take_if(|pending| pending.matches(id))
+                        .is_some()
+                    {
+                        report(&Report::PlayOutcome {
+                            generation: current.generation,
+                            outcome,
+                        });
+                    }
+                }
+            }
+            Event::MainEventsCleared => {
+                if let (Some(view), Some(current)) = (&web_view, &mut load) {
+                    if let Some(pending) = &mut current.listener {
+                        let now = Instant::now();
+                        if let Some((id, script)) = pending.read(now) {
+                            let sender = proxy.clone();
+                            if view
+                                .evaluate_script_with_callback(&script, move |raw| {
+                                    let _ = sender
+                                        .send_event(UserEvent::PlayResult(id, play::decode(&raw)));
+                                })
+                                .is_err()
+                            {
+                                current.listener = None;
+                                error(Code::Unavailable);
+                                return;
+                            }
+                        } else if now >= pending.deadline {
+                            current.listener = None;
+                            error(Code::Timeout);
+                            return;
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::SeekFailed(token)) => {
+                if load.as_ref().is_some_and(|l| l.token == token) {
+                    error(Code::Unavailable);
+                }
             }
             Event::UserEvent(UserEvent::Invalid) => error(Code::InvalidCommand),
             Event::UserEvent(UserEvent::Command(Command::Open { webkit_profile_id })) => {
@@ -159,12 +219,16 @@ fn main() {
                     request_id: Some(request_id),
                 });
             }
-            Event::UserEvent(UserEvent::Command(Command::Load {
+            Event::UserEvent(UserEvent::Load {
                 video_id,
                 generation,
                 start_position,
                 volume,
-            })) => {
+            }) => {
+                if !guest {
+                    error(Code::NoProfile);
+                    return;
+                }
                 if lease.as_ref().is_some_and(|l| generation < l.generation) {
                     report(&Report::Rejected {
                         reason: Rejection::StaleGeneration,
@@ -180,11 +244,6 @@ fn main() {
                         sequence: 0,
                     });
                 }
-                // TODO(contract C1): refuse until volume bootstrap and ad-safe resume are wired.
-                if start_position != 0.0 || volume != 1.0 {
-                    error(Code::Unavailable);
-                    return;
-                }
                 let token = uuid::Uuid::new_v4().to_string();
                 let observer = bridge::observer_script_for(
                     &token,
@@ -192,6 +251,12 @@ fn main() {
                     &video_id,
                     bridge::ObserverTarget::Wry,
                 );
+                // The spike has no volume preference. Do not override the page's
+                // saved level until the shell supplies a C1 gain.
+                let observer = match volume {
+                    Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
+                    None => observer,
+                };
                 match build_web_view(&window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
@@ -200,6 +265,8 @@ fn main() {
                     }
                 }
                 load = Some(Load {
+                    listener: None,
+                    seek: OfficialSeek::new(start_position),
                     token,
                     generation,
                     video_id,
@@ -215,23 +282,32 @@ fn main() {
                     });
                     return;
                 };
+                let is_play = matches!(command, Command::Play { .. });
                 let script = match command {
                     Command::Play { generation } if generation == current.generation => {
-                        bridge::play_script(true)
+                        current.play_requests = bridge::PLAY_ATTEMPTS;
+                        let pending = play::Pending::new(Instant::now());
+                        let script = pending.script();
+                        current.listener = Some(pending);
+                        script
                     }
                     Command::Pause { generation } if generation == current.generation => {
                         current.play_requests = bridge::PLAY_ATTEMPTS;
+                        current.listener = None;
                         bridge::PAUSE_SCRIPT.into()
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
-                        format!(
-                            "(() => {{ const m = {}; if (m) m.volume = {volume}; }})()",
-                            bridge::ACTIVE_MEDIA_ELEMENT_SCRIPT
-                        )
+                        format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
-                    Command::Seek { generation, .. } if generation == current.generation => {
-                        // TODO(contract C1): seek must check for ads at the point of execution.
-                        error(Code::Unavailable);
+                    Command::Seek {
+                        generation,
+                        position,
+                    } if generation == current.generation => {
+                        if let Some(script) = current.seek.request(&current.video_id, position) {
+                            seek(view, &script, &current.token, proxy.clone());
+                        } else {
+                            error(Code::Unavailable);
+                        }
                         return;
                     }
                     _ => {
@@ -242,6 +318,9 @@ fn main() {
                     }
                 };
                 if view.evaluate_script(&script).is_err() {
+                    if is_play {
+                        current.listener = None;
+                    }
                     error(Code::Unavailable);
                 }
             }
@@ -251,6 +330,11 @@ fn main() {
                 };
                 match accept(current, &url, &body) {
                     Ok(event) => {
+                        if let (Some(view), Some(script)) =
+                            (&web_view, current.seek.observe(&event))
+                        {
+                            seek(view, &script, &current.token, proxy.clone());
+                        }
                         // Ask the page to play until it is heard playing, as the Mac host does
                         // after a load. An advertisement plays too: it is reported, never skipped.
                         if !current.heard_playing
@@ -296,6 +380,11 @@ fn main() {
             }
             _ => {}
         }
+        if let Some(pending) = load.as_ref().and_then(|l| l.listener.as_ref()) {
+            if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
+                *control_flow = ControlFlow::WaitUntil(pending.deadline);
+            }
+        }
     });
 }
 
@@ -328,6 +417,22 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
         load.heard_playing = true;
     }
     Ok(event)
+}
+
+// A callback can arrive after a new document starts in the same generation.
+// Keep the load identity inside the process and discard the raw page result.
+fn seek(view: &wry::WebView, script: &str, token: &str, proxy: EventLoopProxy<UserEvent>) {
+    let token = token.to_owned();
+    if view
+        .evaluate_script_with_callback(script, move |result| {
+            if result != "true" {
+                let _ = proxy.send_event(UserEvent::SeekFailed(token.clone()));
+            }
+        })
+        .is_err()
+    {
+        error(Code::Unavailable);
+    }
 }
 
 fn build_web_view(
@@ -391,6 +496,17 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
         let mut stdin = std::io::stdin().lock();
         while let Ok(Some(bytes)) = input::frame(&mut stdin) {
             let event = match serde_json::from_slice::<Command>(&bytes) {
+                Ok(Command::Load {
+                    video_id,
+                    generation,
+                    start_position,
+                    volume,
+                }) => UserEvent::Load {
+                    video_id,
+                    generation,
+                    start_position,
+                    volume: Some(volume),
+                },
                 Ok(command) => UserEvent::Command(command),
                 Err(_) => match serde_json::from_slice::<Spike>(&bytes) {
                     Ok(Spike::Load {
@@ -400,12 +516,12 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                         let _ = proxy.send_event(UserEvent::Command(Command::Open {
                             webkit_profile_id: bridge::GUEST_PROFILE_ID.to_string(),
                         }));
-                        UserEvent::Command(Command::Load {
+                        UserEvent::Load {
                             video_id,
                             generation,
                             start_position: 0.0,
-                            volume: 1.0,
-                        })
+                            volume: None,
+                        }
                     }
                     _ => UserEvent::Invalid,
                 },
@@ -425,6 +541,8 @@ mod tests {
     #[test]
     fn page_data_never_becomes_a_diagnostic_or_state() {
         let mut load = Load {
+            listener: None,
+            seek: OfficialSeek::default(),
             token: "private".into(),
             generation: 1,
             video_id: "abcdefghijk".into(),

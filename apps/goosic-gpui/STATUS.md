@@ -48,20 +48,20 @@ for the narrow window's rail, which stays Windows'.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
+**Doing:** C1 #410, dispatch #411, observer #417, C2 #413 and navigation #414–415
+merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operations connected.
 
 **Next up:**
 
-1. C2 #413, navigation #414 and continuation #415 await review. Guest dispatch #411 uses C1 #410.
-2. Observer target parameterised on `feature/gpui-host-transport`. Next, bootstrap volume.
-3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
-   WebKitGTK; per-account profiles.
-4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
-5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.
+1. Shared window layout rules #419 ready for Claude. Seek and resume #420, listener outcomes on `feature/gpui-host-play-outcome`.
+2. Deny web downloads and isolate profiles. Remove the guest compatibility
+   command once Claude migrates the shell client to C1.
+3. Sign-in, private catalog, likes, library and playlist editing.
+4. Lyrics, saved queue, sleep timer, stall recovery, page swaps and player mesh.
 
-**Awaiting live check:** guest transport on Windows and Linux after client migration.
+**Awaiting live check:** guest playback and first-sound volume on Windows and Linux.
 
-**Blocked on:** both leads’ approvals for the contracts. Continue on stacked branches.
+**Blocked on:** nothing.
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
