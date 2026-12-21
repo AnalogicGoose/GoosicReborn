@@ -2,8 +2,9 @@
 //! Opened instead of the shell when `GOOSIC_KIT_GALLERY` is set; `GOOSIC_KIT_DARK=1` starts dark.
 
 use goosic_gpui_kit::{
-    glass_surface, Artwork, Button, ButtonStyle, Card, Glass, Heading, IconButton, ListRow, Menu,
-    MenuItem, Popover, ScrollView, Segmented, Shelf, Slider, Switch, TextField, Theme, Toast,
+    glass_surface, icon, Artwork, Button, ButtonStyle, Card, Glass, Heading, Icon, IconButton,
+    ListRow, Menu, MenuItem, Popover, ScrollView, Segmented, Shelf, Slider, Switch, TextField,
+    Theme, Toast,
 };
 use gpui::{
     div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size, App, Bounds,
@@ -243,10 +244,16 @@ impl Render for Gallery {
         ];
         let shelf = Shelf::new("shelf", "Listen again").items(gradients.iter().enumerate().map(
             |(i, (a, b, angle))| {
+                // The first card is a real public cover, fetched through the anonymous client.
+                let artwork = if i == 0 {
+                    Artwork::Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into())
+                } else {
+                    art(*a, *b, *angle)
+                };
                 Card::new(
                     SharedString::from(format!("card-{i}")),
                     format!("Album {}", i + 1),
-                    art(*a, *b, *angle),
+                    artwork,
                 )
                 .subtitle("Artist • 2026")
                 .size(px(120.))
@@ -345,14 +352,55 @@ impl Render for Gallery {
             .p_6()
             .w(px(720.))
             .child(Heading::new("h-title", "Goosic kit gallery", 1))
+            .child(
+                div().flex().flex_wrap().gap_3().w(px(680.)).children(
+                    Icon::ALL
+                        .iter()
+                        .map(|i| icon(*i).size(px(20.)).text_color(theme.colors.text_primary)),
+                ),
+            )
             .child(buttons)
             .child(controls)
             .child(fields)
             .child(segmented)
             .child(content);
-        let right = div().flex().flex_col().gap_6().p_6().child(glass);
+        let hero = goosic_gpui_kit::decor::HeroHeader::new(
+            "hero",
+            "Rick Astley",
+            Artwork::Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg".into()),
+        )
+        .subtitle("4.2M monthly audience")
+        .height(px(300.))
+        .tint(rgb(0x3a2a24).into())
+        .child(
+            Button::new("hero-play", "Play")
+                .style(ButtonStyle::Primary)
+                .on_click(|_, _, _| {}),
+        );
+        let skeletons = div()
+            .flex()
+            .gap_4()
+            .child(goosic_gpui_kit::decor::Skeleton::card().id("sk-card"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w(px(320.))
+                    .child(goosic_gpui_kit::decor::Skeleton::row().id("sk-row-1"))
+                    .child(goosic_gpui_kit::decor::Skeleton::row().id("sk-row-2")),
+            );
+        let right = div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .p_6()
+            .w(px(560.))
+            .child(glass)
+            .child(div().w_full().rounded_lg().overflow_hidden().child(hero))
+            .child(skeletons);
 
-        div()
+        goosic_gpui_kit::focus_navigation(div())
             .size_full()
             .relative()
             .bg(theme.colors.background)
@@ -394,7 +442,7 @@ impl Render for Gallery {
 
 pub fn open(cx: &mut App) {
     let dark = std::env::var_os("GOOSIC_KIT_DARK").is_some_and(|v| v == "1");
-    goosic_gpui_kit::text_field::bind_keys(cx);
+    goosic_gpui_kit::init(cx);
     cx.set_global(Theme::new(dark));
     let bounds = Bounds::centered(None, size(px(1400.), px(1000.)), cx);
     cx.open_window(

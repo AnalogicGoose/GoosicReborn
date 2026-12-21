@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, img, prelude::*, px, AccessibleAction, App, Bounds, ClickEvent, ElementId,
-    FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, Pixels, Role, SharedString,
-    Toggled, Window,
+    FocusHandle, FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, Pixels, Role,
+    SharedString, Toggled, Window,
 };
 
 use crate::glass::glass_surface;
@@ -33,6 +33,50 @@ pub(crate) fn text(role: TextRole, theme: &Theme) -> gpui::Div {
         .line_height(style.line_height)
         .font_weight(style.weight)
         .text_color(style.color)
+}
+
+// ── Keyboard focus ──────────────────────────────────────────────────────────────────────────
+
+/// How far the ring sits outside the control, and how thick it is.
+const RING: Pixels = px(2.);
+
+/// The ring's colour: the primary text colour at 70%, or fully opaque under increased contrast.
+/// It reads on glass and on plain pages, light and dark, and stays distinct from a selection fill.
+pub(crate) fn ring_color(theme: &Theme) -> Hsla {
+    theme
+        .colors
+        .text_primary
+        .opacity(if theme.increase_contrast { 1. } else { 0.7 })
+}
+
+/// A tab stop for the control with this id, and whether to draw its ring now. The ring shows
+/// only for keyboard focus, as on Windows: a click focuses the control without drawing it.
+pub(crate) fn focus_state(
+    id: &ElementId,
+    window: &mut Window,
+    cx: &mut App,
+) -> (FocusHandle, bool) {
+    let state = window.use_keyed_state((id.clone(), "kit-focus"), cx, |_, cx| {
+        cx.focus_handle().tab_index(0).tab_stop(true)
+    });
+    let handle = state.read(cx).clone();
+    let visible = handle.is_focused(window) && window.last_input_was_keyboard();
+    (handle, visible)
+}
+
+/// The focus ring: a 2px border drawn just outside the control, with the control's own corner
+/// radius. It is an absolutely positioned overlay, so it never shifts layout and never fills the
+/// control. The parent must be `relative()`.
+pub(crate) fn focus_ring(theme: &Theme, radius: Pixels) -> gpui::Div {
+    div()
+        .absolute()
+        .top(-RING)
+        .left(-RING)
+        .right(-RING)
+        .bottom(-RING)
+        .rounded(radius + RING)
+        .border(RING)
+        .border_color(ring_color(theme))
 }
 
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────
@@ -103,7 +147,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let colors = &theme.colors;
         let (fill, fg, hover) = match self.style {
@@ -117,6 +161,7 @@ impl RenderOnce for Button {
                 (None, colors.text_primary, colors.fill_hover)
             }
         };
+        let (focus, ring) = focus_state(&self.id, window, cx);
         let mut button = div()
             .id(self.id)
             .role(Role::Button)
@@ -144,12 +189,15 @@ impl RenderOnce for Button {
         let on_click = self.on_click;
         button
             .cursor_pointer()
-            .focusable()
+            .track_focus(&focus)
             .hover(move |style| style.bg(hover))
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(label_row(self.icon, self.label, &theme, fg))
+            .when(ring, |button| {
+                button.child(focus_ring(&theme, Radius::CONTROL))
+            })
     }
 }
 
@@ -234,9 +282,10 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let hover = theme.colors.fill_hover;
+        let (focus, ring) = focus_state(&self.id, window, cx);
         let selected = self.selected == Some(true);
         let mut button = div()
             .id(self.id)
@@ -267,12 +316,15 @@ impl RenderOnce for IconButton {
         let on_click = self.on_click;
         button
             .cursor_pointer()
-            .focusable()
+            .track_focus(&focus)
             .hover(move |style| style.bg(hover))
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(icon)
+            .when(ring, |button| {
+                button.child(focus_ring(&theme, self.size / 2.))
+            })
     }
 }
 
@@ -304,8 +356,9 @@ impl Switch {
 }
 
 impl RenderOnce for Switch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
         let on = self.on;
         let track = if on {
             theme.colors.accent
@@ -331,14 +384,15 @@ impl RenderOnce for Switch {
             .h(px(22.))
             .rounded_full()
             .bg(track)
-            .child(knob);
+            .child(knob)
+            .when(ring, |toggle| toggle.child(focus_ring(&theme, px(11.))));
         let on_change = self.on_change;
         div()
             .id(self.id)
             .role(Role::Switch)
             .aria_label(self.label.clone())
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .focusable()
+            .track_focus(&focus)
             .cursor_pointer()
             .flex()
             .items_center()
@@ -358,7 +412,7 @@ impl RenderOnce for Switch {
 /// A value between 0 and 1: volume, or a seek bar when `seek` is set.
 ///
 /// Pointer: press or drag anywhere on the track. Screen readers: Increment and Decrement move
-/// it by `step`. Keyboard arrows arrive with the kit's focus work in phase 1.
+/// it by `step`. Keyboard: Tab reaches it, and Left, Right, Down and Up move it by `step`.
 #[derive(IntoElement)]
 pub struct Slider {
     id: ElementId,
@@ -408,8 +462,9 @@ impl Slider {
 }
 
 impl RenderOnce for Slider {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
         let value = self.value;
         let step = self.step;
         let track_height = if self.seek { px(4.) } else { px(5.) };
@@ -473,12 +528,16 @@ impl RenderOnce for Slider {
             .aria_max_numeric_value(1.)
             .aria_numeric_value_step(step as f64)
             .aria_value(value_text)
-            .focusable()
+            .track_focus(&focus)
+            .relative()
             .flex()
             .items_center()
             .min_h(Size::MIN_HIT_TARGET)
             .w_full()
-            .child(track);
+            .child(track)
+            .when(ring, |slider| {
+                slider.child(focus_ring(&theme, Radius::CONTROL))
+            });
         if let Some(handler) = on_change {
             let from_pointer = {
                 let handler = handler.clone();
@@ -491,9 +550,16 @@ impl RenderOnce for Slider {
                 }
             };
             let up = handler.clone();
+            let keys = handler.clone();
             let down = handler;
             slider = slider
                 .cursor_pointer()
+                .on_key_down(move |event, window, cx| {
+                    if let Some(next) = step_value(value, step, event.keystroke.key.as_str()) {
+                        keys(next, window, cx);
+                        cx.stop_propagation();
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, from_pointer)
                 .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
                     up((value + step).min(1.), window, cx)
@@ -504,6 +570,17 @@ impl RenderOnce for Slider {
         }
         slider
     }
+}
+
+/// The value an arrow key moves a slider to, or `None` for any other key or at an end where
+/// nothing would change. Right and Up increase; Left and Down decrease; the result stays in 0..=1.
+pub fn step_value(value: f32, step: f32, key: &str) -> Option<f32> {
+    let next = match key {
+        "right" | "up" => (value + step).min(1.),
+        "left" | "down" => (value - step).max(0.),
+        _ => return None,
+    };
+    ((next - value).abs() > f32::EPSILON).then_some(next)
 }
 
 // ── Rows, cards and shelves ─────────────────────────────────────────────────────────────────
@@ -607,13 +684,16 @@ impl Card {
 }
 
 impl RenderOnce for Card {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let on_click = self.on_click;
+        let interactive = on_click.is_some();
+        let (focus, ring) = focus_state(&self.id, window, cx);
         div()
             .id(self.id)
             .role(Role::ListItem)
             .aria_label(self.title.clone())
+            .relative()
             .when_some(self.subtitle.clone(), |card, subtitle| {
                 card.aria_description(subtitle)
             })
@@ -624,9 +704,24 @@ impl RenderOnce for Card {
             .flex_col()
             .flex_none()
             .w(self.size)
-            .when(on_click.is_some(), |card| card.cursor_pointer().focusable())
+            .when(interactive, |card| {
+                card.cursor_pointer().track_focus(&focus)
+            })
             .when_some(on_click, |card, handler| {
                 card.on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .when(interactive && ring, |card| {
+                // The ring wraps the artwork, which is what a card looks like it is.
+                let radius = if self.round {
+                    self.size / 2.
+                } else {
+                    Radius::ARTWORK
+                };
+                card.child(
+                    focus_ring(&theme, radius)
+                        .bottom_auto()
+                        .h(self.size + RING * 2.),
+                )
             })
             .child(artwork(self.art, self.size, self.round, &theme))
             .child(
@@ -783,13 +878,16 @@ impl ListRow {
 }
 
 impl RenderOnce for ListRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let hover = theme.colors.fill_hover;
         let on_click = self.on_click;
+        let interactive = on_click.is_some();
+        let (focus, ring) = focus_state(&self.id, window, cx);
         div()
             .id(self.id)
             .role(Role::ListItem)
+            .relative()
             .aria_label(self.title.clone())
             .aria_selected(self.selected)
             .when_some(self.subtitle.clone(), |row, subtitle| {
@@ -807,8 +905,11 @@ impl RenderOnce for ListRow {
             .when(self.selected, |row| row.bg(theme.colors.selection))
             .when(on_click.is_some(), |row| {
                 row.cursor_pointer()
-                    .focusable()
+                    .track_focus(&focus)
                     .hover(move |style| style.bg(hover))
+            })
+            .when(interactive && ring, |row| {
+                row.child(focus_ring(&theme, Radius::ROW))
             })
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
@@ -872,5 +973,31 @@ impl RenderOnce for Heading {
             .aria_level(self.level)
             .aria_label(self.text.clone())
             .child(self.text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_step_a_slider_and_clamp_at_the_ends() {
+        assert_eq!(step_value(0.5, 0.1, "right"), Some(0.6));
+        assert_eq!(step_value(0.5, 0.1, "up"), Some(0.6));
+        assert_eq!(step_value(0.5, 0.1, "left"), Some(0.4));
+        assert_eq!(step_value(0.5, 0.1, "down"), Some(0.4));
+        assert_eq!(step_value(0.95, 0.1, "right"), Some(1.));
+        assert_eq!(step_value(1., 0.1, "right"), None);
+        assert_eq!(step_value(0., 0.1, "left"), None);
+        assert_eq!(step_value(0.5, 0.1, "a"), None);
+    }
+
+    #[test]
+    fn the_ring_is_stronger_under_increased_contrast() {
+        let mut theme = Theme::new(true);
+        let normal = ring_color(&theme).a;
+        theme.increase_contrast = true;
+        assert!(ring_color(&theme).a > normal);
+        assert!((ring_color(&theme).a - 1.).abs() < f32::EPSILON);
     }
 }

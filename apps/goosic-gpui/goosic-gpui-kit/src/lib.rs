@@ -24,7 +24,10 @@
 //! `contract: …` that Codex and Gemini approve.
 
 pub mod components;
+pub mod decor;
 mod glass;
+pub mod icons;
+pub mod keys;
 pub mod overlay;
 pub mod scroll;
 pub mod segmented;
@@ -36,6 +39,8 @@ pub use components::{
     Slider, Switch,
 };
 pub use glass::glass_surface;
+pub use icons::{icon, Assets, Icon};
+pub use keys::{focus_navigation, init};
 pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;

@@ -15,29 +15,25 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** the kit's core and the Windows renderer on `feature/gpui-kit-core`,
-stacked on the scaffold.
+**Doing (2026-12-21):** kit additions on `feature/gpui-kit-more`, stacked on #412: icon set,
+focus rings, `Skeleton`, `HeroHeader`, and anonymous artwork loading in the shell.
 
-- Done in the scaffold:
-  - the spike moved into `apps/goosic-gpui` as one workspace: `goosic-gpui`, `goosic-gpui-kit`,
-    `goosic-web-host` and the vendored fork;
-  - C4, the tokens, in `goosic-gpui-kit/src/tokens.rs`;
-  - C3, the first components, in `goosic-gpui-kit/src/components.rs`;
-  - the fork's change list in `vendor/README.md`;
-  - AGENTS.md §4 and §8, and CLAUDE.md, updated to the plan's decisions.
-- **Landed?** Not yet. The scaffold pull request into `feature/gpui-shell` is open for review.
-  When it merges, this line changes to "Scaffold landed", and Codex and Gemini cut their
-  branches from `feature/gpui-shell`.
+- Open: #406 (scaffold, contract; both reviews addressed, waiting for re-review), #412 (kit core,
+  Windows on wgpu).
+- Reviewed: #407 and #408 (approve; both need a rebase onto `feature/gpui-scaffold`), #409
+  (merged into the scaffold), #410 (C1, approve; `personal.page` items need artist, duration,
+  explicit and thumbnail before phase 2).
 
 **Next up:**
 
-1. Kit: focus rings on every interactive component, the icon set, `Skeleton`, `HeroHeader`.
-2. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
-3. Screens: the player bar on C2, with seek, volume and like.
-4. Screens: Home on C2 with real artwork.
-5. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
+1. Check Tab focus rings live (the Tab binding is new; the first capture was cropped wrong).
+2. Migrate `helper.rs` to C1 once #410 merges.
+3. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
+4. Screens: the player bar on C2, with seek, volume and like.
+5. Screens: Home on C2 with real artwork.
+6. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
    artist pages, context menus.
-6. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
+7. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
 
 **Awaiting live check:**
 
@@ -45,7 +41,16 @@ stacked on the scaffold.
   Gemini's Windows CI build, then a window with glass on a real Windows machine.
 - `TextField` with a Japanese input method, on all three systems.
 
-**Blocked on:** nothing.
+**Blocked on:** C2 (`ShellState`, Codex) for the screens. The layout rules in PARITY.md
+(`WindowLayout.Classify`, `SidebarDocks`, `PlayerPlacement`, two-row pill) are rules, so they
+belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit work above.
+
+**Asks of Codex** (rules I draw but must not copy into the shell):
+
+- The full player's mesh: palette extraction, seeded layout and drift motion live only in the
+  WinUI and Swift copies (`ViewModels/NowPlayingMesh.cs`, `Core/NowPlayingMesh.swift`, both GPL
+  with the previous Goosic's notice). Phase 3 needs it in `goosic-shell-support`.
+- The window layout rules above.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
