@@ -11,7 +11,7 @@ use goosic_gpui_kit::{
     Size, Space, TextLink, TextRole, Theme, Tile, TrackRow,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
-use goosic_shell_support::navigation::EntityReference;
+use goosic_shell_support::navigation::{EntityReference, SearchFilter};
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, ElementId, FontWeight, Pixels, SharedString, Window,
 };
@@ -86,22 +86,33 @@ pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
 
 /// Album rows are numbered and leave the album out, since every row shares it; a playlist's have
 /// a column for it.
-fn rows(showing: &Showing, tracks: &[Track], choose: &OnChoose) -> impl IntoElement {
+///
+/// `station` is for songs found by a search: each was chosen on its own, so it starts a station
+/// instead of playing on through the results.
+fn rows(
+    key: &str,
+    title: &str,
+    showing: &Showing,
+    tracks: &[Track],
+    station: bool,
+    choose: &OnChoose,
+) -> impl IntoElement {
     let count = tracks.len();
     let entity = match showing.place {
         Place::Entity { entity, .. } => Some(entity),
-        Place::Route(_) => None,
+        Place::Route(_) | Place::Search { .. } => None,
     };
     let numbered = matches!(entity, Some(EntityReference::Album(_)));
     let albums = matches!(entity, Some(EntityReference::Playlist(_)));
     div()
-        .id("tracks")
+        .id(SharedString::from(key.to_owned()))
         .role(gpui::Role::List)
-        .aria_label(SharedString::from(showing.page.title.clone()))
+        .aria_label(SharedString::from(title.to_owned()))
         .flex()
         .flex_col()
         .children(tracks.iter().enumerate().map(|(i, track)| {
             let choose = choose.clone();
+            let song = station.then(|| track.clone());
             let lead = if numbered {
                 Lead::Number(i + 1)
             } else {
@@ -114,10 +125,16 @@ fn rows(showing: &Showing, tracks: &[Track], choose: &OnChoose) -> impl IntoElem
                 track.secondary_text()
             };
             let row = TrackRow::new(
-                ElementId::NamedInteger("track".into(), i as u64),
+                ElementId::NamedInteger(format!("{key}-row").into(), i as u64),
                 track.title.clone(),
                 lead,
-                move |_, window, cx| choose(Choice::Row(i), window, cx),
+                move |_, window, cx| {
+                    let choice = match &song {
+                        Some(song) => Choice::Station(Box::new(song.clone())),
+                        None => Choice::Row(i),
+                    };
+                    choose(choice, window, cx)
+                },
             )
             .detail(detail)
             .duration(track.duration.clone())
@@ -151,31 +168,15 @@ fn heading(id: String, title: &str, theme: &Theme) -> impl IntoElement {
         .child(SharedString::from(title.to_owned()))
 }
 
-fn shelf(
-    index: usize,
-    shelf: &catalog::Shelf,
-    insets: Insets,
+/// The cards of a shelf, in a row or in a grid.
+fn cards<'a>(
+    key: &'a str,
+    shelf: &'a catalog::Shelf,
     scale: f32,
-    choose: &OnChoose,
-    theme: &Theme,
-) -> AnyElement {
-    // Upstream can send two shelves with one id, and a repeated element id loses its scroll.
-    let key = format!("shelf-{index}");
-    if let Some(tracks) = shelf.is_list.then(|| shelf.track_list()).flatten() {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(Space::SHELF_TITLE_GAP)
-            .child(div().pl(insets.left).pr(insets.right).child(heading(
-                format!("{key}-title"),
-                &shelf.title,
-                theme,
-            )))
-            .child(columns(&key, &shelf.title, &tracks, insets, scale, choose))
-            .into_any_element();
-    }
+    choose: &'a OnChoose,
+) -> impl Iterator<Item = Card> + 'a {
     let count = shelf.cards.len();
-    let items = shelf.cards.iter().enumerate().map(|(i, card)| {
+    shelf.cards.iter().enumerate().map(move |(i, card)| {
         let artist = matches!(
             card.action,
             Some(CardAction::Show(EntityReference::Artist(_)))
@@ -206,7 +207,70 @@ fn shelf(
             view = view.on_click(move |_, window, cx| choose(chosen(&action, &title), window, cx));
         }
         view
-    });
+    })
+}
+
+/// A search result's shelf. Songs are a list down the page, as the Mac draws them. So are the
+/// albums, artists and playlists of a chosen category: that page is one list which goes on for as
+/// long as it is scrolled, and a sideways shelf would never let its end be reached.
+fn found(
+    index: usize,
+    section: &catalog::Shelf,
+    filtered: bool,
+    showing: &Showing,
+    choose: &OnChoose,
+    theme: &Theme,
+) -> AnyElement {
+    let key = format!("shelf-{index}");
+    let tracks = section.track_list();
+    if tracks.is_none() && !filtered {
+        return shelf(index, section, showing.insets, showing.scale, choose, theme);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::SHELF_TITLE_GAP)
+        .pl(showing.insets.left)
+        .pr(showing.insets.right)
+        .child(heading(format!("{key}-title"), &section.title, theme))
+        .map(|list| match tracks {
+            Some(tracks) => list.child(rows(&key, &section.title, showing, &tracks, true, choose)),
+            None => list.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(Space::CARD_GAP)
+                    .gap_y(Space::GRID_ROW_GAP)
+                    .children(cards(&key, section, showing.scale, choose)),
+            ),
+        })
+        .into_any_element()
+}
+
+fn shelf(
+    index: usize,
+    shelf: &catalog::Shelf,
+    insets: Insets,
+    scale: f32,
+    choose: &OnChoose,
+    theme: &Theme,
+) -> AnyElement {
+    // Upstream can send two shelves with one id, and a repeated element id loses its scroll.
+    let key = format!("shelf-{index}");
+    if let Some(tracks) = shelf.is_list.then(|| shelf.track_list()).flatten() {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(Space::SHELF_TITLE_GAP)
+            .child(div().pl(insets.left).pr(insets.right).child(heading(
+                format!("{key}-title"),
+                &shelf.title,
+                theme,
+            )))
+            .child(columns(&key, &shelf.title, &tracks, insets, scale, choose))
+            .into_any_element();
+    }
+    let items = cards(&key, shelf, scale, choose);
     Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
         .items(items)
@@ -343,7 +407,10 @@ fn categories(
 /// it, a line of facts that says "100+" while more rows are to come, then Shuffle and Play.
 fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
     let page = showing.page;
-    let (left, right) = (showing.insets.left + Space::S, px(48.));
+    let (left, right) = (
+        showing.insets.left + Space::S,
+        showing.insets.right + Space::XL,
+    );
     // The side by side form needs its cover, the gap and room for a title.
     let stacked = showing.width - left - right < px(270. + 34. + 280.);
     let size = if stacked { Size::CARD } else { px(270.) };
@@ -626,7 +693,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                         })
                     }
                 })
-                .child(rows(showing, &tracks, choose))
+                .child(rows("tracks", &page.title, showing, &tracks, false, choose))
                 .when_some(page.all_tracks_id.clone(), |list, id| {
                     let (choose, title) = (choose.clone(), page.title.clone());
                     list.child(
@@ -653,6 +720,9 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             });
         sections.push(if all_categories {
             categories(i, section, insets, width, choose, theme)
+        } else if let Place::Search { filter, .. } = showing.place {
+            let filtered = *filter != SearchFilter::All;
+            found(i, section, filtered, showing, choose, theme)
         } else {
             shelf(i, section, insets, scale, choose, theme)
         });
@@ -696,6 +766,7 @@ pub fn loading(place: Option<&Place>, insets: Insets) -> Vec<AnyElement> {
             list(8),
         ],
         Some(EntityReference::Artist(_)) => vec![list(6)],
+        None if matches!(place, Some(Place::Search { .. })) => vec![list(9)],
         _ => (0..3)
             .map(|i| {
                 div()

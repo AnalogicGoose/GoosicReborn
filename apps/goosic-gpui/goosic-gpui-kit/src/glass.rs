@@ -61,7 +61,7 @@ fn grade(dark: bool, slider: f32) -> Grade {
 /// The sidebar's material (vendor/gpui_renderer_wgpu-0.3.0/src/sidebar.frag). It is not regular
 /// glass: what lies beneath it becomes soft colour, and the covers beside it glow into its edge.
 fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
-    let docked = surface == Glass::Sidebar;
+    let docked = matches!(surface, Glass::Sidebar | Glass::SidePanel);
     let radius = surface.solid_radius().unwrap_or(px(0.)).max(px(0.5));
     let page = gpui::Rgba::from(theme.colors.background);
     let dark = theme.dark;
@@ -96,7 +96,9 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
                 .left_0()
                 .size_full()
                 .border_color(theme.colors.glass_border);
-            if docked {
+            if surface == Glass::SidePanel {
+                edge.border_l_1()
+            } else if docked {
                 edge.border_r_1()
             } else {
                 edge.border_1().rounded(radius)
@@ -123,7 +125,10 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
         }
         .into_any_element();
     }
-    if matches!(surface, Glass::Sidebar | Glass::SidebarOverlay) {
+    if matches!(
+        surface,
+        Glass::Sidebar | Glass::SidebarOverlay | Glass::SidePanel
+    ) {
         return sidebar_surface(surface, theme);
     }
     let preset = surface.preset();

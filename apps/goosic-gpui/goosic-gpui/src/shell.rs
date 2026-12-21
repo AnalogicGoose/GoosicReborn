@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use goosic_gpui::state::{Order, Place, ShellState};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, themed, Artwork, Button, ButtonStyle, Heading, Icon,
-    IconButton, Menu, MenuItem, Popover, ScrollView, Size, Space, Theme, Toast,
+    decor, focus_navigation, focus_region, glass_surface, themed, Artwork, Button, ButtonStyle,
+    Glass, Heading, Icon, IconButton, Menu, MenuItem, Popover, Radius, ScrollView, Size, Space,
+    TextRole, Theme, Toast,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::hero;
-use goosic_shell_support::navigation::{EntityReference, Route};
+use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Context, Entity,
@@ -26,6 +27,8 @@ use crate::hero::{page_theme, visibility, Hero};
 use crate::page::{self, Choice, Insets, Showing};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
+use crate::queue_panel::QueuePanel;
+use crate::search::{self, Search};
 use crate::sidebar::{self, Destination, Form, Sidebar};
 
 /// How long a notice stays.
@@ -43,6 +46,9 @@ pub struct Shell {
     docked: bool,
     expanded: bool,
     volume_open: Entity<bool>,
+    queue_open: Entity<bool>,
+    queue: Entity<QueuePanel>,
+    search: Entity<Search>,
     account_open: bool,
     scroll: ScrollHandle,
     notice: Option<SharedString>,
@@ -66,8 +72,8 @@ fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool)
     )
 }
 
-/// Development only: a sidebar page by name, or `album:`, `playlist:`, `artist:` and `category:`
-/// with an id.
+/// Development only: a sidebar page by name, `album:`, `playlist:`, `artist:` and `category:` with
+/// an id, or `search:` with a query.
 fn start_place(raw: &str) -> Option<Place> {
     let Some((kind, id)) = raw.split_once(':') else {
         return Route::from_raw(raw).map(Place::Route);
@@ -78,6 +84,12 @@ fn start_place(raw: &str) -> Option<Place> {
         "playlist" => EntityReference::Playlist(id),
         "artist" => EntityReference::Artist(id),
         "category" => EntityReference::Category(id),
+        "search" => {
+            return Some(Place::Search {
+                query: id,
+                filter: SearchFilter::All,
+            })
+        }
         _ => return None,
     };
     Some(Place::Entity {
@@ -99,12 +111,28 @@ impl Shell {
         });
         let player = cx.new(|cx| Player::new(client, state.clone(), cx));
         let volume_open = cx.new(|_| false);
+        let queue_open = cx.new(|_| false);
+        let search = cx.new(|cx| Search::new(state.clone(), cx));
+        let queue = {
+            let shell = cx.entity().downgrade();
+            let choose: page::OnChoose = Rc::new(move |choice, _, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.choose(choice, cx));
+            });
+            cx.new(|_| QueuePanel::new(state.clone(), choose))
+        };
 
         cx.set_global(appearance::theme(window));
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&player, |_, _, cx| cx.notify()),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
+            cx.observe(&queue_open, |shell, open, cx| {
+                if *open.read(cx) {
+                    shell.queue.read(cx).show_current(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
                 cx.set_global(appearance::theme(window));
                 cx.notify();
@@ -122,6 +150,9 @@ impl Shell {
             docked,
             expanded: docked,
             volume_open,
+            queue_open,
+            queue,
+            search,
             account_open: false,
             scroll: ScrollHandle::new(),
             notice: None,
@@ -140,6 +171,7 @@ impl Shell {
         match std::env::var("GOOSIC_SHOW").as_deref() {
             Ok("account") => shell.account_open = true,
             Ok("sidebar") => shell.expanded = !docked,
+            Ok("queue") => shell.queue_open.update(cx, |open, _| *open = true),
             Ok("volume") => shell.volume_open.update(cx, |open, _| *open = true),
             Ok(what @ ("scrolled" | "play" | "ending" | "about")) => {
                 let what = what.to_owned();
@@ -236,6 +268,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// The page the window is about: the one asked for, or the one showing.
+    fn at(&self, cx: &gpui::App) -> String {
+        let state = self.state.read(cx);
+        let asked = state.loading().or(state.failed());
+        asked.unwrap_or(&state.route).to_owned()
+    }
+
     fn load_more(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             let _ = state.load_more();
@@ -243,11 +282,21 @@ impl Shell {
         });
     }
 
-    fn go(&mut self, to: Destination, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let _ = state.open_search_page();
+            cx.notify();
+        });
+        self.search
+            .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    fn go(&mut self, to: Destination, window: &mut Window, cx: &mut Context<Self>) {
         if !self.docked {
             self.expanded = false;
         }
         match to {
+            Destination::Page(Route::Search) => self.open_search(window, cx),
             Destination::Page(route) => {
                 let state = self.state.read(cx);
                 let here = state.loading().unwrap_or(&state.route) == route.raw_value();
@@ -313,8 +362,10 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let choose = |what: &'static str| {
             let shell = shell.clone();
-            move |_: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |shell, cx| shell.go(Destination::Pending(what), cx));
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.go(Destination::Pending(what), window, cx)
+                });
             }
         };
         Menu::new("account-menu", "Account")
@@ -362,10 +413,20 @@ impl Render for Shell {
         } else {
             Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL
         };
+        // Up Next takes room beside the page, or floats over it in a narrow window.
+        let queue_open = *self.queue_open.read(cx);
+        let floats = width < Size::NARROW_BELOW;
+        let panel = if queue_open && !floats {
+            Size::SIDE_PANEL
+        } else {
+            px(0.)
+        };
         let insets = Insets {
             left: reserved + Space::GUTTER,
-            right: Space::GUTTER,
+            right: panel + Space::GUTTER,
         };
+        // What the sidebar and the panel leave of the page.
+        let visible = width - reserved - panel;
 
         let shell = cx.entity().downgrade();
         let choose: page::OnChoose = {
@@ -381,13 +442,25 @@ impl Render for Shell {
         };
         Hero::show(&mut self.hero, header.as_ref(), window, cx);
 
+        let on_browse = {
+            let shell = shell.clone();
+            Rc::new(move |route, window: &mut Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.go(Destination::Page(route), window, cx)
+                });
+            })
+        };
+        let landing = if self.at(cx) == Route::Search.raw_value() {
+            self.search.update(cx, |search, cx| {
+                search.landing(insets, width, &theme, on_browse, cx)
+            })
+        } else {
+            Vec::new()
+        };
+
         let state = self.state.read(cx);
         let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
-        let key = state
-            .loading()
-            .or(state.failed())
-            .unwrap_or(&state.route)
-            .to_owned();
+        let key = self.at(cx);
         let place = Place::parse(&key);
         let settled = !loading && !failed;
         // As on the Mac: a page the sidebar leads to has no Back; one opened from another does.
@@ -401,6 +474,7 @@ impl Render for Shell {
                 .map_or(title, |page| &page.title)
                 .clone()
                 .into(),
+            Some(Place::Search { .. }) => "Search".into(),
             _ => sidebar::title(&key).into(),
         };
         // An artist's page opens on its hero, from the moment it is asked for.
@@ -412,6 +486,11 @@ impl Render for Shell {
             })
         ) && !failed
             && (loading || header.is_some());
+        let on_search = matches!(
+            &place,
+            Some(Place::Search { .. } | Place::Route(Route::Search))
+        );
+        let on_landing = place == Some(Place::Route(Route::Search));
         let is_collection = matches!(
             &place,
             Some(Place::Entity {
@@ -426,7 +505,7 @@ impl Render for Shell {
         } else {
             theme.clone()
         };
-        let hero_height = px(hero::height(f32::from(width - reserved).into()) as f32);
+        let hero_height = px(hero::height(f32::from(visible).into()) as f32);
         let scrolled = -self.scroll.offset().y;
 
         let player = self.player.read(cx);
@@ -450,12 +529,18 @@ impl Render for Shell {
             });
         let showing = showing.filter(|showing| settled && !showing.page.is_empty());
 
+        let query = match &place {
+            Some(Place::Search { query, .. }) => query.clone(),
+            _ => String::new(),
+        };
+        let subtitle = theme.text(TextRole::PageSubtitle);
         let mut wants_more = false;
         let mut sections = Vec::new();
         if is_artist {
             sections.push(
                 div()
                     .pl(reserved)
+                    .pr(panel)
                     .child(page::artist(
                         &title,
                         showing.as_ref(),
@@ -467,6 +552,7 @@ impl Render for Shell {
             );
         }
         sections.extend(match &showing {
+            _ if on_landing => landing,
             _ if loading => page::loading(place.as_ref(), insets),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
@@ -501,6 +587,13 @@ impl Render for Shell {
             }
             // An artist whose music is unavailable can still be read about.
             None if is_artist => Vec::new(),
+            None if on_search => vec![page::message(
+                "No results".into(),
+                format!("Nothing matched “{query}”. Check the spelling or try fewer words.").into(),
+                None,
+                insets,
+                &page_theme,
+            )],
             None => vec![page::message(
                 "Nothing here yet".into(),
                 format!("{title} came back empty.").into(),
@@ -527,7 +620,7 @@ impl Render for Shell {
             .map(|page| {
                 // Under its button: the row is 72 high, 30 above the hero's foot, and About is
                 // the first of three.
-                let button = reserved + (width - reserved) / 2. - px(85.);
+                let button = reserved + visible / 2. - px(85.);
                 let foot = hero_height - scrolled - px(30. + 36. - 23. - 8.);
                 let shell = shell.clone();
                 Popover::new("about-popover", format!("About {title}"))
@@ -583,7 +676,7 @@ impl Render for Shell {
                 .child(div().pl(reserved).child(decor::hero_backdrop(
                     art,
                     artist_hero.is_some_and(|hero| hero.portrait),
-                    (width - reserved, hero_height),
+                    (visible, hero_height),
                     visibility(scrolled, hero_height),
                     tint,
                     &page_theme,
@@ -591,6 +684,8 @@ impl Render for Shell {
         });
         let top = if is_artist {
             px(0.)
+        } else if on_search {
+            search::header()
         } else {
             Size::TITLE_BAR + Space::XL
         };
@@ -602,7 +697,7 @@ impl Render for Shell {
         } else {
             scroller.under_title_bar()
         };
-        let names_itself = is_artist || is_collection && !failed;
+        let names_itself = is_artist || is_collection && !failed || on_landing;
         let page = focus_region(
             div()
                 // Covers are kept for as long as their page is showing, not for the whole session.
@@ -625,11 +720,20 @@ impl Render for Shell {
                         .flex_col()
                         .gap(Space::SHELF_GAP)
                         .when(!names_itself && !title.is_empty(), |page| {
-                            page.child(div().pl(insets.left).child(Heading::new(
-                                "page-title",
-                                title.clone(),
-                                1,
-                            )))
+                            page.child(
+                                div()
+                                    .pl(insets.left)
+                                    .child(Heading::new("page-title", title.clone(), 1))
+                                    .when(on_search, |heading| {
+                                        heading.child(
+                                            div()
+                                                .text_size(subtitle.size)
+                                                .line_height(subtitle.line_height)
+                                                .text_color(subtitle.color)
+                                                .child(format!("Results for “{query}”")),
+                                        )
+                                    }),
+                            )
                         })
                         .children(sections),
                 ),
@@ -653,8 +757,8 @@ impl Render for Shell {
 
         let on_open = {
             let shell = shell.clone();
-            Rc::new(move |to, _: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |shell, cx| shell.go(to, cx));
+            Rc::new(move |to, window: &mut Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
             })
         };
         let on_account = {
@@ -676,7 +780,7 @@ impl Render for Shell {
             });
         });
 
-        let available = width - reserved - Size::PLAYER_SIDE_CLEARANCE * 2.;
+        let available = visible - Size::PLAYER_SIDE_CLEARANCE * 2.;
         let player = focus_region(div().id("player-region"), 2)
             .absolute()
             .bottom(Size::PLAYER_BOTTOM_CLEARANCE)
@@ -689,15 +793,61 @@ impl Render for Shell {
                 state: self.state.clone(),
                 available,
                 volume_open: self.volume_open.clone(),
+                queue_open: self.queue_open.clone(),
             });
 
+        let up_next = queue_open.then(|| {
+            let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
+                Size::PLAYER_STACKED_HEIGHT
+            } else {
+                Size::PLAYER_HEIGHT
+            };
+            focus_region(div().id("up-next"), 3)
+                .role(gpui::Role::Complementary)
+                .aria_label("Up Next")
+                .absolute()
+                .w(Size::SIDE_PANEL)
+                .map(|side| {
+                    if floats {
+                        // Clear of the player, whose button closes it.
+                        side.top(Size::TITLE_BAR)
+                            .right(Size::SIDEBAR_INSET)
+                            .bottom(player + Size::PLAYER_BOTTOM_CLEARANCE * 2.)
+                            .rounded(Radius::SIDEBAR)
+                            .overflow_hidden()
+                            .pt(Space::L)
+                    } else {
+                        side.top_0().right_0().bottom_0().pt(Size::TITLE_BAR)
+                    }
+                })
+                .occlude()
+                .child(glass_surface(
+                    if floats {
+                        Glass::SidebarOverlay
+                    } else {
+                        Glass::SidePanel
+                    },
+                    &theme,
+                ))
+                .when(!floats, |side| {
+                    side.child(frame::drag_band("queue-band", window, cx))
+                })
+                .child(div().relative().size_full().child(self.queue.clone()))
+        });
+
         focus_navigation(div().id("shell").track_focus(&self.focus))
-            .on_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && shell.expanded && !shell.docked {
-                    shell.expanded = false;
-                    cx.notify();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers.secondary(cx) && key.key == "f" {
+                        shell.open_search(window, cx);
+                        cx.stop_propagation();
+                    } else if key.key == "escape" && shell.expanded && !shell.docked {
+                        shell.expanded = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .size_full()
             .relative()
             .overflow_hidden()
@@ -706,6 +856,17 @@ impl Render for Shell {
             .font_family(".SystemUIFont")
             .child(page)
             .child(title_bar)
+            .when(on_search, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(reserved)
+                        .w(visible)
+                        .child(self.search.clone()),
+                )
+            })
+            .children(up_next)
             .child(player)
             .when(form == Form::Overlay, |root| {
                 root.child(
@@ -725,7 +886,11 @@ impl Render for Shell {
             .child(Sidebar {
                 form,
                 width: Size::SIDEBAR_WIDTH,
-                current: Route::from_raw(&key),
+                current: if on_search {
+                    Some(Route::Search)
+                } else {
+                    Route::from_raw(&key)
+                },
                 on_open,
                 on_menu,
                 on_account,

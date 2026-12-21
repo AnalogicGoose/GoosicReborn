@@ -3,7 +3,7 @@
 //! little room the buttons take a row under the song; none is dropped.
 //!
 //! A button whose part of `ShellState` is not connected is disabled, and announced so.
-//! TODO(contract C2): more, lyrics and queue.
+//! TODO(contract C2): more and lyrics.
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
@@ -38,6 +38,7 @@ pub struct PlayerBar {
     pub available: Pixels,
     /// Whether the volume capsule covers the panel buttons.
     pub volume_open: Entity<bool>,
+    pub queue_open: Entity<bool>,
 }
 
 impl RenderOnce for PlayerBar {
@@ -209,6 +210,22 @@ impl RenderOnce for PlayerBar {
             })
         };
         let more = || panel_button("more", Icon::More, "More").disabled(true);
+        let up_next = {
+            let (open, shown) = (self.queue_open.clone(), *self.queue_open.read(cx));
+            let label = if shown {
+                "Hide Up Next"
+            } else {
+                "Show Up Next"
+            };
+            panel_button("queue", Icon::Queue, label)
+                .selected(shown)
+                .on_click(move |_, _, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = !*open;
+                        cx.notify();
+                    })
+                })
+        };
         let gap = Space::XXS;
         // The group keeps its width while the capsule covers it, so nothing in the bar moves, and
         // the buttons underneath are not there to be clicked, focused or announced.
@@ -270,7 +287,7 @@ impl RenderOnce for PlayerBar {
             panels
                 .child(more())
                 .child(panel_button("lyrics", Icon::Lyrics, "Show lyrics").disabled(true))
-                .child(panel_button("queue", Icon::Queue, "Show Up Next").disabled(true))
+                .child(up_next)
                 .child(speaker("Show volume controls"))
         };
 

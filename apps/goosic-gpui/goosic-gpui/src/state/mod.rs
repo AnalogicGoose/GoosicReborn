@@ -4,6 +4,7 @@
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
 use goosic_protocol::{AccountsSnapshot, LyricsDocument, PlaybackState, SettingsSnapshot};
 use goosic_shell_support::catalog::Track;
+use goosic_shell_support::navigation::SearchFilter;
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
 use std::collections::HashMap;
 
@@ -44,6 +45,9 @@ pub struct ShellState {
     pub page: Option<goosic_shell_support::catalog::PageView>,
     pub next_cursor: Option<String>,
     page_epoch: Option<u64>,
+    /// The last search submitted, which opening Search again returns to.
+    search_query: String,
+    search_filter: Option<SearchFilter>,
     queue: QueueEngine,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
@@ -79,4 +83,5 @@ mod tests {
     mod pages;
     mod player;
     mod queue;
+    mod search;
 }

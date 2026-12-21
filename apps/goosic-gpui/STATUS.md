@@ -15,21 +15,21 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** playing from any page, on `feature/gpui-play-queue`, which stands on #428
-and on Codex's #418, #420 to #427. Codex is out of usage until 2026-12-21, so the owner asked this
+**Doing (2026-12-20):** Search and Up Next, on `feature/gpui-search-queue`, which stands on #429
+(playing from any page), #428 and Codex's #418, #420 to #427. Codex is out of usage until 2026-12-21, so the owner asked this
 lead to carry the shell's state and the host as well; the handover is below.
 
 **Works on the Mac, against the real page:** albums, playlists, artists and categories open; a song
 plays on through its list, a shelf's song starts a station; Next, Previous, shuffle, repeat, seeking
-and the stored volume. The next song starts by itself when one ends.
+and the stored volume. The next song starts by itself when one ends. Search has its categories and recent
+searches, and Up Next plays, moves, removes, clears and undoes.
 
 **Next up:**
 
-1. Search, and the Up Next panel.
-2. Sign-in and the library, once #422 to #427 are merged. Until then the player opens the guest
+1. Sign-in and the library, once #422 to #427 are merged. Until then the player opens the guest
    profile only, and `report_playback` refuses its samples if the service has an active account.
-3. Menus on songs and cards; Settings, with the Liquid Glass slider and its stored value.
-4. The artwork of the playing song behind the page, stall recovery, lyrics, the full and mini
+2. Menus on songs and cards; Settings, with the Liquid Glass slider and its stored value.
+3. The artwork of the playing song behind the page, stall recovery, lyrics, the full and mini
    players, motion.
 
 **Handover to Codex (2026-12-20):**
@@ -42,6 +42,8 @@ and the stored volume. The next song starts by itself when one ends.
 - C1 gained `title` on `playback.load` and the event `movedOn`, because the official page can leave
   the granted song for its own next one and the queue then never advanced. Both are additions, and
   need your review and Gemini's.
+- What this shell alone remembers is in `preferences.rs`, in `gpui-shell.json` beside the service's
+  settings. So far that is the recent searches; Gemini's settings can join them.
 - A personal radio answers `RadioFailed`, so the engine falls back to the catalog's. It needs the
   host's `personal.read`.
 

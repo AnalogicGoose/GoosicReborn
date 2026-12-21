@@ -1122,10 +1122,12 @@ pub struct ListRow {
     subtitle: Option<SharedString>,
     leading: Option<(Artwork, bool)>,
     artwork_size: Pixels,
+    title_role: TextRole,
     subtitle_role: TextRole,
     icon: Option<Icon>,
     compact: bool,
     trailing: Option<SharedString>,
+    trailing_icon: Option<Icon>,
     selected: bool,
     position: Option<(usize, usize)>,
     on_click: Option<OnClick>,
@@ -1139,10 +1141,12 @@ impl ListRow {
             subtitle: None,
             leading: None,
             artwork_size: Size::ROW_ARTWORK,
+            title_role: TextRole::Body,
             subtitle_role: TextRole::Secondary,
             icon: None,
             compact: false,
             trailing: None,
+            trailing_icon: None,
             selected: false,
             position: None,
             on_click: None,
@@ -1164,6 +1168,18 @@ impl ListRow {
     pub fn pick(mut self) -> Self {
         self.artwork_size = Size::TRACK_COLUMN_ARTWORK;
         self.subtitle_role = TextRole::CardSubtitle;
+        self
+    }
+
+    /// A row of Up Next, set smaller than a page's.
+    pub fn small(mut self) -> Self {
+        (self.title_role, self.subtitle_role) = (TextRole::CardTitle, TextRole::CardSubtitle);
+        self
+    }
+
+    /// A mark at the end of the row, such as the speaker beside the playing song.
+    pub fn trailing_icon(mut self, icon: Icon) -> Self {
+        self.trailing_icon = Some(icon);
         self
     }
 
@@ -1283,7 +1299,7 @@ impl RenderOnce for ListRow {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            text(TextRole::Body, &theme)
+                            text(self.title_role, &theme)
                                 .when(self.selected, |title| {
                                     title.font_weight(FontWeight::SEMIBOLD)
                                 })
@@ -1297,7 +1313,15 @@ impl RenderOnce for ListRow {
                 )
             })
             .when_some(self.trailing, |row, trailing| {
-                row.child(text(TextRole::Secondary, &theme).child(trailing))
+                let role = if self.title_role == TextRole::Body {
+                    TextRole::Secondary
+                } else {
+                    TextRole::CardSubtitle
+                };
+                row.child(text(role, &theme).child(trailing))
+            })
+            .when_some(self.trailing_icon, |row, which| {
+                row.child(draw_glyph(which.into(), px(14.), theme.colors.text_primary))
             })
     }
 }

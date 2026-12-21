@@ -1,9 +1,10 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
 use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
-use goosic_protocol::{CatalogPage, RequestPayload};
+use goosic_protocol::{CatalogPage, RequestPayload, ResponseEnvelope};
 use goosic_shell_support::catalog::PageView;
 use goosic_shell_support::client::ServiceClient;
+use goosic_shell_support::navigation::Route;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,18 @@ pub(super) struct Pending {
 pub(super) struct Connection {
     pub(super) client: Arc<ServiceClient>,
     pub(super) replies: mpsc::UnboundedSender<Reply>,
+}
+
+/// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
+/// empty page, not one to try again.
+fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
+    if answer
+        .error
+        .is_some_and(|error| error.code == "catalogEmpty")
+    {
+        return Some(CatalogPage::default());
+    }
+    answer.payload.filter(|_| answer.ok)?.catalog
 }
 
 impl ShellState {
@@ -56,7 +69,14 @@ impl ShellState {
         route: String,
         direction: Direction,
     ) -> Result<(), Unavailable> {
-        let (read, id) = Place::parse(&route)
+        let place = Place::parse(&route);
+        if place == Some(Place::Route(Route::Search)) {
+            // The Search page before a search is the shell's own; there is nothing to read.
+            let ticket = self.begin_page(route, direction);
+            self.finish_page(ticket, Some(CatalogPage::default()));
+            return Ok(());
+        }
+        let (read, asked) = place
             .and_then(|place| place.read())
             .ok_or(Unavailable("catalog route"))?;
         let connection = self.connection.as_ref().ok_or(Unavailable("service"))?;
@@ -78,17 +98,13 @@ impl ShellState {
             );
             "catalog.continue"
         } else {
-            request.catalog_id = Some(id);
+            request = asked;
             read
         };
         let ticket = self.begin_page(route, direction);
         if client
             .send(command, request, move |result| {
-                let page = result
-                    .ok()
-                    .filter(|r| r.ok)
-                    .and_then(|r| r.payload)
-                    .and_then(|p| p.catalog);
+                let page = result.ok().and_then(answered);
                 let _ = replies.unbounded_send(Reply::Page(ticket, page));
             })
             .is_none()
@@ -155,6 +171,9 @@ impl ShellState {
             .revision
             .checked_add(1)
             .expect("page revision exhausted");
+        if let Some(Place::Search { query, filter }) = Place::parse(&route) {
+            (self.search_query, self.search_filter) = (query, Some(filter));
+        }
         self.pending = Some(Pending {
             ticket: self.revision,
             route,

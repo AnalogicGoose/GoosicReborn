@@ -675,6 +675,14 @@ small: how the sidebar gives way in a narrow window.
 - **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
   its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
+- **Search:** the Mac's page, with the field and the category picker floating over the results. Off
+  the Mac they start below the title band, where the window's own buttons are. Songs are a list down
+  the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
+  the Mac draws as one sideways shelf: the results go on for as long as they are scrolled, and a
+  page that never grew taller would keep asking for more by itself.
+- **Up Next:** the Mac's 320-point inspector on the sidebar's material, flush with the trailing
+  edge, and the page and the player make room for it. Below 820 points of window width it floats
+  over the page instead and stops above the player, whose button closes it.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

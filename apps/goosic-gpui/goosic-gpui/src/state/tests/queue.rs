@@ -171,3 +171,19 @@ fn shuffle_and_repeat_never_ask_for_a_song() {
     state.move_track(true, true, 0.);
     assert!(state.take_orders().contains(&Order::StopForSleep));
 }
+
+#[test]
+fn a_moved_song_keeps_the_playing_one_and_stops_at_the_ends() {
+    let mut state = album(&["a", "b", "c", "d"]);
+    state.play_from_page(1);
+    let last = *state.queue().entries.last().unwrap();
+    let playing = state.current_track().unwrap().video_id.clone();
+    state.move_in_queue(last, 0);
+    assert_eq!(state.queue().entries[0], last);
+    assert_eq!(state.current_track().unwrap().video_id, playing);
+    state.move_in_queue(last, 99);
+    assert_eq!(state.queue().entries.last(), Some(&last));
+    let before = state.queue().entries;
+    state.move_in_queue(u64::MAX, 0);
+    assert_eq!(state.queue().entries, before);
+}

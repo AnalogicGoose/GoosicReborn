@@ -45,3 +45,18 @@ pub fn web_host() -> OsString {
                 .into()
         })
 }
+
+/// The folder the service keeps its settings in, by the same rule (`SettingsStore::default_path`).
+pub fn settings_folder() -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home()?.join("Library/Application Support")
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)?
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(home()?.join(".config")))?
+    };
+    Some(base.join("goosic"))
+}

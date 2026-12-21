@@ -15,7 +15,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
 pub enum Destination {
     Page(Route),
     /// Needs a part of `ShellState` that is not connected; the shell says so.
-    /// TODO(contract C2): search, library, settings and account providers.
+    /// TODO(contract C2): library, settings and account providers.
     Pending(&'static str),
 }
 
@@ -47,7 +47,7 @@ pub const GROUPS: &[(Option<&str>, &[Entry])] = &[
     (
         None,
         &[
-            pending("Search", Icon::Search),
+            page("Search", Icon::Search, Route::Search),
             page("Home", Icon::Home, Route::Home),
         ],
     ),
@@ -323,15 +323,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_catalog_route_has_exactly_one_entry_and_a_title() {
+    fn every_route_that_opens_has_exactly_one_entry_and_a_title() {
         for route in Route::ALL {
             let entries = GROUPS
                 .iter()
                 .flat_map(|(_, entries)| *entries)
                 .filter(|entry| entry.to == Destination::Page(route))
                 .count();
-            // A page entry must be one the anonymous catalog can answer.
-            assert_eq!(entries, usize::from(route.catalog_route().is_some()));
+            // A page entry is one the anonymous catalog can answer, or Search.
+            let opens = route == Route::Search || route.catalog_route().is_some();
+            assert_eq!(entries, usize::from(opens));
         }
         assert_eq!(title("moodsAndGenres"), "Moods & genres");
     }

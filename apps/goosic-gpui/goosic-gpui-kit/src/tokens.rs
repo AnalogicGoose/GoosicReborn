@@ -333,7 +333,7 @@ impl Size {
     pub const CAPTION_WIDTH: Pixels = px(46.);
     pub const CAPTION_HEIGHT: Pixels = px(32.);
     /// The side panel (Up Next, lyrics): 360.
-    pub const SIDE_PANEL: Pixels = px(360.);
+    pub const SIDE_PANEL: Pixels = px(320.);
     /// The search field: at most 620 wide, at least 40 high.
     pub const SEARCH_MAX_WIDTH: Pixels = px(620.);
     pub const SEARCH_HEIGHT: Pixels = px(40.);

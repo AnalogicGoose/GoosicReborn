@@ -3,7 +3,7 @@ use super::playing::{queued, Order};
 use super::{Place, ShellState, Unavailable};
 use goosic_protocol::{CatalogItem, LyricsDocument, PlaybackState, PreferencesPatch};
 use goosic_shell_support::catalog::Track;
-use goosic_shell_support::navigation::EntityReference;
+use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::queue_engine::{
     launch_kind_for, Command, LaunchKind, LaunchSurface, QueueTrack,
 };
@@ -107,6 +107,19 @@ impl ShellState {
     pub fn remove_from_queue(&mut self, entry: u64) {
         self.dispatch(Command::Remove { entry }, Vec::new());
     }
+    /// ShellViewModel.Queue.cs:251 MoveUpNext. `to` is a position in the whole queue.
+    pub fn move_in_queue(&mut self, entry: u64, to: usize) {
+        let mut entries = self.queue().entries;
+        let Some(from) = entries.iter().position(|one| *one == entry) else {
+            return;
+        };
+        let to = to.min(entries.len() - 1);
+        if from != to {
+            entries.remove(from);
+            entries.insert(to, entry);
+            self.dispatch(Command::Reorder { entries }, Vec::new());
+        }
+    }
     /// ShellViewModel.Queue.cs:645 ClearUpcoming
     pub fn clear_upcoming(&mut self, now: f64) {
         self.dispatch(Command::ClearUpcoming { now }, Vec::new());
@@ -159,6 +172,56 @@ impl ShellState {
             muted: Some(muted),
             ..Default::default()
         });
+    }
+
+    /// The search submitted last; empty before one, and after the field is cleared.
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+    pub fn search_filter(&self) -> SearchFilter {
+        self.search_filter.unwrap_or(SearchFilter::All)
+    }
+    fn on_search(&self) -> bool {
+        matches!(
+            Place::parse(self.loading().unwrap_or(&self.route)),
+            Some(Place::Search { .. } | Place::Route(Route::Search))
+        )
+    }
+    /// ShellViewModel.Search.cs:47 OpenSearchPageAsync
+    pub fn open_search_page(&mut self) -> Result<(), Unavailable> {
+        if self.on_search() && self.failed().is_none() {
+            return Ok(());
+        }
+        self.search(&self.search_query.clone(), self.search_filter())
+    }
+    /// ShellViewModel.Search.cs:63 ShowSearchLanding
+    pub fn show_search_landing(&mut self) -> Result<(), Unavailable> {
+        self.search("", self.search_filter())
+    }
+    /// ShellViewModel.Search.cs:83 RefilterSearchAsync
+    pub fn refilter_search(&mut self, filter: SearchFilter) -> Result<(), Unavailable> {
+        if self.search_filter() == filter {
+            return Ok(());
+        }
+        self.search(&self.search_query.clone(), filter)
+    }
+    /// ShellViewModel.cs:1796 SearchAsync. One search follows another in place, so Back leaves
+    /// Search instead of stepping through every query and category tried.
+    pub fn search(&mut self, query: &str, filter: SearchFilter) -> Result<(), Unavailable> {
+        let direction = if self.on_search() {
+            Direction::Replace
+        } else {
+            Direction::Push
+        };
+        let query = query.trim().to_owned();
+        self.search_filter = Some(filter);
+        let place = if query.is_empty() {
+            self.search_query.clear();
+            Place::Route(Route::Search)
+        } else {
+            Place::Search { query, filter }
+        };
+        self.browse(place.key(), direction)
     }
 
     /// ShellViewModel.cs:1458 LoadRouteAsync
@@ -261,7 +324,6 @@ impl ShellState {
         "ShellViewModel.PlaylistEditing.cs:82 SelectAllForEdit" => select_all_for_edit(selected: bool) -> ();
         "ShellViewModel.PlaylistEditing.cs:123 RemoveSelectedAsync" => remove_selected() -> ();
         "ShellViewModel.PlaylistEditing.cs:169 MoveSelectedAsync" => move_selected(up: bool) -> ();
-        "ShellViewModel.Queue.cs:251 MoveUpNext" => move_up_next(entry: QueueTrack, delta: i32) -> bool;
         "ShellViewModel.Queue.cs:621 IsQueueEntry" => is_queue_entry(track: QueueTrack) -> bool;
         "ShellViewModel.Queue.cs:632 Enqueue" => enqueue_card(card: CatalogItem, next: bool) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:762 StartStation" => start_station_card(card: CatalogItem) -> Option<QueueTrack>;
@@ -271,9 +333,6 @@ impl ShellState {
         "ShellViewModel.Queue.cs:983 LinkFor" => link_for_card(card: CatalogItem) -> String;
         "ShellViewModel.SavedQueue.cs:72 RestoreSavedQueue" => restore_saved_queue() -> ();
         "ShellViewModel.SavedQueue.cs:126 SaveQueueNow" => save_queue_now() -> ();
-        "ShellViewModel.Search.cs:47 OpenSearchPageAsync" => open_search_page(remember: bool) -> ();
-        "ShellViewModel.Search.cs:63 ShowSearchLanding" => show_search_landing(remember: bool) -> ();
-        "ShellViewModel.Search.cs:83 RefilterSearchAsync" => refilter_search(filter: String) -> ();
         "ShellViewModel.Settings.cs:78 OpenSettingsSection" => open_settings_section(key: Option<String>, title: Option<String>) -> ();
         "ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync" => open_library_section(browse_id: String) -> ();
         "ShellViewModel.Settings.cs:244 SetAutoplayAsync" => set_autoplay(value: bool) -> ();
@@ -300,7 +359,6 @@ impl ShellState {
         "ShellViewModel.cs:1379 ReportStatus" => report_status(message: String) -> ();
         "ShellViewModel.cs:1410 DismissToast" => dismiss_toast() -> ();
         "ShellViewModel.cs:1428 StartAsync" => start() -> ();
-        "ShellViewModel.cs:1796 SearchAsync" => search(query: String, filter: String, remember: bool, update_input: bool) -> ();
         "ShellViewModel.cs:1895 ReportDetail" => report_detail(message: String) -> ();
         "ShellViewModel.cs:2004 RememberEntityThumbnail" => remember_entity_thumbnail(kind: String, id: String, thumbnail: Option<String>) -> ();
     }

@@ -101,12 +101,23 @@ impl RenderOnce for Segmented {
                 .line_height(style.line_height)
                 .font_weight(style.weight)
                 .text_color(if is_selected {
-                    theme.colors.on_accent
+                    theme.colors.text_primary
                 } else {
-                    style.color
+                    theme.colors.text_secondary
                 });
             segment = if is_selected {
-                segment.bg(theme.colors.accent)
+                // The Mac's picker lifts the chosen segment; it does not fill it with a colour.
+                if theme.dark {
+                    segment.bg(gpui::white().opacity(0.22))
+                } else {
+                    segment.bg(gpui::white()).shadow(vec![gpui::BoxShadow {
+                        color: gpui::black().opacity(0.14),
+                        offset: gpui::point(gpui::px(0.), gpui::px(1.)),
+                        blur_radius: gpui::px(4.),
+                        spread_radius: gpui::px(0.),
+                        inset: false,
+                    }])
+                }
             } else {
                 let hover = theme.colors.fill_hover;
                 segment.hover(move |s| s.bg(hover))
