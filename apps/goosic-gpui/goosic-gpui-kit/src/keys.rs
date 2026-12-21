@@ -2,7 +2,8 @@
 //! the components register, as on Windows and Linux desktops.
 //!
 //! GPUI binds no Tab by itself. Call [`init`] once at start-up and wrap each window's root in
-//! [`focus_navigation`].
+//! [`focus_navigation`]. Tab visits elements in the order they are painted; [`focus_region`] puts
+//! the parts of a window in reading order when what floats over the page is painted last.
 
 use gpui::{actions, App, InteractiveElement, KeyBinding};
 
@@ -21,4 +22,84 @@ pub fn init(cx: &mut App) {
 pub fn focus_navigation<E: InteractiveElement>(root: E) -> E {
     root.on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
         .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+}
+
+/// Makes `part` one region of its window for Tab: every stop inside it comes before those of a
+/// region with a higher `order`, however the regions are painted. The region is not a stop itself.
+pub fn focus_region<E: InteractiveElement>(part: E, order: isize) -> E {
+    part.tab_index(order).tab_stop(false).tab_group()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{
+        div, prelude::*, px, Context, FocusHandle, KeyUpEvent, Keystroke, TestAppContext,
+        VisualTestContext, Window,
+    };
+
+    use super::*;
+    use crate::{Button, Theme};
+
+    type Pressed = Rc<RefCell<Vec<&'static str>>>;
+
+    /// A window whose sidebar floats over the page, so it is painted after it.
+    struct Floating {
+        focus: FocusHandle,
+        pressed: Pressed,
+    }
+
+    impl Render for Floating {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str| {
+                let pressed = self.pressed.clone();
+                Button::new(name, name).on_click(move |_, _, _| pressed.borrow_mut().push(name))
+            };
+            focus_navigation(div().id("root").track_focus(&self.focus))
+                .size_full()
+                .child(focus_region(div().id("page"), 1).child(button("page")))
+                .child(focus_region(div().id("player"), 2).child(button("player")))
+                .child(
+                    focus_region(div().id("sidebar"), 0)
+                        .w(px(200.))
+                        .child(button("menu"))
+                        .child(button("home")),
+                )
+        }
+    }
+
+    /// Presses and releases Enter: a control acts when the key comes up.
+    fn press(cx: &mut VisualTestContext) {
+        let keystroke = Keystroke::parse("enter").expect("a key");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    #[gpui::test]
+    fn tab_reads_the_sidebar_then_the_page_then_the_player(cx: &mut TestAppContext) {
+        let pressed = Pressed::default();
+        let (_, cx) = cx.add_window_view({
+            let pressed = pressed.clone();
+            move |window, cx| {
+                init(cx);
+                cx.set_global(Theme::new(true));
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Floating { focus, pressed }
+            }
+        });
+        for _ in 0..4 {
+            cx.simulate_keystrokes("tab");
+            press(cx);
+        }
+        assert_eq!(*pressed.borrow(), ["menu", "home", "page", "player"]);
+        // Around to the start, and back again.
+        cx.simulate_keystrokes("tab");
+        press(cx);
+        cx.simulate_keystrokes("shift-tab");
+        press(cx);
+        assert_eq!(pressed.borrow()[4..], ["menu", "player"]);
+    }
 }

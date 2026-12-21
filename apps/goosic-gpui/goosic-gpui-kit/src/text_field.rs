@@ -120,6 +120,7 @@ pub struct TextField {
     label: SharedString,
     placeholder: SharedString,
     leading_icon: Option<SharedString>,
+    bare: bool,
     content: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -146,6 +147,7 @@ impl TextField {
             label: label.into(),
             placeholder: placeholder.into(),
             leading_icon: None,
+            bare: false,
             content: SharedString::default(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -160,6 +162,13 @@ impl TextField {
     /// A glyph drawn before the text, such as "⌕".
     pub fn leading_icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.leading_icon = Some(icon.into());
+        self
+    }
+
+    /// Only the text, for a field whose own surface is drawn around it, such as the Search
+    /// page's capsule. That surface shows the focus, so the caret is the field's only mark.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -848,11 +857,14 @@ impl Render for TextField {
             .gap(Space::S)
             .w_full()
             .h(Size::SEARCH_HEIGHT)
-            .px(Space::M)
-            .rounded(Radius::SEARCH)
-            .bg(theme.colors.fill)
-            .border_2()
-            .border_color(ring)
+            .when(!self.bare, |field| {
+                field
+                    .px(Space::M)
+                    .rounded(Radius::SEARCH)
+                    .bg(theme.colors.fill)
+                    .border_2()
+                    .border_color(ring)
+            })
             .text_size(body.size)
             .line_height(body.line_height)
             .font_weight(body.weight)

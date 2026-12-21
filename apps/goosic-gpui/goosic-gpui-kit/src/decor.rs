@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, pulsating_between, px, relative,
-    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, ImageSource, ObjectFit, Pixels,
-    Role, SharedString, Window,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, ObjectFit, Pixels, Role,
+    SharedString, Window,
 };
 
 use crate::components::{text, Artwork};
@@ -41,6 +41,7 @@ enum SkeletonKind {
     Row,
     Text(Pixels),
     Shelf(usize),
+    Cover(Pixels),
 }
 
 /// A placeholder for content that is still loading. It is announced once, as "Loading"; the
@@ -70,6 +71,11 @@ impl Skeleton {
     /// A shelf: a title bar over `count` cards.
     pub fn shelf(count: usize) -> Self {
         Self::of("skeleton-shelf", SkeletonKind::Shelf(count))
+    }
+
+    /// A page's large cover, `size` square.
+    pub fn cover(size: Pixels) -> Self {
+        Self::of("skeleton-cover", SkeletonKind::Cover(size))
     }
 
     /// Gives this placeholder a distinct identity, needed when several of one kind share a parent.
@@ -145,6 +151,12 @@ impl RenderOnce for Skeleton {
             SkeletonKind::Card => card_blocks(&theme).into_any_element(),
             SkeletonKind::Row => row_blocks(&theme).into_any_element(),
             SkeletonKind::Text(width) => bar(width, px(14.), &theme).into_any_element(),
+            SkeletonKind::Cover(size) => div()
+                .size(size)
+                .flex_none()
+                .rounded(px(10.))
+                .bg(theme.colors.fill)
+                .into_any_element(),
             SkeletonKind::Shelf(count) => div()
                 .flex()
                 .flex_col()
@@ -179,63 +191,122 @@ impl RenderOnce for Skeleton {
 
 // ── HeroHeader ──────────────────────────────────────────────────────────────────────────────
 
-/// How the scrim over the picture's foot is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScrimSpec {
-    /// The fraction of the hero's height, from the bottom, that the dissolve covers.
-    pub coverage: f32,
-    /// Opacity of the page colour at the very bottom. 1.0 means the picture ends in the page.
-    pub bottom_alpha: f32,
-    /// A uniform black wash over the whole picture, 0 for none.
-    pub wash_alpha: f32,
-}
+/// One stop of the scrim: how far down the hero it sits, and how much of the page's colour lies
+/// over the picture there.
+pub type ScrimStop = (f32, f32);
 
-/// The scrim for the user's settings. The WinUI hero fades the foot to the page colour from about
-/// its midpoint; reduced transparency replaces that with an opaque band over its lower half and increased contrast covers
-/// more of the picture and darkens the rest, so the name reads over any banner.
-pub fn scrim_spec(increase_contrast: bool, reduce_transparency: bool) -> ScrimSpec {
+/// What darkens the picture's foot into the page, so it ends in the page instead of at an edge
+/// and white text over it stays readable (NativeMacArtistHero.swift). Reduced transparency makes
+/// the lower half opaque; increased contrast covers more of the picture.
+pub fn scrim_stops(increase_contrast: bool, reduce_transparency: bool) -> Vec<ScrimStop> {
     match (increase_contrast, reduce_transparency) {
-        (_, true) => ScrimSpec {
-            coverage: 0.5,
-            bottom_alpha: 1.0,
-            wash_alpha: 0.0,
-        },
-        (true, false) => ScrimSpec {
-            coverage: 0.85,
-            bottom_alpha: 1.0,
-            wash_alpha: 0.3,
-        },
-        (false, false) => ScrimSpec {
-            coverage: 0.6,
-            bottom_alpha: 1.0,
-            wash_alpha: 0.0,
-        },
+        (_, true) => vec![(0.5, 1.), (1., 1.)],
+        (true, false) => vec![(0.22, 0.), (0.5, 0.55), (0.78, 0.95), (1., 1.)],
+        (false, false) => vec![(0.22, 0.), (0.5, 0.25), (0.78, 0.85), (1., 1.)],
     }
 }
 
-/// An artist page's header: the artist's picture across the full width with the name, an optional
-/// subtitle and the actions over its foot. Actions are added as children.
+/// Width over height of the banners YouTube Music serves.
+const BANNER_ASPECT: f32 = 2.4;
+
+/// The artist's picture and its scrim, at the hero's size.
+///
+/// `visibility` fades the picture into `page` as the hero over it scrolls away. A `portrait` has
+/// no shape for a banner, so it is a circle near the top with room under it for the name.
+pub fn hero_backdrop(
+    art: Artwork,
+    portrait: bool,
+    (width, height): (Pixels, Pixels),
+    visibility: f32,
+    page: Hsla,
+    theme: &Theme,
+) -> gpui::Div {
+    let fill = || div().absolute().top_0().left_0().size_full();
+    let side = (height - px(290.)).clamp(px(80.), px(240.));
+    let picture = if portrait {
+        fill().pt(px(52.)).flex().justify_center().child(
+            div()
+                .size(side)
+                .rounded_full()
+                .bg(gpui::white().opacity(0.08))
+                .child(crate::components::artwork(art, side, true, theme)),
+        )
+    } else {
+        // Faces sit in a banner's upper part, so a hero shorter than its picture crops the foot.
+        fill().child(match art {
+            Artwork::Image(source) => img(source)
+                .w(width)
+                .h(height.max(width / BANNER_ASPECT))
+                .flex_none()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            Artwork::Gradient { from, to, angle } => fill()
+                .bg(linear_gradient(
+                    angle,
+                    linear_color_stop(from, 0.),
+                    linear_color_stop(to, 1.),
+                ))
+                .into_any_element(),
+            Artwork::Empty => fill().into_any_element(),
+        })
+    };
+    let stops = scrim_stops(theme.increase_contrast, theme.reduce_transparency);
+    let top = if theme.increase_contrast { 0.35 } else { 0.2 };
+    let shade = |from: Hsla, to: Hsla, start: f32, end: f32| {
+        div()
+            .absolute()
+            .left_0()
+            .w_full()
+            .top(relative(start))
+            .h(relative(end - start))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(from, 0.),
+                linear_color_stop(to, 1.),
+            ))
+    };
+    div()
+        .relative()
+        .w(width)
+        .h(height)
+        .flex_none()
+        .overflow_hidden()
+        .bg(page)
+        .child(picture.opacity(visibility.clamp(0., 1.)))
+        .when(!theme.reduce_transparency, |hero| {
+            hero.child(shade(
+                gpui::black().opacity(top),
+                gpui::black().opacity(0.),
+                0.,
+                0.22,
+            ))
+        })
+        .children(stops.windows(2).map(|pair| {
+            let ((start, from), (end, to)) = (pair[0], pair[1]);
+            shade(page.opacity(from), page.opacity(to), start, end)
+        }))
+}
+
+/// An artist page's header: the name, an optional line under it and the actions, over the foot of
+/// a [`hero_backdrop`] that stays in place while this scrolls. Actions are added as children.
 #[derive(IntoElement)]
 pub struct HeroHeader {
     id: ElementId,
     name: SharedString,
-    art: Artwork,
     subtitle: Option<SharedString>,
     height: Pixels,
-    tint: Option<Hsla>,
     actions: Vec<AnyElement>,
 }
 
 impl HeroHeader {
-    /// `name` is both the visible heading and the header's accessible name.
-    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, art: Artwork) -> Self {
+    /// `name` is both the visible heading and the header's accessible name. `height` comes from
+    /// the shared rule the shell computes from the window's width.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, height: Pixels) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
-            art,
             subtitle: None,
-            height: px(400.),
-            tint: None,
+            height,
             actions: Vec::new(),
         }
     }
@@ -243,20 +314,6 @@ impl HeroHeader {
     /// A line under the name, such as the monthly audience.
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         self.subtitle = Some(subtitle.into());
-        self
-    }
-
-    /// The hero's height, from the shared rule the shell computes from the window's width. The
-    /// kit applies no limits of its own; the default only keeps an unconfigured hero visible.
-    pub fn height(mut self, height: Pixels) -> Self {
-        self.height = height;
-        self
-    }
-
-    /// The colour the picture's foot dissolves into, which the shell samples from the banner. It
-    /// replaces the theme's page colour under the scrim and behind the picture.
-    pub fn tint(mut self, tint: Hsla) -> Self {
-        self.tint = Some(tint);
         self
     }
 }
@@ -267,40 +324,8 @@ impl ParentElement for HeroHeader {
     }
 }
 
-fn transparent(color: Hsla) -> Hsla {
-    Hsla { a: 0., ..color }
-}
-
-fn picture(art: Artwork, theme: &Theme) -> AnyElement {
-    let fill = div().absolute().top_0().left_0().size_full();
-    match art {
-        Artwork::Image(source) => picture_image(source),
-        Artwork::Gradient { from, to, angle } => fill
-            .bg(linear_gradient(
-                angle,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ))
-            .into_any_element(),
-        Artwork::Empty => fill.bg(theme.colors.fill).into_any_element(),
-    }
-}
-
-fn picture_image(source: ImageSource) -> AnyElement {
-    img(source)
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .object_fit(ObjectFit::Cover)
-        .into_any_element()
-}
-
 impl RenderOnce for HeroHeader {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
-        let scrim = scrim_spec(theme.increase_contrast, theme.reduce_transparency);
-        let page = self.tint.unwrap_or(theme.colors.background);
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let name = self.name.clone();
         // UI_DESIGN.md: the page is drawn in the dark appearance over the artist's colour,
         // whatever the app's theme, so the hero's text is always the dark theme's.
@@ -310,14 +335,14 @@ impl RenderOnce for HeroHeader {
         // buttons centred under those (UI_DESIGN.md, the artist page).
         let mut content = div()
             .absolute()
-            .left(Space::GUTTER)
-            .right(Space::GUTTER)
-            .bottom(Space::GUTTER)
+            .left(px(32.))
+            .right(px(32.))
+            .bottom(px(30.))
             .flex()
             .flex_col()
             .items_center()
             .text_center()
-            .gap(Space::S)
+            .gap(px(10.))
             .child(
                 text(TextRole::ArtistName, &on_hero)
                     .id((self.id.clone(), "name"))
@@ -328,54 +353,32 @@ impl RenderOnce for HeroHeader {
                     .child(name.clone()),
             );
         if let Some(subtitle) = self.subtitle {
-            content = content.child(text(TextRole::PageSubtitle, &on_hero).child(subtitle));
+            content = content.child(
+                text(TextRole::Secondary, &on_hero)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(gpui::white().opacity(0.8))
+                    .child(subtitle),
+            );
         }
         if !self.actions.is_empty() {
             content = content.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(Space::M)
-                    .mt(Space::S)
+                    .gap(px(26.))
+                    .pt(px(14.))
                     .children(self.actions),
             );
         }
-
-        let mut hero = div()
+        div()
             .id(self.id)
-            .role(Role::Banner)
-            .aria_label(name)
             .relative()
             .w_full()
             .h(self.height)
             .flex_none()
-            .overflow_hidden()
-            .bg(page)
-            .child(picture(self.art, &theme));
-        if scrim.wash_alpha > 0. {
-            hero = hero.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .bg(gpui::black().opacity(scrim.wash_alpha)),
-            );
-        }
-        hero.child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .w_full()
-                .h(relative(scrim.coverage))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(transparent(page), 0.),
-                    linear_color_stop(page.opacity(scrim.bottom_alpha), 1.),
-                )),
-        )
-        .child(content)
+            .role(Role::Banner)
+            .aria_label(name)
+            .child(content)
     }
 }
 
@@ -401,27 +404,20 @@ mod tests {
     }
 
     #[test]
-    fn increased_contrast_scrim_is_stronger() {
-        let normal = scrim_spec(false, false);
-        let strong = scrim_spec(true, false);
-        assert!(strong.coverage > normal.coverage);
-        assert!(strong.wash_alpha > normal.wash_alpha);
-        assert_eq!(normal.bottom_alpha, 1.0);
-        assert_eq!(strong.bottom_alpha, 1.0);
+    fn the_picture_always_ends_in_the_page() {
+        for (contrast, solid) in [(false, false), (true, false), (false, true), (true, true)] {
+            let stops = scrim_stops(contrast, solid);
+            assert_eq!(stops.last(), Some(&(1., 1.)));
+            assert!(stops
+                .windows(2)
+                .all(|s| s[0].0 < s[1].0 && s[0].1 <= s[1].1));
+        }
     }
 
     #[test]
-    fn reduced_transparency_is_an_opaque_band_without_a_wash() {
-        let band = scrim_spec(false, true);
-        assert_eq!(band.coverage, 0.5);
-        assert_eq!(band.wash_alpha, 0.0);
-        assert_eq!(scrim_spec(true, true), band);
-    }
-
-    #[test]
-    fn transparent_keeps_the_hue() {
-        let c = gpui::hsla(0.5, 0.4, 0.2, 1.);
-        let t = transparent(c);
-        assert_eq!((t.h, t.s, t.l, t.a), (0.5, 0.4, 0.2, 0.));
+    fn increased_contrast_covers_more_and_reduced_transparency_is_opaque() {
+        let (normal, strong) = (scrim_stops(false, false), scrim_stops(true, false));
+        assert!(normal.iter().zip(&strong).all(|(a, b)| b.1 >= a.1));
+        assert!(scrim_stops(false, true).iter().all(|stop| stop.1 == 1.));
     }
 }

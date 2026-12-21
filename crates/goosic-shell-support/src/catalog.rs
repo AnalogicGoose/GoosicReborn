@@ -27,6 +27,8 @@ pub struct Track {
     pub duration: String,
     pub video_id: String,
     pub explicit: bool,
+    /// A music video, which a shelf draws wide, in its picture's own shape.
+    pub is_video: bool,
     pub thumbnail: Option<String>,
 }
 
@@ -45,6 +47,7 @@ impl Track {
             duration: item.duration.clone().unwrap_or_default(),
             video_id: video_id.to_owned(),
             explicit: item.explicit,
+            is_video: item.kind == CatalogItemKind::Video,
             thumbnail: item.thumbnail.clone(),
         })
     }
@@ -90,6 +93,8 @@ pub struct Card {
     /// `None` for a row this build does not understand: visible, but inert.
     pub action: Option<CardAction>,
     pub thumbnail: Option<String>,
+    /// The colour YouTube Music gives a mood or genre, as sent. See [`category_color`].
+    pub color: Option<String>,
 }
 
 impl Card {
@@ -120,6 +125,7 @@ impl Card {
             subtitle: item.subtitle.clone(),
             action,
             thumbnail: item.thumbnail.clone(),
+            color: item.color.clone(),
         }
     }
 
@@ -359,6 +365,73 @@ pub fn detail_subtitle(kind_label: &str, page_subtitle: &str) -> String {
     format!("{kind_label} · {trimmed}")
 }
 
+/// A category's `#RRGGBB` as red, green and blue, or `None` for anything else.
+pub fn category_color(hex: &str) -> Option<[u8; 3]> {
+    let digits = hex.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+/// The lines under an album's or a playlist's title: who made it, then the facts about it.
+///
+/// The Swift shell's `CollectionHeaderLines`, held to its cases.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectionLines {
+    pub byline: Option<String>,
+    pub facts: Vec<String>,
+}
+
+impl CollectionLines {
+    /// Splits an upstream subtitle such as `Album • Metro Boomin • 2023`. The kind is left out,
+    /// because the page says it already, and a part that starts with a digit is a fact.
+    pub fn new(subtitle: &str, kind: &str) -> Self {
+        const KINDS: [&str; 8] = [
+            "album",
+            "single",
+            "ep",
+            "playlist",
+            "auto playlist",
+            "liked music",
+            "song",
+            "video",
+        ];
+        let parts: Vec<String> = subtitle
+            .split(['•', '·'])
+            .map(trim_spaces)
+            .filter(|part| {
+                let lower = part.to_lowercase();
+                !part.is_empty() && !KINDS.contains(&lower.as_str()) && lower != kind.to_lowercase()
+            })
+            .map(str::to_owned)
+            .collect();
+        let is_fact = |part: &String| part.chars().next().is_some_and(char::is_numeric);
+        let byline = parts.iter().find(|part| !is_fact(part)).cloned();
+        let facts = parts
+            .into_iter()
+            .filter(|part| Some(part) != byline.as_ref())
+            .collect();
+        Self { byline, facts }
+    }
+}
+
+/// How long a list of songs is, such as `41 min` or `1 hr 12 min`, or `None` when no row says.
+pub fn total_length(tracks: &[Track]) -> Option<String> {
+    let seconds: u64 = tracks
+        .iter()
+        .filter_map(|track| crate::lyrics::duration_seconds(&track.duration))
+        .map(u64::from)
+        .sum();
+    let minutes = seconds / 60;
+    match (seconds, minutes) {
+        (0, _) => None,
+        (_, 60..) => Some(format!("{} hr {} min", minutes / 60, minutes % 60)),
+        _ => Some(format!("{minutes} min")),
+    }
+}
+
 /// A service failure in words a person can act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailureText {
@@ -423,6 +496,7 @@ mod tests {
             duration: duration.into(),
             video_id: "v".into(),
             explicit: false,
+            is_video: false,
             thumbnail: None,
         }
     }
@@ -439,6 +513,43 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    // The same cases as the macOS `ListRulesTests`.
+    #[test]
+    fn a_collections_subtitle_splits_into_its_maker_and_facts() {
+        let album = CollectionLines::new("Album • Metro Boomin • 2023", "Album");
+        assert_eq!(album.byline.as_deref(), Some("Metro Boomin"));
+        assert_eq!(album.facts, ["2023"]);
+        let liked = CollectionLines::new("Liked Music · Auto playlist • 2026", "Liked Music");
+        assert_eq!(liked.byline, None);
+        assert_eq!(liked.facts, ["2026"]);
+        assert_eq!(
+            CollectionLines::new("", "Playlist"),
+            CollectionLines::new(" • ", "Playlist")
+        );
+    }
+
+    #[test]
+    fn a_category_colour_is_six_hex_digits_or_nothing() {
+        assert_eq!(category_color("#FF8000"), Some([255, 128, 0]));
+        for bad in ["", "FF8000", "#FF80", "#GG8000", "#ÿ8000"] {
+            assert_eq!(category_color(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_lists_length_counts_only_the_rows_that_say() {
+        let row = |length: &str| track("", "", "", length);
+        assert_eq!(total_length(&[row(""), row("")]), None);
+        assert_eq!(
+            total_length(&[row("3:42"), row("")]).as_deref(),
+            Some("3 min")
+        );
+        assert_eq!(
+            total_length(&[row("1:00:30"), row("12:00")]).as_deref(),
+            Some("1 hr 12 min")
+        );
     }
 
     #[test]
