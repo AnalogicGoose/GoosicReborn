@@ -1,4 +1,7 @@
-//! Goosic playback helper (spike): the hidden official web view, written once for every system.
+//! goosic-web-host: the hidden official web view, written once for every system.
+//!
+//! It grows into the one process that holds a web engine (official playback, sign-in and the
+//! personal catalog); its protocol is contract C1, docs/WEB_HOST_PROTOCOL.md, owned by Codex.
 //!
 //! The shell starts this program as a private child, as it starts `goosic-service`, and talks
 //! to it with one JSON object per line: commands on stdin, events on stdout. Diagnostics go to
@@ -27,11 +30,12 @@ use wry::WebViewBuilder;
 enum Command {
     /// Load `videoId` for the lease generation Rust just granted.
     #[serde(rename_all = "camelCase")]
-    Load { video_id: String, generation: u64 },
+    Load {
+        video_id: String,
+        generation: u64,
+    },
     Play,
     Pause,
-    /// Debugging: asks the page what it has.
-    Probe,
     Quit,
 }
 
@@ -39,7 +43,9 @@ enum Command {
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 enum Report {
-    Ready { engine: &'static str },
+    Ready {
+        engine: &'static str,
+    },
     /// A bridge message that passed every check, numbered for the lease.
     #[serde(rename_all = "camelCase")]
     Sample {
@@ -50,15 +56,22 @@ enum Report {
         duration: f64,
         advertisement: bool,
     },
-    Rejected { reason: String },
-    Error { message: String },
+    Rejected {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 enum UserEvent {
     Command(Command),
     StdinClosed,
     /// A message from the page, with the URL of the document that sent it.
-    Bridge { url: String, body: String },
+    Bridge {
+        url: String,
+        body: String,
+    },
 }
 
 fn report(report: &Report) {
@@ -174,9 +187,9 @@ fn main() {
                 web_view = None;
                 match build_web_view(&window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
-                    Err(error) => {
+                    Err(_) => {
                         report(&Report::Error {
-                            message: format!("web view: {error}"),
+                            message: "web view unavailable".into(),
                         });
                         return;
                     }
@@ -195,23 +208,12 @@ fn main() {
                     let _ = view.evaluate_script(&bridge::play_script(true));
                 }
             }
-            Event::UserEvent(UserEvent::Command(Command::Probe)) => {
-                if let Some(view) = &web_view {
-                    let _ = view.evaluate_script(
-                        "window.ipc.postMessage(JSON.stringify({probe: true, media: document.querySelectorAll('video,audio').length, observer: typeof window.goosicObserverInstalled, title: document.title, ua: navigator.userAgent, visible: document.visibilityState}))",
-                    );
-                }
-            }
             Event::UserEvent(UserEvent::Command(Command::Pause)) => {
                 if let Some(view) = &web_view {
                     let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
                 }
             }
             Event::UserEvent(UserEvent::Bridge { url, body }) => {
-                if body.contains("\"probe\":true") {
-                    eprintln!("goosic-playback-helper: probe {body}");
-                    return;
-                }
                 let (Some(current), Some(lease)) = (load.as_mut(), lease.as_mut()) else {
                     return;
                 };
@@ -257,14 +259,18 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
         return Err("it did not come from the official page".into());
     }
     let event = bridge::parse_event(body.as_bytes()).ok_or("an invalid bridge message")?;
-    if let Some(reason) = bridge::rejection_reason(
+    // Shared rejection details can contain page-supplied identifiers.
+    if bridge::rejection_reason(
         &event,
         Some(&load.token),
         Some(load.generation),
         Some(&load.video_id),
         load.last_page_sequence,
-    ) {
-        return Err(reason);
+    )
+    .is_some()
+        || !matches!(event.state.as_str(), "paused" | "playing" | "ended")
+    {
+        return Err("invalid sample".into());
     }
     load.last_page_sequence = event.sequence;
     if event.state == "playing" {
@@ -284,14 +290,7 @@ fn build_web_view(
         .with_url(url)
         .with_autoplay(true)
         .with_initialization_script_for_main_only(observer, true)
-        .with_on_page_load_handler(|event, url| {
-            let event = if matches!(event, wry::PageLoadEvent::Started) { "started" } else { "finished" };
-            eprintln!("goosic-playback-helper: page {event} {url}");
-        })
         .with_ipc_handler(move |request| {
-            if std::env::var_os("GOOSIC_HELPER_DEBUG").is_some() {
-                eprintln!("goosic-playback-helper: ipc from {}", request.uri());
-            }
             let _ = proxy.send_event(UserEvent::Bridge {
                 url: request.uri().to_string(),
                 body: request.into_body(),
@@ -347,9 +346,54 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                 Ok(command) => {
                     let _ = proxy.send_event(UserEvent::Command(command));
                 }
-                Err(error) => eprintln!("goosic-playback-helper: ignored a command: {error}"),
+                Err(_) => eprintln!("goosic-web-host: invalid command"),
             }
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_data_never_becomes_a_diagnostic_or_state() {
+        let mut load = Load {
+            token: "private".into(),
+            generation: 1,
+            video_id: "abcdefghijk".into(),
+            last_page_sequence: 0,
+            heard_playing: false,
+            play_requests: 0,
+        };
+        let url = "https://music.youtube.com/watch?secret=private";
+        let mut body = serde_json::json!({
+            "version": bridge::EVENT_VERSION, "token": "private", "generation": 1,
+            "videoId": "private", "sequence": 1, "state": "playing", "currentTime": 0,
+            "duration": 1, "isAdvertisement": true, "volume": 1, "muted": false
+        });
+        for field in ["videoId", "state"] {
+            body[field] = "private".into();
+            assert_eq!(
+                accept(&mut load, url, &body.to_string()).unwrap_err(),
+                "invalid sample"
+            );
+            body[field] = if field == "state" {
+                "playing"
+            } else {
+                "abcdefghijk"
+            }
+            .into();
+        }
+        assert!(
+            accept(&mut load, url, r#"{"probe":true,"data":"private"}"#).unwrap_err()
+                == "an invalid bridge message"
+        );
+        assert!(
+            accept(&mut load, url, &body.to_string())
+                .unwrap()
+                .is_advertisement
+        );
+    }
 }

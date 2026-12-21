@@ -46,9 +46,7 @@ pub enum Update {
 }
 
 pub fn spawn_service() -> anyhow::Result<ServiceClient> {
-    let path = std::env::var_os("GOOSIC_SERVICE_PATH").unwrap_or_else(|| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/goosic-service").into()
-    });
+    let path = crate::paths::service();
     Ok(ServiceClientBuilder::new(path)
         .request_id_prefix("gpui")
         .spawn()?)

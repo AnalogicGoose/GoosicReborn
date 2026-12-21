@@ -1,0 +1,15 @@
+[package]
+name = "goosic-web-host"
+description = "The one process that holds a web engine: official playback, sign-in and the personal catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+goosic-shell-support.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tao = "0.38"
+wry = "0.58"
