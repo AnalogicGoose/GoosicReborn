@@ -59,8 +59,8 @@ merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operatio
 
 **Next up:**
 
-1. Layout #419 and host #420–423 open. C1 staging proposal on `feature/gpui-contract-login-stage`.
-2. Implement staged profile cleanup and login completion. Remove the guest compatibility
+1. Layout #419 and host #420–423 open. C1 staging #424. Storage cleanup on `feature/gpui-host-login-storage`.
+2. Connect staged storage to login and validate completion. Remove the guest compatibility
    command once Claude migrates the shell client to C1.
 3. Sign-in, private catalog, likes, library and playlist editing.
 4. Lyrics, saved queue, sleep timer, stall recovery, page swaps and player mesh.

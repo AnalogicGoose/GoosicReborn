@@ -19,6 +19,8 @@ mod input;
 mod navigation;
 mod play;
 mod profile;
+#[cfg(any(not(target_os = "macos"), test))]
+pub mod storage;
 use goosic_web_host::protocol::Outcome;
 use std::io::Write;
 use std::time::Instant;
@@ -102,6 +104,12 @@ struct Lease {
 }
 
 fn main() {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(base) = dirs::data_local_dir() {
+        if storage::sweep(&base).is_err() {
+            eprintln!("goosic-web-host: staged profile cleanup unavailable");
+        }
+    }
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     {
