@@ -263,6 +263,116 @@ impl PlaybackWatch {
     }
 }
 
+/// How long a seek in place has to bring a stalled song back before the song is loaded again.
+pub const RESEEK_GRACE: Duration = Duration::from_secs(8);
+
+/// How many stalls in one song are answered by seeking in place. A song that stalls more often
+/// than this is loaded again instead.
+pub const MAX_RESEEKS: u8 = 2;
+
+/// Below this many seconds a reloaded song simply starts again rather than seeking back.
+pub const RESUME_FLOOR: f64 = 2.0;
+
+/// What a shell does about a song that stalled, decided by [`StallRecovery::step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StallStep {
+    /// Nothing to do now.
+    Wait,
+    /// Seek to where the song stalled. The page's player then asks for that part of the stream
+    /// again, which is usually all a stalled stream needs.
+    Reseek { position: f64 },
+    /// Load the same song again and, once it plays, seek back to `position` if it is past
+    /// [`RESUME_FLOOR`]. A fresh load gets the page a fresh stream.
+    Reload { position: f64 },
+    /// Recovery did not bring the song back: say so with [`PlaybackInterruption::message`] and
+    /// stop showing it as loading.
+    GiveUp,
+}
+
+/// Brings a stalled song back before telling the listener it stopped.
+///
+/// The official page sometimes stops getting its stream partway through a song: its clock stands
+/// still while it says it is playing, and [`PlaybackWatch`] calls that a stall. Choosing the song
+/// again nearly always fixes it, so Goosic does that itself, in two steps: a seek in place, then,
+/// if the clock still has not moved after [`RESEEK_GRACE`], one fresh load that resumes where the
+/// song stopped. Only when both have failed is the listener told.
+///
+/// It lasts for one song, across its reload: [`StallRecovery::reset`] it when another song is
+/// chosen, never for the reload it asked for. An advertisement is never seeked or reloaded.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StallRecovery {
+    reseeks: u8,
+    reloaded: bool,
+    reseeked_at: Option<Instant>,
+    gave_up: bool,
+}
+
+impl StallRecovery {
+    /// Forgets everything, for a newly chosen song.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether recovery has given up on this song, so its stall is the listener's to see.
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
+    /// Whether the song is stalled and Goosic is still trying to bring it back, so it shows as
+    /// loading and not yet as stopped.
+    pub fn recovering(&self) -> bool {
+        self.reseeked_at.is_some()
+    }
+
+    /// Called with every believed sample: `stalled` is whether [`PlaybackWatch::interruption`] is
+    /// a [`PlaybackInterruption::Stalled`], and `position` is where the song stands.
+    pub fn step(
+        &mut self,
+        stalled: bool,
+        is_advertisement: bool,
+        position: f64,
+        now: Instant,
+    ) -> StallStep {
+        if !stalled {
+            // Back: the next stall in this song starts over from a seek, if any are left.
+            self.reseeked_at = None;
+            self.gave_up = false;
+            return StallStep::Wait;
+        }
+        if is_advertisement || self.gave_up {
+            return StallStep::Wait;
+        }
+        let position = if position.is_finite() {
+            position.max(0.0)
+        } else {
+            0.0
+        };
+        match self.reseeked_at {
+            None if self.reseeks < MAX_RESEEKS => {
+                self.reseeks += 1;
+                self.reseeked_at = Some(now);
+                StallStep::Reseek { position }
+            }
+            Some(at) if now.saturating_duration_since(at) < RESEEK_GRACE => StallStep::Wait,
+            _ => {
+                self.reseeked_at = None;
+                if self.reloaded {
+                    self.gave_up = true;
+                    StallStep::GiveUp
+                } else {
+                    self.reloaded = true;
+                    StallStep::Reload { position }
+                }
+            }
+        }
+    }
+}
+
+/// Where a reloaded song seeks back to once it plays, or `None` to let it start over.
+pub fn resume_position(position: f64) -> Option<f64> {
+    (position.is_finite() && position > RESUME_FLOOR).then_some(position)
+}
+
 /// A position in `0..count` that differs from call to call. Not cryptographic, and it does not
 /// need to be: it picks the next shuffled track.
 pub fn random_index(count: usize) -> usize {
@@ -1058,6 +1168,117 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_stall_is_seeked_first_then_reloaded_then_given_up() {
+        let mut recovery = StallRecovery::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            recovery.step(true, false, 52.0, t0),
+            StallStep::Reseek { position: 52.0 }
+        );
+        assert!(recovery.recovering());
+        assert_eq!(
+            recovery.step(true, false, 52.0, t0 + Duration::from_secs(5)),
+            StallStep::Wait,
+            "the seek is given its grace"
+        );
+        assert_eq!(
+            recovery.step(true, false, 52.0, t0 + RESEEK_GRACE),
+            StallStep::Reload { position: 52.0 }
+        );
+        // The reloaded song stalls again: one more seek, then the listener is told.
+        let t1 = t0 + Duration::from_secs(40);
+        assert_eq!(
+            recovery.step(true, false, 53.0, t1),
+            StallStep::Reseek { position: 53.0 }
+        );
+        assert_eq!(
+            recovery.step(true, false, 53.0, t1 + RESEEK_GRACE),
+            StallStep::GiveUp
+        );
+        assert!(recovery.gave_up());
+        assert_eq!(
+            recovery.step(true, false, 53.0, t1 + Duration::from_secs(30)),
+            StallStep::Wait,
+            "it gives up once"
+        );
+    }
+
+    #[test]
+    fn a_seek_that_works_ends_the_recovery() {
+        let mut recovery = StallRecovery::default();
+        let t0 = Instant::now();
+        recovery.step(true, false, 30.0, t0);
+        assert_eq!(
+            recovery.step(false, false, 31.0, t0 + Duration::from_secs(2)),
+            StallStep::Wait
+        );
+        assert!(!recovery.recovering());
+        // A second stall later in the song gets its own seek.
+        assert_eq!(
+            recovery.step(true, false, 90.0, t0 + Duration::from_secs(60)),
+            StallStep::Reseek { position: 90.0 }
+        );
+    }
+
+    #[test]
+    fn a_song_that_keeps_stalling_is_reloaded_after_its_seeks_run_out() {
+        let mut recovery = StallRecovery::default();
+        let t0 = Instant::now();
+        for (i, at) in [10u64, 60].into_iter().enumerate() {
+            let now = t0 + Duration::from_secs(at);
+            assert_eq!(
+                recovery.step(true, false, at as f64, now),
+                StallStep::Reseek {
+                    position: at as f64
+                },
+                "seek {i}"
+            );
+            recovery.step(false, false, at as f64 + 1.0, now + Duration::from_secs(1));
+        }
+        assert_eq!(
+            recovery.step(true, false, 120.0, t0 + Duration::from_secs(120)),
+            StallStep::Reload { position: 120.0 }
+        );
+    }
+
+    #[test]
+    fn an_advertisement_is_never_seeked_or_reloaded() {
+        let mut recovery = StallRecovery::default();
+        let t0 = Instant::now();
+        assert_eq!(recovery.step(true, true, 5.0, t0), StallStep::Wait);
+        assert_eq!(
+            recovery.step(true, true, 5.0, t0 + Duration::from_secs(60)),
+            StallStep::Wait
+        );
+        assert!(!recovery.recovering());
+    }
+
+    #[test]
+    fn a_new_song_starts_its_recovery_over() {
+        let mut recovery = StallRecovery::default();
+        let t0 = Instant::now();
+        recovery.step(true, false, 5.0, t0);
+        recovery.step(true, false, 5.0, t0 + RESEEK_GRACE);
+        recovery.reset();
+        assert_eq!(
+            recovery.step(true, false, 5.0, t0 + Duration::from_secs(30)),
+            StallStep::Reseek { position: 5.0 }
+        );
+    }
+
+    #[test]
+    fn an_unknown_position_reseeks_from_the_start_and_a_short_one_is_not_resumed() {
+        let mut recovery = StallRecovery::default();
+        assert_eq!(
+            recovery.step(true, false, f64::NAN, Instant::now()),
+            StallStep::Reseek { position: 0.0 }
+        );
+        assert_eq!(resume_position(1.5), None);
+        assert_eq!(resume_position(f64::NAN), None);
+        assert_eq!(resume_position(52.0), Some(52.0));
+    }
 
     fn watch_sample(state: &str, position: f64) -> WatchSample<'_> {
         WatchSample {

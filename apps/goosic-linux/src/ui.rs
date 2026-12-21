@@ -662,6 +662,10 @@ pub struct Sidebar {
     pub status: gtk::Label,
     account_menu_box: gtk::Box,
     account_popover: gtk::Popover,
+    /// The account's name and the menu's chevron, which the rail leaves out.
+    account_text: gtk::Box,
+    account_chevron: gtk::Image,
+    footer_divider: gtk::Separator,
     actions: Rc<SidebarActions>,
 }
 
@@ -674,6 +678,93 @@ impl Sidebar {
 }
 
 impl Sidebar {
+    /// Folds the sidebar to its icon rail, or opens it out again, as Windows' rail: each
+    /// destination by its icon alone with its name as the tooltip, and the account by its picture.
+    pub fn set_rail(&self, rail: bool) {
+        if rail == self.root.has_css_class("goosic-sidebar-rail") {
+            return;
+        }
+        if rail {
+            self.root.add_css_class("goosic-sidebar-rail");
+        } else {
+            self.root.remove_css_class("goosic-sidebar-rail");
+        }
+        self.root
+            .set_width_request(if rail { crate::layout::RAIL_WIDTH } else { 212 });
+        let mut child = self.routes.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let Ok(row) = widget.downcast::<gtk::ListBoxRow>() else {
+                continue;
+            };
+            match row.child() {
+                Some(item) if item.is::<gtk::Label>() => {
+                    // The heading's label, not its row: the row's visibility is the listener's
+                    // choice in Edit Sidebar.
+                    item.set_visible(!rail);
+                    if rail {
+                        row.add_css_class("goosic-sidebar-heading-row");
+                    } else {
+                        row.remove_css_class("goosic-sidebar-heading-row");
+                    }
+                }
+                Some(item) => {
+                    let title = item
+                        .last_child()
+                        .and_then(|label| label.downcast::<gtk::Label>().ok());
+                    if let Some(title) = &title {
+                        title.set_visible(!rail);
+                        row.set_tooltip_text(rail.then(|| title.label().to_string()).as_deref());
+                    }
+                    item.set_halign(if rail {
+                        gtk::Align::Center
+                    } else {
+                        gtk::Align::Fill
+                    });
+                    item.set_margin_start(if rail { 0 } else { 10 });
+                    item.set_margin_end(if rail { 0 } else { 8 });
+                }
+                None => {}
+            }
+        }
+        // The rail mirrors the pins by their artwork, as Windows' does; the playlists are titles
+        // first, so it leaves them to the open sidebar.
+        self.fit_pins(rail);
+        self.playlists.set_visible(!rail);
+        self.account_text.set_visible(!rail);
+        self.account_chevron.set_visible(!rail);
+        self.footer_divider.set_visible(!rail);
+    }
+
+    /// Shows the pins by their artwork alone on the rail, with each title as its tooltip, or by
+    /// artwork and title in the open sidebar.
+    fn fit_pins(&self, rail: bool) {
+        let mut child = self.pins.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.is::<gtk::Label>() {
+                widget.set_visible(!rail);
+                continue;
+            }
+            let Some(content) = widget.first_child() else {
+                continue;
+            };
+            if let Some(title) = content.last_child() {
+                title.set_visible(!rail);
+            }
+            content.set_halign(if rail {
+                gtk::Align::Center
+            } else {
+                gtk::Align::Fill
+            });
+        }
+    }
+
+    /// Whether the sidebar shows as its icon rail.
+    pub fn is_rail(&self) -> bool {
+        self.root.has_css_class("goosic-sidebar-rail")
+    }
+
     /// Shows the signed-in account's name and picture, or Guest, at the foot of the sidebar.
     pub fn show_account(&self, name: Option<&str>, avatar_url: Option<&str>) {
         self.account.set_label(name.unwrap_or("Guest"));
@@ -824,6 +915,11 @@ impl Sidebar {
 
     /// Hides what the listener hid, with any heading left empty, and draws their pins.
     pub fn apply_prefs(&self, prefs: &SidebarPrefs) {
+        self.build_from_prefs(prefs);
+        self.fit_pins(self.is_rail());
+    }
+
+    fn build_from_prefs(&self, prefs: &SidebarPrefs) {
         for (index, entry) in SIDEBAR_ENTRIES.into_iter().enumerate() {
             let Some(row) = i32::try_from(index)
                 .ok()
@@ -1116,6 +1212,9 @@ pub fn sidebar(actions: SidebarActions) -> Sidebar {
         status,
         account_menu_box,
         account_popover,
+        account_text,
+        account_chevron: chevron,
+        footer_divider,
         actions,
     };
     sidebar.update_account_menu(&ShellFacts::default());
@@ -1929,12 +2028,13 @@ thread_local! {
 
 /// Gives the artist page the colour sampled from the foot of its picture. The colour runs
 /// unchanged for the hero's height and then deepens toward black down the page, so the hero's foot
-/// meets it wherever it has scrolled to.
+/// meets it wherever it has scrolled to. It is drawn under the whole window, behind the glass of
+/// the sidebar, the side panel and the player bar, as on the Mac.
 fn set_artist_page_tint(r: u8, g: u8, b: u8) {
     let hero = goosic_shell_support::hero::MAX_HEIGHT as i32;
     let deep = |c: u8| (f32::from(c) * 0.35).round() as u8;
     let css = format!(
-        "scrolledwindow.goosic-page.goosic-artist-page {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
+        "box.goosic-artist-backdrop {{ background: linear-gradient(to bottom, rgb({r},{g},{b}) 0px, rgb({r},{g},{b}) {hero}px, rgb({},{},{}) 100%); }}",
         deep(r),
         deep(g),
         deep(b)

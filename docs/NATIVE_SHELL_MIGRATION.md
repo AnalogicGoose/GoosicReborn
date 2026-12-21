@@ -10,6 +10,17 @@ Removing SwiftCrossUI does not remove native platform work. Each shell owns its 
 
 ## Target structure
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/readme/diagrams/native-shell-structure-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../assets/readme/diagrams/native-shell-structure-light.svg" />
+    <img alt="Shared Rust backend: goosic-protocol, goosic-service and goosic-core, with macOS, Linux and Windows applications connected through a private, versioned NDJSON client" src="../assets/readme/diagrams/native-shell-structure-light.svg" width="100%" />
+  </picture>
+</p>
+
+<details>
+<summary>Text version</summary>
+
 ```text
                          shared Rust backend
 goosic-protocol ── goosic-service ── goosic-core
@@ -21,6 +32,8 @@ SwiftUI + AppKit     GTK 4 (gtk4-rs)      WinUI 3
 WebKit + AVFoundation WebKitGTK + GStreamer WebView2 + native
      └──── private, versioned NDJSON client ──┘
 ```
+
+</details>
 
 The shared presentation contract is [UI_DESIGN.md](UI_DESIGN.md): composition, hierarchy,
 control meaning, responsive behavior and accessibility stay consistent while each operating

@@ -32,9 +32,9 @@ use goosic_shell_support::navigation::{
 };
 use goosic_shell_support::page_swap::{decide_early_switch, EarlySwitch, EarlySwitchDecision};
 use goosic_shell_support::playback::{
-    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences, start_watch,
-    volume_sync, PendingSeek, ReportedSample, StartWatchAction, VolumeSync, WatchChange,
-    WatchSample, PREFERENCE_SAVE_DELAY,
+    believes_sample, clamp_seek, clamp_volume, is_seekable, merge_preferences, resume_position,
+    start_watch, volume_sync, PendingSeek, PlaybackInterruption, ReportedSample, StallStep,
+    StartWatchAction, VolumeSync, WatchChange, WatchSample, PREFERENCE_SAVE_DELAY,
 };
 use goosic_shell_support::queue_engine::{launch_kind_for, Command, Effect, LaunchKind};
 use goosic_shell_support::saved_queue::SavedQueue;
@@ -53,7 +53,7 @@ use crate::glass::{GlassFrame, GlassGroup, GlassKind};
 use crate::layout;
 use crate::login_host::{LoginHandlers, LoginHost};
 use crate::lyrics::{decode_imported_lyrics, Lyrics};
-use crate::mini_player::MiniPlayer;
+use crate::mini_player::{MiniPlayer, Pane as MiniPane};
 use crate::mpris::{Mpris, MprisHandlers};
 use crate::official_host::{self, OfficialHost};
 use crate::page_cache::{self, PageCache, Verdict};
@@ -90,6 +90,9 @@ pub struct Shell {
     queue_visible: Cell<bool>,
     full_open: Cell<bool>,
     sidebar_open: Cell<bool>,
+    /// Whether the sidebar was docked at the last layout, so a resize keeps the listener's choice
+    /// until the window crosses the docking width. None before the first layout.
+    sidebar_docked: Cell<Option<bool>>,
     layout_size: Cell<(i32, i32)>,
     main: gtk::Box,
     content: gtk::Box,
@@ -101,7 +104,7 @@ pub struct Shell {
     page_toolbar: PageToolbar,
     backdrop: ArtworkBackdrop,
     full_player: FullPlayer,
-    mini_player: MiniPlayer,
+    mini_player: Rc<MiniPlayer>,
     discord: DiscordPresence,
     now_playing: crate::now_playing::NowPlayingNotifier,
     /// Destinations hidden from the sidebar, and what is pinned to it.
@@ -163,6 +166,15 @@ struct Clocks {
     countdown: Option<glib::SourceId>,
     /// A queue write a few seconds after the queue last changed.
     queue_save: Option<glib::SourceId>,
+}
+
+/// What the stall recovery asks of the official player once a sample has been handled.
+enum StallAction {
+    /// Seek to this position: in place to restart a frozen stream, or back to where a reloaded
+    /// song stopped.
+    Seek(f64),
+    /// Load the same song again under the lease already held.
+    Reload,
 }
 
 impl Shell {
@@ -380,11 +392,19 @@ impl Shell {
                 forward_unit(weak, Shell::close_full_player),
                 forward_unit(weak, Shell::toggle_fullscreen),
             );
+            // The mini player keeps its own lyrics and queue, because a widget lives in one window.
             let mini_player = MiniPlayer::new(
                 app,
                 bar_actions,
                 artwork.clone(),
-                forward_unit(weak, Shell::raise),
+                LyricsPanel::new(forward(weak, Shell::seek)),
+                QueuePanel::new(
+                    forward(weak, Shell::play_queued),
+                    forward(weak, Shell::edit_queue),
+                    artwork.clone(),
+                ),
+                forward_unit(weak, Shell::show_in_goosic),
+                forward_unit(weak, Shell::mini_pane_changed),
             );
             let backdrop = ArtworkBackdrop::new(artwork.clone());
             {
@@ -525,7 +545,7 @@ impl Shell {
                 .default_height(780)
                 .child(&root)
                 .build();
-            window.set_size_request(480, 560);
+            window.set_size_request(layout::MIN_WIDTH, 560);
             window.add_css_class("goosic-shell");
             theme::apply_window(&window, Theme::System);
             let background = Background::start(app, &window);
@@ -573,6 +593,7 @@ impl Shell {
                 queue_visible: Cell::new(false),
                 full_open: Cell::new(false),
                 sidebar_open: Cell::new(true),
+                sidebar_docked: Cell::new(None),
                 layout_size: Cell::new((1180, 780)),
                 main,
                 content,
@@ -1163,6 +1184,29 @@ impl Shell {
         self.refresh_player();
     }
 
+    /// The mini player's Show in Goosic: back to the main window, on the full player.
+    fn show_in_goosic(self: &Rc<Self>) {
+        self.raise();
+        if !self.full_open.get() {
+            self.toggle_full_player();
+        }
+    }
+
+    /// The mini player opened, swapped or closed its pane, or was shown or hidden.
+    fn mini_pane_changed(self: &Rc<Self>) {
+        let wanted = self.mini_player.visible_pane() == Some(MiniPane::Lyrics);
+        let started = {
+            let mut lyrics = self.lyrics.borrow_mut();
+            let started = wanted && !lyrics.shown_in_mini;
+            lyrics.shown_in_mini = wanted;
+            started
+        };
+        if started {
+            self.load_lyrics();
+        }
+        self.refresh_panels();
+    }
+
     /// Opens a native file picker (XDG FileChooser portal in Flatpak) to load session-only
     /// timed-lyrics JSON for the currently playing track without touching playback authority.
     pub(super) fn import_timed_lyrics(self: &Rc<Self>) {
@@ -1258,14 +1302,14 @@ impl Shell {
     /// song is heard. Paused, hidden or between songs, nothing on screen moves.
     fn lyrics_clock_wanted(&self) -> bool {
         let lyrics = self.lyrics.borrow();
-        if !lyrics.visible || lyrics.document().is_none() {
+        if !lyrics.wanted() || lyrics.document().is_none() {
             return false;
         }
         let player = self.player.borrow();
         player.confirmed
             && !player.paused
             && !player.advertisement
-            && (self.full_open.get() || self.side_glass.is_visible())
+            && (self.full_open.get() || self.side_glass.is_visible() || lyrics.shown_in_mini)
     }
 
     /// Starts the clocks that have work and leaves the rest stopped. Called whenever the player,
@@ -1291,10 +1335,15 @@ impl Shell {
                     }
                     let lyrics = shell.lyrics.borrow();
                     let pos = shell.player.borrow().interpolated_position(Instant::now());
-                    if shell.full_open.get() {
-                        shell.full_player.lyrics.update(&lyrics, pos);
-                    } else {
-                        shell.lyrics_panel.update(&lyrics, pos);
+                    if lyrics.visible {
+                        if shell.full_open.get() {
+                            shell.full_player.lyrics.update(&lyrics, pos);
+                        } else {
+                            shell.lyrics_panel.update(&lyrics, pos);
+                        }
+                    }
+                    if lyrics.shown_in_mini {
+                        shell.mini_player.lyrics.update(&lyrics, pos);
                     }
                     glib::ControlFlow::Continue
                 },
@@ -1361,10 +1410,7 @@ impl Shell {
     // MARK: navigation
 
     pub fn navigate(self: &Rc<Self>, route: Route) {
-        if self.layout_size.get().0 < 820 {
-            self.sidebar_open.set(false);
-            self.apply_layout();
-        }
+        self.dismiss_overlay_sidebar();
         self.browser.borrow_mut().navigate(route);
         // Selecting a row does not activate it, so this cannot come back here.
         ui::select_route(&self.sidebar.routes, route);
@@ -2455,6 +2501,9 @@ impl Shell {
     }
 
     /// Loads `track` into the official renderer under the lease already held.
+    ///
+    /// The stall recovery's own reload comes here too, flagged on the player so the song's
+    /// recovery and resume position survive `begin_track`.
     fn load_official(self: &Rc<Self>, track: Track) {
         let grant = match self.player.borrow().official_grant() {
             Ok(grant) => grant,
@@ -2648,7 +2697,7 @@ impl Shell {
     /// A report from the official page that passed the bridge's checks.
     fn receive_official(self: &Rc<Self>, event: BridgeEvent) {
         let loaded = self.official.loaded_video_id();
-        let (push, advance, sequence, nudge, repause) = {
+        let (push, advance, sequence, nudge, repause, stall) = {
             let mut player = self.player.borrow_mut();
             let sample = ReportedSample {
                 generation: event.generation,
@@ -2710,6 +2759,37 @@ impl Shell {
                 }
                 WatchChange::Unchanged => {}
             }
+            let stall = {
+                let stalled = player.watch.interruption() == Some(PlaybackInterruption::Stalled);
+                let step =
+                    player
+                        .stall
+                        .step(stalled, event.is_advertisement, event.current_time, now);
+                let resume = (event.state == "playing" && !event.is_advertisement)
+                    .then(|| player.resume_after_stall.take())
+                    .flatten();
+                match (step, resume) {
+                    (StallStep::Reseek { position }, _) => {
+                        diag!("goosic: stall: seeking in place at {position:.1}s");
+                        Some(StallAction::Seek(position))
+                    }
+                    (StallStep::Reload { position }, _) => {
+                        diag!("goosic: stall: still stalled, reloading at {position:.1}s");
+                        player.stall_reload = true;
+                        player.resume_after_stall = resume_position(position);
+                        Some(StallAction::Reload)
+                    }
+                    (StallStep::GiveUp, _) => {
+                        diag!("goosic: stall: recovery did not help, telling the listener");
+                        None
+                    }
+                    (_, Some(position)) => {
+                        diag!("goosic: stall: resuming the reloaded song at {position:.1}s");
+                        Some(StallAction::Seek(position))
+                    }
+                    _ => None,
+                }
+            };
             let sync = volume_sync(
                 player.volume_applied_for_load,
                 event.is_advertisement,
@@ -2748,7 +2828,9 @@ impl Shell {
                 listener_paused,
             );
             let (advance, resume) = (verdict.advance, verdict.resume);
-            player.buffering = event.buffering.unwrap_or(false);
+            // A song the page stopped delivering is said so and no longer spins as loading.
+            player.buffering =
+                event.buffering.unwrap_or(false) && player.shown_interruption().is_none();
             if event.state == "playing" {
                 // Heard: an advertisement counts, since the song follows it.
                 player.awaiting_start = false;
@@ -2770,7 +2852,7 @@ impl Shell {
                 .current
                 .as_ref()
                 .map_or(event.video_id.clone(), |track| track.title.clone());
-            player.status = if let Some(kind) = player.watch.interruption() {
+            player.status = if let Some(kind) = player.shown_interruption() {
                 kind.message(event.is_advertisement).to_owned()
             } else if event.is_advertisement {
                 "An advertisement is playing. Goosic reports it and never skips it.".to_owned()
@@ -2788,6 +2870,7 @@ impl Shell {
                 player.sample_sequence(event.sequence),
                 (nudge || resume) && !repause,
                 repause,
+                stall,
             )
         };
         if repause {
@@ -2825,6 +2908,27 @@ impl Shell {
                 shell.apply_lease(&response);
             }
         });
+        match stall {
+            Some(StallAction::Seek(position)) => self.official.seek(position),
+            // The load replaces the page that sent this sample, so it waits until this handler
+            // has returned. The same song reloads under the lease already held.
+            Some(StallAction::Reload) => {
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    let Some(shell) = weak.upgrade() else {
+                        return;
+                    };
+                    let track = shell.player.borrow().current.clone();
+                    match track {
+                        Some(track) if !shell.facts.borrow().account_busy => {
+                            shell.load_official(track)
+                        }
+                        _ => shell.player.borrow_mut().stall_reload = false,
+                    }
+                });
+            }
+            None => {}
+        }
         if advance {
             self.advance_after_end();
         }
@@ -3856,19 +3960,23 @@ impl Shell {
     fn refresh_panels(&self) {
         self.keep_clocks();
         let player = self.player.borrow();
-        if self.queue_visible.get() {
-            // The queue marks a row only when that row really is what plays.
-            let current = player.current.as_ref().and_then(|current| {
-                player
-                    .queue
-                    .get(player.index)
-                    .filter(|queued| queued.id == current.id)
-                    .map(|_| player.index)
-            });
-            self.queue_panel
-                .update(&player.queue, current, player.up_next_text());
-            self.queue_panel
-                .set_undo_available(player.can_undo_clear(Instant::now()));
+        // The queue marks a row only when that row really is what plays.
+        let current = player.current.as_ref().and_then(|current| {
+            player
+                .queue
+                .get(player.index)
+                .filter(|queued| queued.id == current.id)
+                .map(|_| player.index)
+        });
+        let mini_pane = self.mini_player.visible_pane();
+        for (panel, shown) in [
+            (&self.queue_panel, self.queue_visible.get()),
+            (&self.mini_player.queue, mini_pane == Some(MiniPane::Queue)),
+        ] {
+            if shown {
+                panel.update(&player.queue, current, player.up_next_text());
+                panel.set_undo_available(player.can_undo_clear(Instant::now()));
+            }
         }
         let lyrics = self.lyrics.borrow();
         let seekable = self.facts.borrow().connected
@@ -3877,16 +3985,22 @@ impl Shell {
             && is_seekable(player.duration, player.lease.owner, player.advertisement);
         self.lyrics_panel.set_seekable(seekable);
         self.full_player.lyrics.set_seekable(seekable);
-        if lyrics.visible {
+        self.mini_player.lyrics.set_seekable(seekable);
+        if lyrics.wanted() {
             // During an advertisement the clock is the ad's, not the song's, so nothing is lit.
             let position = if player.advertisement {
                 -1.0
             } else {
                 player.current_time
             };
-            self.lyrics_panel.update(&lyrics, position);
-            if self.full_open.get() {
-                self.full_player.lyrics.update(&lyrics, position);
+            if lyrics.visible {
+                self.lyrics_panel.update(&lyrics, position);
+                if self.full_open.get() {
+                    self.full_player.lyrics.update(&lyrics, position);
+                }
+            }
+            if lyrics.shown_in_mini {
+                self.mini_player.lyrics.update(&lyrics, position);
             }
         }
     }
@@ -4176,6 +4290,12 @@ mod presentation_tests {
         } else {
             gdk::RGBA::new(0.125, 0.125, 0.125, 1.0)
         };
+        // The mini player's window is clear around its rounded card, so its picture is too.
+        let base = if window.has_css_class("goosic-mini-player") {
+            gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            base
+        };
         snapshot.append_color(
             &base,
             &graphene::Rect::new(0.0, 0.0, child.width() as f32, child.height() as f32),
@@ -4393,6 +4513,72 @@ mod presentation_tests {
             "a long status must not stretch the sidebar"
         );
         check_volume_geometry(&shell, &shell.bar, "home-volume-wide");
+        // Below the docking width the sidebar folds to its icon rail, as on Windows; opened, it
+        // lies over the page, Escape folds it again, and growing past the width docks it open.
+        shell.window.set_default_size(1000, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(
+            shell.sidebar.is_rail(),
+            "below 1008 the sidebar is its rail"
+        );
+        assert!(shell.sidebar.root.width() <= layout::RAIL_WIDTH + 4);
+        capture(&shell.window, "home-rail-1000");
+        shell.toggle_sidebar();
+        settle();
+        assert!(!shell.sidebar.is_rail());
+        assert_eq!(
+            shell.main.margin_start(),
+            layout::PANEL_GAP + layout::RAIL_WIDTH,
+            "the open panel lies over the page instead of pushing it"
+        );
+        capture(&shell.window, "home-rail-open-1000");
+        shell.escape();
+        settle();
+        assert!(
+            shell.sidebar.is_rail(),
+            "Escape folds the panel back to the rail"
+        );
+        shell.toggle_sidebar();
+        settle();
+        assert!(shell.overlay_sidebar_open());
+        shell.dismiss_overlay_sidebar();
+        settle();
+        assert!(
+            !shell.overlay_sidebar_open() && shell.sidebar.is_rail(),
+            "a click on the page folds the panel back to the rail"
+        );
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(
+            shell.sidebar_open.get() && !shell.sidebar.is_rail(),
+            "growing past the breakpoint docks the sidebar open again"
+        );
+        shell.window.set_default_size(700, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(shell.sidebar.is_rail());
+        capture(&shell.window, "home-rail-700");
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
         shell.toggle_queue();
         settle();
         capture(&shell.window, "queue-wide");
@@ -4443,6 +4629,23 @@ mod presentation_tests {
         );
         settle();
         capture(&shell.window, "sidebar-pins-wide");
+        // The rail mirrors the pins by their artwork, as on Windows.
+        shell.window.set_default_size(1000, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
+        assert!(shell.sidebar.is_rail() && shell.sidebar.pins.is_visible());
+        capture(&shell.window, "sidebar-pins-rail-1000");
+        shell.window.set_default_size(1180, 780);
+        settle();
+        shell
+            .layout_size
+            .set((shell.window.width(), shell.window.height()));
+        shell.apply_layout();
+        settle();
         shell.edit_sidebar();
         settle();
         let editor = shell
@@ -4542,6 +4745,10 @@ mod presentation_tests {
         settle();
         assert!(shell.page_toolbar.back.is_visible());
         assert!(shell.page_toolbar.trailing.is_visible());
+        // The artist's colour lies under the whole window, behind the sidebar's and the side
+        // panel's glass, not only under the page's column.
+        assert!(shell.content.has_css_class("goosic-artist-backdrop"));
+        assert!(shell.scroller.has_css_class("goosic-artist-page"));
         capture(&shell.window, "artist-hero-wide");
 
         // Capture a playlist whose list continues: its count reads "N+ songs" until it is whole
@@ -4591,6 +4798,10 @@ mod presentation_tests {
         ui::set_rows(&shell.rows, collection_rows);
         shell.apply_layout();
         settle();
+        assert!(
+            !shell.content.has_css_class("goosic-artist-backdrop"),
+            "leaving the artist page gives the window back its playing-cover backdrop"
+        );
         capture(&shell.window, "collection-more-wide");
         // The page's More menu, shown in a window of its own as the card menu is above.
         let page_menu = shell
@@ -4646,11 +4857,44 @@ mod presentation_tests {
         shell.apply_layout();
         settle();
 
-        // Capture Mini Player window
+        // The mini player: the card at rest, then with its controls out as a pointer brings them.
         shell.open_mini_player();
         settle();
+        assert_eq!(
+            shell.mini_player.window.default_height(),
+            crate::mini_player::layout::COLLAPSED_HEIGHT,
+            "the mini player opens as the card alone"
+        );
         capture(&shell.mini_player.window, "mini-player");
-        shell.mini_player.window.set_visible(false);
+        shell.mini_player.set_revealed(true);
+        settle();
+        capture(&shell.mini_player.window, "mini-player-controls");
+        shell.mini_player.show_volume(true);
+        settle();
+        capture(&shell.mini_player.window, "mini-player-volume");
+        shell.mini_player.show_volume(false);
+        // Up Next grows the window to show the queue under the transport, and closing it shrinks
+        // the window back to the card.
+        shell.mini_player.set_pane(Some(MiniPane::Queue));
+        settle();
+        settle();
+        assert_eq!(
+            shell.mini_player.window.default_height(),
+            crate::mini_player::layout::DEFAULT_EXPANDED_HEIGHT,
+            "a pane grows the mini player"
+        );
+        assert!(shell.mini_player.queue.root.is_visible());
+        capture(&shell.mini_player.window, "mini-player-up-next");
+        shell.mini_player.set_pane(None);
+        settle();
+        settle();
+        assert_eq!(
+            shell.mini_player.window.default_height(),
+            crate::mini_player::layout::COLLAPSED_HEIGHT,
+            "closing the pane shrinks the mini player back to the card"
+        );
+        shell.mini_player.set_revealed(false);
+        // It stays open, beside the main window, for the Lyrics pane once there are lyrics.
 
         shell.toggle_full_player();
         settle();
@@ -4774,6 +5018,23 @@ mod presentation_tests {
         shell.window.set_default_size(480, 640);
         settle();
         capture(&shell.window, "full-lyrics-narrow");
+        // The mini player's Lyrics pane shows the same lyrics, timed to the same song.
+        shell.mini_player.present();
+        settle();
+        assert!(shell.mini_player.window.is_mapped());
+        shell.mini_player.set_pane(Some(MiniPane::Lyrics));
+        assert!(shell.lyrics.borrow().shown_in_mini);
+        // As above, let the followed line's scroll settle before the picture.
+        for _ in 0..12 {
+            settle();
+            shell.refresh_panels();
+        }
+        assert!(shell.mini_player.lyrics.root.is_visible());
+        capture(&shell.mini_player.window, "mini-player-lyrics");
+        shell.mini_player.set_pane(None);
+        shell.mini_player.window.set_visible(false);
+        settle();
+        assert!(!shell.lyrics.borrow().shown_in_mini);
         shell.close_full_player();
         settle();
         capture(&shell.window, "home-narrow");
@@ -4785,7 +5046,7 @@ mod presentation_tests {
             shell.window.width()
         );
         assert!(
-            shell.window.width() <= 500,
+            shell.window.width() <= layout::MIN_WIDTH + 20,
             "the narrow layout must not force a wide window"
         );
         check_volume_geometry(&shell, &shell.bar, "volume-narrow");
@@ -4863,7 +5124,7 @@ mod presentation_tests {
         ui::set_settings_tab("general");
         settle();
         assert!(
-            shell.window.width() <= 500,
+            shell.window.width() <= layout::MIN_WIDTH + 20,
             "settings must fit narrow windows"
         );
         shell.facts.borrow_mut().theme = Theme::Light;

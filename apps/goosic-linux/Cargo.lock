@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-protocol"
-version = "0.4.8-beta.5"
+version = "0.4.8-beta.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-shell-support"
-version = "0.4.8-beta.5"
+version = "0.4.8-beta.7"
 dependencies = [
  "goosic-protocol",
  "serde",
@@ -920,8 +920,8 @@ dependencies = [
 
 [[package]]
 name = "spark_glass"
-version = "0.1.0"
-source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=v0.1.0#0616bdf9d211b4c63204c99bff7a698cefba4b64"
+version = "0.2.0"
+source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=v0.2.0#e14a40a067a1795eaf9f9135cdba7eba2d6c0a2e"
 dependencies = [
  "glam",
  "glow",

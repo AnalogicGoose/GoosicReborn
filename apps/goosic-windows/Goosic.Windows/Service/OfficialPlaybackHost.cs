@@ -96,6 +96,21 @@ internal sealed class OfficialPlaybackHost
 
     private bool _loadingShown;
 
+    /// <summary>Watches the playing song for a stall and recovers it; see <see cref="Presentation.StallWatch"/>.</summary>
+    private readonly Presentation.StallWatch _stallWatch = new();
+
+    /// <summary>Where to seek once the reload the stall watch asked for plays.</summary>
+    private double? _resumeAfterStall;
+
+    /// <summary>
+    /// The page stopped delivering the song and the listener has been told. It is not shown as
+    /// loading from then on, which is what spun forever (#267).
+    /// </summary>
+    private bool _playbackStopped;
+
+    /// <summary>Raised with the sentence when the page stops delivering the song, and with null once it is back.</summary>
+    internal event Action<string?>? PlaybackStopped;
+
     /// <summary>Raised when the player should start or stop showing that it is loading.</summary>
     internal event Action<bool>? LoadingChanged;
 
@@ -104,7 +119,8 @@ internal sealed class OfficialPlaybackHost
     /// </summary>
     private void RefreshLoading()
     {
-        var shows = Presentation.PlaybackRules.ShowsLoading(_awaitingStartValue, _lastBuffering, _requestedPaused);
+        var shows = Presentation.PlaybackRules.ShowsLoading(
+            _awaitingStartValue, _lastBuffering && !_playbackStopped, _requestedPaused);
         if (shows == _loadingShown)
         {
             return;
@@ -308,7 +324,8 @@ internal sealed class OfficialPlaybackHost
     /// <param name="loadId">The id the page is sent to.</param>
     /// <param name="requestedId">The id the listener chose, which differs when the page plays it under another.</param>
     /// <param name="startPaused">Keep the new load paused: the listener paused while it was being decided.</param>
-    private async Task StartAsync(string loadId, string requestedId, bool startPaused = false)
+    /// <param name="stallReload">This is the reload the stall watch asked for, which keeps the song's recovery.</param>
+    private async Task StartAsync(string loadId, string requestedId, bool startPaused = false, bool stallReload = false)
     {
         // Loads are serialised, and only the most recent request survives the wait. Two that ran
         // together would each read the lease, each release it, and each claim it -- leaving one
@@ -325,7 +342,7 @@ internal sealed class OfficialPlaybackHost
 
             _loadRequest = request;
             _loadBegan = DateTime.UtcNow;
-            await LoadAsync(loadId, requestedId, startPaused).ConfigureAwait(true);
+            await LoadAsync(loadId, requestedId, startPaused, stallReload).ConfigureAwait(true);
         }
         catch (Exception error)
         {
@@ -346,7 +363,7 @@ internal sealed class OfficialPlaybackHost
         }
     }
 
-    private async Task LoadAsync(string videoId, string requestedId, bool startPaused)
+    private async Task LoadAsync(string videoId, string requestedId, bool startPaused, bool stallReload = false)
     {
         // The page being replaced keeps posting until it unloads. Its reports are refused from
         // this moment rather than after the new claim: between Rust releasing the old lease and
@@ -361,6 +378,13 @@ internal sealed class OfficialPlaybackHost
         _requestedVideoId = requestedId;
         _requestedPaused = startPaused;
         _lastBuffering = false;
+        _stallWatch.BeginLoad(newSong: !stallReload);
+        if (!stallReload)
+        {
+            _resumeAfterStall = null;
+        }
+
+        SetPlaybackStopped(null);
         _heardPlaying = false;
         AwaitingStart = true;
         // A pause carried over from a swapped song is the listener's, so the start watch must not
@@ -997,6 +1021,63 @@ internal sealed class OfficialPlaybackHost
         }
     }
 
+    /// <summary>
+    /// Feeds a believed sample to the stall watch and does what it asks: seek in place, load the
+    /// song again at the same position, or say the page stopped it. The Mac and Linux follow the
+    /// same rule from goosic-shell-support.
+    /// </summary>
+    private void WatchForStall(BridgeEvent sample)
+    {
+        if (_resumeAfterStall is double resume && sample is { State: "playing", IsAdvertisement: false })
+        {
+            _resumeAfterStall = null;
+            BridgeLog.Write($"resuming the reloaded song at {resume:F0}s");
+            _ = SeekAsync(resume);
+        }
+
+        var action = _stallWatch.Observe(sample.State, sample.CurrentTime, sample.Duration, sample.IsAdvertisement, _requestedPaused);
+        switch (action.Kind)
+        {
+            case Presentation.StallActionKind.Reseek when action.Position is double at:
+                BridgeLog.Write($"the song stalled at {at:F0}s; seeking in place to restart it");
+                _ = SeekAsync(at);
+                break;
+            case Presentation.StallActionKind.Reload:
+                var loadId = _videoId;
+                if (loadId.Length == 0)
+                {
+                    break;
+                }
+
+                BridgeLog.Write($"the song is still stalled; loading it again at {action.Position ?? 0:F0}s");
+                _resumeAfterStall = action.Position;
+                _ = StartAsync(loadId, _requestedVideoId, _requestedPaused, stallReload: true);
+                break;
+            case Presentation.StallActionKind.SayStopped:
+                BridgeLog.Write($"the page stopped the song at {sample.CurrentTime:F0}s (state={sample.State})");
+                SetPlaybackStopped(_stallWatch.Message(sample.IsAdvertisement) ?? "");
+                break;
+            case Presentation.StallActionKind.Recovered:
+                BridgeLog.Write("the song is moving again");
+                SetPlaybackStopped(null);
+                break;
+        }
+    }
+
+    /// <summary>Records whether the page has stopped the song, and tells the window once per change.</summary>
+    private void SetPlaybackStopped(string? message)
+    {
+        var stopped = message is not null;
+        if (stopped == _playbackStopped)
+        {
+            return;
+        }
+
+        _playbackStopped = stopped;
+        RefreshLoading();
+        PlaybackStopped?.Invoke(string.IsNullOrEmpty(message) ? null : message);
+    }
+
     /// <summary>Requests a bounded seek; the next bridge sample remains the source of truth.</summary>
     internal async Task SeekAsync(double position)
     {
@@ -1284,7 +1365,8 @@ internal sealed class OfficialPlaybackHost
         }
 
         _strayReports = 0;
-        _lastBuffering = verdict.Event.Buffering ?? false;
+        WatchForStall(verdict.Event);
+        _lastBuffering = (verdict.Event.Buffering ?? false) && !_playbackStopped;
         RefreshLoading();
         if (verdict.Event.State == "playing")
         {

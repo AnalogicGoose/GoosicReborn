@@ -68,6 +68,8 @@ check or a closed laptop is resumed by running it again.
    it again from the Actions tab with the tag, or run `sh tools/release.sh feed <version>` on a
    Mac whose keychain holds the key; both do the same thing and both can be repeated.
 
+The Mac feed also accepts the earlier `SPARKLE_ED_PRIVATE_KEY` secret when `SPARKLE_PRIVATE_KEY` is unset. For manual signing, `SPARKLE_ED_KEY_FILE` can point to an existing private key file. Both paths verify the signature against the app before updating the feed.
+
 The script merges only after every check on a pull request has passed, and waits for them
 itself. The branches have no required checks, so `gh pr merge --auto` would merge at once rather
 than wait, which is why it is not part of the release. It works in a temporary worktree and never

@@ -32,7 +32,28 @@ window.goosic-shell { background: @goosic_page; color: #f6f6f9; }
   background: transparent;
   border: 0;
   box-shadow: none;
+  /* Room for the sidebar button, which stays where it sat on the rail. */
+  padding-top: 58px;
 }
+/* The icon rail below the docking width, as Windows draws it: icons only, under the button. */
+.goosic-sidebar.goosic-sidebar-rail {
+  padding: 58px 4px 8px 4px;
+}
+.goosic-sidebar.goosic-sidebar-rail row {
+  margin: 1px 0;
+  min-height: 40px;
+}
+.goosic-sidebar.goosic-sidebar-rail row.goosic-sidebar-heading-row {
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+}
+.goosic-sidebar.goosic-sidebar-rail button.goosic-sidebar-playlist {
+  min-height: 40px;
+  padding-left: 0;
+  padding-right: 0;
+}
+.goosic-sidebar.goosic-sidebar-rail button.goosic-account-row { padding-left: 0; padding-right: 0; }
 .goosic-side-panel {
   background: transparent;
   border: 0;
@@ -442,8 +463,10 @@ frame.goosic-collection-cover {
   background: #1c1a28;
 }
 /* An artist page takes the artist's colour, sampled from the hero's foot, and is drawn in the dark
-   appearance over it whatever the app's theme. This deep colour stands in until a picture gives one. */
-scrolledwindow.goosic-page.goosic-artist-page {
+   appearance over it whatever the app's theme. As on the Mac, the colour lies under the whole window,
+   so the sidebar, the side panel and the player bar are glass over the artist and not over the
+   playing cover. This deep colour stands in until a picture gives one. */
+box.goosic-artist-backdrop {
   background: linear-gradient(to bottom, #1c1a28 0px, #1c1a28 620px, #0b0a10 100%);
 }
 .goosic-light scrolledwindow.goosic-artist-page label { color: #f6f6f9; }
@@ -767,8 +790,141 @@ button.goosic-full-cover-button {
 }
 .goosic-full-title { font-size: 20px; font-weight: 700; color: #ffffff; }
 .goosic-full-subtitle { font-size: 14px; }
-.goosic-mini-title { font-size: 16px; font-weight: 700; color: #ffffff; }
-.goosic-mini-subtitle { font-size: 12.5px; }
+/*
+ * The mini player: Music's small card, with the sizes the Mac and Windows mini players use
+ * (`docs/UI_DESIGN.md`). The window itself is clear, so the card's rounded corners show the
+ * desktop behind them as the Mac's window does.
+ */
+window.goosic-shell.goosic-mini-player,
+window.goosic-shell.goosic-mini-player.goosic-high-contrast {
+  background: transparent;
+  box-shadow: none;
+}
+.goosic-mini-card {
+  background: rgba(38, 38, 38, 0.97);
+  border: 1px solid alpha(white, 0.10);
+  border-radius: 14px;
+  color: #ffffff;
+}
+.goosic-high-contrast .goosic-mini-card { background: #000000; border-color: #ffffff; }
+.goosic-mini-cover { border-radius: 6px; background: alpha(white, 0.10); }
+button.goosic-mini-cover-button {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+.goosic-mini-player .goosic-track-links { padding: 0; min-height: 0; }
+.goosic-mini-player .goosic-track-links > button { padding: 0; min-height: 0; background: transparent; }
+.goosic-mini-title { font-size: 14px; font-weight: 600; color: #ffffff; }
+.goosic-mini-subtitle { font-size: 12px; color: alpha(white, 0.55); }
+.goosic-mini-time {
+  font-size: 10px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+  color: alpha(white, 0.55);
+}
+
+/* More and the capsule are glass with a faint rim, as on the Mac. The buttons inside the capsule
+   are bare glyphs, so it reads as one pill rather than buttons inside a button. */
+.goosic-mini-player button.goosic-mini-circle,
+.goosic-mini-player .goosic-mini-circle > button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid alpha(white, 0.12);
+  background: alpha(white, 0.12);
+  background-image: none;
+  color: #ffffff;
+  box-shadow: none;
+}
+.goosic-mini-player button.goosic-mini-circle:hover,
+.goosic-mini-player .goosic-mini-circle > button:hover { background: alpha(white, 0.20); }
+.goosic-mini-player .goosic-mini-capsule {
+  min-height: 34px;
+  padding: 1px;
+  border-radius: 999px;
+  border: 1px solid alpha(white, 0.12);
+  background: alpha(white, 0.12);
+}
+.goosic-mini-player .goosic-mini-capsule button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  background-image: none;
+  color: #ffffff;
+  box-shadow: none;
+  outline-color: transparent;
+}
+.goosic-mini-player .goosic-mini-capsule button:hover { background: alpha(white, 0.10); }
+.goosic-mini-player .goosic-mini-capsule button:focus-visible { outline: 2px solid alpha(white, 0.6); }
+/* The pane that is showing is a filled circle with the glyph in the card's colour. */
+.goosic-mini-player .goosic-mini-capsule button:checked { background: alpha(white, 0.94); color: #262626; }
+scale.goosic-mini-volume trough { min-height: 4px; border-radius: 999px; background: alpha(white, 0.22); }
+scale.goosic-mini-volume highlight { border-radius: 999px; background: #ffffff; }
+scale.goosic-mini-volume slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px 0;
+  border: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+/* The timeline: a thin capsule that thickens under the pointer or while dragged, with no knob. */
+scale.goosic-mini-timeline { min-height: 14px; padding: 0; margin: 0; }
+scale.goosic-mini-timeline trough {
+  min-height: 5px;
+  border-radius: 999px;
+  background: alpha(white, 0.16);
+  transition: min-height 200ms ease-out;
+}
+scale.goosic-mini-timeline:hover trough, scale.goosic-mini-timeline:active trough { min-height: 8px; }
+scale.goosic-mini-timeline highlight { border-radius: 999px; background: alpha(white, 0.70); }
+scale.goosic-mini-timeline:hover highlight { background: alpha(white, 0.90); }
+scale.goosic-mini-timeline slider {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0;
+}
+scale.goosic-mini-timeline:disabled { opacity: 0.5; }
+
+.goosic-mini-player .goosic-mini-transport button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  background-image: none;
+  color: #ffffff;
+  box-shadow: none;
+  outline-color: transparent;
+}
+.goosic-mini-player .goosic-mini-transport button:hover { background: alpha(white, 0.10); }
+.goosic-mini-player .goosic-mini-transport button:focus-visible { outline: 2px solid alpha(white, 0.6); }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-play { min-width: 44px; min-height: 40px; }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary { color: alpha(white, 0.55); }
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary:checked,
+.goosic-mini-player .goosic-mini-transport button.goosic-mini-secondary.goosic-control-active {
+  color: #ffffff;
+  background: alpha(white, 0.14);
+}
+.goosic-mini-player .goosic-mini-transport button:disabled { opacity: 0.4; }
+.goosic-mini-divider { background: alpha(white, 0.10); min-height: 1px; }
 
 button.goosic-glass-circle, .goosic-glass-circle-menu > button {
   background: transparent;

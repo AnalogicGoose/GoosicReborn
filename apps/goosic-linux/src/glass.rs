@@ -146,6 +146,8 @@ pub enum GlassKind {
     Sidebar,
     /// Narrow overlay drawer sidebar over page content.
     SidebarOverlay,
+    /// The sidebar folded to its icon rail: a floating rounded panel, as Windows' rail.
+    SidebarRail,
     /// Right-hand Lyrics / Up Next side panel.
     SidePanel,
     /// Floating bottom playback capsule (full pill).
@@ -179,6 +181,7 @@ impl GlassKind {
         match self {
             Self::Sidebar => 28.0,
             Self::SidebarOverlay | Self::SidePanel => 34.0,
+            Self::SidebarRail => 28.0,
             Self::PlayerPill | Self::PlayerStacked => 32.0,
             Self::SearchPill => 28.0,
             Self::SegmentedPill => 24.0,
@@ -200,6 +203,8 @@ impl GlassKind {
             | Self::ClearCapsule
             | Self::ClearCircle => height / 2.0,
             Self::PlayerStacked => 26.0_f32.min(height / 2.0),
+            // The icon rail is a full capsule, like the round glass buttons: half its 64 px width.
+            Self::SidebarRail => 32.0_f32.min(height / 2.0),
             Self::Card => 14.0_f32.min(height / 2.0),
             Self::Menu => MenuStyle::new(true).metrics.panel_radius.min(height / 2.0),
         }
@@ -207,8 +212,8 @@ impl GlassKind {
 
     fn tint(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
-            (Self::Sidebar, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
+            (Self::Sidebar | Self::SidebarRail, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
+            (Self::Sidebar | Self::SidebarRail, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.62),
             (Self::SidebarOverlay, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.94),
             (Self::SidebarOverlay, true) => gdk::RGBA::new(0.953, 0.953, 0.965, 0.80),
             (Self::SidePanel, false) => gdk::RGBA::new(0.149, 0.145, 0.149, 0.90),
@@ -235,7 +240,7 @@ impl GlassKind {
 
     fn specular_top(self, light: bool) -> gdk::RGBA {
         match (self, light) {
-            (Self::Sidebar | Self::SidebarOverlay | Self::SidePanel, _) => {
+            (Self::Sidebar | Self::SidebarOverlay | Self::SidebarRail | Self::SidePanel, _) => {
                 gdk::RGBA::new(1.0, 1.0, 1.0, 0.04)
             }
             (Self::Capsule | Self::Circle, _) => gdk::RGBA::new(1.0, 1.0, 1.0, 0.14),
@@ -261,11 +266,13 @@ impl GlassKind {
     }
 
     /// SparkGlass's size class: the Full Player's clear glass is its clear style; everything else
-    /// is the Figma "Liquid Glass - Regular" material, frost 16 at full tint.
+    /// is SparkGlass's Regular material, frost 28 at full tint.
     fn liquid_style(self) -> GlassStyle {
         match self {
             Self::ClearCapsule | Self::ClearCircle => GlassStyle::Thin,
-            Self::Sidebar | Self::SidebarOverlay | Self::SidePanel => GlassStyle::Navigation,
+            Self::Sidebar | Self::SidebarOverlay | Self::SidebarRail | Self::SidePanel => {
+                GlassStyle::Navigation
+            }
             _ => GlassStyle::Regular,
         }
     }
@@ -285,19 +292,36 @@ impl GlassKind {
         }
     }
 
-    /// The drop shadow under floating Liquid Glass, as SparkGlass's shader draws it: 0 8 48 at
-    /// 25% on light glass, 0 18 48 at 20% on dark (Apple's dark glass casts a softer shadow than
-    /// Figma's 45%). Docked panels and clear glass have none.
-    fn liquid_shadow(self, light: bool) -> Option<(f32, f32, f32, gdk::RGBA)> {
-        let (dy, alpha) = if light { (8.0, 0.25) } else { (18.0, 0.20) };
+    /// The drop shadow under floating Liquid Glass, as SparkGlass 0.2.0's shader draws it from
+    /// native macOS captures: a panel-sized surface casts 0 16 with sigma 33.5 at 12.1% on light
+    /// glass and 18.1% on dark, a control-sized one (88 px or less on its short side) a faint
+    /// 1.26% with sigma 5.3, sizes in between blend, and the shadow fades out toward the clear end
+    /// of the tint slider. Docked panels, clear glass and menus have none.
+    fn liquid_shadow(
+        self,
+        light: bool,
+        width: f32,
+        height: f32,
+        tint: f32,
+    ) -> Option<(f32, f32, f32, gdk::RGBA)> {
+        if matches!(
+            self,
+            Self::Sidebar | Self::SidePanel | Self::ClearCapsule | Self::ClearCircle | Self::Menu
+        ) {
+            return None;
+        }
+        let t = ((width.min(height) - 88.0) / (498.0 - 88.0)).clamp(0.0, 1.0);
+        let compact = 1.0 - t * t * (3.0 - 2.0 * t);
+        let panel = if light { 0.121 } else { 0.181 };
+        let alpha = tint.clamp(0.0, 1.0) * (panel + (0.0126 - panel) * compact);
+        if alpha < 0.002 {
+            return None;
+        }
+        let blur = 2.0 * (33.5 + (5.3 - 33.5) * compact);
+        let color = gdk::RGBA::new(0.0, 0.0, 0.0, alpha);
         match self {
-            Self::Sidebar
-            | Self::SidePanel
-            | Self::ClearCapsule
-            | Self::ClearCircle
-            | Self::Menu => None,
-            Self::SidebarOverlay => Some((dy, 0.0, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
-            _ => Some((0.0, dy, 48.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha))),
+            Self::SidebarOverlay => Some((16.0, 0.0, blur, color)),
+            _ => Some((0.0, 16.0, blur, color)),
         }
     }
 
@@ -320,7 +344,7 @@ impl GlassKind {
             Self::PlayerPill | Self::PlayerStacked => {
                 Some((0.0, 10.0, 28.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha)))
             }
-            Self::SearchPill | Self::Capsule | Self::Card => {
+            Self::SearchPill | Self::Capsule | Self::Card | Self::SidebarRail => {
                 Some((0.0, 8.0, 22.0, gdk::RGBA::new(0.0, 0.0, 0.0, alpha * 0.85)))
             }
             Self::SegmentedPill | Self::Circle => {
@@ -538,7 +562,9 @@ mod imp {
             };
 
             let bounds = graphene::Rect::new(0.0, 0.0, width, height);
-            if let Some((dx, dy, blur, color)) = kind.liquid_shadow(light) {
+            if let Some((dx, dy, blur, color)) =
+                kind.liquid_shadow(light, width, height, crate::liquid_glass::glass_tint())
+            {
                 let rounded = gsk::RoundedRect::from_rect(bounds, radius);
                 snapshot.append_outset_shadow(&rounded, &color, dx, dy, 0.0, blur);
             }
@@ -820,6 +846,33 @@ impl GlassGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liquid_shadow_follows_sparkglass_size_and_tint() {
+        let (dx, dy, blur, color) = GlassKind::Card
+            .liquid_shadow(false, 640.0, 498.0, 1.0)
+            .unwrap();
+        assert_eq!((dx, dy), (0.0, 16.0));
+        assert!((blur - 67.0).abs() < 1e-4);
+        assert!((color.alpha() - 0.181).abs() < 1e-4);
+
+        let (_, _, blur, color) = GlassKind::PlayerPill
+            .liquid_shadow(true, 380.0, 88.0, 1.0)
+            .unwrap();
+        assert!((blur - 10.6).abs() < 1e-4);
+        assert!((color.alpha() - 0.0126).abs() < 1e-4);
+
+        assert!(GlassKind::Card
+            .liquid_shadow(false, 640.0, 498.0, 0.0)
+            .is_none());
+        assert!(GlassKind::Menu
+            .liquid_shadow(false, 640.0, 498.0, 1.0)
+            .is_none());
+        let (dx, dy, _, _) = GlassKind::SidebarOverlay
+            .liquid_shadow(true, 260.0, 800.0, 1.0)
+            .unwrap();
+        assert_eq!((dx, dy), (16.0, 0.0));
+    }
 
     #[test]
     fn frosted_glass_blurs_at_half_density_from_2x() {

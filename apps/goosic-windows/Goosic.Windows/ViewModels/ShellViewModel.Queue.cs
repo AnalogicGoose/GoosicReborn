@@ -537,6 +537,7 @@ public sealed partial class ShellViewModel
 
         _pendingTrack = entry;
         OnPropertyChanged(nameof(HasPlayback));
+        OnPropertyChanged(nameof(CanOpenTrackLinks));
         OnPropertyChanged(nameof(CanPlayOrResume));
         OnPropertyChanged(nameof(CanSkip));
         // A new play has to be heard playing before its end counts; see MarkNaturalEnd.

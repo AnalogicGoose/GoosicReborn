@@ -864,7 +864,7 @@ fn connect_toggle(
 /// What the player bar says under the song: a stall the listener has to act on, a recent
 /// notice, or in Debug mode the player's own report. Otherwise nothing, as in Apple Music.
 fn bar_message(player: &Player, debug: bool) -> &str {
-    if let Some(kind) = player.watch.interruption() {
+    if let Some(kind) = player.shown_interruption() {
         kind.message(player.advertisement)
     } else if debug {
         &player.status
