@@ -479,6 +479,21 @@ const OBSERVER_END: &str = r#"
 })();
 "#;
 
+/// Same document-start preference as OfficialVolumeBootstrap.swift and WinUI's
+/// PrimeVolumeAsync. Apply it to every element, including advertisements.
+pub fn volume_bootstrap(gain: f64, muted: bool) -> String {
+    let gain = crate::playback::clamp_volume(gain).unwrap_or(0.0);
+    let script = include_str!("volume_bootstrap.js");
+    format!("({script})({gain}, {muted});")
+}
+
+#[test]
+fn volume_bootstrap_never_injects_invalid_gain() {
+    for (input, expected) in [(f64::NAN, 0.0), (-1.0, 0.0), (1.5, 1.0), (0.45, 0.45)] {
+        assert!(volume_bootstrap(input, true).ends_with(&format!(")({expected}, true);")));
+    }
+}
+
 /// Clears the page's Media Session metadata and action handlers so the operating system has one
 /// owner of its media controls: the shell's adapter. The script carries no Goosic state, URLs, or
 /// credentials.

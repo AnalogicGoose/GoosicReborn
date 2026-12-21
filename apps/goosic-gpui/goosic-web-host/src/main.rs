@@ -41,6 +41,12 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    Load {
+        video_id: String,
+        generation: u64,
+        start_position: f64,
+        volume: Option<f64>,
+    },
     Command(Command),
     StdinClosed,
     Invalid,
@@ -159,12 +165,16 @@ fn main() {
                     request_id: Some(request_id),
                 });
             }
-            Event::UserEvent(UserEvent::Command(Command::Load {
+            Event::UserEvent(UserEvent::Load {
                 video_id,
                 generation,
                 start_position,
                 volume,
-            })) => {
+            }) => {
+                if !guest {
+                    error(Code::NoProfile);
+                    return;
+                }
                 if lease.as_ref().is_some_and(|l| generation < l.generation) {
                     report(&Report::Rejected {
                         reason: Rejection::StaleGeneration,
@@ -180,8 +190,8 @@ fn main() {
                         sequence: 0,
                     });
                 }
-                // TODO(contract C1): refuse until volume bootstrap and ad-safe resume are wired.
-                if start_position != 0.0 || volume != 1.0 {
+                // TODO(contract C1): refuse until ad-safe resume is wired.
+                if start_position != 0.0 {
                     error(Code::Unavailable);
                     return;
                 }
@@ -192,6 +202,12 @@ fn main() {
                     &video_id,
                     bridge::ObserverTarget::Wry,
                 );
+                // The spike has no volume preference. Do not override the page's
+                // saved level until the shell supplies a C1 gain.
+                let observer = match volume {
+                    Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
+                    None => observer,
+                };
                 match build_web_view(&window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
@@ -224,10 +240,7 @@ fn main() {
                         bridge::PAUSE_SCRIPT.into()
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
-                        format!(
-                            "(() => {{ const m = {}; if (m) m.volume = {volume}; }})()",
-                            bridge::ACTIVE_MEDIA_ELEMENT_SCRIPT
-                        )
+                        format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
                     Command::Seek { generation, .. } if generation == current.generation => {
                         // TODO(contract C1): seek must check for ads at the point of execution.
@@ -391,6 +404,17 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
         let mut stdin = std::io::stdin().lock();
         while let Ok(Some(bytes)) = input::frame(&mut stdin) {
             let event = match serde_json::from_slice::<Command>(&bytes) {
+                Ok(Command::Load {
+                    video_id,
+                    generation,
+                    start_position,
+                    volume,
+                }) => UserEvent::Load {
+                    video_id,
+                    generation,
+                    start_position,
+                    volume: Some(volume),
+                },
                 Ok(command) => UserEvent::Command(command),
                 Err(_) => match serde_json::from_slice::<Spike>(&bytes) {
                     Ok(Spike::Load {
@@ -400,12 +424,12 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                         let _ = proxy.send_event(UserEvent::Command(Command::Open {
                             webkit_profile_id: bridge::GUEST_PROFILE_ID.to_string(),
                         }));
-                        UserEvent::Command(Command::Load {
+                        UserEvent::Load {
                             video_id,
                             generation,
                             start_position: 0.0,
-                            volume: 1.0,
-                        })
+                            volume: None,
+                        }
                     }
                     _ => UserEvent::Invalid,
                 },
