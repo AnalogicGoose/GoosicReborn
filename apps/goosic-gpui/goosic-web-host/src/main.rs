@@ -210,6 +210,7 @@ fn main() {
             Event::UserEvent(UserEvent::Command(command)) if profile.is_none() => {
                 let request_id = match command {
                     Command::Begin { request_id }
+                    | Command::Commit { request_id }
                     | Command::Cancel { request_id }
                     | Command::Read { request_id, .. } => Some(request_id),
                     _ => None,
@@ -233,6 +234,7 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Command(
                 Command::Begin { request_id }
+                | Command::Commit { request_id }
                 | Command::Cancel { request_id }
                 | Command::Read { request_id, .. },
             )) => {

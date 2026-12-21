@@ -43,6 +43,8 @@ pub enum Command {
     },
     #[serde(rename = "login.begin")]
     Begin { request_id: NonZeroU64 },
+    #[serde(rename = "login.commit")]
+    Commit { request_id: NonZeroU64 },
     #[serde(rename = "login.cancel")]
     Cancel { request_id: NonZeroU64 },
     #[serde(rename = "personal.read")]
@@ -105,6 +107,11 @@ pub enum Event {
     Rejected {
         reason: Rejection,
     },
+    #[serde(rename = "login.staged")]
+    Staged {
+        request_id: NonZeroU64,
+        account: StagedAccount,
+    },
     #[serde(rename = "login.state")]
     Login {
         request_id: NonZeroU64,
@@ -124,6 +131,72 @@ pub enum Event {
         code: Code,
         request_id: Option<NonZeroU64>,
     },
+}
+
+/// The shell receives the two generated identifiers and one sanitised display label.
+/// Completion evidence (email, channel, avatar and the raw response) stays in the host.
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "AccountFields")]
+pub struct StagedAccount(AccountFields);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountFields {
+    #[serde(deserialize_with = "profile")]
+    account_id: String,
+    #[serde(deserialize_with = "profile")]
+    webkit_profile_id: String,
+    display_name: String,
+}
+
+impl TryFrom<AccountFields> for StagedAccount {
+    type Error = &'static str;
+
+    fn try_from(fields: AccountFields) -> Result<Self, Self::Error> {
+        use goosic_shell_support::{bridge::GUEST_PROFILE_ID, login};
+        let invalid = "invalid staged account";
+        let name = &fields.display_name;
+        if !login::are_distinct_profiles(&fields.account_id, &fields.webkit_profile_id)
+            || [&fields.account_id, &fields.webkit_profile_id]
+                .iter()
+                .any(|id| {
+                    uuid::Uuid::parse_str(id).map_or(true, |v| v.is_nil() || v == GUEST_PROFILE_ID)
+                })
+            || name.trim().is_empty()
+            || name.len() > login::MAX_DISPLAY_NAME_BYTES
+            || name.chars().any(char::is_control)
+            || name.contains("://")
+        {
+            return Err(invalid);
+        }
+        Ok(Self(fields))
+    }
+}
+
+impl StagedAccount {
+    pub fn from_completion(
+        account_id: uuid::Uuid,
+        profile_id: uuid::Uuid,
+        metadata: &[u8],
+        origin: &str,
+    ) -> Option<Self> {
+        let result =
+            goosic_shell_support::login::make_result(account_id, profile_id, metadata, origin)?;
+        Self::try_from(AccountFields {
+            account_id: result.account_id.to_string(),
+            webkit_profile_id: result.profile_id.to_string(),
+            display_name: result.summary.display_name,
+        })
+        .ok()
+    }
+
+    pub fn into_parts(self) -> (String, String, String) {
+        (
+            self.0.account_id,
+            self.0.webkit_profile_id,
+            self.0.display_name,
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
