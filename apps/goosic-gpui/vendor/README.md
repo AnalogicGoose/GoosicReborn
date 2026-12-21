@@ -1,0 +1,25 @@
+# The GPUI fork
+
+These are six crates from GPUI 0.3.0 as published on crates.io (Apache-2.0; each keeps its
+`LICENSE-APACHE`), patched for Goosic and wired in through `[patch.crates-io]` in the
+workspace's `Cargo.toml`. Every change is marked `GOOSIC-SPIKE` in the source. Only the
+rendering owner (Claude, per docs/GPUI_SHELL_PLAN.md) changes this directory; anyone else asks
+in a pull request. When GPUI publishes a new release, the changes below are replayed on it, on
+purpose and in one pull request, never piecemeal.
+
+| Crate | Change | Why |
+|---|---|---|
+| all six | `[workspace]` appended to `Cargo.toml` | so Cargo does not mistake them for members of the repository's root workspace |
+| `gpui` | `scene.rs`: a `Glass` primitive (`PaintGlass`, `GlassParams`, `GLASS_MARGIN`), ordered and batched like the others | GPUI's fixed primitives cannot sample what is behind them |
+| `gpui` | `window.rs`: `Window::paint_glass(bounds, radius, params)` | how an element asks for glass |
+| `gpui_renderer_wgpu` | `glass.rs` (new) and `spark_glass/` (SparkGlass's MIT shaders): translates SparkGlass's GLSL to Vulkan-style GLSL 450 at startup and runs its passes | SparkGlass's look, unported by hand |
+| `gpui_renderer_wgpu` | `wgpu_renderer.rs`: the main pass resumes after each glass; depth is kept (no transient attachment) when a frame has glass; surface may be copied from; `new_from_core_animation_layer` on macOS | the glass pass needs the frame drawn so far |
+| `gpui_renderer_wgpu` | `shaders.wgsl`: opaque quads draw in paint order when a frame has glass | glass must see what was painted before it |
+| `gpui_renderer_wgpu` | `wgpu_context.rs`: Metal and DX12 backends allowed, not only Vulkan and GL; `Cargo.toml`: wgpu's `glsl` feature | one renderer on every system |
+| `gpui_platform_macos` | `wgpu_mac_renderer.rs` (new), used instead of the Metal renderer | macOS draws with the same renderer as Linux, for development |
+| `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
+| `gpui_platform_windows` | not yet changed. Phase 1 replaces `src/graphics.rs`'s Direct3D 11 renderer with the wgpu one | Windows draws glass |
+
+Known gaps in the fork, each owned by the rendering lead: no disabled state in the
+accessibility tree (`aria_*` has none), and the accessibility tree is published only on the frame
+after the first request (prototypes/gpui-shell/FINDINGS.md, question 3).

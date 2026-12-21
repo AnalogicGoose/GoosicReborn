@@ -1,4 +1,7 @@
-//! Goosic playback helper (spike): the hidden official web view, written once for every system.
+//! goosic-web-host: the hidden official web view, written once for every system.
+//!
+//! It grows into the one process that holds a web engine (official playback, sign-in and the
+//! personal catalog); its protocol is contract C1, docs/WEB_HOST_PROTOCOL.md, owned by Codex.
 //!
 //! The shell starts this program as a private child, as it starts `goosic-service`, and talks
 //! to it with one JSON object per line: commands on stdin, events on stdout. Diagnostics go to
@@ -209,7 +212,7 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Bridge { url, body }) => {
                 if body.contains("\"probe\":true") {
-                    eprintln!("goosic-playback-helper: probe {body}");
+                    eprintln!("goosic-web-host: probe {body}");
                     return;
                 }
                 let (Some(current), Some(lease)) = (load.as_mut(), lease.as_mut()) else {
@@ -286,11 +289,11 @@ fn build_web_view(
         .with_initialization_script_for_main_only(observer, true)
         .with_on_page_load_handler(|event, url| {
             let event = if matches!(event, wry::PageLoadEvent::Started) { "started" } else { "finished" };
-            eprintln!("goosic-playback-helper: page {event} {url}");
+            eprintln!("goosic-web-host: page {event} {url}");
         })
         .with_ipc_handler(move |request| {
             if std::env::var_os("GOOSIC_HELPER_DEBUG").is_some() {
-                eprintln!("goosic-playback-helper: ipc from {}", request.uri());
+                eprintln!("goosic-web-host: ipc from {}", request.uri());
             }
             let _ = proxy.send_event(UserEvent::Bridge {
                 url: request.uri().to_string(),
@@ -347,7 +350,7 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                 Ok(command) => {
                     let _ = proxy.send_event(UserEvent::Command(command));
                 }
-                Err(error) => eprintln!("goosic-playback-helper: ignored a command: {error}"),
+                Err(error) => eprintln!("goosic-web-host: ignored a command: {error}"),
             }
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);

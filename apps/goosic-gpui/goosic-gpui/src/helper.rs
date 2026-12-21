@@ -1,4 +1,4 @@
-//! The shell's side of `goosic-playback-helper`: start it, tell it what to load, and hear what
+//! The shell's side of `goosic-web-host`: start it, tell it what to load, and hear what
 //! it accepted. The helper's pipe is private to this shell, as the service's is.
 
 use std::io::{BufRead, BufReader, Write};
@@ -41,13 +41,7 @@ pub struct PlaybackHelper {
 
 impl PlaybackHelper {
     pub fn spawn(events: UnboundedSender<HelperEvent>) -> anyhow::Result<Self> {
-        let path = std::env::var_os("GOOSIC_PLAYBACK_HELPER_PATH").unwrap_or_else(|| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../playback-helper/target/release/goosic-playback-helper"
-            )
-            .into()
-        });
+        let path = crate::paths::web_host();
         let mut child = Command::new(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

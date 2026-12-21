@@ -72,7 +72,7 @@ not captured in a screenshot.
 ![The pill while playing](findings/pill-playing.png)
 
 **One playback helper for every system.** The shell does not host a web engine at all. Playback
-runs in `prototypes/playback-helper`, a small Goosic program built on `wry` and `tao`:
+runs in `prototypes/playback-helper` (now `apps/goosic-gpui/goosic-web-host`), a small Goosic program built on `wry` and `tao`:
 
 - `wry` puts one Rust API over WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux.
 - `tao` runs each system's event loop, GTK's included, which removes the Linux problem of
