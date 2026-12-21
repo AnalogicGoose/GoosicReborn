@@ -16,6 +16,7 @@ use gpui::{
     ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
@@ -34,6 +35,9 @@ mod act {
             Delete,
             Left,
             Right,
+            WordLeft,
+            WordRight,
+            DeleteWordLeft,
             SelectLeft,
             SelectRight,
             SelectAll,
@@ -62,17 +66,33 @@ pub enum TextFieldEvent {
     Cancelled,
 }
 
+#[cfg(target_os = "macos")]
+const WORD_LEFT: &str = "alt-left";
+#[cfg(target_os = "macos")]
+const WORD_RIGHT: &str = "alt-right";
+#[cfg(target_os = "macos")]
+const WORD_BACKSPACE: &str = "alt-backspace";
+#[cfg(not(target_os = "macos"))]
+const WORD_LEFT: &str = "ctrl-left";
+#[cfg(not(target_os = "macos"))]
+const WORD_RIGHT: &str = "ctrl-right";
+#[cfg(not(target_os = "macos"))]
+const WORD_BACKSPACE: &str = "ctrl-backspace";
+
 /// Binds the field's keys. Call once at start-up. Copy, paste, cut and select-all use the
 /// platform's secondary modifier: Ctrl on Windows and Linux, Cmd on macOS.
 pub fn bind_keys(cx: &mut App) {
     let context = Rc::new(
         KeyBindingContextPredicate::parse(KEY_CONTEXT).expect("the key context is well-formed"),
     );
-    let table: [(&str, Box<dyn gpui::Action>); 15] = [
+    let table: [(&str, Box<dyn gpui::Action>); 18] = [
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
         ("left", Box::new(Left)),
         ("right", Box::new(Right)),
+        (WORD_LEFT, Box::new(WordLeft)),
+        (WORD_RIGHT, Box::new(WordRight)),
+        (WORD_BACKSPACE, Box::new(DeleteWordLeft)),
         ("shift-left", Box::new(SelectLeft)),
         ("shift-right", Box::new(SelectRight)),
         ("secondary-a", Box::new(SelectAll)),
@@ -189,6 +209,33 @@ impl TextField {
         } else {
             self.move_to(self.selected_range.end, window, cx)
         }
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        let target = previous_word_boundary(&self.content, self.selected_range.start);
+        self.move_to(target, window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        let target = next_word_boundary(&self.content, self.selected_range.end);
+        self.move_to(target, window, cx);
+    }
+
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let prev = previous_word_boundary(&self.content, self.cursor_offset());
+            if self.cursor_offset() == prev {
+                window.play_system_bell();
+                return;
+            }
+            self.select_to(prev, window, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -777,6 +824,9 @@ impl Render for TextField {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::delete_word_left))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_all))
@@ -869,65 +919,40 @@ fn utf16_to_utf8(s: &str, offset: usize) -> usize {
     utf8
 }
 
-/// Whether `ch` joins the cluster before it: combining marks, variation selectors, emoji skin
-/// tones and the zero-width joiner.
-fn extends_cluster(ch: char) -> bool {
-    matches!(ch as u32,
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
-        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x200C | 0x200D | 0x1F3FB..=0x1F3FF
-        | 0xE0020..=0xE007F | 0xE0100..=0xE01EF
-        | 0x3099 | 0x309A)
-}
-
-fn is_regional_indicator(ch: char) -> bool {
-    matches!(ch as u32, 0x1F1E6..=0x1F1FF)
-}
-
-/// Byte offsets where a user-perceived character starts. This approximates extended grapheme
-/// clusters (combining marks, variation selectors, skin tones, ZWJ sequences, flag pairs and
-/// CRLF), which is what Backspace and the arrow keys must step over. The kit has no
-/// `unicode-segmentation` dependency; replace this with it if one is added.
-fn cluster_starts(s: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    let mut prev: Option<char> = None;
-    let mut regional_run = 0;
-    for (index, ch) in s.char_indices() {
-        let joins = match prev {
-            None => false,
-            Some(p) => {
-                extends_cluster(ch)
-                    || p == '\u{200D}'
-                    || (p == '\r' && ch == '\n')
-                    || (is_regional_indicator(ch) && regional_run % 2 == 1)
-            }
-        };
-        if is_regional_indicator(ch) {
-            regional_run += 1;
-        } else {
-            regional_run = 0;
-        }
-        if !joins {
-            starts.push(index);
-        }
-        prev = Some(ch);
-    }
-    starts
-}
-
-/// The start of the character before `offset`, or 0.
+/// The start of the character before `offset`, or 0. A character is an extended grapheme
+/// cluster, which is what Backspace and the arrow keys must step over.
 fn previous_boundary(s: &str, offset: usize) -> usize {
-    cluster_starts(s)
-        .into_iter()
-        .rev()
-        .find(|&i| i < offset)
+    s.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .take_while(|&i| i < offset)
+        .last()
         .unwrap_or(0)
 }
 
 /// The start of the character after `offset`, or the end of the text.
 fn next_boundary(s: &str, offset: usize) -> usize {
-    cluster_starts(s)
-        .into_iter()
+    s.grapheme_indices(true)
+        .map(|(i, _)| i)
         .find(|&i| i > offset)
+        .unwrap_or(s.len())
+}
+
+/// The start of the word before `offset`, skipping whitespace and punctuation-only runs of
+/// spaces, or 0.
+fn previous_word_boundary(s: &str, offset: usize) -> usize {
+    s.split_word_bound_indices()
+        .filter(|(i, w)| *i < offset && !w.trim().is_empty())
+        .map(|(i, _)| i)
+        .last()
+        .unwrap_or(0)
+}
+
+/// The end of the word after `offset`, skipping whitespace, or the end of the text.
+fn next_word_boundary(s: &str, offset: usize) -> usize {
+    s.split_word_bound_indices()
+        .filter(|(i, w)| i + w.len() > offset && !w.trim().is_empty())
+        .map(|(i, w)| i + w.len())
+        .next()
         .unwrap_or(s.len())
 }
 
@@ -995,6 +1020,47 @@ mod tests {
         assert_eq!(previous_boundary(flag, flag.len()), 8);
         let accent = "e\u{0301}x";
         assert_eq!(next_boundary(accent, 0), 3);
+    }
+
+    #[test]
+    fn word_boundaries_in_latin_text() {
+        let s = "hello world";
+        assert_eq!(next_word_boundary(s, 0), 5);
+        assert_eq!(next_word_boundary(s, 5), 11);
+        assert_eq!(next_word_boundary(s, 11), 11);
+        assert_eq!(previous_word_boundary(s, 11), 6);
+        assert_eq!(previous_word_boundary(s, 6), 0);
+        assert_eq!(previous_word_boundary(s, 5), 0);
+        assert_eq!(previous_word_boundary(s, 0), 0);
+    }
+
+    #[test]
+    fn word_boundaries_in_japanese_stay_on_character_edges() {
+        let s = "日本語の入力 テスト";
+        let mut at = 0;
+        let mut steps = 0;
+        while at < s.len() {
+            let next = next_word_boundary(s, at);
+            assert!(next > at && s.is_char_boundary(next));
+            at = next;
+            steps += 1;
+        }
+        assert!(steps >= 2, "the space and the katakana split the text");
+        // The last word is the katakana run, and Backspace-by-word removes all of it.
+        assert_eq!(previous_word_boundary(s, s.len()), s.len() - "テスト".len());
+        // The space is skipped, not stopped on.
+        assert_eq!(next_word_boundary(s, "日本語の入力".len()), s.len());
+    }
+
+    #[test]
+    fn word_boundaries_keep_emoji_sequences_whole() {
+        let family = "👨\u{200D}👩\u{200D}👧";
+        let s = format!("hi {family} ok");
+        let start = 3;
+        let end = start + family.len();
+        assert_eq!(next_word_boundary(&s, 2), end);
+        assert_eq!(previous_word_boundary(&s, end), start);
+        assert_eq!(previous_word_boundary(&s, end + 1), start);
     }
 
     #[test]

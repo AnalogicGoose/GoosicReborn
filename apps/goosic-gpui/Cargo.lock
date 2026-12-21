@@ -2536,6 +2536,7 @@ dependencies = [
  "dunce",
  "futures",
  "gpui",
+ "gpui_renderer_wgpu",
  "gpui_scheduler",
  "gpui_util",
  "image",

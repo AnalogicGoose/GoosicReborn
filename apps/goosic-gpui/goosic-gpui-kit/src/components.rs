@@ -139,7 +139,7 @@ impl RenderOnce for Button {
             return button
                 .aria_disabled(true)
                 .opacity(0.4)
-                .child(label_row(self.icon, self.label, &theme));
+                .child(label_row(self.icon, self.label, &theme, fg));
         }
         let on_click = self.on_click;
         button
@@ -149,12 +149,20 @@ impl RenderOnce for Button {
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .child(label_row(self.icon, self.label, &theme))
+            .child(label_row(self.icon, self.label, &theme, fg))
     }
 }
 
-fn label_row(icon: Option<SharedString>, label: SharedString, theme: &Theme) -> gpui::Div {
+/// The label takes the button's foreground, not the role's colour: a primary button's text sits on
+/// the accent.
+fn label_row(
+    icon: Option<SharedString>,
+    label: SharedString,
+    theme: &Theme,
+    color: Hsla,
+) -> gpui::Div {
     text(TextRole::Control, theme)
+        .text_color(color)
         .relative()
         .flex()
         .items_center()
@@ -310,7 +318,12 @@ impl RenderOnce for Switch {
             .left(if on { px(20.) } else { px(2.) })
             .size(px(18.))
             .rounded_full()
-            .bg(gpui::white())
+            // On the accent the knob takes the colour that reads on it: black on a white track.
+            .bg(if on {
+                theme.colors.on_accent
+            } else {
+                gpui::white()
+            })
             .shadow_sm();
         let toggle = div()
             .relative()
@@ -400,11 +413,24 @@ impl RenderOnce for Slider {
         let value = self.value;
         let step = self.step;
         let track_height = if self.seek { px(4.) } else { px(5.) };
-        let filled: Hsla = if self.seek {
-            gpui::white()
-        } else {
-            theme.colors.accent
-        };
+        let filled: Hsla = theme.colors.accent;
+        // The thumb is always shown on a value slider; a timeline shows it while hovered, as
+        // the Mac and Windows players do.
+        let group: SharedString = format!("slider-{:?}", self.id).into();
+        let thumb = div()
+            .absolute()
+            .top(track_height / 2. - px(6.))
+            .left(gpui::relative(value))
+            .ml(px(-6.))
+            .size(px(12.))
+            .rounded_full()
+            .bg(theme.colors.accent)
+            .shadow_sm()
+            .when(self.seek, |thumb| {
+                thumb
+                    .opacity(0.)
+                    .group_hover(group.clone(), |style| style.opacity(1.))
+            });
         let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         let measured = bounds.clone();
         let value_text = self
@@ -427,9 +453,12 @@ impl RenderOnce for Slider {
                     .rounded_full()
                     .bg(filled),
             )
+            .child(thumb)
             .child(
                 canvas(move |b, _, _| measured.set(Some(b)), |_, _, _, _| {})
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
             );
 
@@ -437,6 +466,7 @@ impl RenderOnce for Slider {
         let mut slider = div()
             .id(self.id)
             .role(Role::Slider)
+            .group(group)
             .aria_label(self.label)
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(0.)
