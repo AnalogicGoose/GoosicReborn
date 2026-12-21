@@ -15,7 +15,8 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** phase 0 scaffold on `feature/gpui-scaffold`.
+**Doing (2026-12-20):** the kit's core and the Windows renderer on `feature/gpui-kit-core`,
+stacked on the scaffold.
 
 - Done in the scaffold:
   - the spike moved into `apps/goosic-gpui` as one workspace: `goosic-gpui`, `goosic-gpui-kit`,
@@ -30,18 +31,19 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 **Next up:**
 
-1. Fork: a disabled state in the accessibility tree, and the tree published on the first request.
-2. Fork: Windows on the wgpu renderer (`vendor/gpui_platform_windows-0.3.0/src/graphics.rs`).
-3. Kit: `TextField` with input-method support, `ScrollView` with edge fades, focus rings, the icon
-   set, `Segmented`, `Menu` and `ContextMenu`, `Popover`, `Tooltip`, `Toast`, `Skeleton`.
-4. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
-5. Screens: the player bar on C2, with seek, volume and like.
-6. Screens: Home on C2 with real artwork.
-7. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
+1. Kit: focus rings on every interactive component, the icon set, `Skeleton`, `HeroHeader`.
+2. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
+3. Screens: the player bar on C2, with seek, volume and like.
+4. Screens: Home on C2 with real artwork.
+5. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
    artist pages, context menus.
-8. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
+6. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
 
-**Awaiting live check:** nothing yet.
+**Awaiting live check:**
+
+- Windows drawing through wgpu (`vendor/gpui_platform_windows-0.3.0/src/wgpu_graphics.rs`): first
+  Gemini's Windows CI build, then a window with glass on a real Windows machine.
+- `TextField` with a Japanese input method, on all three systems.
 
 **Blocked on:** nothing.
 
