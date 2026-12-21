@@ -70,7 +70,9 @@ uncommitted storage. A stale commit must never retain a later login. A login
 that started has at most one terminal login.state (signedIn, cancelled or failed).
 An unavailable implementation refuses before opening a window. The
 [staging tests](../apps/goosic-gpui/goosic-web-host/tests/staging.rs) specify the
-wire examples. This extension defines the contract only.
+wire examples. The Windows and Linux host stages this flow in a dedicated window. The macOS
+development host refuses login until it has a frame-aware sign-in delegate and
+a named staging store. The SwiftUI app retains its existing sign-in path.
 
 A personal.read reader is either browse with browseId or radio with videoId. Start with
 a null cursor. For the next page echo only the positive numeric handle issued for this

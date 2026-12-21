@@ -6,6 +6,7 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn directory(base: &Path, id: Uuid) -> io::Result<PathBuf> {
     let root = root(base)?;
     let path = root.join(id.to_string());
@@ -162,6 +163,7 @@ impl Drop for Stage {
 }
 
 /// Ignore live stages and unrelated files. Never follow a symlink to a profile.
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn sweep(base: &Path) -> io::Result<()> {
     let root = root(base)?;
     for entry in fs::read_dir(&root)? {

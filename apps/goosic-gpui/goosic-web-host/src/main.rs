@@ -16,11 +16,11 @@
 //! never needs to host a web engine itself.
 
 mod input;
+mod login;
 mod navigation;
 mod play;
 mod profile;
-#[cfg(any(not(target_os = "macos"), test))]
-pub mod storage;
+mod storage;
 use goosic_web_host::protocol::Outcome;
 use std::io::Write;
 use std::time::Instant;
@@ -48,6 +48,7 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    Login(login::Reply),
     PlayResult(uuid::Uuid, Outcome),
     SeekFailed(String),
     NavigationRefused(String),
@@ -133,15 +134,14 @@ fn main() {
     let mut lease: Option<Lease> = None;
 
     let mut profile: Option<Profile> = None;
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = load
-            .as_ref()
-            .and_then(|l| l.listener.as_ref())
-            .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline));
+    let mut session: Option<login::Session> = None;
+    event_loop.run(move |event, target, control_flow| {
+        *control_flow = wake(&load, &session);
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
+                session = None;
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
             }
@@ -159,7 +159,11 @@ fn main() {
                     }
                 }
             }
+            Event::WindowEvent { window_id, event: tao::event::WindowEvent::CloseRequested, .. }
+                if session.as_ref().is_some_and(|s| s.owns(window_id)) => login::Session::finish(&mut session, None, false),
+            Event::UserEvent(UserEvent::Login(reply)) => login::Session::receive(&mut session, reply),
             Event::MainEventsCleared => {
+                login::Session::tick(&mut session, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
                     if let Some(pending) = &mut current.listener {
                         let now = Instant::now();
@@ -238,15 +242,17 @@ fn main() {
                 }
                 web_view = None;
                 load = None;
+                login::Session::finish(&mut session, None, false);
                 profile = None;
             }
-            Event::UserEvent(UserEvent::Command(
-                Command::Begin { request_id }
-                | Command::Commit { request_id }
-                | Command::Cancel { request_id }
-                | Command::Read { request_id, .. },
-            )) => {
-                // TODO(contract C1): private reads and sign-in need their own views.
+            Event::UserEvent(UserEvent::Command(Command::Begin { request_id })) =>
+                login::Session::begin(&mut session, request_id, target, &proxy),
+            Event::UserEvent(UserEvent::Command(Command::Commit { request_id })) =>
+                login::Session::finish(&mut session, Some(request_id), true),
+            Event::UserEvent(UserEvent::Command(Command::Cancel { request_id })) =>
+                login::Session::finish(&mut session, Some(request_id), false),
+            Event::UserEvent(UserEvent::Command(Command::Read { request_id, .. })) => {
+                // TODO(contract C1): private reads need an account-scoped reader.
                 report(&Report::Error {
                     code: Code::Unavailable,
                     request_id: Some(request_id),
@@ -424,12 +430,21 @@ fn main() {
             }
             _ => {}
         }
-        if let Some(pending) = load.as_ref().and_then(|l| l.listener.as_ref()) {
-            if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
-                *control_flow = ControlFlow::WaitUntil(pending.deadline);
-            }
+        if !matches!(*control_flow, ControlFlow::ExitWithCode(_)) {
+            *control_flow = wake(&load, &session);
         }
     });
+}
+
+fn wake(load: &Option<Load>, session: &Option<login::Session>) -> ControlFlow {
+    let play = load
+        .as_ref()
+        .and_then(|l| l.listener.as_ref())
+        .map(|p| p.deadline);
+    play.into_iter()
+        .chain(session.as_ref().map(login::Session::wake))
+        .min()
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
 /// The same two checks the native hosts make, in the same order: where the message came from,
@@ -516,14 +531,7 @@ fn build_web_view(
     };
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let builder = builder.with_user_agent(format!(
-        // The GTK shell's rule (web_profile.rs on platform/linux): name Safari, and name Linux,
-        // because an agent that claims a Mac has the player's attestation refused about forty
-        // seconds in.
-        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
-        std::env::consts::ARCH,
-        bridge::SAFARI_USER_AGENT_SUFFIX
-    ));
+    let builder = builder.with_user_agent(linux_user_agent());
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -532,7 +540,7 @@ fn build_web_view(
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("tao's GTK container");
         let view = builder.build_gtk(vbox)?;
-        navigation::protect(&view, refused);
+        navigation::protect(&view, bridge::allows_player_document, refused);
         view.load_url(&url)?;
         Ok(view)
     }
@@ -581,6 +589,18 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);
     });
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn linux_user_agent() -> String {
+    format!(
+        // The GTK shell's rule (web_profile.rs on platform/linux): name Safari, and name Linux,
+        // because an agent that claims a Mac has the player's attestation refused about forty
+        // seconds in.
+        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        std::env::consts::ARCH,
+        bridge::SAFARI_USER_AGENT_SUFFIX
+    )
 }
 
 #[cfg(test)]

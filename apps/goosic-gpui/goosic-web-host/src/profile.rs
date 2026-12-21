@@ -30,6 +30,17 @@ impl Profile {
         Some(Self { id, context })
     }
 
+    pub fn staged(stage: &crate::storage::Stage) -> Option<Self> {
+        #[cfg(windows)]
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+            return None;
+        }
+        Some(Self {
+            id: stage.id(),
+            context: WebContext::new(Some(stage.path())),
+        })
+    }
+
     pub fn builder(&mut self) -> WebViewBuilder<'_> {
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_download_started_handler(|_, _| false)

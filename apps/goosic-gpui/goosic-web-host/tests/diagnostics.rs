@@ -21,7 +21,7 @@ fn invalid_command_does_not_echo_input() {
         serde_json::json!({"command":"profile.open", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
         serde_json::json!({"command":"profile.open","webkitProfileId":other}),
         serde_json::json!({"command":"profile.close","webkitProfileId":other}),
-        serde_json::json!({"command":"login.begin", "requestId":3}),
+        serde_json::json!({"command":"personal.read","requestId":3,"reader":{"kind":"browse","browseId":"test"},"cursor":null}),
         serde_json::json!({"command":"playback.pause", "generation":1}),
         serde_json::json!({"command":"profile.close", "webkitProfileId":GUEST_PROFILE_ID.to_string()}),
         serde_json::json!({"command":"login.begin","requestId":4}),
