@@ -64,18 +64,17 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
-**Doing:** one-shot review of #406, then CI and `PARITY.md` stacked on `feature/gpui-scaffold`.
+**Doing (2026-12-20):** reviewed #406 (flagged Windows `gpui_renderer_d3d11` `PrimitiveBatch::Glasses` match error and missing Linux `wayland`/`x11` features on `gpui_platform`); opened CI pull request (`feature/gpui-ci`); landing `PARITY.md` next.
 
-**Next up** (Gemini rewrites this list as it goes):
+**Next up:**
 
-1. CI for `apps/goosic-gpui` on Windows, Linux and macOS runners.
-2. `PARITY.md` from the WinUI sources.
-3. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
-4. SMTC and MPRIS for play, pause, next and previous.
-5. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
-6. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
+1. `PARITY.md` from the WinUI sources (`feature/gpui-parity`).
+2. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
+3. SMTC and MPRIS for play, pause, next and previous.
+4. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
+5. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
    Narrator and Orca audits.
 
 **Awaiting live check:** nothing yet.
 
-**Blocked on:** nothing.
+**Blocked on:** #406 cross-platform fork/feature fixes before `shell-gpui` can pass on Windows and build the Wayland/X11 + wgpu path on Linux.
