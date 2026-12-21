@@ -680,14 +680,26 @@ small: how the sidebar gives way in a narrow window.
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
   the Mac draws as one sideways shelf: the results go on for as long as they are scrolled, and a
   page that never grew taller would keep asking for more by itself.
-- **Up Next:** the Mac's 320-point inspector on the sidebar's material, flush with the trailing
-  edge, and the page and the player make room for it. Below 820 points of window width it floats
-  over the page instead and stops above the player, whose button closes it.
+- **Lyrics and Up Next:** the Mac's 320-point inspector on the sidebar's material, flush with the
+  trailing edge, with the switch between the two at its top. The page and the player make room for
+  it. Below 820 points of window width it floats over the page instead and stops above the player,
+  whose buttons close it.
+- **Full player:** the Mac's, dark in either appearance over the song's blurred artwork, with the
+  cover and its controls beside the lyrics or Up Next. Below 860 points of window width the lyrics
+  take the cover's place instead of standing beside it. Escape, the cover or the arrow leaves it.
+- **Mini player:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
+  Pointing at it swaps the song's name for its controls, and Lyrics or Up Next opens under it.
+- **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
+  the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
+  Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could
+  not be read.
+- **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
+  account's menu and on the rail.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The
-  curve was measured from macOS 27.3 at five positions. On a Mac it is read from the system;
-  a stored setting for Windows and Linux is still to come.
+  curve was measured from macOS 27.3 at five positions. Until it is moved in Settings, a Mac's own
+  value is followed, and elsewhere the middle.
 - **Scrolled pages** fade out over the 52 points at the top, and run off the bottom edge.
 - **Back** sits in the top band, level with the window's buttons, and only on a page that another
   page opened. A page the sidebar leads to has none.

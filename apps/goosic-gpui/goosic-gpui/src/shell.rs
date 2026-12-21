@@ -171,10 +171,17 @@ impl Shell {
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&player, |_, _, cx| cx.notify()),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
-            cx.subscribe(&find, |shell, _, event, cx| {
+            cx.subscribe_in(&find, window, |shell, field, event, window, cx| {
                 let typed = match event {
                     TextFieldEvent::Changed(text) => text.to_string(),
-                    TextFieldEvent::Cancelled => String::new(),
+                    // Escape empties the field, and once empty leaves it.
+                    TextFieldEvent::Cancelled => {
+                        if field.read(cx).text().is_empty() {
+                            shell.take_focus(window, cx);
+                        }
+                        field.update(cx, |field, cx| field.set_text("", cx));
+                        String::new()
+                    }
                     TextFieldEvent::Submitted(_) => return,
                 };
                 shell.state.update(cx, |state, cx| {
@@ -258,7 +265,7 @@ impl Shell {
             Ok("volume") => shell.volume_open.update(cx, |open, _| *open = true),
             Ok(
                 what @ ("scrolled" | "play" | "ending" | "about" | "full" | "mini" | "more"
-                | "new-playlist"),
+                | "new-playlist" | "sign-in"),
             ) => {
                 let what = what.to_owned();
                 cx.spawn_in(window, async move |this, cx| {
@@ -274,6 +281,9 @@ impl Shell {
                             let at = gpui::point(size.width - px(300.), size.height - px(80.));
                             shell.choose(Choice::Menu(Kind::Player, at, true), window, cx)
                         }
+                        "sign-in" => shell.ask(cx, |state| {
+                            let _ = state.sign_in();
+                        }),
                         "new-playlist" => {
                             shell.choose(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
                         }
@@ -1183,7 +1193,7 @@ impl Render for Shell {
         // The song's artwork behind the page has no one colour the edge could fade to.
         let art_behind = (!is_artist)
             .then(|| {
-                let tint = theme.colors.background.opacity(backdrop::TINT);
+                let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
                 self.backdrop.layer(tint)
             })
             .flatten();

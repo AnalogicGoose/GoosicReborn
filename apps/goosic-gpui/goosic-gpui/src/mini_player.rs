@@ -233,10 +233,6 @@ impl Render for MiniPlayer {
         });
         let keys = self.choose.clone();
         focus_navigation(div().id("mini-player").track_focus(&self.focus))
-            .on_hover(cx.listener(|mini, over, _, cx| {
-                mini.hovered = *over;
-                cx.notify();
-            }))
             .on_key_down(
                 cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
                     let control = !mini.focus.is_focused(window);
@@ -286,6 +282,21 @@ impl Render for MiniPlayer {
                     ),
             )
             .children(pane)
+            // Over everything and stopping nothing: the band that moves the window, and the
+            // buttons, would each hide the pointer from what lies under them.
+            .child(
+                div()
+                    .id("mini-pointer")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(Size::MINI_PLAYER_HEIGHT)
+                    .on_hover(cx.listener(|mini, over, _, cx| {
+                        mini.hovered = *over;
+                        cx.notify();
+                    })),
+            )
             .child(self.menus.clone())
             .children(frame::edges(window, &theme))
     }

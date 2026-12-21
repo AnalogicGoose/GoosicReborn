@@ -11,8 +11,16 @@ use gpui::{
 
 use crate::artwork::sized_artwork_url;
 
-/// How strongly the page's own colour lies over the picture, so text stays readable.
-pub const TINT: f32 = 0.55;
+/// How strongly the page's own colour lies over the picture, so text stays readable. Under dark
+/// text a dark cover needs more of it than the Mac's 0.55, whose text is vibrant.
+pub fn tint(dark: bool) -> f32 {
+    if dark {
+        0.55
+    } else {
+        0.78
+    }
+}
+
 /// The picture's edge once blurred. It holds no detail, so more would only be more to draw.
 const EDGE: usize = 64;
 /// The blur's reach, as a part of the picture.

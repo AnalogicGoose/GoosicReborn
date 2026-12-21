@@ -416,6 +416,7 @@ pub struct Switch {
     id: ElementId,
     label: SharedString,
     on: bool,
+    bare: bool,
     on_change: Option<OnChange<bool>>,
 }
 
@@ -425,8 +426,15 @@ impl Switch {
             id: id.into(),
             label: label.into(),
             on,
+            bare: false,
             on_change: None,
         }
+    }
+
+    /// Only the switch is drawn, for a row that already names it. It is announced all the same.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -479,7 +487,9 @@ impl RenderOnce for Switch {
             .justify_between()
             .gap(Space::M)
             .min_h(Size::MIN_HIT_TARGET)
-            .child(text(TextRole::Body, &theme).child(self.label))
+            .when(!self.bare, |row| {
+                row.child(text(TextRole::Body, &theme).child(self.label))
+            })
             .child(toggle)
             .when_some(on_change, |row, handler| {
                 row.on_click(move |_, window, cx| handler(!on, window, cx))

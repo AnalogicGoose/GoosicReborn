@@ -132,7 +132,9 @@ fn switch(
     set: fn(&mut ShellState, bool),
 ) -> Switch {
     let state = state.clone();
-    Switch::new(id, label, on).on_change(move |on, _, cx| ask(&state, cx, |state| set(state, on)))
+    Switch::new(id, label, on)
+        .bare()
+        .on_change(move |on, _, cx| ask(&state, cx, |state| set(state, on)))
 }
 
 /// Changes what this shell keeps for itself, and draws every window with it.
@@ -230,6 +232,7 @@ pub fn page(
                     "Reduce transparency",
                     preferences.reduce_transparency,
                 )
+                .bare()
                 .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
                 theme,
             ),
@@ -422,6 +425,7 @@ pub fn page(
         "Debug mode",
         Some("Show technical details, status messages, and full error text."),
         Switch::new("debug-mode", "Debug mode", preferences.debug_mode)
+            .bare()
             .on_change(|on, _, cx| keep(cx, |kept| kept.debug_mode = on)),
         theme,
     )];

@@ -15,24 +15,34 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** Search and Up Next, on `feature/gpui-search-queue`, which stands on #429
-(playing from any page), #428 and Codex's #418, #420 to #427. Codex is out of usage until 2026-12-21, so the owner asked this
-lead to carry the shell's state and the host as well; the handover is below.
+**Doing (2026-12-21):** accounts, the library, menus, Settings, lyrics, and the full and mini
+players, on `feature/gpui-accounts`, which stands on #430 and everything that one stands on. The
+owner asked this lead to carry the shell's state and the host as well while Codex was out of usage;
+the handover is below.
 
-**Works on the Mac, against the real page:** albums, playlists, artists and categories open; a song
-plays on through its list, a shelf's song starts a station; Next, Previous, shuffle, repeat, seeking
-and the stored volume. The next song starts by itself when one ends. Search has its categories and recent
-searches, and Up Next plays, moves, removes, clears and undoes.
+**Works on the Mac, against the real page, as a guest:** every catalog page, Search, Up Next, song,
+card and player menus, sorting and finding in a playlist, timed lyrics, the full and mini players,
+the artwork behind the page, Settings, the saved queue and the keyboard shortcuts.
+
+**Built, but not tried with a real account:** everything that needs one. That is sign-in to the
+end, switching and signing out, Liked Music, the library's lists, history, likes, subscriptions and
+playlist editing. The host's reads and changes have tests on recorded answers only.
 
 **Next up:**
 
-1. Sign-in and the library, once #422 to #427 are merged. Until then the player opens the guest
-   profile only, and `report_playback` refuses its samples if the service has an active account.
-2. Menus on songs and cards; Settings, with the Liquid Glass slider and its stored value.
-3. The artwork of the playing song behind the page, stall recovery, lyrics, the full and mini
-   players, motion.
+1. What a first real sign-in shows.
+2. Rows that are only drawn when seen, for lists of several hundred songs.
+3. Editing a playlist's description, which the host cannot do yet.
 
-**Handover to Codex (2026-12-20):**
+**Handover to Codex (2026-12-21):**
+
+- `state/accounts.rs`, `library.rs`, `lyrics.rs` and `preferences.rs` are the account operations,
+  the library and its changes, lyrics, and the confirmed preference writes, which were in your
+  queue. They follow C2, and need your review.
+- The host answers `personal.read` and `personal.change` inside the account's own web view. No
+  cookie or header crosses its pipe.
+- `goosic-shell-support` gains `track_order`, which sorts and finds in a playlist. The Swift and C#
+  shells keep their copies for now, held to the same cases.
 
 - `state/playing.rs` is the only way to the queue. It keeps the song behind each entry, asks for
   radio itself, and leaves an `Order` for the shell to carry out; the queue operations no longer
@@ -44,8 +54,6 @@ searches, and Up Next plays, moves, removes, clears and undoes.
   need your review and Gemini's.
 - What this shell alone remembers is in `preferences.rs`, in `gpui-shell.json` beside the service's
   settings. So far that is the recent searches; Gemini's settings can join them.
-- A personal radio answers `RadioFailed`, so the engine falls back to the catalog's. It needs the
-  host's `personal.read`.
 
 **Awaiting live check:**
 
@@ -58,7 +66,6 @@ searches, and Up Next plays, moves, removes, clears and undoes.
 **Asks of Codex** (what a screen needs and must not work out for itself):
 
 - The full player's mesh, in `goosic-shell-support`.
-- A stored Liquid Glass tint, from 0 to 1, with 0.5 as the default.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 **State progress:** C2 #413–415 merged. Account and settings reads on

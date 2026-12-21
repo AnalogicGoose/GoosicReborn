@@ -190,8 +190,15 @@ impl LyricsView {
             .set_offset(gpui::point(px(0.), to + (from - to) * left));
     }
 
-    fn dots(&self, gap: Interlude, active: bool, size: Pixels, ms: f64, still: bool) -> AnyElement {
-        let dot = size * 0.3 * gap.scale(ms, !still) as f32;
+    fn dots(
+        &self,
+        gap: Interlude,
+        active: bool,
+        size: Pixels,
+        ms: f64,
+        theme: &Theme,
+    ) -> AnyElement {
+        let dot = size * 0.3 * gap.scale(ms, !theme.reduce_motion) as f32;
         div()
             .h(size)
             .flex()
@@ -203,7 +210,7 @@ impl LyricsView {
                 div()
                     .size(dot)
                     .rounded_full()
-                    .bg(gpui::white().opacity(1.))
+                    .bg(theme.colors.text_primary)
                     .opacity(gap.dot_opacity(which, ms) as f32)
             }))
             .into_any_element()
@@ -320,7 +327,7 @@ impl LyricsView {
             };
             let gap_here = motion::empty_line(lines, synced, index);
             let words = match gap_here {
-                Some(gap) => self.dots(gap, current, size, ms, still),
+                Some(gap) => self.dots(gap, current, size, ms, &theme),
                 None => self.line(line, (current && !still).then_some(ms), theme),
             };
             let at = line.at_ms;
@@ -361,15 +368,21 @@ impl LyricsView {
                 .pb(gap)
                 .when(index == 0, |first| {
                     first.children(introduction.map(|gap_first| {
-                        div()
-                            .pb(gap)
-                            .child(self.dots(gap_first, active.is_none(), size, ms, still))
+                        div().pb(gap).child(self.dots(
+                            gap_first,
+                            active.is_none(),
+                            size,
+                            ms,
+                            &theme,
+                        ))
                     }))
                 })
                 .child(row)
                 .children(motion::interlude_after(lines, synced, index).map(|rest| {
                     let shown = resting && Some(index) == active;
-                    div().pt(gap).child(self.dots(rest, shown, size, ms, still))
+                    div()
+                        .pt(gap)
+                        .child(self.dots(rest, shown, size, ms, &theme))
                 }))
         });
         let rows: Vec<_> = rows.collect();
