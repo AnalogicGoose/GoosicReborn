@@ -1128,6 +1128,7 @@ pub struct ListRow {
     compact: bool,
     trailing: Option<SharedString>,
     trailing_icon: Option<Icon>,
+    thumbnail: Option<Artwork>,
     selected: bool,
     position: Option<(usize, usize)>,
     on_click: Option<OnClick>,
@@ -1147,6 +1148,7 @@ impl ListRow {
             compact: false,
             trailing: None,
             trailing_icon: None,
+            thumbnail: None,
             selected: false,
             position: None,
             on_click: None,
@@ -1186,6 +1188,12 @@ impl ListRow {
     /// An icon before the text, as a sidebar entry has.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A picture in an entry's icon's place, as a playlist's own cover in the sidebar.
+    pub fn thumbnail(mut self, art: Artwork) -> Self {
+        self.thumbnail = Some(art);
         self
     }
 
@@ -1286,7 +1294,12 @@ impl RenderOnce for ListRow {
             })
             .when_some(self.icon, |row, which| {
                 let size = if entry { ENTRY_ICON } else { px(18.) };
-                row.child(draw_glyph(which.into(), size, theme.colors.text_primary))
+                row.child(match self.thumbnail {
+                    Some(art @ Artwork::Image(_)) => {
+                        picture(art, (size, size), px(4.), &theme).into_any_element()
+                    }
+                    _ => draw_glyph(which.into(), size, theme.colors.text_primary),
+                })
             })
             .when_some(self.leading, |row, (art, round)| {
                 row.child(artwork(art, self.artwork_size, round, &theme))

@@ -57,6 +57,7 @@ pub mod recent_searches;
 pub mod response;
 pub mod saved_queue;
 mod text;
+pub mod track_order;
 pub mod update_feed;
 pub mod updates;
 

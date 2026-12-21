@@ -9,8 +9,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, AnyView, App, Context, ElementId, Entity,
-    FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
+    anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, App, Context, ElementId,
+    Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
     Size as GpuiSize, Window,
 };
 
@@ -261,6 +261,7 @@ pub struct Menu {
     id: ElementId,
     label: SharedString,
     anchor: Point<Pixels>,
+    above: bool,
     entries: Vec<MenuEntry>,
     on_dismiss: Option<Callback>,
 }
@@ -271,6 +272,7 @@ impl Menu {
             id: id.into(),
             label: label.into(),
             anchor: point(px(0.), px(0.)),
+            above: false,
             entries: Vec::new(),
             on_dismiss: None,
         }
@@ -278,6 +280,12 @@ impl Menu {
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    /// Opens upwards: the anchor is the menu's lower corner, for a button near the window's foot.
+    pub fn above(mut self) -> Self {
+        self.above = true;
         self
     }
 
@@ -378,6 +386,8 @@ impl RenderOnce for Menu {
                 .child(
                     text(TextRole::Body, &theme)
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(fg)
                         .child(item.label),
                 )
@@ -417,8 +427,19 @@ impl RenderOnce for Menu {
             .min_w(px(200.))
             .p(Space::XS)
             .rounded(Radius::POPOVER)
+            .occlude()
             .child(glass_surface(Glass::Card, &theme))
-            .children(rows)
+            // A long menu, such as the playlists a song can go to, scrolls inside its glass.
+            .child(
+                div()
+                    .id("menu-rows")
+                    .flex()
+                    .flex_col()
+                    .max_w(px(320.))
+                    .max_h(window.viewport_size().height - WINDOW_MARGIN * 2. - Space::S * 2.)
+                    .overflow_y_scroll()
+                    .children(rows.into_iter().map(|row| div().flex_none().child(row))),
+            )
             .on_mouse_down_out(move |_, window, cx| {
                 if let Some(dismiss) = &dismiss_out {
                     dismiss(window, cx);
@@ -455,6 +476,11 @@ impl RenderOnce for Menu {
             });
         deferred(
             anchored()
+                .anchor(if self.above {
+                    Anchor::BottomLeft
+                } else {
+                    Anchor::TopLeft
+                })
                 .position(self.anchor)
                 .snap_to_window_with_margin(WINDOW_MARGIN)
                 .child(list),

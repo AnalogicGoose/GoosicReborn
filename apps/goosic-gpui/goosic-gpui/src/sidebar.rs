@@ -3,20 +3,63 @@
 
 use std::rc::Rc;
 
+use goosic_gpui::state::{Place, Section, ShellState, LIKED_MUSIC};
 use goosic_gpui_kit::{
-    focus_region, glass_surface, AccountRow, Glass, Icon, IconButton, ListRow, Radius, Size, Space,
-    TextRole, Theme,
+    focus_region, glass_surface, AccountRow, Artwork, Glass, Icon, IconButton, ListRow, Radius,
+    Size, Space, TextRole, Theme,
 };
-use goosic_shell_support::navigation::Route;
+use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
 
+use crate::page::cover;
+
 /// Where an entry leads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     Page(Route),
-    /// Needs a part of `ShellState` that is not connected; the shell says so.
-    /// TODO(contract C2): library, settings and account providers.
-    Pending(&'static str),
+    LikedMusic,
+    Library(Section),
+    History,
+    /// One of the account's own playlists: its id and its title.
+    Playlist(String, String),
+}
+
+impl Destination {
+    pub fn place(&self) -> Place {
+        let playlist = |id: &str, title: &str| Place::Entity {
+            entity: EntityReference::Playlist(id.into()),
+            title: title.into(),
+        };
+        match self {
+            Destination::Page(route) => Place::Route(*route),
+            Destination::LikedMusic => playlist(LIKED_MUSIC, "Liked Music"),
+            Destination::Library(section) => Place::Library(*section),
+            Destination::History => Place::History,
+            Destination::Playlist(id, title) => playlist(id, title),
+        }
+    }
+
+    /// Whether this is the entry of the page on screen.
+    fn leads_to(&self, place: &Place) -> bool {
+        let playlist = |place: &Place| match place {
+            Place::Entity {
+                entity: EntityReference::Playlist(id),
+                ..
+            } => Some(id.strip_prefix("VL").unwrap_or(id).to_owned()),
+            _ => None,
+        };
+        match (self, place) {
+            (Destination::Page(Route::Search), Place::Search { .. }) => true,
+            // The channels an account follows are artists too.
+            (Destination::Library(Section::Artists), Place::Library(Section::Subscriptions)) => {
+                true
+            }
+            (Destination::LikedMusic | Destination::Playlist(..), _) => {
+                playlist(place).is_some_and(|id| playlist(&self.place()) == Some(id))
+            }
+            _ => self.place() == *place,
+        }
+    }
 }
 
 pub struct Entry {
@@ -33,17 +76,13 @@ const fn page(label: &'static str, icon: Icon, route: Route) -> Entry {
     }
 }
 
-const fn pending(label: &'static str, icon: Icon) -> Entry {
-    Entry {
-        label,
-        icon,
-        to: Destination::Pending(label),
-    }
+const fn entry(label: &'static str, icon: Icon, to: Destination) -> Entry {
+    Entry { label, icon, to }
 }
 
 /// Every destination, in order, under its heading. The rail drops the headings and keeps the
 /// order.
-pub const GROUPS: &[(Option<&str>, &[Entry])] = &[
+pub static GROUPS: &[(Option<&str>, &[Entry])] = &[
     (
         None,
         &[
@@ -63,26 +102,77 @@ pub const GROUPS: &[(Option<&str>, &[Entry])] = &[
     (
         Some("Library"),
         &[
-            pending("Liked Music", Icon::LikedMusic),
-            pending("Artists", Icon::Artists),
-            pending("Albums", Icon::Albums),
-            pending("History", Icon::History),
+            entry("Liked Music", Icon::LikedMusic, Destination::LikedMusic),
+            entry(
+                "Artists",
+                Icon::Artists,
+                Destination::Library(Section::Artists),
+            ),
+            entry(
+                "Albums",
+                Icon::Albums,
+                Destination::Library(Section::Albums),
+            ),
+            entry("History", Icon::History, Destination::History),
         ],
     ),
-    (Some("Playlists"), &[pending("All Playlists", Icon::Grid)]),
+    (
+        Some("Playlists"),
+        &[entry(
+            "All Playlists",
+            Icon::Grid,
+            Destination::Library(Section::Playlists),
+        )],
+    ),
 ];
 
 /// The rail's own last entry. Expanded, Settings is in the account's menu, as on the Mac.
-const RAIL_SETTINGS: Entry = pending("Settings", Icon::Settings);
+static RAIL_SETTINGS: Entry = page("Settings", Icon::Settings, Route::Settings);
 
 /// The title of a page, as its sidebar entry names it.
-pub fn title(route: &str) -> &'static str {
-    let route = Route::from_raw(route);
-    GROUPS
-        .iter()
-        .flat_map(|(_, entries)| *entries)
-        .find(|entry| matches!((entry.to, route), (Destination::Page(a), Some(b)) if a == b))
-        .map_or("Goosic", |entry| entry.label)
+pub fn title(place: &Place) -> &'static str {
+    match place {
+        Place::Route(Route::Settings) => "Settings",
+        Place::Library(section) => section.label(),
+        _ => GROUPS
+            .iter()
+            .flat_map(|(_, entries)| *entries)
+            .find(|entry| entry.to.leads_to(place))
+            .map_or("Goosic", |entry| entry.label),
+    }
+}
+
+/// Who the foot of the sidebar names, and the account's own playlists.
+#[derive(Default)]
+pub struct Who {
+    name: Option<String>,
+    detail: &'static str,
+    picture: Option<String>,
+    /// Id, title and cover.
+    playlists: Vec<(String, String, Option<String>)>,
+}
+
+impl Who {
+    pub fn of(state: &ShellState) -> Who {
+        let account = state.account();
+        let detail = match account {
+            _ if state.account_busy() => "Changing account…",
+            Some(_) if state.session_expired => "Session ended",
+            Some(_) => "YouTube Music",
+            None => "Browsing as a guest",
+        };
+        Who {
+            name: account.map(|account| account.display_name.clone()),
+            detail,
+            picture: account.and_then(|account| account.avatar_url.clone()),
+            playlists: state
+                .library
+                .playlists
+                .iter()
+                .map(|one| (one.id.clone(), one.title.clone(), one.thumbnail.clone()))
+                .collect(),
+        }
+    }
 }
 
 /// How the sidebar is drawn.
@@ -109,7 +199,9 @@ type OnMenu = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Sidebar {
     pub form: Form,
     pub width: gpui::Pixels,
-    pub current: Option<Route>,
+    pub current: Option<Place>,
+    pub who: Who,
+    pub scale: f32,
     pub on_open: OnOpen,
     /// Expands the rail, or collapses the panel to it.
     pub on_menu: OnMenu,
@@ -119,20 +211,36 @@ pub struct Sidebar {
 impl Sidebar {
     fn row(&self, entry: &'static Entry) -> AnyElement {
         let open = self.on_open.clone();
-        let to = entry.to;
+        let to = entry.to.clone();
+        let here = self.current.as_ref();
         ListRow::new(
             SharedString::from(format!("nav-{}", entry.label)),
             entry.label,
         )
         .icon(entry.icon)
         .compact(self.form == Form::Rail)
-        .selected(matches!(to, Destination::Page(route) if Some(route) == self.current))
-        .on_click(move |_, window, cx| open(to, window, cx))
+        .selected(here.is_some_and(|here| to.leads_to(here)))
+        .on_click(move |_, window, cx| open(to.clone(), window, cx))
         .into_any_element()
     }
 }
 
 impl Sidebar {
+    /// The account's own playlists, with their covers, under All Playlists.
+    fn playlists(&self) -> impl Iterator<Item = AnyElement> + '_ {
+        self.who.playlists.iter().map(|(id, title, picture)| {
+            let to = Destination::Playlist(id.clone(), title.clone());
+            let here = self.current.as_ref();
+            let open = self.on_open.clone();
+            ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
+                .icon(Icon::Playlist)
+                .thumbnail(cover(picture.as_deref(), px(19.), self.scale))
+                .selected(here.is_some_and(|here| to.leads_to(here)))
+                .on_click(move |_, window, cx| open(to.clone(), window, cx))
+                .into_any_element()
+        })
+    }
+
     fn destinations(&self, theme: &Theme) -> impl IntoElement {
         let rail = self.form == Form::Rail;
         let header = theme.text(TextRole::SidebarHeader);
@@ -174,7 +282,10 @@ impl Sidebar {
                     .map(|entry| div().flex_none().child(self.row(entry))),
             );
         }
-        list.when(rail, |list| {
+        list.when(!rail, |list| {
+            list.children(self.playlists().map(|row| div().flex_none().child(row)))
+        })
+        .when(rail, |list| {
             list.child(div().flex_none().child(self.row(&RAIL_SETTINGS)))
         })
     }
@@ -219,10 +330,13 @@ impl Sidebar {
             )
             .child(
                 div().flex_none().child(
-                    ListRow::new("account", "Account: Guest")
-                        .icon(Icon::Account)
-                        .compact(true)
-                        .on_click(move |_, window, cx| account(window, cx)),
+                    ListRow::new(
+                        "account",
+                        format!("Account: {}", self.who.name.as_deref().unwrap_or("Guest")),
+                    )
+                    .icon(Icon::Account)
+                    .compact(true)
+                    .on_click(move |_, window, cx| account(window, cx)),
                 ),
             )
     }
@@ -232,6 +346,11 @@ impl Sidebar {
     fn panel(&self, theme: &Theme, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (menu, account) = (self.on_menu.clone(), self.on_account.clone());
         let docked = self.form == Form::Docked;
+        let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
+        let mut who = AccountRow::new("account", name, self.who.detail);
+        if let art @ Artwork::Image(_) = cover(self.who.picture.as_deref(), px(32.), self.scale) {
+            who = who.picture(art);
+        }
         div()
             .relative()
             .size_full()
@@ -268,10 +387,11 @@ impl Sidebar {
             )
             .child(div().flex_none().h(px(1.)).bg(theme.colors.hairline))
             .child(
-                div().flex_none().px(Space::S).pb(Space::S).child(
-                    AccountRow::new("account", "Guest", "Browsing as a guest")
-                        .on_click(move |_, window, cx| account(window, cx)),
-                ),
+                div()
+                    .flex_none()
+                    .px(Space::S)
+                    .pb(Space::S)
+                    .child(who.on_click(move |_, window, cx| account(window, cx))),
             )
     }
 }
@@ -323,18 +443,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_route_that_opens_has_exactly_one_entry_and_a_title() {
+    fn every_route_has_one_entry_and_a_title() {
         for route in Route::ALL {
+            let place = Place::parse(route.raw_value()).unwrap();
             let entries = GROUPS
                 .iter()
                 .flat_map(|(_, entries)| *entries)
-                .filter(|entry| entry.to == Destination::Page(route))
+                .filter(|entry| entry.to.leads_to(&place))
                 .count();
-            // A page entry is one the anonymous catalog can answer, or Search.
-            let opens = route == Route::Search || route.catalog_route().is_some();
-            assert_eq!(entries, usize::from(opens));
+            // Settings is in the account's menu, and on the rail.
+            assert_eq!(entries, usize::from(route != Route::Settings), "{route:?}");
+            assert_ne!(title(&place), "Goosic");
         }
-        assert_eq!(title("moodsAndGenres"), "Moods & genres");
+        assert_eq!(
+            title(&Place::Route(Route::MoodsAndGenres)),
+            "Moods & genres"
+        );
+    }
+
+    #[test]
+    fn a_playlist_is_marked_whichever_form_its_id_has() {
+        let page = |id: &str| Place::Entity {
+            entity: EntityReference::Playlist(id.into()),
+            title: "As a card called it".into(),
+        };
+        let own = Destination::Playlist("PL1".into(), "Mine".into());
+        assert!(own.leads_to(&page("VLPL1")) && own.leads_to(&page("PL1")));
+        assert!(!own.leads_to(&page("PL2")) && !own.leads_to(&Place::History));
+        assert!(Destination::LikedMusic.leads_to(&page("VLLM")));
     }
 
     #[test]

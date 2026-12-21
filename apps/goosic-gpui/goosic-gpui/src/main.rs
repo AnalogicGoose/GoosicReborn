@@ -7,19 +7,27 @@
 
 mod appearance;
 mod artwork;
+mod backdrop;
+mod dialog;
 mod frame;
+mod full_player;
 mod gallery;
 mod hero;
+mod lyrics_view;
+mod menus;
+mod mini_player;
 mod page;
 mod paths;
 mod player;
 mod player_bar;
 mod preferences;
 mod queue_panel;
+mod saved_queue;
 mod search;
+mod settings;
 mod shell;
+mod shortcuts;
 mod sidebar;
-mod web_host;
 
 use goosic_gpui_kit::{Size, Theme};
 use gpui::{
@@ -41,6 +49,7 @@ fn main() {
                 gallery::open(cx);
                 return;
             }
+            preferences::Preferences::install(cx);
             // Replaced by the window's own appearance as soon as there is a window.
             cx.set_global(Theme::new(false));
             let (width, height) = std::env::var("GOOSIC_WINDOW")

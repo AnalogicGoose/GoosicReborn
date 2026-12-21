@@ -4,19 +4,23 @@
 
 use std::rc::Rc;
 
-use goosic_gpui::state::Place;
+use goosic_gpui::state::{Place, Section};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
 use goosic_gpui_kit::{
-    picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow, Shelf,
-    Size, Space, TextLink, TextRole, Theme, Tile, TrackRow,
+    picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow,
+    Segmented, Shelf, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, SearchFilter};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, ElementId, FontWeight, Pixels, SharedString, Window,
+    div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, Point,
+    SharedString, Window,
 };
 
 use crate::artwork::{pixels_for, sized_artwork_url};
+use crate::dialog::Ask;
+use crate::menus::{with_menu, From, Kind};
+use crate::shortcuts::Shortcut;
 
 #[derive(Clone, Copy)]
 pub struct Insets {
@@ -36,6 +40,22 @@ pub enum Choice {
     /// Pause or resume the page's own list, which is playing already.
     Toggle,
     About,
+    /// A menu at a point, which is its lower corner when it opens upwards.
+    Menu(Kind, Point<Pixels>, bool),
+    Ask(Ask),
+    /// One of the library's lists.
+    Section(Section),
+    Save(bool),
+    Subscribe(bool),
+    /// Shows or hides the panel beside the page.
+    Lyrics,
+    UpNext,
+    FullPlayer,
+    MiniPlayer,
+    ShowMain,
+    Settings,
+    ImportLyrics,
+    Shortcut(Shortcut),
 }
 
 pub type OnChoose = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
@@ -51,6 +71,14 @@ fn chosen(action: &CardAction, title: &str) -> Choice {
 pub struct Showing<'a> {
     pub place: &'a Place,
     pub page: &'a PageView,
+    /// The page's songs as they are ordered and searched, each with its place in the page.
+    pub rows: &'a [(usize, Track)],
+    /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
+    pub kept: Option<bool>,
+    /// That is being changed.
+    pub busy: bool,
+    /// The field that finds a song in this playlist, and how it is sorted.
+    pub find: Option<(&'a Entity<TextField>, &'static str)>,
     /// "12 songs", or "100+ songs" while more are to come.
     pub count: Option<String>,
     pub has_more: bool,
@@ -78,6 +106,14 @@ fn play_or_pause(queued: bool) -> Choice {
     }
 }
 
+/// The menu a card opens, if it leads anywhere.
+fn card_menu(action: &CardAction, title: &str) -> Kind {
+    match action {
+        CardAction::Play(track) => Kind::Song(track.clone(), From::List),
+        CardAction::Show(entity) => Kind::Card(entity.clone(), title.to_owned()),
+    }
+}
+
 /// A cover at the size it is drawn. A picture the shared rule does not allow is a neutral tile.
 pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
     url.and_then(|url| sized_artwork_url(url, pixels_for(size.into(), scale)))
@@ -93,14 +129,14 @@ fn rows(
     key: &str,
     title: &str,
     showing: &Showing,
-    tracks: &[Track],
+    tracks: &[(usize, Track)],
     station: bool,
     choose: &OnChoose,
 ) -> impl IntoElement {
     let count = tracks.len();
     let entity = match showing.place {
         Place::Entity { entity, .. } => Some(entity),
-        Place::Route(_) | Place::Search { .. } => None,
+        _ => None,
     };
     let numbered = matches!(entity, Some(EntityReference::Album(_)));
     let albums = matches!(entity, Some(EntityReference::Playlist(_)));
@@ -110,7 +146,19 @@ fn rows(
         .aria_label(SharedString::from(title.to_owned()))
         .flex()
         .flex_col()
-        .children(tracks.iter().enumerate().map(|(i, track)| {
+        .children(tracks.iter().enumerate().map(|(i, (place, track))| {
+            let menu = Kind::Song(
+                Box::new(track.clone()),
+                if station {
+                    From::List
+                } else {
+                    From::Row {
+                        shown: i,
+                        place: *place,
+                    }
+                },
+            );
+            let opens = choose.clone();
             let choose = choose.clone();
             let song = station.then(|| track.clone());
             let lead = if numbered {
@@ -146,11 +194,12 @@ fn rows(
                     .map(|(_, sounding)| sounding),
             )
             .position(i + 1, count);
-            if albums {
+            let row = if albums {
                 row.album(track.album.clone())
             } else {
                 row
-            }
+            };
+            with_menu(row, menu, &opens)
         }))
 }
 
@@ -174,7 +223,7 @@ fn cards<'a>(
     shelf: &'a catalog::Shelf,
     scale: f32,
     choose: &'a OnChoose,
-) -> impl Iterator<Item = Card> + 'a {
+) -> impl Iterator<Item = AnyElement> + 'a {
     let count = shelf.cards.len();
     shelf.cards.iter().enumerate().map(move |(i, card)| {
         let artist = matches!(
@@ -202,11 +251,13 @@ fn cards<'a>(
             view = view.subtitle(card.subtitle.clone());
         }
         // A row this build does not understand stays visible but inert.
-        if let Some(action) = card.action.clone() {
-            let (choose, title) = (choose.clone(), card.title.clone());
-            view = view.on_click(move |_, window, cx| choose(chosen(&action, &title), window, cx));
-        }
-        view
+        let Some(action) = card.action.clone() else {
+            return view.into_any_element();
+        };
+        let menu = card_menu(&action, &card.title);
+        let (press, title) = (choose.clone(), card.title.clone());
+        view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
+        with_menu(view, menu, choose).flex_none().into_any_element()
     })
 }
 
@@ -234,7 +285,10 @@ fn found(
         .pr(showing.insets.right)
         .child(heading(format!("{key}-title"), &section.title, theme))
         .map(|list| match tracks {
-            Some(tracks) => list.child(rows(&key, &section.title, showing, &tracks, true, choose)),
+            Some(tracks) => {
+                let tracks: Vec<_> = tracks.into_iter().enumerate().collect();
+                list.child(rows(&key, &section.title, showing, &tracks, true, choose))
+            }
             None => list.child(
                 div()
                     .flex()
@@ -284,7 +338,8 @@ fn pick(
     at: (usize, usize),
     scale: f32,
     choose: &OnChoose,
-) -> ListRow {
+) -> impl IntoElement {
+    let opens = choose.clone();
     let (choose, song) = (choose.clone(), track.clone());
     let mut line = track.secondary_text();
     if track.explicit {
@@ -299,12 +354,13 @@ fn pick(
         Size::TRACK_COLUMN_ARTWORK,
         scale,
     );
-    ListRow::new(id, track.title.clone())
+    let row = ListRow::new(id, track.title.clone())
         .subtitle(line)
         .artwork(art, false)
         .position(at.0, at.1)
         .on_click(move |_, window, cx| choose(Choice::Station(Box::new(song.clone())), window, cx))
-        .pick()
+        .pick();
+    with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens)
 }
 
 /// Quick picks and the like: songs in columns of four that scroll sideways.
@@ -403,6 +459,71 @@ fn categories(
         .into_any_element()
 }
 
+fn page_more(choose: &OnChoose) -> impl IntoElement {
+    let choose = choose.clone();
+    IconButton::new("page-more", Icon::More, "More")
+        .style(ButtonStyle::Glass)
+        .size(Size::TRANSPORT)
+        .on_click(move |event, window, cx| {
+            let menu = Choice::Menu(Kind::Page, event.position(), false);
+            choose(menu, window, cx)
+        })
+}
+
+/// Finding and sorting, above a playlist's songs.
+fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> impl IntoElement {
+    let choose = choose.clone();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(Space::M)
+        .child(div().w(px(260.)).child(field.clone()))
+        .child(
+            Button::new("sort", format!("Sort: {order}"))
+                .icon(Icon::Sort)
+                .on_click(move |event, window, cx| {
+                    let menu = Choice::Menu(Kind::Order, event.position(), false);
+                    choose(menu, window, cx)
+                }),
+        )
+}
+
+/// The library's four lists, and a new playlist in the first of them.
+fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
+    let (pick, new) = (choose.clone(), choose.clone());
+    let selected = Section::ALL.iter().position(|one| *one == section);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(Space::M)
+        .child(
+            div().flex().child(
+                Segmented::new(
+                    "library-section",
+                    "Library",
+                    Section::ALL.iter().map(|one| one.label().into()).collect(),
+                    selected.unwrap_or(0),
+                )
+                .on_select(move |index, window, cx| {
+                    pick(Choice::Section(Section::ALL[index]), window, cx)
+                }),
+            ),
+        )
+        .when(section == Section::Playlists, |bar| {
+            bar.child(
+                Button::new("new-playlist", "New Playlist…")
+                    .icon(Icon::Plus)
+                    .on_click(move |_, window, cx| {
+                        new(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
+                    }),
+            )
+        })
+}
+
 /// The top of an album or a playlist, as Music lays it out: a large cover, the title, who made
 /// it, a line of facts that says "100+" while more rows are to come, then Shuffle and Play.
 fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
@@ -474,7 +595,21 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .icon(if sounding { Icon::Pause } else { Icon::Play })
                 .capsule(px(150.))
                 .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
-        );
+        )
+        .children(showing.kept.map(|saved| {
+            let save = choose.clone();
+            let (icon, label) = if saved {
+                (Icon::Check, "Remove from Library")
+            } else {
+                (Icon::Plus, "Save to Library")
+            };
+            IconButton::new("page-save", icon, label)
+                .style(ButtonStyle::Glass)
+                .size(Size::TRANSPORT)
+                .disabled(showing.busy)
+                .on_click(move |_, window, cx| save(Choice::Save(!saved), window, cx))
+        }))
+        .child(page_more(choose));
 
     let words = div()
         .flex()
@@ -603,8 +738,44 @@ pub fn artist(
                 .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
             )),
         )
-        // Subscribe needs an account; its place keeps Play under the name.
-        .child(circle(46.))
+        // Subscribe needs an account; without one its place has More, and Play stays in the middle.
+        .child(
+            circle(46.)
+                .bg(gpui::white().opacity(glass))
+                .border_1()
+                .border_color(gpui::white().opacity(0.18))
+                .map(|place| match showing.kept {
+                    Some(on) => {
+                        let subscribe = choose.clone();
+                        let (icon, label) = if on {
+                            (Icon::Check, "Unsubscribe")
+                        } else {
+                            (Icon::Plus, "Subscribe")
+                        };
+                        place.child(
+                            IconButton::new("subscribe", icon, label)
+                                .size(px(44.))
+                                .glyph_size(px(22.))
+                                .disabled(showing.busy)
+                                .on_click(move |_, window, cx| {
+                                    subscribe(Choice::Subscribe(!on), window, cx)
+                                }),
+                        )
+                    }
+                    None => {
+                        let more = choose.clone();
+                        place.child(
+                            IconButton::new("page-more", Icon::More, "More")
+                                .size(px(44.))
+                                .glyph_size(px(22.))
+                                .on_click(move |event, window, cx| {
+                                    let menu = Choice::Menu(Kind::Page, event.position(), false);
+                                    more(menu, window, cx)
+                                }),
+                        )
+                    }
+                }),
+        )
         .into_any_element()
 }
 
@@ -654,7 +825,26 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
 pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
     let (page, insets, width, scale) = (showing.page, showing.insets, showing.width, showing.scale);
     let mut sections = Vec::new();
-    let tracks = page.listed_tracks();
+    if let Place::Library(section) = showing.place {
+        // One grid down the page, which goes on for as long as it is scrolled.
+        return vec![div()
+            .pl(insets.left)
+            .pr(insets.right)
+            .flex()
+            .flex_col()
+            .gap(Space::XL)
+            .child(sections_bar(*section, choose))
+            .children(page.shelves.first().map(|shelf| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(Space::CARD_GAP)
+                    .gap_y(Space::GRID_ROW_GAP)
+                    .children(cards("library", shelf, scale, choose))
+            }))
+            .into_any_element()];
+    }
+    let tracks = showing.rows;
     let kind = match showing.place {
         Place::Entity {
             entity: EntityReference::Album(_),
@@ -666,7 +856,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
         } => Some("Playlist"),
         _ => None,
     };
-    if !tracks.is_empty() {
+    if !page.tracks.is_empty() {
         if let Some(kind) = kind {
             sections.push(collection(showing, kind, choose, theme));
         }
@@ -693,7 +883,20 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                         })
                     }
                 })
-                .child(rows("tracks", &page.title, showing, &tracks, false, choose))
+                .children(
+                    showing
+                        .find
+                        .map(|(field, order)| tools(field, order, choose)),
+                )
+                .when(tracks.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .py(Space::XL)
+                            .text_color(secondary.color)
+                            .child("No songs here match that."),
+                    )
+                })
+                .child(rows("tracks", &page.title, showing, tracks, false, choose))
                 .when_some(page.all_tracks_id.clone(), |list, id| {
                     let (choose, title) = (choose.clone(), page.title.clone());
                     list.child(

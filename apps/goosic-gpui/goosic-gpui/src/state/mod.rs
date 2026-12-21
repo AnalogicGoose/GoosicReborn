@@ -2,19 +2,27 @@
 //! call the mapped operations inside entity updates, then carry out `take_orders`.
 //! An order to play is never a lease: the player asks Rust for one first.
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
-use goosic_protocol::{AccountsSnapshot, LyricsDocument, PlaybackState, SettingsSnapshot};
+use goosic_protocol::{AccountsSnapshot, PlaybackState, SettingsSnapshot};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::SearchFilter;
+use goosic_shell_support::track_order::TrackOrder;
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 
+mod accounts;
+mod library;
+mod lyrics;
 mod navigation;
 mod operations;
 mod place;
 mod playing;
+mod preferences;
 mod snapshots;
 
-pub use place::Place;
+pub use library::{Library, Playlists, LIKED_MUSIC};
+pub use lyrics::{Lyrics, Words};
+pub use place::{Place, Section};
 pub use playing::Order;
 
 #[derive(Default)]
@@ -56,9 +64,40 @@ pub struct ShellState {
     pub advertisement: bool,
     /// Populated only from a service acknowledgement, never from an optimistic click.
     pub player: Option<PlaybackState>,
-    pub lyrics: Option<LyricsDocument>,
+    pub lyrics: Lyrics,
     pub settings: Option<SettingsSnapshot>,
     pub update: UpdateStatus,
+
+    /// The first page to open, while who is signed in and what they chose are read.
+    starting: Option<String>,
+    start_at: Option<Place>,
+    started: bool,
+    saved_queue: Option<String>,
+
+    host: accounts::Host,
+    /// The profile the host was last told to open.
+    open_profile: Option<String>,
+    /// Commands for the account's profile, until it is open.
+    waiting: Vec<crate::web_host::protocol::Command>,
+    last_request: u64,
+    asked: HashMap<NonZeroU64, library::Asked>,
+    work: Option<accounts::Work>,
+    /// The active account's session ended. It keeps its place until it signs in again.
+    pub session_expired: bool,
+    pub library: Library,
+    changing: Vec<crate::web_host::protocol::Change>,
+    created: Option<(String, String)>,
+    /// Pages the account answered, shown at once on the next visit. In memory only.
+    copies: HashMap<String, navigation::Copy>,
+
+    /// The page on screen came from the account's reader, and so does the rest of it.
+    page_is_personal: bool,
+    /// The playlist entry each row of the page is, when the account may edit it.
+    row_entries: Vec<Option<String>>,
+    shown_playlist: Option<String>,
+    play_when_shown: Option<(String, bool)>,
+    pub track_order: TrackOrder,
+    pub track_filter: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,10 +112,29 @@ impl ShellState {
             page.truncated || self.next_cursor.is_some(),
         ))
     }
+
+    /// The page's songs as the listener ordered and searched them, each with its place in the
+    /// page's own list.
+    pub fn rows(&self) -> Vec<(usize, Track)> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let tracks = page.listed_tracks();
+        let rows = self.track_order.rows(&tracks, &self.track_filter);
+        rows.into_iter()
+            .map(|row| (row, tracks[row].clone()))
+            .collect()
+    }
+
+    /// A sort or a search hides the list's own order, so it cannot be edited meanwhile.
+    pub fn is_reordered(&self) -> bool {
+        self.track_order != TrackOrder::Custom || !self.track_filter.trim().is_empty()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    mod account;
     mod continuation;
     mod mapping;
     mod navigation;

@@ -5,12 +5,12 @@
 //! the host's crate would bring its web engine into this process's build, and only the host may
 //! hold one.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
 
 use futures::channel::mpsc::UnboundedSender;
 
-#[allow(dead_code)] // sign-in and personal reads arrive in phase 2
 #[path = "../../goosic-web-host/src/protocol.rs"]
 pub mod protocol;
 
@@ -29,8 +29,8 @@ pub struct WebHost {
 }
 
 impl WebHost {
-    pub fn spawn(heard: UnboundedSender<Heard>) -> std::io::Result<Self> {
-        let mut child = Process::new(crate::paths::web_host())
+    pub fn spawn(program: &OsStr, heard: UnboundedSender<Heard>) -> std::io::Result<Self> {
+        let mut child = Process::new(program)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -47,7 +47,7 @@ impl WebHost {
                         }
                     }
                     // A parse error can quote the line, which may carry page data.
-                    Err(_) => eprintln!("goosic-gpui: unreadable web host line"),
+                    Err(_) => log::warn!("unreadable web host line"),
                 }
             }
             let _ = heard.unbounded_send(Heard::Gone);

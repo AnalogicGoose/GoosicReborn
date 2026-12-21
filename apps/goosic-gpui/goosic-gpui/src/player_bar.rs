@@ -2,20 +2,21 @@
 //! a thin timeline; then More, Lyrics, Queue and Volume (UI_DESIGN.md, the main player). With
 //! little room the buttons take a row under the song; none is dropped.
 //!
-//! A button whose part of `ShellState` is not connected is disabled, and announced so.
-//! TODO(contract C2): more and lyrics.
+//! The full and the mini player show the same song and the same buttons, larger and smaller.
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    artwork, glass_surface, Glass, Icon, IconButton, Radius, Size, Slider, Space, TextRole, Theme,
-    Timeline,
+    artwork, glass_surface, tooltip, Glass, Icon, IconButton, Radius, Size, Slider, Space,
+    TextRole, Theme, Timeline,
 };
 use goosic_shell_support::navigation::RepeatMode;
 use goosic_shell_support::playback::time_text;
 use gpui::{div, prelude::*, px, App, Entity, Pixels, Role, SharedString, Window};
 
-use crate::page::cover;
+use crate::menus::Kind;
+use crate::page::{cover, Choice, OnChoose};
 use crate::player::Player;
+use crate::shell::Panel;
 
 /// The glyphs' sizes, which draw them as large as the Mac's symbols: 15 for a mode, 17 to skip, 19
 /// for Play and 16 in the panel buttons.
@@ -30,6 +31,146 @@ fn panel_button(id: &'static str, icon: Icon, label: &'static str) -> IconButton
         .glyph_size(PANEL_GLYPH)
 }
 
+/// How large the five buttons are drawn.
+pub struct Transport {
+    pub mode: Pixels,
+    pub skip: Pixels,
+    pub play: Pixels,
+    pub button: Pixels,
+    pub play_button: Pixels,
+}
+
+/// What is playing, and the line under it.
+pub fn now_playing(
+    state: &Entity<ShellState>,
+    player: &Entity<Player>,
+    cx: &App,
+) -> (SharedString, SharedString) {
+    let advertisement = state.read(cx).advertisement;
+    let player = player.read(cx);
+    let title = match &player.song {
+        Some(song) => song.title.clone().into(),
+        None => "Nothing playing".into(),
+    };
+    let subtitle = if let Some(problem) = &player.problem {
+        problem.clone()
+    } else if advertisement {
+        "Advertisement".into()
+    } else {
+        match &player.song {
+            Some(song) => song.secondary_text().into(),
+            None => "Choose a song to start listening".into(),
+        }
+    };
+    (title, subtitle)
+}
+
+pub fn volume_icon(volume: f64) -> Icon {
+    match volume {
+        v if v <= 0. => Icon::VolumeOff,
+        v if v < 0.5 => Icon::VolumeLow,
+        _ => Icon::VolumeHigh,
+    }
+}
+
+pub fn timeline(player: &Entity<Player>, cx: &App) -> Timeline {
+    let playing = player.read(cx);
+    let line = Timeline::new(
+        "timeline",
+        playing.position(),
+        playing.duration(),
+        time_text,
+    );
+    if !playing.can_seek() {
+        return line;
+    }
+    let seek = player.clone();
+    line.on_seek(move |to, _, cx| {
+        seek.update(cx, |player, cx| player.seek(to, cx));
+    })
+}
+
+pub fn transport(
+    state: &Entity<ShellState>,
+    player: &Entity<Player>,
+    sizes: Transport,
+    cx: &App,
+) -> gpui::Div {
+    let queue = state.read(cx).queue();
+    let advertisement = state.read(cx).advertisement;
+    let playing = player.read(cx);
+    let position = playing.position();
+    let loading = playing.is_loading();
+    let can_toggle = playing.can_toggle();
+    let (icon, action) = if loading {
+        (Icon::Pause, "Loading, pause")
+    } else if playing.is_playing() {
+        (Icon::Pause, "Pause")
+    } else {
+        (Icon::Play, "Play")
+    };
+    // The queue answers each with orders the shell carries out.
+    let ask = |ask: fn(&mut ShellState, f64)| {
+        let state = state.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| {
+                ask(state, position);
+                cx.notify();
+            });
+        }
+    };
+    let (repeat_icon, repeat) = match queue.repeat {
+        RepeatMode::Off => (Icon::Repeat, "Repeat"),
+        RepeatMode::All => (Icon::Repeat, "Repeat all"),
+        RepeatMode::One => (Icon::RepeatOne, "Repeat one"),
+    };
+    let nothing = queue.current.is_none();
+    let toggle = player.clone();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .child(
+            IconButton::new("shuffle", Icon::Shuffle, "Shuffle")
+                .size(sizes.button)
+                .glyph_size(sizes.mode)
+                .selected(queue.shuffle)
+                .on_click(ask(|state, _| state.toggle_shuffle())),
+        )
+        .child(
+            IconButton::new("previous", Icon::Previous, "Previous")
+                .size(sizes.button)
+                .glyph_size(sizes.skip)
+                .disabled(nothing || advertisement)
+                .on_click(ask(|state, at| state.move_track(false, false, at))),
+        )
+        .child(
+            div().when(loading, |button| button.opacity(0.5)).child(
+                IconButton::new("play", icon, action)
+                    .size(sizes.play_button)
+                    .glyph_size(sizes.play)
+                    .disabled(!can_toggle)
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |player, cx| player.toggle(cx));
+                    }),
+            ),
+        )
+        .child(
+            IconButton::new("next", Icon::Next, "Next")
+                .size(sizes.button)
+                .glyph_size(sizes.skip)
+                .disabled(nothing || advertisement)
+                .on_click(ask(|state, at| state.move_track(true, false, at))),
+        )
+        .child(
+            IconButton::new("repeat", repeat_icon, repeat)
+                .size(sizes.button)
+                .glyph_size(sizes.mode)
+                .selected(queue.repeat != RepeatMode::Off)
+                .on_click(ask(|state, _| state.cycle_repeat())),
+        )
+}
+
 #[derive(IntoElement)]
 pub struct PlayerBar {
     pub player: Entity<Player>,
@@ -38,7 +179,9 @@ pub struct PlayerBar {
     pub available: Pixels,
     /// Whether the volume capsule covers the panel buttons.
     pub volume_open: Entity<bool>,
-    pub queue_open: Entity<bool>,
+    /// What the panel beside the page shows.
+    pub panel: Option<Panel>,
+    pub choose: OnChoose,
 }
 
 impl RenderOnce for PlayerBar {
@@ -46,31 +189,9 @@ impl RenderOnce for PlayerBar {
         let theme = cx.global::<Theme>().clone();
         let stacked = self.available < Size::PLAYER_SINGLE_ROW_MINIMUM;
         let volume_open = *self.volume_open.read(cx);
-        let queue = self.state.read(cx).queue();
-        let advertisement = self.state.read(cx).advertisement;
+        let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let player = self.player.read(cx);
-        let title: SharedString = match &player.song {
-            Some(song) => song.title.clone().into(),
-            None => "Nothing playing".into(),
-        };
-        let subtitle: SharedString = if let Some(problem) = &player.problem {
-            problem.clone()
-        } else if advertisement {
-            "Advertisement".into()
-        } else {
-            match &player.song {
-                Some(song) => song.secondary_text().into(),
-                None => "Choose a song to start listening".into(),
-            }
-        };
-        let (icon, action) = if player.is_loading() {
-            (Icon::Pause, "Loading, pause")
-        } else if player.is_playing() {
-            (Icon::Pause, "Pause")
-        } else {
-            (Icon::Play, "Play")
-        };
-        let loading = player.is_loading();
+        let has_song = player.song.is_some();
         let volume = player.volume_position() as f32;
         let art = cover(
             player
@@ -81,72 +202,19 @@ impl RenderOnce for PlayerBar {
             window.scale_factor(),
         );
 
-        let position = player.position();
-        let mut timeline = Timeline::new("timeline", position, player.duration(), time_text);
-        if player.can_seek() {
-            let seek = self.player.clone();
-            timeline = timeline.on_seek(move |to, _, cx| {
-                seek.update(cx, |player, cx| player.seek(to, cx));
-            });
-        }
-        let can_toggle = player.can_toggle();
-        // The queue answers each with orders the shell carries out.
-        let ask = |ask: fn(&mut ShellState, f64)| {
-            let state = self.state.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                state.update(cx, |state, cx| {
-                    ask(state, position);
-                    cx.notify();
-                });
-            }
-        };
-        let (repeat_icon, repeat) = match queue.repeat {
-            RepeatMode::Off => (Icon::Repeat, "Repeat"),
-            RepeatMode::All => (Icon::Repeat, "Repeat all"),
-            RepeatMode::One => (Icon::RepeatOne, "Repeat one"),
-        };
-        let nothing = queue.current.is_none();
-
-        let toggle = self.player.clone();
-        let transport = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .child(
-                IconButton::new("shuffle", Icon::Shuffle, "Shuffle")
-                    .glyph_size(MODE_GLYPH)
-                    .selected(queue.shuffle)
-                    .on_click(ask(|state, _| state.toggle_shuffle())),
-            )
-            .child(
-                IconButton::new("previous", Icon::Previous, "Previous")
-                    .glyph_size(SKIP_GLYPH)
-                    .disabled(nothing || advertisement)
-                    .on_click(ask(|state, at| state.move_track(false, false, at))),
-            )
-            .child(
-                div().when(loading, |button| button.opacity(0.5)).child(
-                    IconButton::new("play", icon, action)
-                        .size(Size::TRANSPORT)
-                        .glyph_size(PLAY_GLYPH)
-                        .disabled(!can_toggle)
-                        .on_click(move |_, _, cx| {
-                            toggle.update(cx, |player, cx| player.toggle(cx));
-                        }),
-                ),
-            )
-            .child(
-                IconButton::new("next", Icon::Next, "Next")
-                    .glyph_size(SKIP_GLYPH)
-                    .disabled(nothing || advertisement)
-                    .on_click(ask(|state, at| state.move_track(true, false, at))),
-            )
-            .child(
-                IconButton::new("repeat", repeat_icon, repeat)
-                    .glyph_size(MODE_GLYPH)
-                    .selected(queue.repeat != RepeatMode::Off)
-                    .on_click(ask(|state, _| state.cycle_repeat())),
-            );
+        let timeline = timeline(&self.player, cx);
+        let transport = transport(
+            &self.state,
+            &self.player,
+            Transport {
+                mode: MODE_GLYPH,
+                skip: SKIP_GLYPH,
+                play: PLAY_GLYPH,
+                button: Size::CONTROL_HEIGHT,
+                play_button: Size::TRANSPORT,
+            },
+            cx,
+        );
 
         let name = theme.text(TextRole::PlayerTitle);
         let detail = theme.text(TextRole::PlayerSubtitle);
@@ -163,7 +231,24 @@ impl RenderOnce for PlayerBar {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(artwork(art, Size::PLAYER_COVER, false, &theme))
+                    .child(
+                        div()
+                            .id("open-full-player")
+                            .flex_none()
+                            .when(has_song, |cover| {
+                                let choose = self.choose.clone();
+                                cover
+                                    .role(Role::Button)
+                                    .aria_label("Open the full-screen player")
+                                    .tooltip(tooltip("Full-Screen Player"))
+                                    .cursor_pointer()
+                                    .tab_index(0)
+                                    .on_click(move |_, window, cx| {
+                                        choose(Choice::FullPlayer, window, cx)
+                                    })
+                            })
+                            .child(artwork(art, Size::PLAYER_COVER, false, &theme)),
+                    )
                     .child(
                         div()
                             .id("now-playing")
@@ -195,11 +280,7 @@ impl RenderOnce for PlayerBar {
             )
             .child(timeline);
 
-        let volume_icon = match volume {
-            0. => Icon::VolumeOff,
-            v if v < 0.5 => Icon::VolumeLow,
-            _ => Icon::VolumeHigh,
-        };
+        let volume_icon = volume_icon(volume.into());
         let speaker = |label: &'static str| {
             let open = self.volume_open.clone();
             panel_button("volume", volume_icon, label).on_click(move |_, _, cx| {
@@ -209,21 +290,30 @@ impl RenderOnce for PlayerBar {
                 })
             })
         };
-        let more = || panel_button("more", Icon::More, "More").disabled(true);
-        let up_next = {
-            let (open, shown) = (self.queue_open.clone(), *self.queue_open.read(cx));
-            let label = if shown {
-                "Hide Up Next"
-            } else {
-                "Show Up Next"
+        let more = || {
+            let choose = self.choose.clone();
+            panel_button("more", Icon::More, "More").on_click(move |event, window, cx| {
+                let menu = Choice::Menu(Kind::Player, event.position(), true);
+                choose(menu, window, cx)
+            })
+        };
+        let side = |panel: Panel| {
+            let shown = self.panel == Some(panel);
+            let (id, icon, label) = match (panel, shown) {
+                (Panel::Lyrics, false) => ("lyrics", Icon::Lyrics, "Show lyrics"),
+                (Panel::Lyrics, true) => ("lyrics", Icon::Lyrics, "Hide lyrics"),
+                (Panel::UpNext, false) => ("queue", Icon::Queue, "Show Up Next"),
+                (Panel::UpNext, true) => ("queue", Icon::Queue, "Hide Up Next"),
             };
-            panel_button("queue", Icon::Queue, label)
+            let choose = self.choose.clone();
+            panel_button(id, icon, label)
                 .selected(shown)
-                .on_click(move |_, _, cx| {
-                    open.update(cx, |open, cx| {
-                        *open = !*open;
-                        cx.notify();
-                    })
+                .on_click(move |_, window, cx| {
+                    let choice = match panel {
+                        Panel::Lyrics => Choice::Lyrics,
+                        Panel::UpNext => Choice::UpNext,
+                    };
+                    choose(choice, window, cx)
                 })
         };
         let gap = Space::XXS;
@@ -286,8 +376,8 @@ impl RenderOnce for PlayerBar {
         } else {
             panels
                 .child(more())
-                .child(panel_button("lyrics", Icon::Lyrics, "Show lyrics").disabled(true))
-                .child(up_next)
+                .child(side(Panel::Lyrics))
+                .child(side(Panel::UpNext))
                 .child(speaker("Show volume controls"))
         };
 

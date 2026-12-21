@@ -1,34 +1,62 @@
-//! The theme a window starts with: light or dark from the window, and how tinted glass is.
+//! The theme a window is drawn with: the system's light or dark unless the listener chose one, how
+//! tinted glass is, and the motion and transparency they asked for.
 
 use goosic_gpui_kit::Theme;
-use gpui::{Window, WindowAppearance};
+use goosic_protocol::SettingsSnapshot;
+use gpui::{App, Window, WindowAppearance};
 
-/// The theme for `window` as the system shows it now.
-pub fn theme(window: &Window) -> Theme {
+use crate::preferences::Preferences;
+
+/// Whether the system shows this window dark.
+pub fn system_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -> Theme {
     // GOOSIC_KIT_DARK=0 or 1 holds one appearance for development.
-    let dark = match std::env::var("GOOSIC_KIT_DARK").as_deref() {
-        Ok(held) => held == "1",
-        Err(_) => matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ),
-    };
-    match glass_tint() {
-        Some(tint) => Theme::new(dark).with_glass_tint(tint),
-        None => Theme::new(dark),
+    let held = std::env::var("GOOSIC_KIT_DARK").ok();
+    let dark = is_dark(
+        held.as_deref(),
+        settings.map_or("system", |settings| settings.theme.as_str()),
+        system_dark,
+    );
+    let preferences = Preferences::get(cx);
+    let mut theme = Theme::new(dark).with_glass_tint(glass_tint(cx));
+    theme.reduce_motion = settings.is_some_and(|settings| settings.reduce_motion);
+    theme.reduce_transparency = preferences.reduce_transparency;
+    theme
+}
+
+fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
+    match (held, chosen) {
+        (Some(held), _) => held == "1",
+        (_, "dark") => true,
+        (_, "light") => false,
+        _ => system,
     }
 }
 
-/// The Liquid Glass slider's position, or nothing when it was never moved.
-///
-/// TODO(contract C2): Windows and Linux have no system slider, so Goosic's own Settings page will
-/// hold it, as the GTK shell's does; until settings are connected they keep the middle default.
-/// `GOOSIC_GLASS_TINT=0.5` sets it for development.
-pub fn glass_tint() -> Option<f32> {
-    std::env::var("GOOSIC_GLASS_TINT")
-        .ok()
-        .or_else(system_glass_tint)
-        .and_then(|text| parse_tint(&text))
+/// The theme again, after a preference it is made of has changed.
+pub fn changed(cx: &mut App) {
+    let old = cx.global::<Theme>();
+    let mut theme = Theme::new(old.dark).with_glass_tint(glass_tint(cx));
+    theme.reduce_motion = old.reduce_motion;
+    theme.reduce_transparency = Preferences::get(cx).reduce_transparency;
+    cx.set_global(theme);
+    cx.refresh_windows();
+}
+
+/// The Liquid Glass slider's position. Windows and Linux have no system slider, so Goosic's own
+/// Settings page holds it. `GOOSIC_GLASS_TINT=0.5` sets it for development.
+pub fn glass_tint(cx: &App) -> f32 {
+    let held = std::env::var("GOOSIC_GLASS_TINT").ok();
+    held.and_then(|text| parse_tint(&text))
+        .or(Preferences::get(cx).glass_tint)
+        .or_else(|| system_glass_tint().and_then(|text| parse_tint(&text)))
+        .unwrap_or(0.5)
 }
 
 fn parse_tint(text: &str) -> Option<f32> {
@@ -40,14 +68,18 @@ fn parse_tint(text: &str) -> Option<f32> {
 /// development, where following it makes the two shells comparable.
 #[cfg(target_os = "macos")]
 fn system_glass_tint() -> Option<String> {
-    let output = std::process::Command::new("/usr/bin/defaults")
-        .args(["read", "-g", "NSGlassTintAmount"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    static READ: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        let output = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "NSGlassTintAmount"])
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    })
+    .clone()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -66,5 +98,13 @@ mod tests {
         assert_eq!(parse_tint("-1"), Some(0.));
         assert_eq!(parse_tint("NaN"), None);
         assert_eq!(parse_tint("junk"), None);
+    }
+
+    #[test]
+    fn a_chosen_appearance_wins_over_the_systems() {
+        assert!(is_dark(None, "dark", false));
+        assert!(!is_dark(None, "light", true));
+        assert!(is_dark(None, "system", true) && !is_dark(None, "system", false));
+        assert!(!is_dark(Some("0"), "dark", true));
     }
 }

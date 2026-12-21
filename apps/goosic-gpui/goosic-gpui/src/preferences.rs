@@ -6,22 +6,54 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
+    /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
+    pub glass_tint: Option<f32>,
+    /// Glass is drawn solid.
+    pub reduce_transparency: bool,
+    /// Technical detail in Settings and in the player.
+    pub debug_mode: bool,
 }
 
+/// The one copy every screen reads, and the file it is kept in.
+struct Kept {
+    preferences: Preferences,
+    path: Option<PathBuf>,
+}
+
+impl Global for Kept {}
+
 impl Preferences {
-    pub fn load(path: Option<&Path>) -> Self {
+    pub fn install(cx: &mut App) {
+        let path = path();
+        let preferences = Self::load(path.as_deref());
+        cx.set_global(Kept { preferences, path });
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        &cx.global::<Kept>().preferences
+    }
+
+    /// Changes them, and writes them down.
+    pub fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
+        let kept = cx.global_mut::<Kept>();
+        change(&mut kept.preferences);
+        kept.preferences.save(kept.path.as_deref());
+    }
+
+    fn load(path: Option<&Path>) -> Self {
         path.and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self, path: Option<&Path>) {
+    fn save(&self, path: Option<&Path>) {
         let Some(path) = path else { return };
         if let Err(error) = self.write(path) {
             log::warn!("shell preferences were not saved: {error}");
@@ -39,7 +71,7 @@ impl Preferences {
     }
 }
 
-pub fn path() -> Option<PathBuf> {
+fn path() -> Option<PathBuf> {
     Some(crate::paths::settings_folder()?.join("gpui-shell.json"))
 }
 
@@ -53,6 +85,8 @@ mod tests {
         let path = folder.join("shell.json");
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
+            glass_tint: Some(0.25),
+            ..Default::default()
         };
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         kept.save(Some(&path));

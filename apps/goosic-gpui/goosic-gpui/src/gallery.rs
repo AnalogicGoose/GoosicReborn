@@ -529,7 +529,7 @@ fn open_reference(picture: std::path::PathBuf, cx: &mut App) {
 
 pub fn open(cx: &mut App) {
     let dark = std::env::var_os("GOOSIC_KIT_DARK").is_some_and(|v| v == "1");
-    let tint = crate::appearance::glass_tint().unwrap_or(0.5);
+    let tint = crate::appearance::glass_tint(cx);
     cx.set_global(Theme::new(dark).with_glass_tint(tint));
     if let Some(picture) = std::env::var_os("GOOSIC_GLASS_BACKDROP") {
         return open_reference(picture.into(), cx);

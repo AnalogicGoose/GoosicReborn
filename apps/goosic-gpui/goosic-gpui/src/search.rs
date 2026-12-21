@@ -13,11 +13,10 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Entity,
     FontWeight, Pixels, SharedString, Subscription, Window,
 };
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::page::Insets;
-use crate::preferences::{self, Preferences};
+use crate::preferences::Preferences;
 
 /// On the Mac the field is level with the window's own buttons, which it is clear of. Elsewhere the
 /// window's buttons are on this side, so it sits below them.
@@ -50,8 +49,6 @@ type OnOpen = Rc<dyn Fn(Route, &mut Window, &mut App)>;
 pub struct Search {
     state: Entity<ShellState>,
     field: Entity<TextField>,
-    preferences: Preferences,
-    path: Option<PathBuf>,
     /// Recent searches are offered under the field, from when it is used until something is chosen.
     offering: bool,
     _field: Subscription,
@@ -71,12 +68,9 @@ impl Search {
                 cx.notify();
             }
         });
-        let path = preferences::path();
         Self {
             state,
             field,
-            preferences: Preferences::load(path.as_deref()),
-            path,
             offering: false,
             _field: events,
         }
@@ -88,13 +82,17 @@ impl Search {
         window.focus(&field, cx);
     }
 
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.field.read(cx).focus_handle().is_focused(window)
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let query = self.field.read(cx).text().trim().to_owned();
         self.offering = false;
         if !query.is_empty() {
-            self.preferences.recent_searches =
-                recent_searches::remember(&self.preferences.recent_searches, &query);
-            self.preferences.save(self.path.as_deref());
+            Preferences::change(cx, |kept| {
+                kept.recent_searches = recent_searches::remember(&kept.recent_searches, &query);
+            });
         }
         self.state.update(cx, |state, cx| {
             // A refusal is the page's to show, with Try again.
@@ -118,14 +116,13 @@ impl Search {
     }
 
     fn forget(&mut self, cx: &mut Context<Self>) {
-        self.preferences.recent_searches.clear();
-        self.preferences.save(self.path.as_deref());
+        Preferences::change(cx, |kept| kept.recent_searches.clear());
         cx.notify();
     }
 
     fn suggestions(&self, cx: &App) -> Vec<String> {
         recent_searches::suggest(
-            &self.preferences.recent_searches,
+            &Preferences::get(cx).recent_searches,
             self.field.read(cx).text(),
         )
     }

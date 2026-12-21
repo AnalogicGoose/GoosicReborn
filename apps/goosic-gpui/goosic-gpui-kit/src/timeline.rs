@@ -110,6 +110,7 @@ pub struct Timeline {
     position: f64,
     duration: f64,
     format: fn(f64) -> String,
+    large: bool,
     on_seek: Option<OnChange<f64>>,
 }
 
@@ -126,8 +127,15 @@ impl Timeline {
             position,
             duration: duration.max(0.),
             format,
+            large: false,
             on_seek: None,
         }
+    }
+
+    /// The full and the mini player's: thicker, with the times always under it.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
     }
 
     /// Without this the line is still drawn, fainter, and cannot be moved: during an
@@ -159,7 +167,14 @@ impl RenderOnce for Timeline {
         } else {
             0.
         };
-        let shows_times = duration > 0. && (*hovered.read(cx) || held.is_some());
+        let near = duration > 0. && (*hovered.read(cx) || held.is_some());
+        let shows_times = near && !self.large;
+        let thickness = px(match (self.large, near) {
+            (true, true) => 8.,
+            (true, false) => 5.,
+            (false, true) => 4.,
+            (false, false) => 3.,
+        });
         let format = self.format;
         let time = theme.text(TextRole::Time);
         let label = |text: String| {
@@ -204,7 +219,7 @@ impl RenderOnce for Timeline {
                     .child(
                         div()
                             .w_full()
-                            .h(px(if shows_times { 4. } else { 3. }))
+                            .h(thickness)
                             .rounded_full()
                             .bg(theme.colors.text_primary.opacity(0.15))
                             .child(
@@ -246,7 +261,31 @@ impl RenderOnce for Timeline {
                     back(-STEP, window, cx)
                 });
         }
-        line
+        if !self.large {
+            return line.into_any_element();
+        }
+        let unknown = || "--:--".to_owned();
+        let (passed, left) = if duration > 0. {
+            (
+                format(position),
+                format!("−{}", format(duration - position)),
+            )
+        } else {
+            (unknown(), unknown())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(line)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(label(passed))
+                    .child(label(left)),
+            )
+            .into_any_element()
     }
 }
 

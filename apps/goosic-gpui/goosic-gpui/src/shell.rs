@@ -8,33 +8,57 @@ use std::time::Duration;
 
 use goosic_gpui::state::{Order, Place, ShellState};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, glass_surface, themed, Artwork, Button, ButtonStyle,
-    Glass, Heading, Icon, IconButton, Menu, MenuItem, Popover, Radius, ScrollView, Size, Space,
-    TextRole, Theme, Toast,
+    decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
+    ButtonStyle, Glass, Heading, Icon, IconButton, Popover, Radius, ScrollView, Segmented, Size,
+    Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Context, Entity,
-    FocusHandle, Pixels, ScrollHandle, SharedString, Subscription, Window,
+    div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Animation, AnimationExt,
+    Bounds, Context, Entity, FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
 };
 
 use crate::appearance;
+use crate::backdrop::{self, Backdrop};
+use crate::dialog::{Ask, Dialog};
 use crate::frame;
+use crate::full_player::{self, FullPlayer};
 use crate::hero::{page_theme, visibility, Hero};
+use crate::lyrics_view::LyricsView;
+use crate::menus::{Kind, Menus};
+use crate::mini_player::MiniPlayer;
 use crate::page::{self, Choice, Insets, Showing};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
 use crate::queue_panel::QueuePanel;
+use crate::saved_queue;
 use crate::search::{self, Search};
-use crate::sidebar::{self, Destination, Form, Sidebar};
+use crate::settings;
+use crate::shortcuts::{shortcut, Shortcut};
+use crate::sidebar::{self, Destination, Form, Sidebar, Who};
 
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
 /// How far from the end of the page the next part is asked for.
 const LOAD_AHEAD: Pixels = px(600.);
+/// How long after a change the queue is written down.
+const QUEUE_SETTLES: Duration = Duration::from_secs(3);
+/// How far one press of a key moves the song.
+const SKIP: f64 = 10.;
+/// The largest lyrics file that is read.
+const LYRICS_FILE_MAX: u64 = 2 * 1024 * 1024;
+
+/// What the panel beside the page shows, and the full and mini players' own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Lyrics,
+    UpNext,
+}
 
 pub struct Shell {
     state: Entity<ShellState>,
@@ -46,10 +70,26 @@ pub struct Shell {
     docked: bool,
     expanded: bool,
     volume_open: Entity<bool>,
-    queue_open: Entity<bool>,
+    panel: Option<Panel>,
     queue: Entity<QueuePanel>,
+    lyrics: Entity<LyricsView>,
     search: Entity<Search>,
-    account_open: bool,
+    menus: Entity<Menus>,
+    dialog: Option<Entity<Dialog>>,
+    full: Entity<FullPlayer>,
+    full_open: bool,
+    /// The full player has finished sliding over the window.
+    full_settled: bool,
+    mini: Option<WindowHandle<MiniPlayer>>,
+    mini_opening: bool,
+    backdrop: Backdrop,
+    /// Finds a song in the playlist on screen.
+    find: Entity<TextField>,
+    /// What the theme was last made from: the system's own appearance and the settings.
+    system_dark: bool,
+    themed_by: (String, bool),
+    queue_saved: (u64, Option<u64>),
+    saving: Option<Task<()>>,
     scroll: ScrollHandle,
     notice: Option<SharedString>,
     notices: u64,
@@ -111,31 +151,47 @@ impl Shell {
         });
         let player = cx.new(|cx| Player::new(client, state.clone(), cx));
         let volume_open = cx.new(|_| false);
-        let queue_open = cx.new(|_| false);
         let search = cx.new(|cx| Search::new(state.clone(), cx));
-        let queue = {
+        let choose: page::OnChoose = {
             let shell = cx.entity().downgrade();
-            let choose: page::OnChoose = Rc::new(move |choice, _, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.choose(choice, cx));
-            });
-            cx.new(|_| QueuePanel::new(state.clone(), choose))
+            Rc::new(move |choice, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
+            })
         };
+        let queue = cx.new(|_| QueuePanel::new(state.clone(), choose.clone()));
+        let lyrics = cx.new(|cx| LyricsView::new(state.clone(), player.clone(), false, cx));
+        let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
+        let full = cx.new(|cx| FullPlayer::new(state.clone(), player.clone(), choose, cx));
+        let find = cx.new(|cx| TextField::new(cx, "Find in playlist", "Find in playlist"));
 
-        cx.set_global(appearance::theme(window));
+        let system_dark = appearance::system_dark(window);
+        let theme = appearance::theme(system_dark, None, cx);
+        cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&player, |_, _, cx| cx.notify()),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
-            cx.observe(&queue_open, |shell, open, cx| {
-                if *open.read(cx) {
-                    shell.queue.read(cx).show_current(cx);
-                }
-                cx.notify();
+            cx.subscribe(&find, |shell, _, event, cx| {
+                let typed = match event {
+                    TextFieldEvent::Changed(text) => text.to_string(),
+                    TextFieldEvent::Cancelled => String::new(),
+                    TextFieldEvent::Submitted(_) => return,
+                };
+                shell.state.update(cx, |state, cx| {
+                    if state.track_filter != typed {
+                        state.track_filter = typed;
+                        cx.notify();
+                    }
+                });
             }),
             cx.observe(&search, |_, _, cx| cx.notify()),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(appearance::theme(window));
-                cx.notify();
+            cx.observe_window_appearance(window, |shell, window, cx| {
+                shell.system_dark = appearance::system_dark(window);
+                shell.retheme(cx);
+            }),
+            cx.on_app_quit(|shell, cx| {
+                shell.save_queue(cx);
+                async {}
             }),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
@@ -150,37 +206,77 @@ impl Shell {
             docked,
             expanded: docked,
             volume_open,
-            queue_open,
+            panel: None,
             queue,
+            lyrics,
             search,
-            account_open: false,
+            menus,
+            dialog: None,
+            full,
+            full_open: false,
+            full_settled: false,
+            mini: None,
+            mini_opening: false,
+            backdrop: Backdrop::default(),
+            find,
+            system_dark,
+            themed_by: ("system".into(), false),
+            queue_saved: (0, None),
+            saving: None,
             scroll: ScrollHandle::new(),
             notice: None,
             notices: 0,
             focus,
             _subscriptions: subscriptions,
         };
-        // A stored volume or repeat that cannot be read keeps its default.
-        let _ = shell.state.update(cx, |state, _| state.load_settings());
         let first = std::env::var("GOOSIC_START_ROUTE")
             .ok()
-            .and_then(|raw| start_place(&raw))
-            .unwrap_or(Place::Route(Route::Home));
-        shell.open(first, false, cx);
+            .and_then(|raw| start_place(&raw));
+        shell.state.update(cx, |state, cx| {
+            state.start(first, saved_queue::load());
+            cx.notify();
+        });
+        // The other windows belong to this one, and the music stops with it.
+        let main = window.window_handle().window_id();
+        cx.on_window_closed(move |cx, closed| {
+            if closed == main {
+                cx.quit();
+            }
+        })
+        .detach();
         // Development only: open what a press would, so a capture needs no pointer or focus.
         match std::env::var("GOOSIC_SHOW").as_deref() {
-            Ok("account") => shell.account_open = true,
+            Ok("account") => {
+                let at = gpui::point(px(30.), window.viewport_size().height - px(70.));
+                cx.defer_in(window, move |shell, window, cx| {
+                    shell.choose(Choice::Menu(Kind::Account, at, true), window, cx)
+                });
+            }
             Ok("sidebar") => shell.expanded = !docked,
-            Ok("queue") => shell.queue_open.update(cx, |open, _| *open = true),
+            Ok("queue") => shell.panel = Some(Panel::UpNext),
+            Ok("lyrics") => shell.panel = Some(Panel::Lyrics),
             Ok("volume") => shell.volume_open.update(cx, |open, _| *open = true),
-            Ok(what @ ("scrolled" | "play" | "ending" | "about")) => {
+            Ok(
+                what @ ("scrolled" | "play" | "ending" | "about" | "full" | "mini" | "more"
+                | "new-playlist"),
+            ) => {
                 let what = what.to_owned();
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(NOTICE).await;
-                    let _ = this.update(cx, |shell, cx| match what.as_str() {
-                        "play" => shell.choose(Choice::PlayPage, cx),
-                        "ending" => shell.play_to_the_end(cx),
-                        "about" => shell.choose(Choice::About, cx),
+                    let _ = this.update_in(cx, |shell, window, cx| match what.as_str() {
+                        "play" => shell.choose(Choice::PlayPage, window, cx),
+                        "ending" => shell.play_to_the_end(window, cx),
+                        "about" => shell.choose(Choice::About, window, cx),
+                        "full" => shell.choose(Choice::FullPlayer, window, cx),
+                        "mini" => shell.choose(Choice::MiniPlayer, window, cx),
+                        "more" => {
+                            let size = window.viewport_size();
+                            let at = gpui::point(size.width - px(300.), size.height - px(80.));
+                            shell.choose(Choice::Menu(Kind::Player, at, true), window, cx)
+                        }
+                        "new-playlist" => {
+                            shell.choose(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
+                        }
                         _ => {
                             shell.scroll.set_offset(gpui::point(px(0.), px(-140.)));
                             cx.notify();
@@ -207,15 +303,15 @@ impl Shell {
                 is_video: false,
                 thumbnail: None,
             };
-            shell.choose(Choice::Station(Box::new(song)), cx);
+            shell.choose(Choice::Station(Box::new(song)), window, cx);
         }
         shell
     }
 
     /// Development only: plays the page, then moves near the end of the first song, so what
     /// follows a song that ends can be watched without waiting for one.
-    fn play_to_the_end(&mut self, cx: &mut Context<Self>) {
-        self.choose(Choice::PlayPage, cx);
+    fn play_to_the_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(Choice::PlayPage, window, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE * 4).await;
             let _ = this.update(cx, |shell, cx| {
@@ -251,7 +347,9 @@ impl Shell {
             self.shown = state.route.clone();
             self.about_open = false;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.find.update(cx, |field, cx| field.set_text("", cx));
         }
+        let state = self.state.read(cx);
         let volume = state.settings.as_ref().map(|s| (s.volume, s.muted));
         if let Some((gain, muted)) = volume {
             self.player
@@ -262,10 +360,46 @@ impl Shell {
                 Order::Play(track) => self.player.update(cx, |player, cx| player.play(track, cx)),
                 Order::SeekToStart => self.player.update(cx, |player, cx| player.restart(cx)),
                 Order::StopForSleep => self.player.update(cx, |player, cx| player.pause(cx)),
+                Order::Quiet => self.player.update(cx, |player, cx| player.quiet(cx)),
+                Order::Host(command) => self.player.update(cx, |player, _| player.tell(command)),
                 Order::Say(text) => self.say(text, cx),
             }
         }
+        // A queue put back at launch shows its song before anything plays.
+        let current = self.state.read(cx).current_track().cloned();
+        self.player
+            .update(cx, |player, cx| player.show(current.as_ref(), cx));
+        let chosen = self.state.read(cx).settings.as_ref();
+        let chosen = chosen.map(|settings| (settings.theme.clone(), settings.reduce_motion));
+        if chosen.is_some_and(|chosen| chosen != self.themed_by) {
+            self.retheme(cx);
+        }
+        let version = self.state.read(cx).queue_version();
+        if version != self.queue_saved {
+            self.queue_saved = version;
+            self.saving = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(QUEUE_SETTLES).await;
+                let _ = this.update(cx, |shell, cx| shell.save_queue(cx));
+            }));
+        }
         cx.notify();
+    }
+
+    /// Draws the windows as the system and the listener ask.
+    fn retheme(&mut self, cx: &mut Context<Self>) {
+        let settings = self.state.read(cx).settings.clone();
+        if let Some(settings) = &settings {
+            self.themed_by = (settings.theme.clone(), settings.reduce_motion);
+        }
+        let theme = appearance::theme(self.system_dark, settings.as_ref(), cx);
+        cx.set_global(theme);
+        cx.refresh_windows();
+    }
+
+    fn save_queue(&self, cx: &gpui::App) {
+        if let Some(queue) = self.state.read(cx).queue_to_save() {
+            saved_queue::save(queue.as_deref());
+        }
     }
 
     /// The page the window is about: the one asked for, or the one showing.
@@ -297,36 +431,353 @@ impl Shell {
         }
         match to {
             Destination::Page(Route::Search) => self.open_search(window, cx),
-            Destination::Page(route) => {
+            Destination::Library(section) => self.ask(cx, |state| {
+                let _ = state.show_library_section(section);
+            }),
+            to => {
+                let key = to.place().key();
                 let state = self.state.read(cx);
-                let here = state.loading().unwrap_or(&state.route) == route.raw_value();
+                let here = state.loading().unwrap_or(&state.route) == key;
                 if !here || state.failed().is_some() {
-                    self.open(Place::Route(route), true, cx);
+                    self.open(to.place(), true, cx);
                 }
             }
-            Destination::Pending(what) => self.say(format!("{what} isn't connected yet"), cx),
         }
         cx.notify();
     }
 
-    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    fn ask(&self, cx: &mut Context<Self>, ask: impl FnOnce(&mut ShellState)) {
+        self.state.update(cx, |state, cx| {
+            ask(state);
+            cx.notify();
+        });
+    }
+
+    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
-            Choice::Open(entity, title) => self.open(Place::Entity { entity, title }, true, cx),
+            Choice::Open(entity, title) => {
+                self.leave_full(window, cx);
+                self.open(Place::Entity { entity, title }, true, cx)
+            }
             Choice::About => {
                 self.about_open = true;
                 cx.notify();
             }
             Choice::Toggle => self.player.update(cx, |player, cx| player.toggle(cx)),
             // What these ask of the player comes back as orders.
-            asked => self.state.update(cx, |state, cx| {
-                match asked {
-                    Choice::Station(song) => state.play_from_shelf(*song),
-                    Choice::Row(index) => state.play_from_page(index),
-                    Choice::ShufflePage => state.play_page(true),
-                    _ => state.play_page(false),
-                }
-                cx.notify();
+            Choice::Station(song) => self.ask(cx, |state| state.play_from_shelf(*song)),
+            Choice::Row(index) => self.ask(cx, |state| state.play_from_page(index)),
+            Choice::PlayPage => self.ask(cx, |state| state.play_page(false)),
+            Choice::ShufflePage => self.ask(cx, |state| state.play_page(true)),
+            Choice::Menu(kind, at, above) => self.menus.update(cx, |menus, cx| {
+                menus.open(kind, at, above, window, cx);
             }),
+            Choice::Ask(ask) => self.open_dialog(ask, window, cx),
+            Choice::Section(section) => self.ask(cx, |state| {
+                let _ = state.show_library_section(section);
+            }),
+            Choice::Save(saved) => self.keep_page(saved, cx),
+            Choice::Subscribe(on) => self.keep_page(on, cx),
+            Choice::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
+            Choice::UpNext => self.toggle_panel(Panel::UpNext, cx),
+            Choice::FullPlayer if self.full_open => self.leave_full(window, cx),
+            Choice::FullPlayer => self.enter_full(window, cx),
+            Choice::MiniPlayer => self.open_mini(window, cx),
+            Choice::ShowMain => {}
+            Choice::Settings => {
+                self.leave_full(window, cx);
+                self.go(Destination::Page(Route::Settings), window, cx)
+            }
+            Choice::ImportLyrics => self.import_lyrics(cx),
+            Choice::Shortcut(pressed) => self.press(pressed, window, cx),
+        }
+    }
+
+    /// Saves the playlist on screen, or subscribes to its artist, or undoes either.
+    fn keep_page(&self, keep: bool, cx: &mut Context<Self>) {
+        self.ask(cx, |state| {
+            let name = state.page.as_ref().map(|page| page.title.clone());
+            let name = name.unwrap_or_default();
+            // A refusal is said by the state itself.
+            let _ = match Place::parse(&state.route) {
+                Some(Place::Entity {
+                    entity: EntityReference::Playlist(id),
+                    ..
+                }) => state.save_playlist(&id, &name, keep),
+                Some(Place::Entity {
+                    entity: EntityReference::Artist(id),
+                    ..
+                }) => state.follow_artist(&id, &name, keep),
+                _ => Ok(()),
+            };
+        });
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.full_open {
+            return self.full.update(cx, |full, cx| full.toggle(panel, cx));
+        }
+        self.panel = (self.panel != Some(panel)).then_some(panel);
+        match self.panel {
+            Some(Panel::Lyrics) => self.lyrics.update(cx, |lyrics, cx| lyrics.follow(cx)),
+            Some(Panel::UpNext) => self.queue.read(cx).show_current(cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn open_dialog(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(ask, Ask::NewPlaylist(_)) && !self.state.read(cx).signed_in() {
+            return self.say("Sign in to make playlists.".into(), cx);
+        }
+        let shell = cx.entity().downgrade();
+        let close = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.dialog = None;
+                shell.take_focus(window, cx);
+                cx.notify();
+            });
+        });
+        let state = self.state.clone();
+        self.dialog = Some(cx.new(|cx| Dialog::new(ask, state, close, window, cx)));
+        cx.notify();
+    }
+
+    /// Gives the keyboard to the window itself, whichever of its faces is showing.
+    fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_open {
+            self.full.update(cx, |full, cx| full.focus(window, cx));
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player.read(cx).song.is_none() {
+            return self.say("Choose a song to start listening.".into(), cx);
+        }
+        self.full_open = true;
+        self.full_settled = cx.global::<Theme>().reduce_motion;
+        self.volume_open.update(cx, |open, _| *open = false);
+        self.take_focus(window, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(full_player::SLIDE).await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.full_settled = shell.full_open;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn leave_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.full_open, false) {
+            self.full_settled = false;
+            self.take_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_full(window, cx);
+        if let Some(mini) = &self.mini {
+            let shown = mini.update(cx, |_, window, _| window.activate_window());
+            if shown.is_ok() {
+                return;
+            }
+        }
+        let (main, shell) = (window.window_handle(), cx.entity().downgrade());
+        let choose: page::OnChoose = Rc::new(move |choice, _, cx| {
+            let shell = shell.clone();
+            let _ = main.update(cx, |_, window, cx| {
+                // What only the main window can show brings it to the front.
+                if !matches!(choice, Choice::Shortcut(_)) {
+                    window.activate_window();
+                }
+                let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
+            });
+        });
+        let size = gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT);
+        let area = window.bounds();
+        let at = gpui::point(
+            area.right() - size.width - Space::XL,
+            area.top() + Space::XL * 2.,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Goosic Mini Player".into()),
+                appears_transparent: true,
+                // Out of sight: it has a Close of its own among its controls.
+                traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
+            }),
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
+            kind: WindowKind::Floating,
+            ..Default::default()
+        };
+        let (state, player) = (self.state.clone(), self.player.clone());
+        if std::mem::replace(&mut self.mini_opening, true) {
+            return;
+        }
+        let opening = cx.open_window(options, |window, cx| {
+            cx.new(|cx| MiniPlayer::new(state, player, choose, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.mini_opening = false;
+                match opened {
+                    Ok(mini) => shell.mini = Some(mini),
+                    Err(error) => {
+                        log::warn!("the mini player did not open: {error}");
+                        shell.say("The mini player didn't open.".into(), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lyrics with times from a file, for the song that is playing now.
+    fn import_lyrics(&mut self, cx: &mut Context<Self>) {
+        let Some(song) = self.state.read(cx).current_track().cloned() else {
+            return;
+        };
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let size = std::fs::metadata(&path).ok()?.len();
+                    let bytes = (size <= LYRICS_FILE_MAX).then(|| std::fs::read(&path).ok())??;
+                    serde_json::from_slice(&bytes).ok()
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let Some(document) = read else {
+                    let problem = "Goosic couldn't read that file. Choose a timed lyrics JSON \
+                                   file smaller than 2 MB.";
+                    return shell.say(problem.into(), cx);
+                };
+                let used = shell.state.update(cx, |state, cx| {
+                    cx.notify();
+                    state.import_lyrics(&song.video_id, document)
+                });
+                if !used {
+                    let problem = "The song changed. Import lyrics for the current song.";
+                    shell.say(problem.into(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.player.read(cx).position();
+        match pressed {
+            Shortcut::Toggle => {
+                if self.player.read(cx).can_toggle() {
+                    self.player.update(cx, |player, cx| player.toggle(cx));
+                }
+            }
+            Shortcut::Next => self.ask(cx, |state| state.move_track(true, false, at)),
+            Shortcut::Previous => self.ask(cx, |state| state.move_track(false, false, at)),
+            Shortcut::Forward => self
+                .player
+                .update(cx, |player, cx| player.seek(at + SKIP, cx)),
+            Shortcut::Backward => self
+                .player
+                .update(cx, |player, cx| player.seek((at - SKIP).max(0.), cx)),
+            Shortcut::Louder | Shortcut::Quieter => {
+                let by = f64::from(tokens::VOLUME_STEP);
+                let by = if pressed == Shortcut::Louder { by } else { -by };
+                self.player
+                    .update(cx, |player, cx| player.nudge_volume(by, cx));
+            }
+            Shortcut::Mute => self.player.update(cx, |player, cx| player.toggle_mute(cx)),
+            Shortcut::Shuffle => self.ask(cx, ShellState::toggle_shuffle),
+            Shortcut::Repeat => self.ask(cx, ShellState::cycle_repeat),
+            Shortcut::Like => {
+                if let Some(song) = self.player.read(cx).song.clone() {
+                    self.ask(cx, |state| {
+                        let _ = state
+                            .toggle_rating(&song, goosic_gpui::web_host::protocol::Rating::Like);
+                    });
+                }
+            }
+            Shortcut::Search => {
+                self.leave_full(window, cx);
+                self.open_search(window, cx)
+            }
+            Shortcut::Find => {
+                if self.finds(cx) && !self.full_open {
+                    let field = self.find.read(cx).focus_handle();
+                    window.focus(&field, cx);
+                }
+            }
+            Shortcut::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
+            Shortcut::UpNext => self.toggle_panel(Panel::UpNext, cx),
+            Shortcut::MiniPlayer => self.open_mini(window, cx),
+            Shortcut::FullPlayer => self.choose(Choice::FullPlayer, window, cx),
+            Shortcut::FullScreen => window.toggle_fullscreen(),
+            Shortcut::Sidebar => {
+                self.expanded = !self.expanded;
+                cx.notify();
+            }
+            Shortcut::Settings => self.choose(Choice::Settings, window, cx),
+            Shortcut::Back => {
+                if self.full_open {
+                    self.leave_full(window, cx);
+                } else if !self.state.read(cx).history.is_empty() {
+                    self.back(cx);
+                }
+            }
+        }
+    }
+
+    /// The page on screen is a playlist, whose songs can be found and sorted.
+    fn finds(&self, cx: &gpui::App) -> bool {
+        self.state.read(cx).page_playlist().is_some()
+    }
+
+    fn key_pressed(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key == "escape" && !key.modifiers.modified() {
+            if self.full_open {
+                self.leave_full(window, cx);
+            } else if self.expanded && !self.docked {
+                self.expanded = false;
+                cx.notify();
+            } else {
+                return;
+            }
+            return cx.stop_propagation();
+        }
+        let field = self.find.read(cx).focus_handle().is_focused(window)
+            || self.search.read(cx).is_typing(window, cx);
+        let bare = self.focus.is_focused(window) || self.full.read(cx).is_focused(window);
+        let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
+        if let Some(pressed) = pressed {
+            self.press(pressed, window, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -348,55 +799,6 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// The account's menu, above its row: sign in, and the way to Settings.
-    /// TODO(contract C2): the accounts to switch between, browsing as a guest and signing out.
-    fn account_menu(&self, form: Form, window: &Window, cx: &mut Context<Self>) -> Menu {
-        // Two rows, a line between them and the padding, clear of the row it belongs to.
-        const HEIGHT: Pixels = px(81.);
-        let row = if form == Form::Docked {
-            px(63.)
-        } else {
-            px(63.) + Size::SIDEBAR_INSET
-        };
-        let shell = cx.entity().downgrade();
-        let choose = |what: &'static str| {
-            let shell = shell.clone();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |shell, cx| {
-                    shell.go(Destination::Pending(what), window, cx)
-                });
-            }
-        };
-        Menu::new("account-menu", "Account")
-            .anchor(gpui::point(
-                Size::SIDEBAR_INSET + Space::S,
-                window.viewport_size().height - row - HEIGHT,
-            ))
-            .item(
-                MenuItem::new("sign-in", "Sign In with Google…")
-                    .icon(Icon::Account)
-                    .on_click(choose("Sign-in")),
-            )
-            .item(MenuItem::separator())
-            .item(
-                MenuItem::new("settings", "Settings…")
-                    .icon(Icon::Settings)
-                    .on_click(choose("Settings")),
-            )
-            .on_dismiss({
-                let shell = shell.clone();
-                move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| {
-                        shell.account_open = false;
-                        window.focus(&shell.focus, cx);
-                        cx.notify();
-                    });
-                }
-            })
-    }
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
@@ -413,10 +815,10 @@ impl Render for Shell {
         } else {
             Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL
         };
-        // Up Next takes room beside the page, or floats over it in a narrow window.
-        let queue_open = *self.queue_open.read(cx);
+        // Lyrics and Up Next take room beside the page, or float over it in a narrow window.
+        let side_open = self.panel.is_some();
         let floats = width < Size::NARROW_BELOW;
-        let panel = if queue_open && !floats {
+        let panel = if side_open && !floats {
             Size::SIDE_PANEL
         } else {
             px(0.)
@@ -431,8 +833,8 @@ impl Render for Shell {
         let shell = cx.entity().downgrade();
         let choose: page::OnChoose = {
             let shell = shell.clone();
-            Rc::new(move |choice, _, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.choose(choice, cx));
+            Rc::new(move |choice, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
             })
         };
 
@@ -458,13 +860,28 @@ impl Render for Shell {
             Vec::new()
         };
 
+        let key = self.at(cx);
+        let settings_page = if key == Route::Settings.raw_value() {
+            settings::page(&self.state, insets, &choose, &theme, window, cx)
+        } else {
+            Vec::new()
+        };
+        let artwork = {
+            let settings = self.state.read(cx).settings.as_ref();
+            let wanted = settings.is_none_or(|settings| settings.artwork_background);
+            let song = self.player.read(cx).song.as_ref().filter(|_| wanted);
+            song.and_then(|song| song.thumbnail.clone())
+        };
+        self.backdrop.show(artwork.as_deref(), window, cx);
+
         let state = self.state.read(cx);
         let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
-        let key = self.at(cx);
         let place = Place::parse(&key);
         let settled = !loading && !failed;
         // As on the Mac: a page the sidebar leads to has no Back; one opened from another does.
+        let own = place.as_ref().is_some_and(Place::is_liked_music);
         let can_go_back = matches!(place, Some(Place::Entity { .. }))
+            && !own
             && (!state.history.is_empty() || !settled && !state.route.is_empty());
         let title: SharedString = match &place {
             Some(Place::Entity { title, .. }) => state
@@ -475,7 +892,8 @@ impl Render for Shell {
                 .clone()
                 .into(),
             Some(Place::Search { .. }) => "Search".into(),
-            _ => sidebar::title(&key).into(),
+            Some(place) => sidebar::title(place).into(),
+            None => "Goosic".into(),
         };
         // An artist's page opens on its hero, from the moment it is asked for.
         let is_artist = matches!(
@@ -491,6 +909,10 @@ impl Render for Shell {
             Some(Place::Search { .. } | Place::Route(Route::Search))
         );
         let on_landing = place == Some(Place::Route(Route::Search));
+        let on_settings = place == Some(Place::Route(Route::Settings));
+        // What only an account has, with no account to ask or one whose session has ended.
+        let wants_account = place.as_ref().is_some_and(Place::needs_account)
+            && (!state.signed_in() || state.session_expired);
         let is_collection = matches!(
             &place,
             Some(Place::Entity {
@@ -508,6 +930,25 @@ impl Render for Shell {
         let hero_height = px(hero::height(f32::from(visible).into()) as f32);
         let scrolled = -self.scroll.offset().y;
 
+        let rows = state.rows();
+        let entity = match &place {
+            Some(Place::Entity { entity, .. }) if state.signed_in() => Some(entity),
+            _ => None,
+        };
+        let (kept, busy) = match entity {
+            Some(EntityReference::Playlist(id))
+                if !state.owns_playlist(id) && !state.is_liked_playlist(id) =>
+            {
+                (Some(state.is_saved(id)), state.is_changing(id))
+            }
+            Some(EntityReference::Artist(id)) => {
+                (Some(state.is_subscribed(id)), state.is_changing(id))
+            }
+            _ => (None, false),
+        };
+        let find = self
+            .finds(cx)
+            .then(|| (&self.find, state.track_order.label()));
         let player = self.player.read(cx);
         let current = player
             .song
@@ -519,6 +960,10 @@ impl Render for Shell {
             .map(|(place, page)| Showing {
                 place,
                 page,
+                rows: &rows,
+                kept,
+                busy,
+                find,
                 count: state.song_count(),
                 has_more: page.truncated || state.next_cursor.is_some(),
                 current,
@@ -527,7 +972,10 @@ impl Render for Shell {
                 width,
                 scale: window.scale_factor(),
             });
-        let showing = showing.filter(|showing| settled && !showing.page.is_empty());
+        let showing = showing.filter(|showing| {
+            let library = matches!(showing.place, Place::Library(_));
+            settled && !wants_account && (library || !showing.page.is_empty())
+        });
 
         let query = match &place {
             Some(Place::Search { query, .. }) => query.clone(),
@@ -553,6 +1001,46 @@ impl Render for Shell {
         }
         sections.extend(match &showing {
             _ if on_landing => landing,
+            _ if on_settings => settings_page,
+            _ if wants_account && !loading => {
+                let ended = state.session_expired;
+                let (title, detail, label) = if ended {
+                    (
+                        "Your session ended",
+                        "Sign in again to see your library.",
+                        "Sign In Again…",
+                    )
+                } else {
+                    (
+                        "Sign in to see this",
+                        "Your liked music, playlists and history come from your YouTube Music \
+                         account.",
+                        "Sign In with Google…",
+                    )
+                };
+                let sign_in = cx.listener(move |shell: &mut Shell, _, _, cx| {
+                    shell.ask(cx, |state| {
+                        let _ = if ended {
+                            state.sign_in_again()
+                        } else {
+                            state.sign_in()
+                        };
+                    })
+                });
+                vec![page::message(
+                    title.into(),
+                    detail.into(),
+                    Some(
+                        Button::new("page-sign-in", label)
+                            .style(ButtonStyle::Primary)
+                            .disabled(state.account_busy())
+                            .on_click(sign_in)
+                            .into_any_element(),
+                    ),
+                    insets,
+                    &page_theme,
+                )]
+            }
             _ if loading => page::loading(place.as_ref(), insets),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
@@ -692,7 +1180,14 @@ impl Render for Shell {
         let mut scroller = ScrollView::new("page", title.clone())
             .track(self.scroll.clone())
             .content_insets(top, goosic_gpui_kit::scroll::default_bottom_inset());
-        scroller = if is_artist {
+        // The song's artwork behind the page has no one colour the edge could fade to.
+        let art_behind = (!is_artist)
+            .then(|| {
+                let tint = theme.colors.background.opacity(backdrop::TINT);
+                self.backdrop.layer(tint)
+            })
+            .flatten();
+        scroller = if is_artist || art_behind.is_some() {
             scroller.fade_edges(false)
         } else {
             scroller.under_title_bar()
@@ -710,6 +1205,7 @@ impl Render for Shell {
         .left_0()
         .size_full()
         .text_color(page_theme.colors.text_primary)
+        .children(art_behind)
         .children(backdrop)
         .child(themed(
             page_theme.clone(),
@@ -762,17 +1258,21 @@ impl Render for Shell {
             })
         };
         let on_account = {
-            let shell = shell.clone();
-            Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |shell, cx| {
-                    shell.account_open = true;
-                    cx.notify();
-                });
+            let choose = choose.clone();
+            // Clear of the row it belongs to, and opening upwards.
+            let row = if form == Form::Docked {
+                px(63.)
+            } else {
+                px(63.) + Size::SIDEBAR_INSET
+            };
+            Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+                let at = gpui::point(
+                    Size::SIDEBAR_INSET + Space::S,
+                    window.viewport_size().height - row,
+                );
+                choose(Choice::Menu(Kind::Account, at, true), window, cx)
             })
         };
-        let account_menu = self
-            .account_open
-            .then(|| self.account_menu(form, window, cx));
         let on_menu = Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |shell, cx| {
                 shell.expanded = !shell.expanded;
@@ -793,18 +1293,41 @@ impl Render for Shell {
                 state: self.state.clone(),
                 available,
                 volume_open: self.volume_open.clone(),
-                queue_open: self.queue_open.clone(),
+                panel: self.panel,
+                choose: choose.clone(),
             });
 
-        let up_next = queue_open.then(|| {
+        let side = self.panel.map(|panel| {
             let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
                 Size::PLAYER_STACKED_HEIGHT
             } else {
                 Size::PLAYER_HEIGHT
             };
-            focus_region(div().id("up-next"), 3)
+            let pick = choose.clone();
+            let content = match panel {
+                Panel::Lyrics => self.lyrics.clone().into_any_element(),
+                Panel::UpNext => self.queue.clone().into_any_element(),
+            };
+            let picker = Segmented::new(
+                "side-panel",
+                "Panel",
+                vec!["Lyrics".into(), "Up Next".into()],
+                usize::from(panel == Panel::UpNext),
+            )
+            .on_select(move |index, window, cx| {
+                let choice = match (index, panel) {
+                    (0, Panel::UpNext) => Choice::Lyrics,
+                    (1, Panel::Lyrics) => Choice::UpNext,
+                    _ => return,
+                };
+                pick(choice, window, cx)
+            });
+            focus_region(div().id("side-panel-region"), 3)
                 .role(gpui::Role::Complementary)
-                .aria_label("Up Next")
+                .aria_label(match panel {
+                    Panel::Lyrics => "Lyrics",
+                    Panel::UpNext => "Up Next",
+                })
                 .absolute()
                 .w(Size::SIDE_PANEL)
                 .map(|side| {
@@ -832,71 +1355,104 @@ impl Render for Shell {
                 .when(!floats, |side| {
                     side.child(frame::drag_band("queue-band", window, cx))
                 })
-                .child(div().relative().size_full().child(self.queue.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .justify_center()
+                                .pb(Space::M)
+                                .child(picker),
+                        )
+                        .child(div().flex_1().min_h_0().child(content)),
+                )
         });
+        let full = self.full_open.then(|| {
+            let sheet = div()
+                .absolute()
+                .left_0()
+                .size_full()
+                .child(self.full.clone());
+            if self.full_settled {
+                return sheet.top_0().into_any_element();
+            }
+            let height = window.viewport_size().height;
+            // Up from the window's foot, as one piece.
+            let slide =
+                Animation::new(full_player::SLIDE).with_easing(|t: f32| 1. - (1. - t).powi(3));
+            sheet
+                .with_animation("full-slide", slide, move |sheet, done| {
+                    sheet.top(height * (1. - done))
+                })
+                .into_any_element()
+        });
+        let who = Who::of(self.state.read(cx));
 
         focus_navigation(div().id("shell").track_focus(&self.focus))
-            .on_key_down(
-                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if key.modifiers.secondary(cx) && key.key == "f" {
-                        shell.open_search(window, cx);
-                        cx.stop_propagation();
-                    } else if key.key == "escape" && shell.expanded && !shell.docked {
-                        shell.expanded = false;
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_key_down(cx.listener(Self::key_pressed))
             .size_full()
             .relative()
             .overflow_hidden()
             .bg(theme.colors.background)
             .text_color(theme.colors.text_primary)
             .font_family(".SystemUIFont")
-            .child(page)
-            .child(title_bar)
-            .when(on_search, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(reserved)
-                        .w(visible)
-                        .child(self.search.clone()),
-                )
-            })
-            .children(up_next)
-            .child(player)
-            .when(form == Form::Overlay, |root| {
-                root.child(
-                    div()
-                        .id("sidebar-dismiss")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .occlude()
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.expanded = false;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(Sidebar {
-                form,
-                width: Size::SIDEBAR_WIDTH,
-                current: if on_search {
-                    Some(Route::Search)
-                } else {
-                    Route::from_raw(&key)
-                },
-                on_open,
-                on_menu,
-                on_account,
-            })
-            .children(account_menu)
-            .children(about)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    // Kept as it was, and neither seen nor reached, under the full player.
+                    .when(self.full_settled, |under| under.invisible())
+                    .child(page)
+                    .child(title_bar)
+                    .when(on_search, |root| {
+                        root.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(reserved)
+                                .w(visible)
+                                .child(self.search.clone()),
+                        )
+                    })
+                    .children(side)
+                    .child(player)
+                    .when(form == Form::Overlay, |root| {
+                        root.child(
+                            div()
+                                .id("sidebar-dismiss")
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .occlude()
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.expanded = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(Sidebar {
+                        form,
+                        width: Size::SIDEBAR_WIDTH,
+                        current: place.clone(),
+                        who,
+                        scale: window.scale_factor(),
+                        on_open,
+                        on_menu,
+                        on_account,
+                    })
+                    .children(about),
+            )
+            .children(full)
+            .child(self.menus.clone())
+            .children(self.dialog.clone())
             .children(self.notice.clone().map(|text| Toast::new("notice", text)))
             .children(frame::caption(window, &theme))
             .children(frame::edges(window, &theme))

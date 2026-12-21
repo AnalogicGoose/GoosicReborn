@@ -8,11 +8,15 @@ use goosic_shell_support::catalog::{CardAction, PageView, Track};
 use goosic_shell_support::queue_engine::{Command, Effect, QueueTrack, Snapshot};
 
 /// What the queue asks of the player and the screen, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Order {
     Play(Track),
     SeekToStart,
     StopForSleep,
+    /// Stop, give the lease back, and answer with `ShellState::quieted`.
+    Quiet,
+    /// For the web host, which the player holds.
+    Host(crate::web_host::protocol::Command),
     /// A sentence for the listener.
     Say(String),
 }
@@ -50,6 +54,10 @@ impl ShellState {
     /// Whether the listener may move to another song now, saying why not. An advertisement is
     /// reported and played: moving on during one would be skipping it by another name.
     pub(super) fn may_change_track(&mut self) -> bool {
+        if self.changing_account() {
+            self.say("Music waits until the account has changed.");
+            return false;
+        }
         if self.advertisement {
             self.orders.push(Order::Say(
                 "Track changes wait until the advertisement finishes.".into(),
@@ -105,10 +113,14 @@ impl ShellState {
         continuation: Option<String>,
         account_id: Option<String>,
     ) {
-        // TODO(contract C1): an account's recommendations are read inside its own web profile,
-        // which the host cannot do yet. The engine answers a failed personal radio with the
-        // anonymous catalog's.
-        let connection = self.connection.as_ref().filter(|_| account_id.is_none());
+        if account_id.is_some() {
+            // The engine answers a failed personal radio with the anonymous catalog's.
+            if !self.fetch_personal_radio(request, seed, continuation) {
+                self.dispatch(Command::RadioFailed { request }, Vec::new());
+            }
+            return;
+        }
+        let connection = self.connection.as_ref();
         let Some(connection) = connection else {
             self.dispatch(Command::RadioFailed { request }, Vec::new());
             return;
@@ -149,9 +161,20 @@ impl ShellState {
     }
 
     /// A page without what the listener asked not to see.
-    pub(super) fn shown(&self, mut page: PageView) -> PageView {
+    pub(super) fn shown(&self, page: PageView) -> PageView {
+        self.shown_with(page, Vec::new()).0
+    }
+
+    /// The same, keeping each song's playlist entry beside it.
+    pub(super) fn shown_with(
+        &self,
+        mut page: PageView,
+        mut entries: Vec<Option<String>>,
+    ) -> (PageView, Vec<Option<String>>) {
+        entries.resize(page.tracks.len(), None);
         if self.settings.as_ref().is_some_and(|s| s.hide_explicit) {
-            page.tracks.retain(|track| !track.explicit);
+            let tracks = std::mem::take(&mut page.tracks).into_iter().zip(entries);
+            (page.tracks, entries) = tracks.filter(|(track, _)| !track.explicit).unzip();
             for shelf in &mut page.shelves {
                 shelf.cards.retain(
                     |card| !matches!(&card.action, Some(CardAction::Play(t)) if t.explicit),
@@ -159,7 +182,11 @@ impl ShellState {
             }
             page.shelves.retain(|shelf| !shelf.cards.is_empty());
         }
-        page
+        (page, entries)
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.orders.push(Order::Say(text.into()));
     }
 
     /// Stores a preference. One that cannot be stored still holds until Goosic quits.

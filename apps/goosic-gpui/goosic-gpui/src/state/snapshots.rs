@@ -1,8 +1,9 @@
 //! Apply service answers on the entity thread. The channel carries typed
 //! snapshots only, never a transport error that could quote request contents.
+use super::lyrics::LyricsAnswer;
 use super::{ShellState, Unavailable};
 use goosic_protocol::{AccountsSnapshot, CatalogPage, RequestPayload, SettingsSnapshot};
-use goosic_shell_support::{login, navigation::RepeatMode, queue_engine::Command};
+use goosic_shell_support::{navigation::RepeatMode, queue_engine::Command};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -16,6 +17,9 @@ pub(super) enum Reply {
     Radio(u64, Option<CatalogPage>),
     Accounts(Uuid, Option<AccountsSnapshot>),
     Settings(Uuid, Option<SettingsSnapshot>),
+    /// A change of account, answered or refused.
+    AccountChanged(Option<AccountsSnapshot>),
+    Lyrics(u64, LyricsAnswer),
 }
 
 impl ShellState {
@@ -67,54 +71,26 @@ impl ShellState {
             Reply::Radio(request, page) => self.radio_answered(request, page),
             Reply::Accounts(ticket, answer) if self.accounts_read == Some(ticket) => {
                 self.accounts_read = None;
-                let Some(snapshot) = answer else {
-                    self.accounts_failed = true;
-                    return true;
-                };
-                let old = self.accounts.as_ref();
-                if !login::accepts_snapshot_epoch(
-                    snapshot.epoch,
-                    old.map_or(0, |s| s.epoch),
-                    old.is_none(),
-                ) {
-                    return false;
+                match answer {
+                    Some(snapshot) => {
+                        if !self.take_snapshot(snapshot) {
+                            return false;
+                        }
+                    }
+                    None => {
+                        self.accounts_failed = true;
+                        self.bind_profile();
+                    }
                 }
-                let active = login::active_account(&snapshot);
-                if snapshot.active_account_id.is_some() && active.is_none() {
-                    self.accounts_failed = true;
-                    return true;
-                }
-                let previous = old.and_then(login::active_account);
-                if previous.map(|a| (&a.id, &a.webkit_profile_id))
-                    != active.map(|a| (&a.id, &a.webkit_profile_id))
-                {
-                    self.pending = None;
-                    self.page = None;
-                    self.page_failed = false;
-                    self.failed = None;
-                    self.advertisement = false;
-                    self.page_epoch = None;
-                    self.next_cursor = None;
-                    self.history.clear();
-                    self.route.clear();
-                    self.player = None;
-                    self.lyrics = None;
-                    self.dispatch(Command::Reset, Vec::new());
-                    self.orders.clear();
-                    self.dispatch(
-                        Command::SetRadioAccount {
-                            account_id: snapshot.active_account_id.clone(),
-                        },
-                        Vec::new(),
-                    );
-                }
-                self.accounts = Some(snapshot);
-                self.accounts_failed = false;
+                self.start_when_known();
             }
+            Reply::AccountChanged(answer) => self.account_changed(answer),
+            Reply::Lyrics(ticket, answer) => return self.lyrics_answered(ticket, answer),
             Reply::Settings(ticket, answer) if self.settings_read == Some(ticket) => {
                 self.settings_read = None;
                 let Some(settings) = answer else {
                     self.settings_failed = true;
+                    self.start_when_known();
                     return true;
                 };
                 if self.settings.is_none() {
@@ -130,8 +106,7 @@ impl ShellState {
                 }
                 self.settings = Some(settings);
                 self.settings_failed = false;
-                // Home can arrive before the settings that say what to leave out of it.
-                self.page = self.page.take().map(|page| self.shown(page));
+                self.start_when_known();
             }
             _ => return false,
         }

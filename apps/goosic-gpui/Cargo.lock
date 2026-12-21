@@ -2402,6 +2402,7 @@ dependencies = [
  "gpui",
  "gpui_http_client",
  "gpui_platform",
+ "image",
  "log",
  "serde",
  "serde_json",

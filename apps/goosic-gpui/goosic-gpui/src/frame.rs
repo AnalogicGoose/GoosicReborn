@@ -61,6 +61,15 @@ fn draws_caption(window: &Window) -> bool {
         || std::env::var_os("GOOSIC_CAPTION").is_some()
 }
 
+/// The room those three take, for what else is at the top trailing corner.
+pub fn caption_width(window: &Window) -> gpui::Pixels {
+    if draws_caption(window) {
+        Size::CAPTION_WIDTH * 3.
+    } else {
+        px(0.)
+    }
+}
+
 /// Minimise, Maximise or Restore, and Close, at the top trailing corner.
 pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
     if !draws_caption(window) {

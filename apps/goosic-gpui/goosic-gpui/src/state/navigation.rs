@@ -1,10 +1,13 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
+use super::library::{one_grid, Asked};
+use super::place::bare_playlist;
 use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
 use goosic_protocol::{CatalogPage, RequestPayload, ResponseEnvelope};
-use goosic_shell_support::catalog::PageView;
+use goosic_shell_support::catalog::{PageView, Track};
 use goosic_shell_support::client::ServiceClient;
-use goosic_shell_support::navigation::Route;
+use goosic_shell_support::navigation::{EntityReference, Route};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,6 +16,8 @@ pub(super) enum Direction {
     Replace,
     Back,
     Continue,
+    /// The page on screen, read again behind the listener.
+    Refresh,
 }
 
 pub(super) struct Pending {
@@ -25,6 +30,19 @@ pub(super) struct Pending {
 pub(super) struct Connection {
     pub(super) client: Arc<ServiceClient>,
     pub(super) replies: mpsc::UnboundedSender<Reply>,
+}
+
+/// What answered a page: its rows' playlist entries, and whether the account's reader did.
+#[derive(Default)]
+pub(super) struct Origin {
+    pub(super) entries: Vec<Option<String>>,
+    pub(super) personal: bool,
+}
+
+/// A copy of a page the account answered, for the next visit.
+pub(super) struct Copy {
+    page: PageView,
+    entries: Vec<Option<String>>,
 }
 
 /// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
@@ -69,50 +87,152 @@ impl ShellState {
         route: String,
         direction: Direction,
     ) -> Result<(), Unavailable> {
-        let place = Place::parse(&route);
-        if place == Some(Place::Route(Route::Search)) {
-            // The Search page before a search is the shell's own; there is nothing to read.
+        let place = Place::parse(&route).ok_or(Unavailable("catalog route"))?;
+        if matches!(place, Place::Route(Route::Search | Route::Settings))
+            || place.needs_account() && !self.personal()
+        {
+            // Settings and the Search page before a search are the shell's own, and what only an
+            // account has is asked for by signing in. There is nothing to read.
             let ticket = self.begin_page(route, direction);
             self.finish_page(ticket, Some(CatalogPage::default()));
             return Ok(());
         }
-        let (read, asked) = place
-            .and_then(|place| place.read())
-            .ok_or(Unavailable("catalog route"))?;
-        let connection = self.connection.as_ref().ok_or(Unavailable("service"))?;
-        let client = connection.client.clone();
-        let replies = connection.replies.clone();
-        let mut request = RequestPayload::default();
-        let command = if matches!(direction, Direction::Continue) {
-            if self.pending.is_some()
-                || self.page.is_none()
-                || self.page_epoch != self.account_scope()
-            {
-                return Err(Unavailable("continuation"));
+        if direction == Direction::Continue {
+            return self.read_more(route);
+        }
+        let reader = place.personal_reader().filter(|_| self.personal());
+        if let Some(reader) = reader {
+            let quick = direction != Direction::Refresh && self.show_copy(&route, direction);
+            let ticket = self.begin_page(route, if quick { Direction::Refresh } else { direction });
+            let asked = Asked::Page {
+                ticket,
+                place: place.clone(),
+            };
+            if !self.read(reader, None, asked) && !self.read_catalog(ticket, &place) {
+                self.finish_page(ticket, None);
+                return Err(Unavailable("account"));
             }
-            request.continuation = Some(
-                self.next_cursor
-                    .clone()
-                    .filter(|c| !c.is_empty())
-                    .ok_or(Unavailable("cursor"))?,
-            );
-            "catalog.continue"
-        } else {
-            request = asked;
-            read
-        };
+            return Ok(());
+        }
         let ticket = self.begin_page(route, direction);
-        if client
-            .send(command, request, move |result| {
-                let page = result.ok().and_then(answered);
-                let _ = replies.unbounded_send(Reply::Page(ticket, page));
-            })
-            .is_none()
-        {
+        if !self.read_catalog(ticket, &place) {
             self.finish_page(ticket, None);
             return Err(Unavailable("service"));
         }
         Ok(())
+    }
+
+    /// Asks the public catalog for a page already begun. False when it cannot answer it.
+    pub(super) fn read_catalog(&mut self, ticket: u64, place: &Place) -> bool {
+        let Some((command, request)) = place.read() else {
+            return false;
+        };
+        self.send_page(ticket, command, request)
+    }
+
+    fn send_page(&self, ticket: u64, command: &str, request: RequestPayload) -> bool {
+        let Some(connection) = self.connection.as_ref() else {
+            return false;
+        };
+        let replies = connection.replies.clone();
+        connection
+            .client
+            .send(command, request, move |result| {
+                let page = result.ok().and_then(answered);
+                let _ = replies.unbounded_send(Reply::Page(ticket, page));
+            })
+            .is_some()
+    }
+
+    fn read_more(&mut self, route: String) -> Result<(), Unavailable> {
+        if self.pending.is_some() || self.page.is_none() || self.page_epoch != self.account_scope()
+        {
+            return Err(Unavailable("continuation"));
+        }
+        let cursor = self.next_cursor.clone().filter(|c| !c.is_empty());
+        let cursor = cursor.ok_or(Unavailable("cursor"))?;
+        // A cursor means something only to the reader that issued it.
+        let sent = if self.page_is_personal {
+            let place = Place::parse(&route).ok_or(Unavailable("catalog route"))?;
+            let reader = place.personal_reader().ok_or(Unavailable("reader"))?;
+            let handle = cursor.parse().map_err(|_| Unavailable("cursor"))?;
+            let ticket = self.begin_page(route, Direction::Continue);
+            // The rest of the account's page is never the catalog's to give.
+            let asked = Asked::More(ticket);
+            (ticket, self.read(reader, Some(handle), asked))
+        } else {
+            let ticket = self.begin_page(route, Direction::Continue);
+            let request = RequestPayload {
+                continuation: Some(cursor),
+                ..Default::default()
+            };
+            (ticket, self.send_page(ticket, "catalog.continue", request))
+        };
+        if !sent.1 {
+            self.finish_page(sent.0, None);
+            return Err(Unavailable("service"));
+        }
+        Ok(())
+    }
+
+    /// Reads the page on screen again without taking it away.
+    pub(super) fn refresh_page(&mut self) {
+        if self.pending.is_none() && !self.route.is_empty() {
+            let _ = self.browse(self.route.clone(), Direction::Refresh);
+        }
+    }
+
+    /// Opens a page as it was at the last visit, while it is read again.
+    fn show_copy(&mut self, route: &str, direction: Direction) -> bool {
+        let Some(copy) = self.copies.get(route) else {
+            return false;
+        };
+        let (page, entries) = (copy.page.clone(), copy.entries.clone());
+        self.pending = None;
+        self.arrive(route.to_owned(), direction);
+        self.page_failed = false;
+        self.failed = None;
+        self.page_epoch = self.account_scope();
+        self.page_is_personal = true;
+        self.next_cursor = None;
+        self.put_page(page, entries);
+        true
+    }
+
+    /// Moves to `route`, leaving the way back that `direction` asks for.
+    fn arrive(&mut self, route: String, direction: Direction) {
+        match direction {
+            Direction::Back => {
+                self.history.pop();
+            }
+            Direction::Push if !self.route.is_empty() && self.route != route => {
+                self.history.push(std::mem::take(&mut self.route));
+            }
+            _ => {}
+        }
+        if self.route != route {
+            self.track_order = Default::default();
+            self.track_filter.clear();
+        }
+        self.shown_playlist = match Place::parse(&route) {
+            Some(Place::Entity {
+                entity: EntityReference::Playlist(id),
+                ..
+            }) => Some(bare_playlist(&id).to_owned()),
+            _ => None,
+        };
+        self.route = route;
+        self.remember_route();
+    }
+
+    fn put_page(&mut self, page: PageView, entries: Vec<Option<String>>) {
+        self.page = Some(page);
+        self.row_entries = entries;
+        if let Some((key, shuffle)) = self.play_when_shown.take() {
+            if key == self.route {
+                self.play_page(shuffle);
+            }
+        }
     }
 
     pub(super) fn current_page_request(&self, ticket: u64) -> bool {
@@ -123,8 +243,10 @@ impl ShellState {
     pub fn loading(&self) -> Option<&str> {
         self.pending
             .as_ref()
-            .filter(|p| p.direction != Direction::Continue)
+            .filter(|p| !matches!(p.direction, Direction::Continue | Direction::Refresh))
             .map(|p| p.route.as_str())
+            // Before the account and the settings are known, the first page is on its way.
+            .or(self.starting.as_deref())
     }
 
     /// The page asked for last, when it did not load.
@@ -186,43 +308,86 @@ impl ShellState {
     }
 
     pub(super) fn finish_page(&mut self, ticket: u64, page: Option<CatalogPage>) -> bool {
+        self.finish_page_from(ticket, page, Origin::default())
+    }
+
+    /// The account's reader answered. Its cursor stands for one only the host knows.
+    pub(super) fn finish_personal(
+        &mut self,
+        ticket: u64,
+        mut page: CatalogPage,
+        entries: Vec<Option<String>>,
+        cursor: Option<NonZeroU64>,
+    ) -> bool {
+        page.next_cursor = cursor.map(|handle| handle.to_string());
+        let origin = Origin {
+            entries,
+            personal: true,
+        };
+        self.finish_page_from(ticket, Some(page), origin)
+    }
+
+    fn finish_page_from(&mut self, ticket: u64, page: Option<CatalogPage>, origin: Origin) -> bool {
         let Some(request) = self.pending.take_if(|p| p.ticket == ticket) else {
             return false;
         };
         if request.epoch != self.account_scope() {
             return false;
         }
+        let refresh = request.direction == Direction::Refresh;
         let Some(page) = page else {
-            self.page_failed = true;
-            self.failed = Some((request.route, request.direction));
+            // The copy on screen stands.
+            if !refresh {
+                self.page_failed = true;
+                self.failed = Some((request.route, request.direction));
+            }
             return false;
         };
-        let mut view = self.shown(PageView::from_wire(&page));
-        let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
-        match request.direction {
-            Direction::Continue => {
-                let Some(previous) = self.page.as_ref() else {
-                    return false;
-                };
-                if cursor.is_some() && cursor == self.next_cursor {
-                    // Do not create an infinite scroll loop or imply completeness.
-                    cursor = None;
-                    view.truncated = true;
-                }
-                view = previous.appending(&view);
-            }
-            Direction::Back => {
-                self.history.pop();
-            }
-            Direction::Push if !self.route.is_empty() && self.route != request.route => {
-                self.history.push(std::mem::take(&mut self.route));
-            }
-            _ => {}
+        if refresh && self.route != request.route {
+            return false;
         }
-        self.route = request.route;
+        let mut entries: Vec<Option<String>> = Vec::new();
+        if !origin.entries.is_empty() {
+            // Beside the rows the page keeps, which are the ones that can be played.
+            entries = page
+                .tracks
+                .iter()
+                .zip(origin.entries)
+                .filter(|(item, _)| Track::from_catalog(item).is_some())
+                .map(|(_, entry)| entry)
+                .collect();
+        }
+        let (mut view, mut entries) = self.shown_with(PageView::from_wire(&page), entries);
+        let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
+        if request.direction == Direction::Continue {
+            let Some(previous) = self.page.as_ref() else {
+                return false;
+            };
+            if cursor.is_some() && cursor == self.next_cursor {
+                // Do not create an infinite scroll loop or imply completeness.
+                cursor = None;
+                view.truncated = true;
+            }
+            view = previous.appending(&view);
+            let mut all = std::mem::take(&mut self.row_entries);
+            all.append(&mut entries);
+            entries = all;
+        }
+        if matches!(Place::parse(&request.route), Some(Place::Library(_))) {
+            view = one_grid(view);
+        }
+        if origin.personal && request.direction != Direction::Continue {
+            let copy = Copy {
+                page: view.clone(),
+                entries: entries.clone(),
+            };
+            self.copies.insert(request.route.clone(), copy);
+        }
+        self.arrive(request.route, request.direction);
         self.page_epoch = request.epoch;
-        self.page = Some(view);
+        self.page_is_personal = origin.personal;
         self.next_cursor = cursor;
+        self.put_page(view, entries);
         true
     }
 }

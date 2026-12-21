@@ -6,9 +6,61 @@ use goosic_shell_support::queue_engine::LaunchSurface;
 /// Never part of a route, an id or a title, so it can divide them.
 const SEPARATOR: char = '\u{1f}';
 
+/// One of the library's lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Playlists,
+    Albums,
+    Artists,
+    Subscriptions,
+}
+
+impl Section {
+    /// In the order the library's picker shows them.
+    pub const ALL: [Section; 4] = [
+        Section::Playlists,
+        Section::Albums,
+        Section::Artists,
+        Section::Subscriptions,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Playlists => "Playlists",
+            Section::Albums => "Albums",
+            Section::Artists => "Artists",
+            Section::Subscriptions => "Subscriptions",
+        }
+    }
+
+    pub(super) fn browse_id(self) -> &'static str {
+        match self {
+            Section::Playlists => "FEmusic_liked_playlists",
+            Section::Albums => "FEmusic_liked_albums",
+            // The artists of the songs in the library. The other list is the channels the
+            // account subscribes to, which is empty for most listeners.
+            Section::Artists => "FEmusic_library_corpus_track_artists",
+            Section::Subscriptions => "FEmusic_library_corpus_artists",
+        }
+    }
+
+    pub(super) fn from_label(label: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|one| one.label() == label)
+    }
+}
+
+/// A playlist's id without the prefix that turns it into a page's.
+pub(super) fn bare_playlist(id: &str) -> &str {
+    id.strip_prefix("VL").unwrap_or(id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Route(Route),
+    /// The library, which the shared `library` route opens on its playlists.
+    Library(Section),
+    /// What the account listened to.
+    History,
     /// What a submitted search found. The Search page before one is its `Route`.
     Search {
         query: String,
@@ -25,6 +77,9 @@ impl Place {
     pub fn key(&self) -> String {
         match self {
             Place::Route(route) => route.raw_value().into(),
+            Place::Library(Section::Playlists) => Route::Library.raw_value().into(),
+            Place::Library(section) => ["library", section.label()].join(&SEPARATOR.to_string()),
+            Place::History => "history".into(),
             Place::Search { query, filter } => {
                 let query = query.replace(SEPARATOR, " ");
                 ["search", filter.protocol_name(), &query].join(&SEPARATOR.to_string())
@@ -43,8 +98,16 @@ impl Place {
     }
 
     pub fn parse(key: &str) -> Option<Place> {
-        if let Some(route) = Route::from_raw(key) {
-            return Some(Place::Route(route));
+        match Route::from_raw(key) {
+            Some(Route::Library) => return Some(Place::Library(Section::Playlists)),
+            Some(route) => return Some(Place::Route(route)),
+            None => {}
+        }
+        if key == "history" {
+            return Some(Place::History);
+        }
+        if let Some(section) = key.strip_prefix("library\u{1f}") {
+            return Section::from_label(section).map(Place::Library);
         }
         if let Some(search) = key.strip_prefix("search\u{1f}") {
             let (filter, query) = search.split_once(SEPARATOR)?;
@@ -84,6 +147,9 @@ impl Place {
                 };
                 return Some(("catalog.search", request));
             }
+            Place::Library(_) | Place::History => return None,
+            // Liked Music is a playlist only its account can open.
+            _ if self.is_liked_music() => return None,
             Place::Route(route) => ("catalog.browse", route.catalog_route()?.into()),
             Place::Entity { entity, .. } => match entity {
                 EntityReference::Album(id) => ("catalog.album", id.clone()),
@@ -102,6 +168,7 @@ impl Place {
     /// Where a song on this page was chosen, which decides whether the page plays in order.
     pub(super) fn surface(&self) -> LaunchSurface {
         match self {
+            _ if self.is_liked_music() => LaunchSurface::LikedMusic,
             Place::Entity { entity, .. } => match entity {
                 EntityReference::Album(_) => LaunchSurface::Album,
                 EntityReference::Artist(_) => LaunchSurface::Artist,
@@ -109,7 +176,7 @@ impl Place {
                 EntityReference::Category(_) => LaunchSurface::Shelf,
             },
             Place::Search { .. } => LaunchSurface::Search,
-            Place::Route(_) => LaunchSurface::Shelf,
+            Place::Route(_) | Place::Library(_) | Place::History => LaunchSurface::Shelf,
         }
     }
 }
@@ -120,10 +187,15 @@ mod tests {
 
     #[test]
     fn a_place_survives_the_history() {
-        for route in Route::ALL {
+        for route in Route::ALL.into_iter().filter(|one| *one != Route::Library) {
             let place = Place::Route(route);
             assert_eq!(Place::parse(&place.key()), Some(place));
         }
+        for section in Section::ALL {
+            let place = Place::Library(section);
+            assert_eq!(Place::parse(&place.key()), Some(place));
+        }
+        assert_eq!(Place::parse(&Place::History.key()), Some(Place::History));
         for filter in SearchFilter::ALL {
             let place = Place::Search {
                 query: "who are you?".into(),
@@ -143,6 +215,19 @@ mod tests {
             };
             assert_eq!(Place::parse(&place.key()), Some(place));
         }
+    }
+
+    #[test]
+    fn what_only_an_account_has_is_never_asked_of_the_catalog() {
+        let liked = Place::Entity {
+            entity: EntityReference::Playlist("VLLM".into()),
+            title: "Liked Music".into(),
+        };
+        for place in [Place::Library(Section::Albums), Place::History, liked] {
+            assert!(place.needs_account() && place.read().is_none());
+            assert!(place.personal_reader().is_some());
+        }
+        assert!(Place::Route(Route::Charts).personal_reader().is_none());
     }
 
     #[test]

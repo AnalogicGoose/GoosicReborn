@@ -4,16 +4,15 @@
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
-use goosic_gpui_kit::{icon, Button, Icon, ListRow, Menu, MenuItem, Size, Space, TextRole, Theme};
-use goosic_shell_support::catalog::Track;
-use goosic_shell_support::navigation::EntityReference;
+use goosic_gpui_kit::{icon, Button, Icon, ListRow, Size, Space, TextRole, Theme};
 use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
 use gpui::{
-    div, prelude::*, px, retain_all, uniform_list, Context, Entity, MouseButton, Pixels, Point,
-    ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    div, prelude::*, px, retain_all, uniform_list, Context, Entity, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window,
 };
 
-use crate::page::{cover, Choice, OnChoose};
+use crate::menus::{with_menu, From, Kind};
+use crate::page::{cover, OnChoose};
 
 /// A song on its way to another place in the queue, and what follows the pointer meanwhile.
 #[derive(Clone)]
@@ -46,8 +45,6 @@ pub struct QueuePanel {
     scroll: UniformListScrollHandle,
     /// The clock Clear and Undo are timed by.
     started: Instant,
-    /// The row whose menu is open, and where.
-    menu: Option<(u64, Point<Pixels>)>,
 }
 
 impl QueuePanel {
@@ -57,7 +54,6 @@ impl QueuePanel {
             choose,
             scroll: UniformListScrollHandle::new(),
             started: Instant::now(),
-            menu: None,
         }
     }
 
@@ -109,86 +105,6 @@ impl QueuePanel {
         .detach();
     }
 
-    fn row_menu(
-        &self,
-        entry: u64,
-        at: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Menu> {
-        let state = self.state.read(cx);
-        let queue = state.queue();
-        let place = queue.entries.iter().position(|one| *one == entry)?;
-        let track: Track = state.queue_track(entry)?.clone();
-        let panel = cx.entity().downgrade();
-        let act = |act: fn(&mut QueuePanel, u64, &mut Context<QueuePanel>)| {
-            let panel = panel.clone();
-            move |_: &mut Window, cx: &mut gpui::App| {
-                let _ = panel.update(cx, |panel, cx| act(panel, entry, cx));
-            }
-        };
-        let open = |entity: EntityReference, title: String| {
-            let choose = self.choose.clone();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                choose(Choice::Open(entity.clone(), title.clone()), window, cx)
-            }
-        };
-        let mut menu = Menu::new("queue-menu", track.title.clone())
-            .anchor(at)
-            .item(
-                MenuItem::new("move-up", "Move Up")
-                    .icon(Icon::ChevronUpDown)
-                    .shortcut("Alt+Up")
-                    .disabled(place == 0)
-                    .on_click(act(|panel, entry, cx| panel.shift(entry, true, cx))),
-            )
-            .item(
-                MenuItem::new("move-down", "Move Down")
-                    .icon(Icon::ChevronDown)
-                    .shortcut("Alt+Down")
-                    .disabled(place + 1 == queue.entries.len())
-                    .on_click(act(|panel, entry, cx| panel.shift(entry, false, cx))),
-            );
-        if track.album_id.is_some() || track.artist_id.is_some() {
-            menu = menu.item(MenuItem::separator());
-        }
-        if let Some(id) = track.album_id.clone() {
-            menu = menu.item(
-                MenuItem::new("go-to-album", "Go to Album")
-                    .icon(Icon::Albums)
-                    .on_click(open(EntityReference::Album(id), track.album.clone())),
-            );
-        }
-        if let Some(id) = track.artist_id.clone() {
-            menu = menu.item(
-                MenuItem::new("go-to-artist", "Go to Artist")
-                    .icon(Icon::Artists)
-                    .on_click(open(EntityReference::Artist(id), track.artist.clone())),
-            );
-        }
-        let focus = window.focused(cx);
-        Some(
-            menu.item(MenuItem::separator())
-                .item(
-                    MenuItem::new("remove", "Remove from Queue")
-                        .icon(Icon::Trash)
-                        .disabled(queue.current == Some(place))
-                        .on_click(act(|panel, entry, cx| {
-                            panel.ask(cx, |state| state.remove_from_queue(entry))
-                        })),
-                )
-                .on_dismiss(move |window, cx| {
-                    let _ = panel.update(cx, |panel, cx| {
-                        panel.menu = None;
-                        cx.notify();
-                    });
-                    if let Some(focus) = &focus {
-                        window.focus(focus, cx);
-                    }
-                }),
-        )
-    }
-
     fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.state.read(cx);
         let queue = state.queue();
@@ -235,13 +151,6 @@ impl QueuePanel {
             .on_drop(cx.listener(move |panel, dragged: &Dragged, _, cx| {
                 panel.ask(cx, |state| state.move_in_queue(dragged.entry, index));
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |panel, event: &gpui::MouseDownEvent, _, cx| {
-                    panel.menu = Some((entry, event.position));
-                    cx.notify();
-                }),
-            )
             .on_key_down(
                 cx.listener(move |panel, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
@@ -258,7 +167,11 @@ impl QueuePanel {
                     cx.stop_propagation();
                 }),
             )
-            .child(row)
+            .child(with_menu(
+                row,
+                Kind::Song(Box::new(track.clone()), From::Queue(entry)),
+                &self.choose,
+            ))
             .into_any_element()
     }
 }
@@ -274,9 +187,6 @@ impl Render for QueuePanel {
             .is_some_and(|deadline| self.now() < deadline);
         let count = queue.entries.len();
         let scale = window.scale_factor();
-        let menu = self
-            .menu
-            .and_then(|(entry, at)| self.row_menu(entry, at, window, cx));
         let list = if count == 0 {
             div()
                 .flex_1()
@@ -381,6 +291,5 @@ impl Render for QueuePanel {
                     }),
             )
             .child(list)
-            .children(menu)
     }
 }

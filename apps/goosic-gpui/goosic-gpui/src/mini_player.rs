@@ -1,0 +1,292 @@
+//! The mini player: a small window of its own that keeps above the others (NativeMacMiniPlayer).
+//! Pointing at it swaps the song's name for its controls; Lyrics and Up Next open under it.
+//!
+//! It plays nothing itself. The main window's player does, and this asks for what it can do.
+
+use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::{
+    artwork, focus_navigation, Icon, IconButton, Size, Slider, Space, TextRole, Theme,
+};
+use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, Pixels, Subscription, Window};
+
+use crate::frame;
+use crate::lyrics_view::LyricsView;
+use crate::menus::{Kind, Menus};
+use crate::page::{cover, Choice, OnChoose};
+use crate::player::Player;
+use crate::player_bar::{now_playing, timeline, transport, volume_icon, Transport};
+use crate::queue_panel::QueuePanel;
+use crate::shell::Panel;
+use crate::shortcuts::shortcut;
+
+const EXPANDED: Pixels = px(560.);
+const COVER: Pixels = px(40.);
+
+pub struct MiniPlayer {
+    state: Entity<ShellState>,
+    player: Entity<Player>,
+    lyrics: Entity<LyricsView>,
+    queue: Entity<QueuePanel>,
+    menus: Entity<Menus>,
+    pane: Option<Panel>,
+    volume_open: bool,
+    hovered: bool,
+    choose: OnChoose,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl MiniPlayer {
+    /// `choose` answers in the main window all but a menu, which opens in this one.
+    pub fn new(
+        state: Entity<ShellState>,
+        player: Entity<Player>,
+        choose: OnChoose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
+        let choose: OnChoose = {
+            let (menus, main) = (menus.clone(), choose);
+            std::rc::Rc::new(move |choice, window, cx| match choice {
+                Choice::Menu(kind, at, above) => {
+                    menus.update(cx, |menus, cx| menus.open(kind, at, above, window, cx))
+                }
+                other => main(other, window, cx),
+            })
+        };
+        let lyrics = cx.new(|cx| LyricsView::new(state.clone(), player.clone(), false, cx));
+        let queue = cx.new(|_| QueuePanel::new(state.clone(), choose.clone()));
+        let subscriptions = [
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe(&player, |_, _, cx| cx.notify()),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            state,
+            player,
+            lyrics,
+            queue,
+            menus,
+            pane: None,
+            volume_open: false,
+            hovered: false,
+            choose,
+            focus,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn toggle(&mut self, pane: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = (self.pane != Some(pane)).then_some(pane);
+        match self.pane {
+            Some(Panel::Lyrics) => {
+                self.lyrics.update(cx, |lyrics, cx| lyrics.follow(cx));
+                self.state.update(cx, |state, cx| {
+                    state.load_lyrics(false);
+                    cx.notify();
+                });
+            }
+            Some(Panel::UpNext) => self.queue.read(cx).show_current(cx),
+            None => {}
+        }
+        let height = if self.pane.is_some() {
+            EXPANDED
+        } else {
+            Size::MINI_PLAYER_HEIGHT
+        };
+        let width = window.viewport_size().width;
+        window.resize(gpui::size(width, height));
+        cx.notify();
+    }
+
+    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let volume = self.player.read(cx).volume_position();
+        let speaker = IconButton::new("mini-volume", volume_icon(volume), "Volume").on_click(
+            cx.listener(|mini, _, _, cx| {
+                mini.volume_open = !mini.volume_open;
+                cx.notify();
+            }),
+        );
+        let row = div().relative().flex().flex_1().items_center();
+        if self.volume_open {
+            let set = self.player.clone();
+            return row.gap(Space::S).px(Space::S).child(speaker).child(
+                div().flex_1().child(
+                    Slider::new("mini-volume-slider", "Volume", volume as f32)
+                        .value_text(format!("{:.0}%", volume * 100.))
+                        .on_change(move |value, _, cx| {
+                            set.update(cx, |player, cx| {
+                                player.set_volume_position(value.into(), cx)
+                            });
+                        }),
+                ),
+            );
+        }
+        let (more, show) = (self.choose.clone(), self.choose.clone());
+        row.justify_between()
+            .child(
+                IconButton::new("mini-show", Icon::FullPlayer, "Show in Goosic").on_click(
+                    move |_, window, cx| {
+                        show(Choice::ShowMain, window, cx);
+                        window.remove_window();
+                    },
+                ),
+            )
+            .child(IconButton::new("mini-more", Icon::More, "More").on_click(
+                move |event, window, cx| {
+                    let menu = Choice::Menu(Kind::Player, event.position(), false);
+                    more(menu, window, cx)
+                },
+            ))
+            .child(
+                IconButton::new("mini-lyrics", Icon::Lyrics, "Lyrics")
+                    .selected(self.pane == Some(Panel::Lyrics))
+                    .on_click(
+                        cx.listener(|mini, _, window, cx| mini.toggle(Panel::Lyrics, window, cx)),
+                    ),
+            )
+            .child(
+                IconButton::new("mini-queue", Icon::Queue, "Up Next")
+                    .selected(self.pane == Some(Panel::UpNext))
+                    .on_click(
+                        cx.listener(|mini, _, window, cx| mini.toggle(Panel::UpNext, window, cx)),
+                    ),
+            )
+            .child(speaker)
+            .child(
+                IconButton::new("mini-close", Icon::Close, "Close the mini player")
+                    .glyph_size(px(13.))
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+    }
+}
+
+impl Render for MiniPlayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (title, subtitle) = now_playing(&self.state, &self.player, cx);
+        let url = {
+            let song = self.player.read(cx).song.as_ref();
+            song.and_then(|song| song.thumbnail.clone())
+        };
+        let art = cover(url.as_deref(), COVER, window.scale_factor());
+        let (name, small) = (
+            theme.text(TextRole::PlayerTitle),
+            theme.text(TextRole::PlayerSubtitle),
+        );
+        // The keyboard finds the controls without a pointer.
+        let shows = self.hovered || self.volume_open || !self.focus.is_focused(window);
+        let words = div()
+            .id("mini-song")
+            .role(gpui::Role::Group)
+            .aria_label(title.clone())
+            .aria_description(subtitle.clone())
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(name.size)
+                    .line_height(px(18.))
+                    .font_weight(name.weight)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(small.size)
+                    .line_height(px(16.))
+                    .text_color(small.color)
+                    .truncate()
+                    .child(subtitle),
+            );
+        let header = div()
+            .relative()
+            .flex_none()
+            .h(COVER)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(artwork(art, COVER, false, &theme))
+            .map(|row| {
+                if shows {
+                    row.child(self.controls(cx))
+                } else {
+                    row.child(words)
+                }
+            });
+        let pane = self.pane.map(|pane| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .border_t_1()
+                .border_color(theme.colors.hairline)
+                .child(match pane {
+                    Panel::Lyrics => self.lyrics.clone().into_any_element(),
+                    Panel::UpNext => div()
+                        .size_full()
+                        .pt(Space::M)
+                        .child(self.queue.clone())
+                        .into_any_element(),
+                })
+        });
+        let keys = self.choose.clone();
+        focus_navigation(div().id("mini-player").track_focus(&self.focus))
+            .on_hover(cx.listener(|mini, over, _, cx| {
+                mini.hovered = *over;
+                cx.notify();
+            }))
+            .on_key_down(
+                cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
+                    let control = !mini.focus.is_focused(window);
+                    let mac = cfg!(target_os = "macos");
+                    if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
+                        let keys = keys.clone();
+                        window.defer(cx, move |window, cx| {
+                            keys(Choice::Shortcut(pressed), window, cx)
+                        });
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.colors.background)
+            .text_color(theme.colors.text_primary)
+            .font_family(".SystemUIFont")
+            .flex()
+            .flex_col()
+            .child(frame::drag_band("mini-band", window, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .h(Size::MINI_PLAYER_HEIGHT)
+                    .p(Space::L)
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(header)
+                    .child(timeline(&self.player, cx).large())
+                    .child(
+                        transport(
+                            &self.state,
+                            &self.player,
+                            Transport {
+                                mode: px(17.),
+                                skip: px(25.),
+                                play: px(32.),
+                                button: px(34.),
+                                play_button: px(40.),
+                            },
+                            cx,
+                        )
+                        .justify_between(),
+                    ),
+            )
+            .children(pane)
+            .child(self.menus.clone())
+            .children(frame::edges(window, &theme))
+    }
+}
