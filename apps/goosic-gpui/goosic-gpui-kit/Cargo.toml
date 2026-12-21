@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 spark_glass.workspace = true
+unicode-segmentation = "1"

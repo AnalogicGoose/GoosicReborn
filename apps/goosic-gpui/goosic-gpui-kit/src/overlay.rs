@@ -1,0 +1,623 @@
+//! Things that float above the page: [`Popover`], [`Menu`], [`tooltip`] and [`Toast`].
+//!
+//! Popovers and menus are drawn with GPUI's `deferred(anchored(..))`, which paints them after
+//! everything else so nothing can cover them, and snaps them inside the window. They sit on a
+//! `Glass::Card` surface (solid under reduced transparency, which `glass_surface` handles).
+//! Dismissal is the screen's decision: the component reports a mouse down outside it or Escape
+//! through `on_dismiss` and never closes itself, because only the screen owns whether it is open.
+
+use std::rc::Rc;
+
+use gpui::{
+    anchored, deferred, div, point, prelude::*, px, AnyView, App, Context, ElementId, Entity,
+    FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
+    Size as GpuiSize, Window,
+};
+
+use crate::components::{focus_ring, text};
+use crate::components::{Button, ButtonStyle, OnClick};
+use crate::glass::glass_surface;
+use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
+
+/// What a menu item or a dismissal does.
+pub type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Space kept between an overlay and the window's edge.
+const WINDOW_MARGIN: Pixels = px(8.);
+
+// ── Placement ───────────────────────────────────────────────────────────────────────────────
+
+/// Where a context menu opens: at the pointer.
+pub fn context_menu_position(event: &MouseDownEvent) -> Point<Pixels> {
+    event.position
+}
+
+/// The top-left corner that keeps a box of `size` anchored at `anchor` inside a window of
+/// `window_size`, `margin` from every edge. A box too large for the window pins to the margin.
+pub fn clamp_to_window(
+    anchor: Point<Pixels>,
+    size: GpuiSize<Pixels>,
+    window_size: GpuiSize<Pixels>,
+    margin: Pixels,
+) -> Point<Pixels> {
+    let axis = |anchor: f32, size: f32, window: f32, margin: f32| {
+        let max = window - size - margin;
+        anchor.min(max).max(margin)
+    };
+    point(
+        px(axis(
+            f32::from(anchor.x),
+            f32::from(size.width),
+            f32::from(window_size.width),
+            f32::from(margin),
+        )),
+        px(axis(
+            f32::from(anchor.y),
+            f32::from(size.height),
+            f32::from(window_size.height),
+            f32::from(margin),
+        )),
+    )
+}
+
+/// The next enabled index when moving `delta` (1 or -1) from `current`, wrapping around. With
+/// nothing highlighted, Down finds the first enabled row and Up the last.
+pub fn step_highlight(enabled: &[bool], current: Option<usize>, delta: i32) -> Option<usize> {
+    let count = enabled.len() as i32;
+    if count == 0 || !enabled.iter().any(|e| *e) {
+        return None;
+    }
+    let mut index = match current {
+        Some(c) => c as i32,
+        None if delta > 0 => -1,
+        None => count,
+    };
+    for _ in 0..count {
+        index = (index + delta).rem_euclid(count);
+        if enabled[index as usize] {
+            return Some(index as usize);
+        }
+    }
+    None
+}
+
+// ── Shared state: focus and highlight ───────────────────────────────────────────────────────
+
+struct OverlayState {
+    focus: FocusHandle,
+    focused: bool,
+    highlight: Option<usize>,
+}
+
+fn overlay_state(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<OverlayState> {
+    let state = window.use_keyed_state((id.clone(), "overlay"), cx, |_, cx| OverlayState {
+        focus: cx.focus_handle(),
+        focused: false,
+        highlight: None,
+    });
+    // Take keyboard focus once when the overlay appears, so Escape and the arrows reach it.
+    let needs_focus = !state.read(cx).focused;
+    if needs_focus {
+        let focus = state.read(cx).focus.clone();
+        state.update(cx, |s, _| s.focused = true);
+        focus.focus(window, cx);
+    }
+    state
+}
+
+// ── Popover ─────────────────────────────────────────────────────────────────────────────────
+
+/// Content on a card of glass, floating at a point.
+#[derive(IntoElement)]
+pub struct Popover {
+    id: ElementId,
+    label: SharedString,
+    anchor: Point<Pixels>,
+    children: Vec<gpui::AnyElement>,
+    on_dismiss: Option<Callback>,
+}
+
+impl Popover {
+    /// `label` is what a screen reader calls the dialog.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            anchor: point(px(0.), px(0.)),
+            children: Vec::new(),
+            on_dismiss: None,
+        }
+    }
+
+    /// The window position of its top-left corner; it snaps inside the window.
+    pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    /// Called on a mouse down outside the popover and on Escape.
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Popover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let state = overlay_state(&self.id, window, cx);
+        let focus = state.read(cx).focus.clone();
+        let dismiss_out = self.on_dismiss.clone();
+        let dismiss_key = self.on_dismiss;
+        let surface = div()
+            .id(self.id)
+            .role(Role::Dialog)
+            .aria_label(self.label)
+            .track_focus(&focus)
+            .relative()
+            .rounded(Radius::POPOVER)
+            .p(Space::M)
+            .child(glass_surface(Glass::Card, &theme))
+            .children(self.children)
+            .on_mouse_down_out(move |_, window, cx| {
+                if let Some(dismiss) = &dismiss_out {
+                    dismiss(window, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if let Some(dismiss) = &dismiss_key {
+                        dismiss(window, cx);
+                    }
+                }
+            });
+        deferred(
+            anchored()
+                .position(self.anchor)
+                .snap_to_window_with_margin(WINDOW_MARGIN)
+                .child(surface),
+        )
+        .priority(1)
+    }
+}
+
+// ── Menu ────────────────────────────────────────────────────────────────────────────────────
+
+enum MenuEntry {
+    Item(MenuItem),
+    Separator,
+}
+
+/// One row of a [`Menu`], or [`MenuItem::separator`].
+pub struct MenuItem {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<SharedString>,
+    shortcut: Option<SharedString>,
+    disabled: bool,
+    destructive: bool,
+    on_click: Option<Callback>,
+    separator: bool,
+}
+
+impl MenuItem {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            disabled: false,
+            destructive: false,
+            on_click: None,
+            separator: false,
+        }
+    }
+
+    /// A line between groups of items: `menu.item(MenuItem::separator())`.
+    pub fn separator() -> Self {
+        let mut item = Self::new("separator", "");
+        item.separator = true;
+        item
+    }
+
+    /// A glyph drawn before the label, as text, until the kit's icon set lands.
+    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// The shortcut as text, shown at the trailing edge and announced to screen readers.
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Draws the label in the warning colour: Delete, Remove, Sign out.
+    pub fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// A list of actions on a popover. A "More" button and a right-click both open one.
+#[derive(IntoElement)]
+pub struct Menu {
+    id: ElementId,
+    label: SharedString,
+    anchor: Point<Pixels>,
+    entries: Vec<MenuEntry>,
+    on_dismiss: Option<Callback>,
+}
+
+impl Menu {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            anchor: point(px(0.), px(0.)),
+            entries: Vec::new(),
+            on_dismiss: None,
+        }
+    }
+
+    pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    pub fn item(mut self, item: MenuItem) -> Self {
+        self.entries.push(if item.separator {
+            MenuEntry::Separator
+        } else {
+            MenuEntry::Item(item)
+        });
+        self
+    }
+
+    /// Called on a mouse down outside, on Escape, and after any item runs.
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Menu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let state = overlay_state(&self.id, window, cx);
+        let focus = state.read(cx).focus.clone();
+        let highlight = state.read(cx).highlight;
+        let dismiss = self.on_dismiss;
+
+        // What each enabled-or-not row does, by row index among items, for the keyboard.
+        let mut enabled = Vec::new();
+        let mut actions: Vec<Option<Callback>> = Vec::new();
+        let size_of_set = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e, MenuEntry::Item(_)))
+            .count();
+        for entry in &self.entries {
+            if let MenuEntry::Item(item) = entry {
+                enabled.push(!item.disabled);
+                actions.push(item.on_click.clone());
+            }
+        }
+
+        let mut rows = Vec::new();
+        let mut index = 0usize;
+        for entry in self.entries {
+            let item = match entry {
+                MenuEntry::Separator => {
+                    rows.push(
+                        div()
+                            .h(px(1.))
+                            .my(Space::XS)
+                            .mx(Space::S)
+                            .bg(theme.colors.hairline)
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                MenuEntry::Item(item) => item,
+            };
+            let position = index;
+            index += 1;
+            // No control turns red (Palette.xaml): a destructive item is marked by its wording and its
+            // place at the end of the menu, and keeps the neutral primary colour.
+            let fg = theme.colors.text_primary;
+            let highlighted = highlight == Some(position);
+            let mut row = div()
+                .id(item.id)
+                .role(Role::MenuItem)
+                .aria_label(item.label.clone())
+                .aria_position_in_set(position + 1)
+                .aria_size_of_set(size_of_set)
+                .flex()
+                .items_center()
+                .gap(Space::S)
+                .h(px(32.))
+                .px(Space::S)
+                .rounded(Radius::ROW)
+                .when(highlighted, |row| row.bg(theme.colors.fill_hover));
+            if let Some(shortcut) = &item.shortcut {
+                row = row.aria_keyshortcuts(shortcut.clone());
+            }
+            if highlighted {
+                // The highlight is the menu's keyboard focus: the fill says where it is, and the
+                // ring (shared with every other control) says it is the keyboard's.
+                row = row
+                    .relative()
+                    .aria_active_descendant()
+                    .child(focus_ring(&theme, Radius::ROW));
+            }
+            row = row
+                .child(
+                    text(TextRole::Body, &theme)
+                        .w(px(20.))
+                        .flex_none()
+                        .text_color(fg)
+                        .children(item.icon),
+                )
+                .child(
+                    text(TextRole::Body, &theme)
+                        .flex_1()
+                        .text_color(fg)
+                        .child(item.label),
+                )
+                .children(
+                    item.shortcut
+                        .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
+                );
+            row = if item.disabled {
+                row.aria_description("Unavailable").opacity(0.4)
+            } else {
+                let colors_hover = theme.colors.fill_hover;
+                let action = item.on_click;
+                let dismiss = dismiss.clone();
+                row.cursor_pointer()
+                    .hover(move |style| style.bg(colors_hover))
+                    .on_click(move |_, window, cx| {
+                        if let Some(action) = &action {
+                            action(window, cx);
+                        }
+                        if let Some(dismiss) = &dismiss {
+                            dismiss(window, cx);
+                        }
+                    })
+            };
+            rows.push(row.into_any_element());
+        }
+
+        let dismiss_out = dismiss.clone();
+        let list = div()
+            .id(self.id)
+            .role(Role::Menu)
+            .aria_label(self.label)
+            .track_focus(&focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .min_w(px(200.))
+            .p(Space::XS)
+            .rounded(Radius::POPOVER)
+            .child(glass_surface(Glass::Card, &theme))
+            .children(rows)
+            .on_mouse_down_out(move |_, window, cx| {
+                if let Some(dismiss) = &dismiss_out {
+                    dismiss(window, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                let key = event.keystroke.key.as_str();
+                match key {
+                    "escape" => {
+                        if let Some(dismiss) = &dismiss {
+                            dismiss(window, cx);
+                        }
+                    }
+                    "down" | "up" => {
+                        let delta = if key == "down" { 1 } else { -1 };
+                        state.update(cx, |s, cx| {
+                            s.highlight = step_highlight(&enabled, s.highlight, delta);
+                            cx.notify();
+                        });
+                    }
+                    "enter" => {
+                        let Some(position) = state.read(cx).highlight else {
+                            return;
+                        };
+                        if let Some(Some(action)) = actions.get(position) {
+                            action(window, cx);
+                            if let Some(dismiss) = &dismiss {
+                                dismiss(window, cx);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        deferred(
+            anchored()
+                .position(self.anchor)
+                .snap_to_window_with_margin(WINDOW_MARGIN)
+                .child(list),
+        )
+        .priority(1)
+    }
+}
+
+// ── Tooltip ─────────────────────────────────────────────────────────────────────────────────
+
+struct TooltipView {
+    text: SharedString,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        text(TextRole::Secondary, &theme)
+            .relative()
+            .px(Space::S)
+            .py(Space::XS)
+            .rounded(Radius::CONTROL)
+            .text_color(theme.colors.text_primary)
+            .child(glass_surface(Glass::Card, &theme))
+            .child(self.text.clone())
+    }
+}
+
+/// A tooltip for GPUI's `.tooltip(...)` on a stateful element:
+/// `div().id("x").tooltip(tooltip("Shuffle"))`. The accessible name stays on the control itself.
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_window, cx| cx.new(|_| TooltipView { text: text.clone() }).into()
+}
+
+// ── Toast ───────────────────────────────────────────────────────────────────────────────────
+
+/// A transient notice at the bottom of the window, above the player pill. When it appears and
+/// goes away is the screen's business; this only draws it. Place it in a `relative` root.
+#[derive(IntoElement)]
+pub struct Toast {
+    id: ElementId,
+    message: SharedString,
+    action: Option<(SharedString, OnClick)>,
+}
+
+impl Toast {
+    pub fn new(id: impl Into<ElementId>, message: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            message: message.into(),
+            action: None,
+        }
+    }
+
+    /// A button after the message, such as "Undo".
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some((label.into(), Rc::new(on_click)));
+        self
+    }
+}
+
+impl RenderOnce for Toast {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let above_player = Size::PLAYER_BOTTOM_CLEARANCE + Size::PLAYER_HEIGHT + Space::M;
+        let action_id = (self.id.clone(), "action");
+        let bubble = div()
+            .id(self.id)
+            .role(Role::Status)
+            .aria_label(self.message.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(Space::M)
+            .py(Space::S)
+            .px(Space::L)
+            .rounded(Radius::POPOVER)
+            .child(glass_surface(Glass::Card, &theme))
+            .child(text(TextRole::Body, &theme).child(self.message))
+            .children(self.action.map(|(label, on_click)| {
+                Button::new(action_id, label)
+                    .style(ButtonStyle::Plain)
+                    .on_click(move |event, window, cx| on_click(event, window, cx))
+            }));
+        div()
+            .absolute()
+            .bottom(above_player)
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(bubble)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sz(w: f32, h: f32) -> GpuiSize<Pixels> {
+        GpuiSize {
+            width: px(w),
+            height: px(h),
+        }
+    }
+
+    #[test]
+    fn clamp_leaves_a_fitting_box_alone() {
+        let p = clamp_to_window(
+            point(px(100.), px(50.)),
+            sz(200., 100.),
+            sz(800., 600.),
+            px(8.),
+        );
+        assert_eq!((f32::from(p.x), f32::from(p.y)), (100., 50.));
+    }
+
+    #[test]
+    fn clamp_pulls_a_box_back_from_the_right_and_bottom() {
+        let p = clamp_to_window(
+            point(px(790.), px(590.)),
+            sz(200., 100.),
+            sz(800., 600.),
+            px(8.),
+        );
+        assert_eq!((f32::from(p.x), f32::from(p.y)), (592., 492.));
+    }
+
+    #[test]
+    fn clamp_keeps_the_margin_on_the_left_and_top() {
+        let p = clamp_to_window(point(px(-5.), px(0.)), sz(10., 10.), sz(800., 600.), px(8.));
+        assert_eq!((f32::from(p.x), f32::from(p.y)), (8., 8.));
+    }
+
+    #[test]
+    fn clamp_pins_an_oversized_box_to_the_margin() {
+        let p = clamp_to_window(
+            point(px(300.), px(300.)),
+            sz(900., 700.),
+            sz(800., 600.),
+            px(8.),
+        );
+        assert_eq!((f32::from(p.x), f32::from(p.y)), (8., 8.));
+    }
+
+    #[test]
+    fn highlight_skips_disabled_rows_and_wraps() {
+        let enabled = [true, false, true];
+        assert_eq!(step_highlight(&enabled, None, 1), Some(0));
+        assert_eq!(step_highlight(&enabled, Some(0), 1), Some(2));
+        assert_eq!(step_highlight(&enabled, Some(2), 1), Some(0));
+        assert_eq!(step_highlight(&enabled, None, -1), Some(2));
+        assert_eq!(step_highlight(&enabled, Some(0), -1), Some(2));
+    }
+
+    #[test]
+    fn highlight_with_nothing_enabled_is_none() {
+        assert_eq!(step_highlight(&[false, false], None, 1), None);
+        assert_eq!(step_highlight(&[], None, 1), None);
+    }
+}

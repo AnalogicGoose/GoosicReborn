@@ -15,51 +15,55 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-20):** phase 0 scaffold on `feature/gpui-scaffold`.
+**Doing (2026-12-21):** kit additions on `feature/gpui-kit-more`, stacked on #412: icon set,
+focus rings, `Skeleton`, `HeroHeader`, and anonymous artwork loading in the shell.
 
-- Done in the scaffold:
-  - the spike moved into `apps/goosic-gpui` as one workspace: `goosic-gpui`, `goosic-gpui-kit`,
-    `goosic-web-host` and the vendored fork;
-  - C4, the tokens, in `goosic-gpui-kit/src/tokens.rs`;
-  - C3, the first components, in `goosic-gpui-kit/src/components.rs`;
-  - the fork's change list in `vendor/README.md`;
-  - AGENTS.md §4 and §8, and CLAUDE.md, updated to the plan's decisions.
-- **Landed?** Not yet. The scaffold pull request into `feature/gpui-shell` is open for review.
-  When it merges, this line changes to "Scaffold landed", and Codex and Gemini cut their
-  branches from `feature/gpui-shell`.
+- Open: #406 (scaffold, contract; both reviews addressed, waiting for re-review), #412 (kit core,
+  Windows on wgpu).
+- Reviewed: #407 and #408 (approve; both need a rebase onto `feature/gpui-scaffold`), #409
+  (merged into the scaffold), #410 (C1, approve; `personal.page` items need artist, duration,
+  explicit and thumbnail before phase 2).
 
 **Next up:**
 
-1. Fork: a disabled state in the accessibility tree, and the tree published on the first request.
-2. Fork: Windows on the wgpu renderer (`vendor/gpui_platform_windows-0.3.0/src/graphics.rs`).
-3. Kit: `TextField` with input-method support, `ScrollView` with edge fades, focus rings, the icon
-   set, `Segmented`, `Menu` and `ContextMenu`, `Popover`, `Tooltip`, `Toast`, `Skeleton`.
-4. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
-5. Screens: the player bar on C2, with seek, volume and like.
-6. Screens: Home on C2 with real artwork.
-7. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
+1. Check Tab focus rings live (the Tab binding is new; the first capture was cropped wrong).
+2. Migrate `helper.rs` to C1 once #410 merges.
+3. Screens: the window frame and the adaptive sidebar (rail, docked, overlay).
+4. Screens: the player bar on C2, with seek, volume and like.
+5. Screens: Home on C2 with real artwork.
+6. Phase 2 screens: search, Explore, Charts, Moods & genres, New releases, album, playlist and
    artist pages, context menus.
-8. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
+7. Phase 3 screens: full player with backdrop, mini player, lyrics effects, motion.
 
-**Awaiting live check:** nothing yet.
+**Awaiting live check:**
 
-**Blocked on:** nothing.
+- Windows drawing through wgpu (`vendor/gpui_platform_windows-0.3.0/src/wgpu_graphics.rs`): first
+  Gemini's Windows CI build, then a window with glass on a real Windows machine.
+- `TextField` with a Japanese input method, on all three systems.
+
+**Blocked on:** C2 (`ShellState`, Codex) for the screens. The layout rules in PARITY.md
+(`WindowLayout.Classify`, `SidebarDocks`, `PlayerPlacement`, two-row pill) are rules, so they
+belong in C2 or `goosic-shell-support`, not in the shell. Until then the kit work above.
+
+**Asks of Codex** (rules I draw but must not copy into the shell):
+
+- The full player's mesh: palette extraction, seeded layout and drift motion live only in the
+  WinUI and Swift copies (`ViewModels/NowPlayingMesh.cs`, `Core/NowPlayingMesh.swift`, both GPL
+  with the previous Goosic's notice). Phase 3 needs it in `goosic-shell-support`.
+- The window layout rules above.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
 
-**Doing:** #409 merged into #406, security finding resolved at 66b09bb. C1 #410,
-guest dispatch #411 and C2 #413 await review. Reviewed #412, requested accessibility fixes.
-C2 maps 93 operations. The navigation branch connects guest browse, Back, cancellation
-and playback acknowledgements (#414). Continuation and retry use PageView on
-`feature/gpui-state-continuation`. 79 operations still refuse.
+**Doing:** #409 merged into #406. The security finding is resolved. See #415 for state progress.
 
 **Next up:**
 
-1. Coordinate the screen binding with Claude on #414. Continue with host transport.
-2. Finish C1 volume bootstrap, ad-safe seek, play outcomes and isolated profiles.
-   Remove the spike guest load when Claude migrates helper.rs.
-3. Sign-in, private catalog, likes, library, playlist editing and continuation counts.
-4. Lyrics, saved queue, sleep timer, stall recovery and page swaps.
+1. C2 #413, navigation #414 and continuation #415 await review. Guest dispatch #411 uses C1 #410.
+2. Observer target parameterised on `feature/gpui-host-transport`. Next, bootstrap volume.
+3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
+   WebKitGTK; per-account profiles.
+4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
+5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.
 
 **Awaiting live check:** guest transport on Windows and Linux after client migration.
 
@@ -67,18 +71,16 @@ and playback acknowledgements (#414). Continuation and retry use PageView on
 
 ## Gemini (Ultron): CI, platforms, packaging, audits. Team: helium
 
-**Doing:** one-shot review of #406, then CI and `PARITY.md` stacked on `feature/gpui-scaffold`.
+**Doing (2026-12-20):** reviewed #406; opened #407 (CI for `apps/goosic-gpui`) and `PARITY.md` (`feature/gpui-parity`); starting Phase 1 headless wgpu glass snapshots, Windows installer + Linux Flatpak packaging, and SMTC + MPRIS transport next.
 
-**Next up** (Gemini rewrites this list as it goes):
+**Next up:**
 
-1. CI for `apps/goosic-gpui` on Windows, Linux and macOS runners.
-2. `PARITY.md` from the WinUI sources.
-3. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
-4. SMTC and MPRIS for play, pause, next and previous.
-5. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
-6. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
+1. Headless glass snapshots in CI; the first Windows installer and Flatpak builds.
+2. SMTC and MPRIS for play, pause, next and previous.
+3. Phase 2: Settings, account screens, sidebar customization, tray, updater, Discord presence.
+4. Phase 3: the full media-control surface, start-up, single instance, close-to-keep-playing,
    Narrator and Orca audits.
 
 **Awaiting live check:** nothing yet.
 
-**Blocked on:** nothing.
+**Blocked on:** #406 cross-platform fork/feature fixes before `shell-gpui` passes on Windows and compiles the Wayland/X11 + wgpu path on Linux.

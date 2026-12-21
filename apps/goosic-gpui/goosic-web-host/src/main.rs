@@ -15,58 +15,35 @@
 //! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
 //! never needs to host a web engine itself.
 
-use std::io::{BufRead, Write};
+mod input;
+use std::io::Write;
 
 use goosic_shell_support::bridge;
-use serde::{Deserialize, Serialize};
+use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 
-/// What the shell asks for.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "command", rename_all = "camelCase")]
-enum Command {
-    /// Load `videoId` for the lease generation Rust just granted.
-    #[serde(rename_all = "camelCase")]
-    Load {
-        video_id: String,
-        generation: u64,
-    },
-    Play,
-    Pause,
-    Quit,
+// Remove when the scaffold client migrates to C1. Only its guest load is accepted.
+#[derive(serde::Deserialize)]
+#[serde(tag = "command", deny_unknown_fields)]
+enum Spike {
+    #[serde(rename = "load", rename_all = "camelCase")]
+    Load { video_id: String, generation: u64 },
 }
 
-/// What the helper reports.
-#[derive(Debug, Serialize)]
-#[serde(tag = "event", rename_all = "camelCase")]
-enum Report {
-    Ready {
-        engine: &'static str,
-    },
-    /// A bridge message that passed every check, numbered for the lease.
-    #[serde(rename_all = "camelCase")]
-    Sample {
-        generation: u64,
-        sequence: u64,
-        state: String,
-        position: f64,
-        duration: f64,
-        advertisement: bool,
-    },
-    Rejected {
-        reason: String,
-    },
-    Error {
-        message: String,
-    },
+fn error(code: Code) {
+    report(&Report::Error {
+        code,
+        request_id: None,
+    });
 }
 
 enum UserEvent {
     Command(Command),
     StdinClosed,
+    Invalid,
     /// A message from the page, with the URL of the document that sent it.
     Bridge {
         url: String,
@@ -77,38 +54,20 @@ enum UserEvent {
 fn report(report: &Report) {
     let mut out = std::io::stdout().lock();
     if let Ok(line) = serde_json::to_string(report) {
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+            // A renderer without a client must never keep playing.
+            std::process::exit(1);
+        }
     }
 }
 
-const ENGINE: &str = if cfg!(target_os = "macos") {
-    "WKWebView"
+const ENGINE: Engine = if cfg!(target_os = "macos") {
+    Engine::WKWebView
 } else if cfg!(target_os = "windows") {
-    "WebView2"
+    Engine::WebView2
 } else {
-    "WebKitGTK"
+    Engine::WebKitGTK
 };
-
-/// The shared observer, pointed at `wry`'s message channel.
-///
-/// The observer in `goosic-shell-support` posts an object to
-/// `window.webkit.messageHandlers.goosicBridge`, which only WebKit has. `wry` gives every engine
-/// `window.ipc.postMessage(string)` instead. A real helper would have the shared crate take the
-/// post target as a parameter; the spike rewrites the two places and refuses to run if they move.
-fn observer_for_wry(token: &str, generation: u64, video_id: &str) -> Result<String, String> {
-    let script = bridge::observer_script(token, generation, video_id);
-    let guard = "!window.webkit?.messageHandlers?.goosicBridge";
-    let post = "window.webkit.messageHandlers.goosicBridge.postMessage({";
-    let close = "buffering, sampledAt\n    });";
-    if !(script.contains(guard) && script.contains(post) && script.contains(close)) {
-        return Err("the shared observer changed shape; update observer_for_wry".into());
-    }
-    Ok(script
-        .replace(guard, "!window.ipc")
-        .replace(post, "window.ipc.postMessage(JSON.stringify({")
-        .replace(close, "buffering, sampledAt\n    }));"))
-}
 
 /// The current load: its identity, and the checks every bridge message has to pass.
 struct Load {
@@ -149,48 +108,94 @@ fn main() {
     let mut load: Option<Load> = None;
     let mut lease: Option<Lease> = None;
 
+    let mut guest = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
             Event::UserEvent(UserEvent::StdinClosed)
-            | Event::UserEvent(UserEvent::Command(Command::Quit)) => {
-                // The shell went away: so does the music.
+            | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Invalid) => error(Code::InvalidCommand),
+            Event::UserEvent(UserEvent::Command(Command::Open { webkit_profile_id })) => {
+                if webkit_profile_id == bridge::GUEST_PROFILE_ID.to_string() {
+                    guest = true;
+                } else {
+                    // TODO(contract C1): never open a personal account in the guest store.
+                    error(Code::Unavailable);
+                }
+            }
+            Event::UserEvent(UserEvent::Command(command)) if !guest => {
+                let request_id = match command {
+                    Command::Begin { request_id }
+                    | Command::Cancel { request_id }
+                    | Command::Read { request_id, .. } => Some(request_id),
+                    _ => None,
+                };
+                report(&Report::Error {
+                    code: Code::NoProfile,
+                    request_id,
+                });
+            }
+            Event::UserEvent(UserEvent::Command(Command::Close { webkit_profile_id })) => {
+                if webkit_profile_id != bridge::GUEST_PROFILE_ID.to_string() {
+                    error(Code::NoProfile);
+                    return;
+                }
+                guest = false;
+                web_view = None;
+                load = None;
+            }
+            Event::UserEvent(UserEvent::Command(
+                Command::Begin { request_id }
+                | Command::Cancel { request_id }
+                | Command::Read { request_id, .. },
+            )) => {
+                // TODO(contract C1): private reads and sign-in need isolated profiles.
+                report(&Report::Error {
+                    code: Code::Unavailable,
+                    request_id: Some(request_id),
+                });
             }
             Event::UserEvent(UserEvent::Command(Command::Load {
                 video_id,
                 generation,
+                start_position,
+                volume,
             })) => {
-                if !bridge::is_valid_video_id(&video_id) {
-                    report(&Report::Error {
-                        message: "not a video id".into(),
+                if lease.as_ref().is_some_and(|l| generation < l.generation) {
+                    report(&Report::Rejected {
+                        reason: Rejection::StaleGeneration,
                     });
                     return;
                 }
+                // The previous document, and its observer, go with the old web view.
+                web_view = None;
+                load = None;
                 if lease.as_ref().map(|lease| lease.generation) != Some(generation) {
                     lease = Some(Lease {
                         generation,
                         sequence: 0,
                     });
                 }
+                // TODO(contract C1): refuse until volume bootstrap and ad-safe resume are wired.
+                if start_position != 0.0 || volume != 1.0 {
+                    error(Code::Unavailable);
+                    return;
+                }
                 let token = uuid::Uuid::new_v4().to_string();
-                let observer = match observer_for_wry(&token, generation, &video_id) {
-                    Ok(observer) => observer,
-                    Err(message) => {
-                        report(&Report::Error { message });
-                        return;
-                    }
-                };
-                // The previous document, and its observer, go with the old web view.
-                web_view = None;
+                let observer = bridge::observer_script_for(
+                    &token,
+                    generation,
+                    &video_id,
+                    bridge::ObserverTarget::Wry,
+                );
                 match build_web_view(&window, &video_id, &observer, proxy.clone()) {
                     Ok(view) => web_view = Some(view),
                     Err(_) => {
-                        report(&Report::Error {
-                            message: "web view unavailable".into(),
-                        });
+                        error(Code::Unavailable);
                         return;
                     }
                 }
@@ -203,14 +208,41 @@ fn main() {
                     play_requests: 0,
                 });
             }
-            Event::UserEvent(UserEvent::Command(Command::Play)) => {
-                if let Some(view) = &web_view {
-                    let _ = view.evaluate_script(&bridge::play_script(true));
-                }
-            }
-            Event::UserEvent(UserEvent::Command(Command::Pause)) => {
-                if let Some(view) = &web_view {
-                    let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
+            Event::UserEvent(UserEvent::Command(command)) => {
+                let (Some(view), Some(current)) = (&web_view, &mut load) else {
+                    report(&Report::Rejected {
+                        reason: Rejection::StaleGeneration,
+                    });
+                    return;
+                };
+                let script = match command {
+                    Command::Play { generation } if generation == current.generation => {
+                        bridge::play_script(true)
+                    }
+                    Command::Pause { generation } if generation == current.generation => {
+                        current.play_requests = bridge::PLAY_ATTEMPTS;
+                        bridge::PAUSE_SCRIPT.into()
+                    }
+                    Command::Volume { generation, volume } if generation == current.generation => {
+                        format!(
+                            "(() => {{ const m = {}; if (m) m.volume = {volume}; }})()",
+                            bridge::ACTIVE_MEDIA_ELEMENT_SCRIPT
+                        )
+                    }
+                    Command::Seek { generation, .. } if generation == current.generation => {
+                        // TODO(contract C1): seek must check for ads at the point of execution.
+                        error(Code::Unavailable);
+                        return;
+                    }
+                    _ => {
+                        report(&Report::Rejected {
+                            reason: Rejection::StaleGeneration,
+                        });
+                        return;
+                    }
+                };
+                if view.evaluate_script(&script).is_err() {
+                    error(Code::Unavailable);
                 }
             }
             Event::UserEvent(UserEvent::Bridge { url, body }) => {
@@ -230,17 +262,36 @@ fn main() {
                                 let _ = view.evaluate_script(&bridge::play_script(false));
                             }
                         }
-                        lease.sequence += 1;
+                        let Some(sequence) = lease
+                            .sequence
+                            .checked_add(1)
+                            .and_then(std::num::NonZeroU64::new)
+                        else {
+                            web_view = None;
+                            *control_flow = ControlFlow::Exit;
+                            return;
+                        };
+                        lease.sequence = sequence.get();
                         report(&Report::Sample {
                             generation: lease.generation,
-                            sequence: lease.sequence,
-                            state: event.state,
+                            sequence,
+                            state: match event.state.as_str() {
+                                "playing" => State::Playing,
+                                "paused" => State::Paused,
+                                "ended" => State::Ended,
+                                _ => return,
+                            },
+                            buffering: event.buffering.unwrap_or(false),
+                            volume: event.volume,
+                            muted: event.muted,
                             position: event.current_time,
                             duration: event.duration,
                             advertisement: event.is_advertisement,
                         });
                     }
-                    Err(reason) => report(&Report::Rejected { reason }),
+                    Err(_) => report(&Report::Rejected {
+                        reason: Rejection::InvalidSample,
+                    }),
                 }
             }
             _ => {}
@@ -337,16 +388,30 @@ fn build_web_view(
 
 fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Command>(&line) {
-                Ok(command) => {
-                    let _ = proxy.send_event(UserEvent::Command(command));
-                }
-                Err(_) => eprintln!("goosic-web-host: invalid command"),
+        let mut stdin = std::io::stdin().lock();
+        while let Ok(Some(bytes)) = input::frame(&mut stdin) {
+            let event = match serde_json::from_slice::<Command>(&bytes) {
+                Ok(command) => UserEvent::Command(command),
+                Err(_) => match serde_json::from_slice::<Spike>(&bytes) {
+                    Ok(Spike::Load {
+                        video_id,
+                        generation,
+                    }) if bridge::is_valid_video_id(&video_id) => {
+                        let _ = proxy.send_event(UserEvent::Command(Command::Open {
+                            webkit_profile_id: bridge::GUEST_PROFILE_ID.to_string(),
+                        }));
+                        UserEvent::Command(Command::Load {
+                            video_id,
+                            generation,
+                            start_position: 0.0,
+                            volume: 1.0,
+                        })
+                    }
+                    _ => UserEvent::Invalid,
+                },
+            };
+            if proxy.send_event(event).is_err() {
+                return;
             }
         }
         let _ = proxy.send_event(UserEvent::StdinClosed);

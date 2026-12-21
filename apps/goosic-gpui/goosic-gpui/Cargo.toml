@@ -17,8 +17,13 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 env_logger = "0.11"
+log = "0.4"
 futures = "0.3"
 raw-window-handle = "0.6"
+# Anonymous artwork fetching (artwork.rs). Cookies are a cargo feature of ureq and stay off, so the
+# agent has no jar to share. http_client is the crate GPUI's own HttpClient trait comes from.
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+http_client = { package = "gpui_http_client", version = "=0.3.0" }
 
 # The in-process WKWebView host from the spike, kept for comparison with goosic-web-host
 # (GOOSIC_SPIKE_IN_PROCESS=1). macOS is a development platform for this shell, not a product one.

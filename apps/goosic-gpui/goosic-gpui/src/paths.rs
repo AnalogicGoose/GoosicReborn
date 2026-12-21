@@ -12,7 +12,10 @@ fn executable(name: &str) -> String {
 }
 
 fn beside_this_program(name: &str) -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?.parent()?.join(executable(name));
+    let path = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join(executable(name));
     path.is_file().then_some(path)
 }
 

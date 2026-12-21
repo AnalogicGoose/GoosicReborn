@@ -5,19 +5,21 @@
 //! A Home screen laid out like the Mac app's: a glass sidebar, shelves of cards, and a floating
 //! glass player pill. The glass is SparkGlass, drawn by the spike's patched GPUI wgpu renderer.
 
-mod paths;
+mod artwork;
+mod gallery;
 mod helper;
+mod paths;
 mod playback;
 
-use gpui::{
-    prelude::*, div, px, rgb, size, App, Bounds, Context, Role, SharedString, Window, WindowBounds,
-    WindowOptions,
-};
-use gpui_platform::application;
 use goosic_gpui_kit::{
     glass_surface, Artwork, ButtonStyle, Card, Glass, Heading, IconButton, ListRow, Radius, Shelf,
     Size, Slider, Space, TextRole, Theme,
 };
+use gpui::{
+    div, prelude::*, px, rgb, size, App, Bounds, Context, Role, SharedString, Window, WindowBounds,
+    WindowOptions,
+};
+use gpui_platform::application;
 
 struct Sample {
     title: &'static str,
@@ -28,21 +30,93 @@ struct Sample {
 }
 
 const LISTEN_AGAIN: &[Sample] = &[
-    Sample { title: "So High", subtitle: "Song • Doja Cat", from: 0x8e2de2, to: 0xf000ff, angle: 135. },
-    Sample { title: "夜に駆ける", subtitle: "Song • YOASOBI", from: 0xff0844, to: 0xffb199, angle: 200. },
-    Sample { title: "봄날", subtitle: "Song • BTS", from: 0x43e97b, to: 0x38f9d7, angle: 45. },
-    Sample { title: "تملي معاك", subtitle: "أغنية • عمرو دياب", from: 0xfa709a, to: 0xfee140, angle: 90. },
-    Sample { title: "🔥 Hot Hits 🎧", subtitle: "Playlist • 50 songs", from: 0x30cfd0, to: 0x330867, angle: 160. },
-    Sample { title: "Perfect Strangers", subtitle: "Song • Jonas Blue", from: 0x00c6fb, to: 0x005bea, angle: 300. },
+    Sample {
+        title: "So High",
+        subtitle: "Song • Doja Cat",
+        from: 0x8e2de2,
+        to: 0xf000ff,
+        angle: 135.,
+    },
+    Sample {
+        title: "夜に駆ける",
+        subtitle: "Song • YOASOBI",
+        from: 0xff0844,
+        to: 0xffb199,
+        angle: 200.,
+    },
+    Sample {
+        title: "봄날",
+        subtitle: "Song • BTS",
+        from: 0x43e97b,
+        to: 0x38f9d7,
+        angle: 45.,
+    },
+    Sample {
+        title: "تملي معاك",
+        subtitle: "أغنية • عمرو دياب",
+        from: 0xfa709a,
+        to: 0xfee140,
+        angle: 90.,
+    },
+    Sample {
+        title: "🔥 Hot Hits 🎧",
+        subtitle: "Playlist • 50 songs",
+        from: 0x30cfd0,
+        to: 0x330867,
+        angle: 160.,
+    },
+    Sample {
+        title: "Perfect Strangers",
+        subtitle: "Song • Jonas Blue",
+        from: 0x00c6fb,
+        to: 0x005bea,
+        angle: 300.,
+    },
 ];
 
 const DAILY: &[Sample] = &[
-    Sample { title: "Discover Mix", subtitle: "RAAHIIM, Jackson 5", from: 0x2b5876, to: 0x4e4376, angle: 120. },
-    Sample { title: "Purpose Is Glorious", subtitle: "Natalie Holt • 8.8M plays", from: 0xf6d365, to: 0xfda085, angle: 30. },
-    Sample { title: "SI NO ES CONTIGO", subtitle: "Cris Mj, Kali Uchis", from: 0x0f2027, to: 0x2c5364, angle: 180. },
-    Sample { title: "아무노래", subtitle: "Zico • 120M plays", from: 0xa18cd1, to: 0xfbc2eb, angle: 250. },
-    Sample { title: "GIRLS", subtitle: "The Kid LAROI • 69M plays", from: 0xff9a9e, to: 0xfecfef, angle: 10. },
-    Sample { title: "Mind Over Matter", subtitle: "Young the Giant", from: 0x13547a, to: 0x80d0c7, angle: 330. },
+    Sample {
+        title: "Discover Mix",
+        subtitle: "RAAHIIM, Jackson 5",
+        from: 0x2b5876,
+        to: 0x4e4376,
+        angle: 120.,
+    },
+    Sample {
+        title: "Purpose Is Glorious",
+        subtitle: "Natalie Holt • 8.8M plays",
+        from: 0xf6d365,
+        to: 0xfda085,
+        angle: 30.,
+    },
+    Sample {
+        title: "SI NO ES CONTIGO",
+        subtitle: "Cris Mj, Kali Uchis",
+        from: 0x0f2027,
+        to: 0x2c5364,
+        angle: 180.,
+    },
+    Sample {
+        title: "아무노래",
+        subtitle: "Zico • 120M plays",
+        from: 0xa18cd1,
+        to: 0xfbc2eb,
+        angle: 250.,
+    },
+    Sample {
+        title: "GIRLS",
+        subtitle: "The Kid LAROI • 69M plays",
+        from: 0xff9a9e,
+        to: 0xfecfef,
+        angle: 10.,
+    },
+    Sample {
+        title: "Mind Over Matter",
+        subtitle: "Young the Giant",
+        from: 0x13547a,
+        to: 0x80d0c7,
+        angle: 330.,
+    },
 ];
 
 /// A public song; any YouTube Music video id works.
@@ -79,7 +153,10 @@ impl Shell {
         let (updates, mut update_rx) = futures::channel::mpsc::unbounded();
         cx.spawn(async move |this, cx| {
             while let Some(update) = update_rx.next().await {
-                if this.update(cx, |shell, cx| shell.apply(update, cx)).is_err() {
+                if this
+                    .update(cx, |shell, cx| shell.apply(update, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -90,7 +167,10 @@ impl Shell {
             let (messages, mut message_rx) = futures::channel::mpsc::unbounded();
             cx.spawn(async move |this, cx| {
                 while let Some(message) = message_rx.next().await {
-                    if this.update(cx, |shell, cx| shell.bridge(message, cx)).is_err() {
+                    if this
+                        .update(cx, |shell, cx| shell.bridge(message, cx))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -106,7 +186,10 @@ impl Shell {
             let (events, mut event_rx) = futures::channel::mpsc::unbounded();
             cx.spawn(async move |this, cx| {
                 while let Some(event) = event_rx.next().await {
-                    if this.update(cx, |shell, cx| shell.helper_event(event, cx)).is_err() {
+                    if this
+                        .update(cx, |shell, cx| shell.helper_event(event, cx))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -157,7 +240,14 @@ impl Shell {
             HelperEvent::Ready { engine } => {
                 self.status.line = format!("Playback helper ready ({engine}).");
             }
-            HelperEvent::Sample { generation, sequence, state, position, duration, advertisement } => {
+            HelperEvent::Sample {
+                generation,
+                sequence,
+                state,
+                position,
+                duration,
+                advertisement,
+            } => {
                 // The helper checked the message; Rust still decides whether the sample counts.
                 if let Some(client) = &self.client {
                     playback::report_sample(
@@ -170,10 +260,19 @@ impl Shell {
                 }
                 self.status.line = format!(
                     "{} · helper · lease generation {generation} · sample {sequence}",
-                    if advertisement { "Advertisement" } else { "Official player" },
+                    if advertisement {
+                        "Advertisement"
+                    } else {
+                        "Official player"
+                    },
                 );
                 self.apply(
-                    playback::Update::Accepted { state, position, duration, advertisement },
+                    playback::Update::Accepted {
+                        state,
+                        position,
+                        duration,
+                        advertisement,
+                    },
                     cx,
                 );
                 return;
@@ -214,7 +313,12 @@ impl Shell {
                 }
                 self.load = Some(load);
             }
-            Update::Accepted { state, position, duration, advertisement } => {
+            Update::Accepted {
+                state,
+                position,
+                duration,
+                advertisement,
+            } => {
                 self.status.state = state;
                 self.status.position = position;
                 self.status.duration = duration;
@@ -256,7 +360,11 @@ impl Shell {
                 );
                 self.status.line = format!(
                     "{} · lease generation {} · sample {}",
-                    if event.is_advertisement { "Advertisement" } else { "Official player" },
+                    if event.is_advertisement {
+                        "Advertisement"
+                    } else {
+                        "Official player"
+                    },
                     load.generation,
                     load.lease_sequence
                 );
@@ -281,7 +389,11 @@ fn clock(seconds: f64) -> String {
 }
 
 fn gradient(from: u32, to: u32, angle: f32) -> Artwork {
-    Artwork::Gradient { from: rgb(from).into(), to: rgb(to).into(), angle }
+    Artwork::Gradient {
+        from: rgb(from).into(),
+        to: rgb(to).into(),
+        angle,
+    }
 }
 
 fn shelf(id: &'static str, title: &'static str, samples: &'static [Sample]) -> Shelf {
@@ -413,13 +525,13 @@ impl Render for Shell {
                             .overflow_hidden()
                             .flex_none()
                             .child(match gradient(0x8e2de2, 0xf000ff, 135.) {
-                                Artwork::Gradient { from, to, angle } => div()
-                                    .size_full()
-                                    .bg(gpui::linear_gradient(
+                                Artwork::Gradient { from, to, angle } => {
+                                    div().size_full().bg(gpui::linear_gradient(
                                         angle,
                                         gpui::linear_color_stop(from, 0.),
                                         gpui::linear_color_stop(to, 1.),
-                                    )),
+                                    ))
+                                }
                                 _ => div(),
                             }),
                     )
@@ -447,19 +559,20 @@ impl Render for Shell {
                                     .child(status_line),
                             ),
                     )
-                    .child(div().w(px(100.)).flex_none().child(Slider::new("volume", "Volume", 0.8))),
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_none()
+                            .child(Slider::new("volume", "Volume", 0.8)),
+                    ),
             );
 
-        let like = div()
-            .absolute()
-            .top(px(196.))
-            .left(px(402.))
-            .child(
-                IconButton::new("like", "♥", "Like")
-                    .size(px(44.))
-                    .style(ButtonStyle::Glass)
-                    .on_click(|_, _, _| {}),
-            );
+        let like = div().absolute().top(px(196.)).left(px(402.)).child(
+            IconButton::new("like", "♥", "Like")
+                .size(px(44.))
+                .style(ButtonStyle::Glass)
+                .on_click(|_, _, _| {}),
+        );
 
         div()
             .size_full()
@@ -476,18 +589,25 @@ impl Render for Shell {
 
 fn main() {
     env_logger::init();
-    application().run(|cx: &mut App| {
-        cx.set_global(Theme::new(false));
-        let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    application()
+        .with_assets(goosic_gpui_kit::Assets)
+        .run(|cx: &mut App| {
+            artwork::install(cx);
+            if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
+                gallery::open(cx);
+                return;
+            }
+            cx.set_global(Theme::new(false));
+            let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| Shell::new(window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }
