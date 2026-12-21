@@ -18,7 +18,7 @@
 mod input;
 use std::io::Write;
 
-use goosic_shell_support::bridge;
+use goosic_shell_support::{bridge, official_seek::OfficialSeek};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -41,6 +41,7 @@ fn error(code: Code) {
 }
 
 enum UserEvent {
+    SeekFailed(String),
     Load {
         video_id: String,
         generation: u64,
@@ -77,6 +78,7 @@ const ENGINE: Engine = if cfg!(target_os = "macos") {
 
 /// The current load: its identity, and the checks every bridge message has to pass.
 struct Load {
+    seek: OfficialSeek,
     token: String,
     generation: u64,
     video_id: String,
@@ -123,6 +125,11 @@ fn main() {
             | Event::UserEvent(UserEvent::Command(Command::Quit {})) => {
                 web_view = None;
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::SeekFailed(token)) => {
+                if load.as_ref().is_some_and(|l| l.token == token) {
+                    error(Code::Unavailable);
+                }
             }
             Event::UserEvent(UserEvent::Invalid) => error(Code::InvalidCommand),
             Event::UserEvent(UserEvent::Command(Command::Open { webkit_profile_id })) => {
@@ -190,11 +197,6 @@ fn main() {
                         sequence: 0,
                     });
                 }
-                // TODO(contract C1): refuse until ad-safe resume is wired.
-                if start_position != 0.0 {
-                    error(Code::Unavailable);
-                    return;
-                }
                 let token = uuid::Uuid::new_v4().to_string();
                 let observer = bridge::observer_script_for(
                     &token,
@@ -216,6 +218,7 @@ fn main() {
                     }
                 }
                 load = Some(Load {
+                    seek: OfficialSeek::new(start_position),
                     token,
                     generation,
                     video_id,
@@ -242,9 +245,15 @@ fn main() {
                     Command::Volume { generation, volume } if generation == current.generation => {
                         format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
-                    Command::Seek { generation, .. } if generation == current.generation => {
-                        // TODO(contract C1): seek must check for ads at the point of execution.
-                        error(Code::Unavailable);
+                    Command::Seek {
+                        generation,
+                        position,
+                    } if generation == current.generation => {
+                        if let Some(script) = current.seek.request(&current.video_id, position) {
+                            seek(view, &script, &current.token, proxy.clone());
+                        } else {
+                            error(Code::Unavailable);
+                        }
                         return;
                     }
                     _ => {
@@ -264,6 +273,11 @@ fn main() {
                 };
                 match accept(current, &url, &body) {
                     Ok(event) => {
+                        if let (Some(view), Some(script)) =
+                            (&web_view, current.seek.observe(&event))
+                        {
+                            seek(view, &script, &current.token, proxy.clone());
+                        }
                         // Ask the page to play until it is heard playing, as the Mac host does
                         // after a load. An advertisement plays too: it is reported, never skipped.
                         if !current.heard_playing
@@ -341,6 +355,22 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
         load.heard_playing = true;
     }
     Ok(event)
+}
+
+// A callback can arrive after a new document starts in the same generation.
+// Keep the load identity inside the process and discard the raw page result.
+fn seek(view: &wry::WebView, script: &str, token: &str, proxy: EventLoopProxy<UserEvent>) {
+    let token = token.to_owned();
+    if view
+        .evaluate_script_with_callback(script, move |result| {
+            if result != "true" {
+                let _ = proxy.send_event(UserEvent::SeekFailed(token.clone()));
+            }
+        })
+        .is_err()
+    {
+        error(Code::Unavailable);
+    }
 }
 
 fn build_web_view(
@@ -449,6 +479,7 @@ mod tests {
     #[test]
     fn page_data_never_becomes_a_diagnostic_or_state() {
         let mut load = Load {
+            seek: OfficialSeek::default(),
             token: "private".into(),
             generation: 1,
             video_id: "abcdefghijk".into(),
