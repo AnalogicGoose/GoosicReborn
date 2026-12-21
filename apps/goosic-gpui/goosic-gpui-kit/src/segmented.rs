@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Window};
 
+use crate::components::{focus_ring, focus_state};
 use crate::glass::glass_surface;
-use crate::tokens::{Glass, Size, Space, TextRole, Theme};
+use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
 
 /// The index a Left or Right key moves to, or `None` at an end (the selection does not wrap).
 pub fn step_selection(selected: usize, count: usize, key: &str) -> Option<usize> {
@@ -48,25 +49,29 @@ impl Segmented {
 }
 
 impl RenderOnce for Segmented {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let count = self.items.len();
         let selected = self.selected;
         let id = self.id.clone();
         let on_select = self.on_select;
+        let (focus, ring) = focus_state(&self.id, window, cx);
 
         let mut capsule = div()
             .id(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.label)
-            .focusable()
+            .track_focus(&focus)
             .relative()
             .flex()
             .items_center()
             .gap(Space::XS)
             .p(Space::XS)
             .rounded_full()
-            .child(glass_surface(Glass::Segmented, &theme));
+            .child(glass_surface(Glass::Segmented, &theme))
+            .when(ring, |capsule| {
+                capsule.child(focus_ring(&theme, Radius::PLAYER))
+            });
 
         for (i, item) in self.items.into_iter().enumerate() {
             let is_selected = i == selected;

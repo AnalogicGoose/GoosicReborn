@@ -5,6 +5,7 @@
 //! A Home screen laid out like the Mac app's: a glass sidebar, shelves of cards, and a floating
 //! glass player pill. The glass is SparkGlass, drawn by the spike's patched GPUI wgpu renderer.
 
+mod artwork;
 mod gallery;
 mod helper;
 mod paths;
@@ -588,22 +589,25 @@ impl Render for Shell {
 
 fn main() {
     env_logger::init();
-    application().run(|cx: &mut App| {
-        if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
-            gallery::open(cx);
-            return;
-        }
-        cx.set_global(Theme::new(false));
-        let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    application()
+        .with_assets(goosic_gpui_kit::Assets)
+        .run(|cx: &mut App| {
+            artwork::install(cx);
+            if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
+                gallery::open(cx);
+                return;
+            }
+            cx.set_global(Theme::new(false));
+            let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| Shell::new(window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

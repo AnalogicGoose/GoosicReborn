@@ -14,7 +14,7 @@ use gpui::{
     Size as GpuiSize, Window,
 };
 
-use crate::components::text;
+use crate::components::{focus_ring, text};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
 use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
@@ -360,7 +360,12 @@ impl RenderOnce for Menu {
                 row = row.aria_keyshortcuts(shortcut.clone());
             }
             if highlighted {
-                row = row.aria_active_descendant();
+                // The highlight is the menu's keyboard focus: the fill says where it is, and the
+                // ring (shared with every other control) says it is the keyboard's.
+                row = row
+                    .relative()
+                    .aria_active_descendant()
+                    .child(focus_ring(&theme, Radius::ROW));
             }
             row = row
                 .child(
