@@ -1,0 +1,355 @@
+//! Goosic playback helper (spike): the hidden official web view, written once for every system.
+//!
+//! The shell starts this program as a private child, as it starts `goosic-service`, and talks
+//! to it with one JSON object per line: commands on stdin, events on stdout. Diagnostics go to
+//! stderr. The helper never talks to `goosic-service` and decides nothing about the lease: the
+//! shell claims the lease from Rust first, then tells the helper which generation to stamp on
+//! the load, and reports each sample the helper accepts back to Rust itself.
+//!
+//! What the helper owns is everything that has to behave the same on every system: the load,
+//! the shared observer, the shared validation of every bridge message, and asking the page to
+//! play until it is heard playing. `wry` puts that on WKWebView (macOS), WebView2 (Windows) and
+//! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
+//! never needs to host a web engine itself.
+
+use std::io::{BufRead, Write};
+
+use goosic_shell_support::bridge;
+use serde::{Deserialize, Serialize};
+use tao::event::{Event, StartCause};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::WindowBuilder;
+use wry::WebViewBuilder;
+
+/// What the shell asks for.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "command", rename_all = "camelCase")]
+enum Command {
+    /// Load `videoId` for the lease generation Rust just granted.
+    #[serde(rename_all = "camelCase")]
+    Load { video_id: String, generation: u64 },
+    Play,
+    Pause,
+    /// Debugging: asks the page what it has.
+    Probe,
+    Quit,
+}
+
+/// What the helper reports.
+#[derive(Debug, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+enum Report {
+    Ready { engine: &'static str },
+    /// A bridge message that passed every check, numbered for the lease.
+    #[serde(rename_all = "camelCase")]
+    Sample {
+        generation: u64,
+        sequence: u64,
+        state: String,
+        position: f64,
+        duration: f64,
+        advertisement: bool,
+    },
+    Rejected { reason: String },
+    Error { message: String },
+}
+
+enum UserEvent {
+    Command(Command),
+    StdinClosed,
+    /// A message from the page, with the URL of the document that sent it.
+    Bridge { url: String, body: String },
+}
+
+fn report(report: &Report) {
+    let mut out = std::io::stdout().lock();
+    if let Ok(line) = serde_json::to_string(report) {
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+}
+
+const ENGINE: &str = if cfg!(target_os = "macos") {
+    "WKWebView"
+} else if cfg!(target_os = "windows") {
+    "WebView2"
+} else {
+    "WebKitGTK"
+};
+
+/// The shared observer, pointed at `wry`'s message channel.
+///
+/// The observer in `goosic-shell-support` posts an object to
+/// `window.webkit.messageHandlers.goosicBridge`, which only WebKit has. `wry` gives every engine
+/// `window.ipc.postMessage(string)` instead. A real helper would have the shared crate take the
+/// post target as a parameter; the spike rewrites the two places and refuses to run if they move.
+fn observer_for_wry(token: &str, generation: u64, video_id: &str) -> Result<String, String> {
+    let script = bridge::observer_script(token, generation, video_id);
+    let guard = "!window.webkit?.messageHandlers?.goosicBridge";
+    let post = "window.webkit.messageHandlers.goosicBridge.postMessage({";
+    let close = "buffering, sampledAt\n    });";
+    if !(script.contains(guard) && script.contains(post) && script.contains(close)) {
+        return Err("the shared observer changed shape; update observer_for_wry".into());
+    }
+    Ok(script
+        .replace(guard, "!window.ipc")
+        .replace(post, "window.ipc.postMessage(JSON.stringify({")
+        .replace(close, "buffering, sampledAt\n    }));"))
+}
+
+/// The current load: its identity, and the checks every bridge message has to pass.
+struct Load {
+    token: String,
+    generation: u64,
+    video_id: String,
+    last_page_sequence: u64,
+    heard_playing: bool,
+    play_requests: u32,
+}
+
+/// The lease-wide sample sequence. It survives a new load within the same generation.
+struct Lease {
+    generation: u64,
+    sequence: u64,
+}
+
+fn main() {
+    let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    {
+        // No Dock icon and no menu: this is part of Goosic, not an app of its own.
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        event_loop.set_activation_policy(ActivationPolicy::Prohibited);
+    }
+    let proxy = event_loop.create_proxy();
+    spawn_stdin_reader(proxy.clone());
+
+    // A window the web view can live in, never shown. WebKit and WebView2 keep playing media in
+    // a hidden window; the Mac shell's one-pixel trick is for a view inside the app's own window.
+    let window = WindowBuilder::new()
+        .with_title("Goosic playback")
+        .with_visible(false)
+        .build(&event_loop)
+        .expect("the playback window");
+
+    let mut web_view: Option<wry::WebView> = None;
+    let mut load: Option<Load> = None;
+    let mut lease: Option<Lease> = None;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => report(&Report::Ready { engine: ENGINE }),
+            Event::UserEvent(UserEvent::StdinClosed)
+            | Event::UserEvent(UserEvent::Command(Command::Quit)) => {
+                // The shell went away: so does the music.
+                web_view = None;
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Command(Command::Load {
+                video_id,
+                generation,
+            })) => {
+                if !bridge::is_valid_video_id(&video_id) {
+                    report(&Report::Error {
+                        message: "not a video id".into(),
+                    });
+                    return;
+                }
+                if lease.as_ref().map(|lease| lease.generation) != Some(generation) {
+                    lease = Some(Lease {
+                        generation,
+                        sequence: 0,
+                    });
+                }
+                let token = uuid::Uuid::new_v4().to_string();
+                let observer = match observer_for_wry(&token, generation, &video_id) {
+                    Ok(observer) => observer,
+                    Err(message) => {
+                        report(&Report::Error { message });
+                        return;
+                    }
+                };
+                // The previous document, and its observer, go with the old web view.
+                web_view = None;
+                match build_web_view(&window, &video_id, &observer, proxy.clone()) {
+                    Ok(view) => web_view = Some(view),
+                    Err(error) => {
+                        report(&Report::Error {
+                            message: format!("web view: {error}"),
+                        });
+                        return;
+                    }
+                }
+                load = Some(Load {
+                    token,
+                    generation,
+                    video_id,
+                    last_page_sequence: 0,
+                    heard_playing: false,
+                    play_requests: 0,
+                });
+            }
+            Event::UserEvent(UserEvent::Command(Command::Play)) => {
+                if let Some(view) = &web_view {
+                    let _ = view.evaluate_script(&bridge::play_script(true));
+                }
+            }
+            Event::UserEvent(UserEvent::Command(Command::Probe)) => {
+                if let Some(view) = &web_view {
+                    let _ = view.evaluate_script(
+                        "window.ipc.postMessage(JSON.stringify({probe: true, media: document.querySelectorAll('video,audio').length, observer: typeof window.goosicObserverInstalled, title: document.title, ua: navigator.userAgent, visible: document.visibilityState}))",
+                    );
+                }
+            }
+            Event::UserEvent(UserEvent::Command(Command::Pause)) => {
+                if let Some(view) = &web_view {
+                    let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
+                }
+            }
+            Event::UserEvent(UserEvent::Bridge { url, body }) => {
+                if body.contains("\"probe\":true") {
+                    eprintln!("goosic-playback-helper: probe {body}");
+                    return;
+                }
+                let (Some(current), Some(lease)) = (load.as_mut(), lease.as_mut()) else {
+                    return;
+                };
+                match accept(current, &url, &body) {
+                    Ok(event) => {
+                        // Ask the page to play until it is heard playing, as the Mac host does
+                        // after a load. An advertisement plays too: it is reported, never skipped.
+                        if !current.heard_playing
+                            && event.state == "paused"
+                            && current.play_requests < bridge::PLAY_ATTEMPTS
+                        {
+                            current.play_requests += 1;
+                            if let Some(view) = &web_view {
+                                let _ = view.evaluate_script(&bridge::play_script(false));
+                            }
+                        }
+                        lease.sequence += 1;
+                        report(&Report::Sample {
+                            generation: lease.generation,
+                            sequence: lease.sequence,
+                            state: event.state,
+                            position: event.current_time,
+                            duration: event.duration,
+                            advertisement: event.is_advertisement,
+                        });
+                    }
+                    Err(reason) => report(&Report::Rejected { reason }),
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// The same two checks the native hosts make, in the same order: where the message came from,
+/// then the shared validation against this load.
+fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent, String> {
+    let from_official_page = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| host == bridge::ALLOWED_HOST || host == "music.youtube.com:443");
+    if !from_official_page {
+        return Err("it did not come from the official page".into());
+    }
+    let event = bridge::parse_event(body.as_bytes()).ok_or("an invalid bridge message")?;
+    if let Some(reason) = bridge::rejection_reason(
+        &event,
+        Some(&load.token),
+        Some(load.generation),
+        Some(&load.video_id),
+        load.last_page_sequence,
+    ) {
+        return Err(reason);
+    }
+    load.last_page_sequence = event.sequence;
+    if event.state == "playing" {
+        load.heard_playing = true;
+    }
+    Ok(event)
+}
+
+fn build_web_view(
+    window: &tao::window::Window,
+    video_id: &str,
+    observer: &str,
+    proxy: EventLoopProxy<UserEvent>,
+) -> wry::Result<wry::WebView> {
+    let url = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
+    let builder = WebViewBuilder::new()
+        .with_url(url)
+        .with_autoplay(true)
+        .with_initialization_script_for_main_only(observer, true)
+        .with_on_page_load_handler(|event, url| {
+            let event = if matches!(event, wry::PageLoadEvent::Started) { "started" } else { "finished" };
+            eprintln!("goosic-playback-helper: page {event} {url}");
+        })
+        .with_ipc_handler(move |request| {
+            if std::env::var_os("GOOSIC_HELPER_DEBUG").is_some() {
+                eprintln!("goosic-playback-helper: ipc from {}", request.uri());
+            }
+            let _ = proxy.send_event(UserEvent::Bridge {
+                url: request.uri().to_string(),
+                body: request.into_body(),
+            });
+        });
+
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtDarwin;
+        // The same guest profile and user agent as the Mac shell's host.
+        builder
+            .with_data_store_identifier(*bridge::GUEST_PROFILE_ID.as_bytes())
+            // WKWebView's own agent names no browser, and YouTube Music then serves a page with
+            // no player. The Mac host appends the Safari suffix; `wry` can only replace the
+            // whole agent, so this is WKWebView's default with that suffix.
+            .with_user_agent(format!(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+                 (KHTML, like Gecko) {}",
+                bridge::SAFARI_USER_AGENT_SUFFIX
+            ))
+    };
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let builder = builder.with_user_agent(format!(
+        // The GTK shell's rule (web_profile.rs on platform/linux): name Safari, and name Linux,
+        // because an agent that claims a Mac has the player's attestation refused about forty
+        // seconds in.
+        "Mozilla/5.0 (X11; Linux {}) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        std::env::consts::ARCH,
+        bridge::SAFARI_USER_AGENT_SUFFIX
+    ));
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        // Wayland has no window handle to parent to; GTK's own container works on both.
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window.default_vbox().expect("tao's GTK container");
+        return builder.build_gtk(vbox);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    builder.build(window)
+}
+
+fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Command>(&line) {
+                Ok(command) => {
+                    let _ = proxy.send_event(UserEvent::Command(command));
+                }
+                Err(error) => eprintln!("goosic-playback-helper: ignored a command: {error}"),
+            }
+        }
+        let _ = proxy.send_event(UserEvent::StdinClosed);
+    });
+}

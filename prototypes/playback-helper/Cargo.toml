@@ -1,0 +1,18 @@
+[package]
+name = "goosic-playback-helper"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Spike: one hidden official playback web view, the same code on every system"
+
+# Its own workspace, like the GPUI spike beside it.
+[workspace]
+
+[dependencies]
+goosic-shell-support = { path = "../../crates/goosic-shell-support" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.38"
+uuid = { version = "1", features = ["v4"] }
+wry = "0.58"
