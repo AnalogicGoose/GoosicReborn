@@ -2,21 +2,23 @@
 //! drawn from the `PageView` in `ShellState`. The page is as wide as the window and scrolls beneath the sidebar
 //! and the player; `Insets` says how much of it they cover.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use goosic_gpui::state::{Place, Section};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
 use goosic_gpui_kit::motion::arrive;
+use goosic_gpui_kit::sight::{span, Built};
 use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow,
-    Segmented, Shelf, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
+    Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, SearchFilter};
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, Point,
-    SharedString, Window,
+    ScrollHandle, SharedString, Window,
 };
 
 use crate::artwork::{pixels_for, sized_artwork_url};
@@ -73,8 +75,11 @@ fn chosen(action: &CardAction, title: &str) -> Choice {
 pub struct Showing<'a> {
     pub place: &'a Place,
     pub page: &'a PageView,
-    /// The page's songs as they are ordered and searched, each with its place in the page.
-    pub rows: &'a [(usize, Track)],
+    /// The page's songs, and which of them are shown, as they are ordered and searched.
+    pub tracks: &'a [Track],
+    pub rows: &'a [usize],
+    /// Which of the page is near enough to the window to build.
+    pub sight: &'a Sight,
     /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
     pub kept: Option<bool>,
     /// That is being changed.
@@ -131,33 +136,42 @@ fn rows(
     key: &str,
     title: &str,
     showing: &Showing,
-    tracks: &[(usize, Track)],
+    (tracks, order): (&[Track], &[usize]),
     station: bool,
     choose: &OnChoose,
+    theme: &Theme,
 ) -> impl IntoElement {
-    let count = tracks.len();
+    let count = order.len();
     let entity = match showing.place {
         Place::Entity { entity, .. } => Some(entity),
         _ => None,
     };
     let numbered = matches!(entity, Some(EntityReference::Album(_)));
     let albums = matches!(entity, Some(EntityReference::Playlist(_)));
+    let step = TrackRow::height(numbered, theme);
+    let built = showing.sight.lines(key, count, step);
+    let (above, below) = (built.start, count - built.end);
+    let room = move |lines: usize| (lines > 0).then(|| div().flex_none().h(step * lines as f32));
+    let watch = showing
+        .sight
+        .watch(key, Built::Lines(built.clone(), count, step));
     div()
         .id(SharedString::from(key.to_owned()))
         .role(gpui::Role::List)
         .aria_label(SharedString::from(title.to_owned()))
+        .relative()
         .flex()
         .flex_col()
-        .children(tracks.iter().enumerate().map(|(i, (place, track))| {
+        .child(watch)
+        .children(room(above))
+        .children(built.map(|i| {
+            let (place, track) = (order[i], &tracks[order[i]]);
             let menu = Kind::Song(
                 Box::new(track.clone()),
                 if station {
                     From::List
                 } else {
-                    From::Row {
-                        shown: i,
-                        place: *place,
-                    }
+                    From::Row { shown: i, place }
                 },
             );
             let opens = choose.clone();
@@ -203,6 +217,7 @@ fn rows(
             };
             with_menu(row, menu, &opens)
         }))
+        .children(room(below))
 }
 
 fn heading(id: String, title: &str, theme: &Theme) -> impl IntoElement {
@@ -219,21 +234,33 @@ fn heading(id: String, title: &str, theme: &Theme) -> impl IntoElement {
         .child(SharedString::from(title.to_owned()))
 }
 
-/// The cards of a shelf, in a row or in a grid.
+/// Music videos are drawn wide, in their own shape.
+fn is_wide(card: &catalog::Card) -> bool {
+    matches!(&card.action, Some(CardAction::Play(track)) if track.is_video)
+}
+
+/// Every card of a shelf is given room for a subtitle if any has one.
+fn card_height(shelf: &catalog::Shelf, theme: &Theme) -> Pixels {
+    let subtitle = shelf.cards.iter().any(|card| !card.subtitle.is_empty());
+    Card::height(subtitle, theme)
+}
+
+/// The `built` cards of a shelf, in a row or in a grid.
 fn cards<'a>(
     key: &'a str,
     shelf: &'a catalog::Shelf,
+    built: Range<usize>,
     scale: f32,
     choose: &'a OnChoose,
 ) -> impl Iterator<Item = AnyElement> + 'a {
     let count = shelf.cards.len();
-    shelf.cards.iter().enumerate().map(move |(i, card)| {
+    built.map(move |i| {
+        let card = &shelf.cards[i];
         let artist = matches!(
             card.action,
             Some(CardAction::Show(EntityReference::Artist(_)))
         );
-        // Music videos are drawn wide, in their own shape.
-        let wide = matches!(&card.action, Some(CardAction::Play(track)) if track.is_video);
+        let wide = is_wide(card);
         let art = if wide {
             Size::VIDEO_CARD_WIDTH
         } else {
@@ -268,6 +295,49 @@ fn cards<'a>(
     })
 }
 
+/// Cards in a grid down the page, of which only the lines near the window are built.
+fn grid(
+    key: &str,
+    shelf: &catalog::Shelf,
+    showing: &Showing,
+    choose: &OnChoose,
+    theme: &Theme,
+) -> impl IntoElement {
+    let count = shelf.cards.len();
+    let width = showing.width - showing.insets.left - showing.insets.right;
+    let step = card_height(shelf, theme) + Space::GRID_ROW_GAP;
+    let wraps = div()
+        .relative()
+        .flex()
+        .flex_wrap()
+        .gap_x(Space::CARD_GAP)
+        .gap_y(Space::GRID_ROW_GAP);
+    // Lines of one width can be counted without being laid out.
+    if shelf.cards.iter().any(is_wide) {
+        return wraps.children(cards(key, shelf, 0..count, showing.scale, choose));
+    }
+    let across = ((width + Space::CARD_GAP) / (Size::CARD + Space::CARD_GAP)).max(1.) as usize;
+    let lines = count.div_ceil(across);
+    let built = showing.sight.lines(key, lines, step);
+    let (above, below) = (built.start, lines - built.end);
+    let room = move |lines: usize| {
+        let height = step * lines as f32 - Space::GRID_ROW_GAP;
+        (lines > 0).then(|| div().flex_none().w_full().h(height))
+    };
+    let watch = showing
+        .sight
+        .watch(key, Built::Lines(built.clone(), lines, step));
+    let shown = built.start * across..(built.end * across).min(count);
+    let height = step - Space::GRID_ROW_GAP;
+    wraps
+        .child(watch)
+        .children(room(above))
+        .children(
+            cards(key, shelf, shown, showing.scale, choose).map(|card| div().h(height).child(card)),
+        )
+        .children(room(below))
+}
+
 /// A search result's shelf. Songs are a list down the page, as the Mac draws them. So are the
 /// albums, artists and playlists of a chosen category: that page is one list which goes on for as
 /// long as it is scrolled, and a sideways shelf would never let its end be reached.
@@ -282,7 +352,7 @@ fn found(
     let key = format!("shelf-{index}");
     let tracks = section.track_list();
     if tracks.is_none() && !filtered {
-        return shelf(index, section, showing.insets, showing.scale, choose, theme);
+        return shelf(index, section, showing, choose, theme);
     }
     div()
         .flex()
@@ -293,17 +363,19 @@ fn found(
         .child(heading(format!("{key}-title"), &section.title, theme))
         .map(|list| match tracks {
             Some(tracks) => {
-                let tracks: Vec<_> = tracks.into_iter().enumerate().collect();
-                list.child(rows(&key, &section.title, showing, &tracks, true, choose))
+                let order: Vec<_> = (0..tracks.len()).collect();
+                let songs = (&tracks[..], &order[..]);
+                list.child(rows(
+                    &key,
+                    &section.title,
+                    showing,
+                    songs,
+                    true,
+                    choose,
+                    theme,
+                ))
             }
-            None => list.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(Space::CARD_GAP)
-                    .gap_y(Space::GRID_ROW_GAP)
-                    .children(cards(&key, section, showing.scale, choose)),
-            ),
+            None => list.child(grid(&key, section, showing, choose, theme)),
         })
         .into_any_element()
 }
@@ -311,15 +383,32 @@ fn found(
 fn shelf(
     index: usize,
     shelf: &catalog::Shelf,
-    insets: Insets,
-    scale: f32,
+    showing: &Showing,
     choose: &OnChoose,
     theme: &Theme,
 ) -> AnyElement {
+    let (insets, scale, sight) = (showing.insets, showing.scale, showing.sight);
     // Upstream can send two shelves with one id, and a repeated element id loses its scroll.
     let key = format!("shelf-{index}");
+    let near = sight.near(&key, index < OPENS_ON);
+    let handle = sight.shelf(&key);
+    let place = |section: AnyElement| {
+        div()
+            .relative()
+            .child(sight.watch(&key, if near { Built::Whole } else { Built::Nothing }))
+            .child(section)
+            .into_any_element()
+    };
+    if shelf.is_list && !near {
+        let line = theme.text(TextRole::ShelfTitle).line_height;
+        let lines = shelf.cards.len().min(Size::TRACK_COLUMN_ROWS) as f32;
+        let column = Size::TRACK_COLUMN_ROW * lines + PICK_GAP * (lines - 1.);
+        let height = line + Space::SHELF_TITLE_GAP + column + Space::XS * 2.;
+        let height = sight.height(&key).unwrap_or(height);
+        return place(div().h(height).into_any_element());
+    }
     if let Some(tracks) = shelf.is_list.then(|| shelf.track_list()).flatten() {
-        return div()
+        let section = div()
             .flex()
             .flex_col()
             .gap(Space::SHELF_TITLE_GAP)
@@ -328,15 +417,64 @@ fn shelf(
                 &shelf.title,
                 theme,
             )))
-            .child(columns(&key, &shelf.title, &tracks, insets, scale, choose))
+            .child(columns(
+                &key,
+                &shelf.title,
+                &tracks,
+                &handle,
+                showing,
+                choose,
+            ))
             .into_any_element();
+        return place(section);
     }
-    let items = cards(&key, shelf, scale, choose);
-    Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
+    let count = shelf.cards.len();
+    let card = card_height(shelf, theme);
+    let section = Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
         .place(index)
-        .items(items)
-        .into_any_element()
+        .track(handle.clone());
+    if !near {
+        let height = sight.height(&key);
+        let height = height.unwrap_or_else(|| Shelf::height(card, theme));
+        return place(section.resting(height).into_any_element());
+    }
+    let wide = shelf.cards.iter().filter(|card| is_wide(card)).count();
+    let step = Space::CARD_GAP
+        + if wide == 0 {
+            Size::CARD
+        } else {
+            Size::VIDEO_CARD_WIDTH
+        };
+    // One of both shapes is short, and built whole.
+    let built = if wide == 0 || wide == count {
+        across(&handle, insets, showing.width, count, step)
+    } else {
+        0..count
+    };
+    let (before, after) = (step * built.start as f32, step * (count - built.end) as f32);
+    let items = cards(&key, shelf, built, scale, choose);
+    place(
+        section
+            .items(items)
+            .unbuilt(before, after, card)
+            .into_any_element(),
+    )
+}
+
+/// How many sections a window can open on, before any of them has been measured.
+const OPENS_ON: usize = 4;
+
+/// Which of a shelf's cards are in the window, or are the next either way.
+fn across(
+    handle: &ScrollHandle,
+    insets: Insets,
+    width: Pixels,
+    count: usize,
+    step: Pixels,
+) -> Range<usize> {
+    let from = -handle.offset().x - insets.left - step;
+    span(from, width + step * 2., count, step)
 }
 
 /// One of a shelf's songs, without its length, as the Mac's columns leave it out.
@@ -376,11 +514,20 @@ fn columns(
     key: &str,
     title: &str,
     tracks: &[Track],
-    insets: Insets,
-    scale: f32,
+    handle: &ScrollHandle,
+    showing: &Showing,
     choose: &OnChoose,
 ) -> impl IntoElement {
+    let (insets, scale) = (showing.insets, showing.scale);
     let count = tracks.len();
+    let step = Size::TRACK_COLUMN_WIDTH + Space::GRID_COLUMN_GAP;
+    let all = count.div_ceil(Size::TRACK_COLUMN_ROWS);
+    let built = across(handle, insets, showing.width, all, step);
+    let room = move |columns: usize| {
+        let width = step * columns as f32 - Space::GRID_COLUMN_GAP;
+        (columns > 0).then(|| div().flex_none().w(width))
+    };
+    let (before, after) = (built.start, all - built.end);
     div()
         .id(SharedString::from(format!("{key}-columns")))
         .role(gpui::Role::List)
@@ -391,18 +538,22 @@ fn columns(
         .pl(insets.left - Space::S)
         .pr(insets.right)
         .py(Space::XS)
+        .track_scroll(handle)
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
+        .children(room(before))
         .children(
             tracks
                 .chunks(Size::TRACK_COLUMN_ROWS)
                 .enumerate()
+                .skip(built.start)
+                .take(built.len())
                 .map(|(column, songs)| {
                     div()
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .gap(px(6.))
+                        .gap(PICK_GAP)
                         .w(Size::TRACK_COLUMN_WIDTH)
                         .children(songs.iter().enumerate().map(|(i, track)| {
                             let at = column * Size::TRACK_COLUMN_ROWS + i;
@@ -421,7 +572,11 @@ fn columns(
                         }))
                 }),
         )
+        .children(room(after))
 }
+
+/// Between a column's songs.
+const PICK_GAP: Pixels = px(6.);
 
 /// How many tiles share a row, and how wide each is, in `width`.
 fn tiles_in(width: Pixels) -> (usize, Pixels) {
@@ -833,7 +988,7 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
 }
 
 pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
-    let (page, insets, width, scale) = (showing.page, showing.insets, showing.width, showing.scale);
+    let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
     if let Place::Library(section) = showing.place {
         // One grid down the page, which goes on for as long as it is scrolled.
@@ -845,17 +1000,11 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .gap(Space::XL)
             .child(sections_bar(*section, choose))
             .children(page.shelves.first().map(|shelf| {
-                let grid = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(Space::CARD_GAP)
-                    .gap_y(Space::GRID_ROW_GAP)
-                    .children(cards("library", shelf, scale, choose));
+                let grid = grid("library", shelf, showing, choose, theme);
                 arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
             }))
             .into_any_element()];
     }
-    let tracks = showing.rows;
     let kind = match showing.place {
         Place::Entity {
             entity: EntityReference::Album(_),
@@ -899,7 +1048,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     .find
                     .map(|(field, order)| tools(field, order, choose)),
             )
-            .when(tracks.is_empty(), |list| {
+            .when(showing.rows.is_empty(), |list| {
                 list.child(
                     div()
                         .py(Space::XL)
@@ -907,7 +1056,15 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                         .child("No songs here match that."),
                 )
             })
-            .child(rows("tracks", &page.title, showing, tracks, false, choose))
+            .child(rows(
+                "tracks",
+                &page.title,
+                showing,
+                (showing.tracks, showing.rows),
+                false,
+                choose,
+                theme,
+            ))
             .when_some(page.all_tracks_id.clone(), |list, id| {
                 let (choose, title) = (choose.clone(), page.title.clone());
                 list.child(
@@ -946,7 +1103,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             let filtered = *filter != SearchFilter::All;
             rises(found(i, section, filtered, showing, choose, theme))
         } else {
-            shelf(i, section, insets, scale, choose, theme)
+            shelf(i, section, showing, choose, theme)
         });
     }
     sections

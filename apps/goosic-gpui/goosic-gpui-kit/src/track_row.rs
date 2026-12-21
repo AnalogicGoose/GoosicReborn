@@ -57,6 +57,20 @@ impl TrackRow {
     }
 
     /// The line under the title.
+    /// How tall a row is, with the line under it. A long page leaves room for the rows it has not
+    /// built.
+    pub fn height(numbered: bool, theme: &Theme) -> Pixels {
+        let words = theme.text(TextRole::Body).line_height
+            + Space::XXS
+            + theme.text(TextRole::Secondary).line_height;
+        let lead = if numbered {
+            NUMBER_HEIGHT
+        } else {
+            Size::ROW_ARTWORK
+        };
+        words.max(lead) + padding(numbered) * 2. + LINE
+    }
+
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = detail.into();
         self
@@ -92,6 +106,13 @@ impl TrackRow {
 }
 
 const LEAD_NUMBER: Pixels = px(28.);
+const NUMBER_HEIGHT: Pixels = px(30.);
+const LINE: Pixels = px(1.);
+
+fn padding(numbered: bool) -> Pixels {
+    px(if numbered { 10. } else { 6. })
+}
+
 const DURATION: Pixels = px(44.);
 
 impl RenderOnce for TrackRow {
@@ -150,7 +171,7 @@ impl RenderOnce for TrackRow {
             .items_center()
             .justify_center()
             .w(width)
-            .h(if numbered { px(30.) } else { width })
+            .h(if numbered { NUMBER_HEIGHT } else { width })
             .child(match self.lead {
                 Lead::Number(number) => div()
                     .when(playing, |n| n.opacity(0.))
@@ -257,7 +278,7 @@ impl RenderOnce for TrackRow {
             .items_center()
             .gap(Space::M)
             .px(Space::S)
-            .py(px(if numbered { 10. } else { 6. }))
+            .py(padding(numbered))
             .rounded(Radius::ROW)
             .track_focus(&focus)
             .when(chosen, |row| row.bg(colors.selection))
@@ -294,7 +315,7 @@ impl RenderOnce for TrackRow {
             list.child(
                 div()
                     .ml(Space::S + width + Space::M)
-                    .h(px(1.))
+                    .h(LINE)
                     .bg(colors.hairline.opacity(0.6)),
             )
         })

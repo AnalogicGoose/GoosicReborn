@@ -11,20 +11,21 @@ use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
     decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
     ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
-    Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, retain_all, Bounds, Context, Entity,
-    FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, linear_color_stop, linear_gradient, prelude::*, px, Bounds, Context, Entity, FocusHandle,
+    PathPromptOptions, Pixels, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
+use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
@@ -91,6 +92,7 @@ pub struct Shell {
     queue_saved: (u64, Option<u64>),
     saving: Option<Task<()>>,
     scroll: ScrollHandle,
+    sight: Sight,
     notice: Option<SharedString>,
     notices: u64,
     /// The notice is up. Its words stay while it leaves.
@@ -233,6 +235,7 @@ impl Shell {
             queue_saved: (0, None),
             saving: None,
             scroll: ScrollHandle::new(),
+            sight: Sight::default(),
             notice: None,
             notices: 0,
             noticing: false,
@@ -957,7 +960,8 @@ impl Render for Shell {
         let hero_height = px(hero::height(f32::from(visible).into()) as f32);
         let scrolled = -self.scroll.offset().y;
 
-        let rows = state.rows();
+        self.sight.show(&key, window.viewport_size().height);
+        let (tracks, rows) = state.listed_rows();
         let entity = match &place {
             Some(Place::Entity { entity, .. }) if state.signed_in() => Some(entity),
             _ => None,
@@ -987,7 +991,9 @@ impl Render for Shell {
             .map(|(place, page)| Showing {
                 place,
                 page,
+                tracks: &tracks,
                 rows: &rows,
+                sight: &self.sight,
                 kept,
                 busy,
                 find,
@@ -1225,51 +1231,45 @@ impl Render for Shell {
             scroller.under_title_bar()
         };
         let names_itself = is_artist || is_collection && !failed || on_landing;
-        let page = focus_region(
-            div()
-                // Covers are kept for as long as their page is showing, not for the whole session.
-                .image_cache(retain_all(SharedString::from(format!("covers-{key}"))))
-                .id("page-region"),
-            1,
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .text_color(page_theme.colors.text_primary)
-        .children(art_behind)
-        .children(backdrop)
-        .child(themed(
-            page_theme.clone(),
-            div().size_full().child(
-                scroller.child(
-                    div()
-                        // What a page keeps, such as how far each shelf has scrolled and whether
-                        // it has arrived, is that page's own.
-                        .id(SharedString::from(format!("page-{key}")))
-                        .flex()
-                        .flex_col()
-                        .gap(Space::SHELF_GAP)
-                        .when(!names_itself && !title.is_empty(), |page| {
-                            page.child(
-                                div()
-                                    .pl(insets.left)
-                                    .child(Heading::new("page-title", title.clone(), 1))
-                                    .when(on_search, |heading| {
-                                        heading.child(
-                                            div()
-                                                .text_size(subtitle.size)
-                                                .line_height(subtitle.line_height)
-                                                .text_color(subtitle.color)
-                                                .child(format!("Results for “{query}”")),
-                                        )
-                                    }),
-                            )
-                        })
-                        .children(sections),
+        let page = focus_region(div().id("page-region"), 1)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .text_color(page_theme.colors.text_primary)
+            .children(art_behind)
+            .children(backdrop)
+            .child(themed(
+                page_theme.clone(),
+                div().size_full().child(
+                    scroller.child(
+                        div()
+                            // What a page keeps, such as how far each shelf has scrolled and whether
+                            // it has arrived, is that page's own.
+                            .id(SharedString::from(format!("page-{key}")))
+                            .flex()
+                            .flex_col()
+                            .gap(Space::SHELF_GAP)
+                            .when(!names_itself && !title.is_empty(), |page| {
+                                page.child(
+                                    div()
+                                        .pl(insets.left)
+                                        .child(Heading::new("page-title", title.clone(), 1))
+                                        .when(on_search, |heading| {
+                                            heading.child(
+                                                div()
+                                                    .text_size(subtitle.size)
+                                                    .line_height(subtitle.line_height)
+                                                    .text_color(subtitle.color)
+                                                    .child(format!("Results for “{query}”")),
+                                            )
+                                        }),
+                                )
+                            })
+                            .children(sections),
+                    ),
                 ),
-            ),
-        ));
+            ));
 
         let title_bar = frame::drag_band("title-band", window, cx).when(can_go_back, |bar| {
             bar.child(
@@ -1440,65 +1440,70 @@ impl Render for Shell {
             })
         });
 
-        focus_navigation(div().id("shell").track_focus(&self.focus))
-            .on_key_down(cx.listener(Self::key_pressed))
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            .bg(theme.colors.background)
-            .text_color(theme.colors.text_primary)
-            .font_family(".SystemUIFont")
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    // Kept as it was, and neither seen nor reached, under the full player.
-                    .when(full_shown >= 1., |under| under.invisible())
-                    .child(page)
-                    .child(title_bar)
-                    .when(on_search, |root| {
-                        root.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left(reserved)
-                                .w(visible)
-                                .child(self.search.clone()),
-                        )
-                    })
-                    .children(side)
-                    .child(player)
-                    .when(form == Form::Overlay, |root| {
-                        root.child(
-                            div()
-                                .id("sidebar-dismiss")
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .occlude()
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.expanded = false;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .children(sidebars.into_iter().flatten())
-                    .children(about),
-            )
-            .children(full)
-            .child(self.menus.clone())
-            .children(self.dialog.clone())
-            .children(
-                self.notice
-                    .clone()
-                    .filter(|_| noticed > 0.)
-                    .map(|text| Toast::new("notice", text).shown(noticed)),
-            )
-            .children(frame::caption(window, &theme))
-            .children(frame::edges(window, &theme))
+        focus_navigation(
+            div()
+                .image_cache(Covers::shared(cx))
+                .id("shell")
+                .track_focus(&self.focus),
+        )
+        .on_key_down(cx.listener(Self::key_pressed))
+        .size_full()
+        .relative()
+        .overflow_hidden()
+        .bg(theme.colors.background)
+        .text_color(theme.colors.text_primary)
+        .font_family(".SystemUIFont")
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                // Kept as it was, and neither seen nor reached, under the full player.
+                .when(full_shown >= 1., |under| under.invisible())
+                .child(page)
+                .child(title_bar)
+                .when(on_search, |root| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(reserved)
+                            .w(visible)
+                            .child(self.search.clone()),
+                    )
+                })
+                .children(side)
+                .child(player)
+                .when(form == Form::Overlay, |root| {
+                    root.child(
+                        div()
+                            .id("sidebar-dismiss")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .occlude()
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.expanded = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .children(sidebars.into_iter().flatten())
+                .children(about),
+        )
+        .children(full)
+        .child(self.menus.clone())
+        .children(self.dialog.clone())
+        .children(
+            self.notice
+                .clone()
+                .filter(|_| noticed > 0.)
+                .map(|text| Toast::new("notice", text).shown(noticed)),
+        )
+        .children(frame::caption(window, &theme))
+        .children(frame::edges(window, &theme))
     }
 }
 

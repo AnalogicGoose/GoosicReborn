@@ -7,6 +7,7 @@ use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::SearchFilter;
 use goosic_shell_support::track_order::TrackOrder;
 use goosic_shell_support::{player_text, queue_engine::QueueEngine};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
@@ -116,14 +117,21 @@ impl ShellState {
     /// The page's songs as the listener ordered and searched them, each with its place in the
     /// page's own list.
     pub fn rows(&self) -> Vec<(usize, Track)> {
-        let Some(page) = &self.page else {
-            return Vec::new();
-        };
-        let tracks = page.listed_tracks();
-        let rows = self.track_order.rows(&tracks, &self.track_filter);
+        let (tracks, rows) = self.listed_rows();
         rows.into_iter()
             .map(|row| (row, tracks[row].clone()))
             .collect()
+    }
+
+    /// The same without a copy of any song, for a page that draws only some of them: the page's
+    /// own list, and each row's place in it.
+    pub fn listed_rows(&self) -> (Cow<'_, [Track]>, Vec<usize>) {
+        let Some(page) = &self.page else {
+            return Default::default();
+        };
+        let tracks = page.listed_tracks();
+        let rows = self.track_order.rows(&tracks, &self.track_filter);
+        (tracks, rows)
     }
 
     /// A sort or a search hides the list's own order, so it cannot be edited meanwhile.

@@ -12,6 +12,7 @@ use gpui::{
     div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
 };
 
+use crate::covers::Covers;
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
@@ -278,72 +279,77 @@ impl Render for MiniPlayer {
                 })
         });
         let keys = self.choose.clone();
-        focus_navigation(div().id("mini-player").track_focus(&self.focus))
-            .on_key_down(
-                cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
-                    let control = !mini.focus.is_focused(window);
-                    let mac = cfg!(target_os = "macos");
-                    if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
-                        let keys = keys.clone();
-                        window.defer(cx, move |window, cx| {
-                            keys(Choice::Shortcut(pressed), window, cx)
-                        });
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(theme.colors.background)
-            .text_color(theme.colors.text_primary)
-            .font_family(".SystemUIFont")
-            .flex()
-            .flex_col()
-            .child(frame::drag_band("mini-band", window, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .h(Size::MINI_PLAYER_HEIGHT)
-                    .p(Space::L)
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(header)
-                    .child(timeline(&self.player, cx).large())
-                    .child(
-                        transport(
-                            &self.state,
-                            &self.player,
-                            Transport {
-                                mode: px(17.),
-                                skip: px(25.),
-                                play: px(32.),
-                                button: px(34.),
-                                play_button: px(40.),
-                            },
-                            cx,
-                        )
-                        .justify_between(),
-                    ),
-            )
-            .children(pane)
-            // Over everything and stopping nothing: the band that moves the window, and the
-            // buttons, would each hide the pointer from what lies under them.
-            .child(
-                div()
-                    .id("mini-pointer")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(Size::MINI_PLAYER_HEIGHT)
-                    .on_hover(cx.listener(|mini, over, _, cx| {
-                        mini.hovered = *over;
-                        cx.notify();
-                    })),
-            )
-            .child(self.menus.clone())
-            .children(frame::edges(window, &theme))
+        focus_navigation(
+            div()
+                .image_cache(Covers::shared(cx))
+                .id("mini-player")
+                .track_focus(&self.focus),
+        )
+        .on_key_down(
+            cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
+                let control = !mini.focus.is_focused(window);
+                let mac = cfg!(target_os = "macos");
+                if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
+                    let keys = keys.clone();
+                    window.defer(cx, move |window, cx| {
+                        keys(Choice::Shortcut(pressed), window, cx)
+                    });
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .bg(theme.colors.background)
+        .text_color(theme.colors.text_primary)
+        .font_family(".SystemUIFont")
+        .flex()
+        .flex_col()
+        .child(frame::drag_band("mini-band", window, cx))
+        .child(
+            div()
+                .flex_none()
+                .h(Size::MINI_PLAYER_HEIGHT)
+                .p(Space::L)
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(header)
+                .child(timeline(&self.player, cx).large())
+                .child(
+                    transport(
+                        &self.state,
+                        &self.player,
+                        Transport {
+                            mode: px(17.),
+                            skip: px(25.),
+                            play: px(32.),
+                            button: px(34.),
+                            play_button: px(40.),
+                        },
+                        cx,
+                    )
+                    .justify_between(),
+                ),
+        )
+        .children(pane)
+        // Over everything and stopping nothing: the band that moves the window, and the
+        // buttons, would each hide the pointer from what lies under them.
+        .child(
+            div()
+                .id("mini-pointer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(Size::MINI_PLAYER_HEIGHT)
+                .on_hover(cx.listener(|mini, over, _, cx| {
+                    mini.hovered = *over;
+                    cx.notify();
+                })),
+        )
+        .child(self.menus.clone())
+        .children(frame::edges(window, &theme))
     }
 }

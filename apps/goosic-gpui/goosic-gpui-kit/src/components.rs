@@ -45,6 +45,7 @@ pub(crate) fn text(role: TextRole, theme: &Theme) -> gpui::Div {
 
 /// How far the ring sits outside the control, and how thick it is.
 const RING: Pixels = px(2.);
+const SHELF_ARROW: Pixels = px(30.);
 
 /// The ring's colour: the primary text colour at 70%, or fully opaque under increased contrast.
 /// It reads on glass and on plain pages, light and dark, and stays distinct from a selection fill.
@@ -414,7 +415,7 @@ impl IconButton {
     /// The Mac's shelf arrows are 30, a little under the minimum target; with 8 between them each
     /// still has more than that to itself.
     fn shelf_arrow(mut self) -> Self {
-        self.size = px(30.);
+        self.size = SHELF_ARROW;
         self
     }
 
@@ -914,6 +915,16 @@ impl Card {
         self
     }
 
+    /// How tall a card of the usual size is.
+    pub fn height(subtitle: bool, theme: &Theme) -> Pixels {
+        let line = |role| Space::CARD_STACK_GAP + theme.text(role).line_height;
+        let mut height = Size::CARD + line(TextRole::CardTitle);
+        if subtitle {
+            height += line(TextRole::CardSubtitle);
+        }
+        height
+    }
+
     pub fn size(mut self, size: Pixels) -> Self {
         (self.size, self.width) = (size, size);
         self
@@ -1068,6 +1079,11 @@ pub struct Shelf {
     insets: (Pixels, Pixels),
     place: usize,
     items: Vec<gpui::AnyElement>,
+    track: Option<ScrollHandle>,
+    /// Room for the cards before and after `items`, when only those near the window are built.
+    unbuilt: (Pixels, Pixels),
+    height: Pixels,
+    resting: Option<Pixels>,
 }
 
 impl Shelf {
@@ -1079,7 +1095,41 @@ impl Shelf {
             insets: (px(0.), px(0.)),
             place: 0,
             items: Vec::new(),
+            track: None,
+            unbuilt: (px(0.), px(0.)),
+            height: px(0.),
+            resting: None,
         }
+    }
+
+    /// Share a handle to read how far it has scrolled. Without one the shelf keeps its own.
+    pub fn track(mut self, handle: ScrollHandle) -> Self {
+        self.track = Some(handle);
+        self
+    }
+
+    /// `items` are only the cards near the window; the others would take this much room before
+    /// and after them. `height` is that of a card, so the shelf's own stays as they change.
+    pub fn unbuilt(mut self, before: Pixels, after: Pixels, height: Pixels) -> Self {
+        self.unbuilt = (before, after);
+        self.height = height;
+        self
+    }
+
+    /// Far from the window: only the room it takes, `height`. Its arrival goes on meanwhile, so
+    /// it does not arrive again when it is reached.
+    pub fn resting(mut self, height: Pixels) -> Self {
+        self.resting = Some(height);
+        self
+    }
+
+    /// How tall a shelf of cards is.
+    pub fn height(card: Pixels, theme: &Theme) -> Pixels {
+        let title = theme
+            .text(TextRole::ShelfTitle)
+            .line_height
+            .max(SHELF_ARROW);
+        title + Space::SHELF_TITLE_GAP + card + RING * 4.
     }
 
     /// Shown beside the title. A partial list must say so ("100+"); the shell decides the text.
@@ -1108,6 +1158,12 @@ impl Shelf {
     }
 }
 
+/// Room for cards that are not built, less the gap that follows or precedes it.
+fn unbuilt(width: Pixels, height: Pixels) -> Option<impl IntoElement> {
+    let room = width - Space::CARD_GAP;
+    (width > px(0.)).then(|| div().flex_none().w(room).h(height))
+}
+
 /// How many cards a shelf's arrow moves by.
 const ARROW_CARDS: f32 = 3.;
 
@@ -1121,10 +1177,13 @@ impl RenderOnce for Shelf {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let heading_id = ElementId::Name(format!("{}-heading", self.title).into());
-        let handle = window
-            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
+        let handle = match self.track.clone() {
+            Some(handle) => handle,
+            None => window
+                .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
+                .read(cx)
+                .clone(),
+        };
         // Where an arrow is taking it: from, to and since when. Scrolling it by hand ends that.
         let course = window.use_keyed_state((self.id.clone(), "course"), cx, |_, _| {
             None::<(Pixels, Pixels, Instant)>
@@ -1147,6 +1206,9 @@ impl RenderOnce for Shelf {
             window,
             cx,
         );
+        if let Some(height) = self.resting {
+            return div().h(height);
+        }
         let (offset, max) = (handle.offset().x, handle.max_offset().x);
         let arrow = |name: &'static str, icon: Icon, cards: f32, at_end: bool| {
             let (handle, course) = (handle.clone(), course.clone());
@@ -1169,7 +1231,8 @@ impl RenderOnce for Shelf {
                 });
             })
         };
-        let arrows = (self.items.len() > 1).then(|| {
+        let several = self.items.len() > 1 || self.unbuilt != (px(0.), px(0.));
+        let arrows = several.then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -1235,7 +1298,9 @@ impl RenderOnce for Shelf {
                     .py(RING * 2.)
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .children(self.items),
+                    .children(unbuilt(self.unbuilt.0, self.height))
+                    .children(self.items)
+                    .children(unbuilt(self.unbuilt.1, self.height)),
             )
     }
 }

@@ -1253,6 +1253,9 @@ pub struct GlassParams {
 /// and the backdrop it refracts. SparkGlass's `SHADOW_MARGIN`, in device pixels.
 pub const GLASS_MARGIN: f32 = 96.0;
 
+/// GOOSIC-SPIKE: a glass no larger than this in points either way is a button.
+pub const SMALL_GLASS: f32 = 60.;
+
 /// GOOSIC-SPIKE: a SparkGlass surface. `bounds` covers the shape plus [`GLASS_MARGIN`], so draw
 /// order puts everything the glass samples beneath it; `shape` is the glass itself.
 #[derive(Clone, Copy, Debug)]

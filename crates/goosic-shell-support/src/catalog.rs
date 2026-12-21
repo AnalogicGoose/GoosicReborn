@@ -5,6 +5,7 @@
 //! upstream are kept apart; when a shelf reads better as a track list. None of them depends on a
 //! toolkit.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use goosic_protocol::{ArtistHeader, CatalogItem, CatalogItemKind, CatalogPage, ShelfLayout};
@@ -299,18 +300,18 @@ impl PageView {
     /// The page's songs as one list. An artist answer can carry its top songs twice, as `tracks`
     /// and again as a list shelf, the latter sometimes in a continuation; that shelf's songs join
     /// the list once, in order, and the shelf itself is not shown. Any other page is unchanged.
-    pub fn listed_tracks(&self) -> Vec<Track> {
+    pub fn listed_tracks(&self) -> Cow<'_, [Track]> {
         self.merged_top_songs().0
     }
 
     /// The page's shelves without a list shelf that repeats its songs. See `listed_tracks`.
-    pub fn listed_shelves(&self) -> Vec<Shelf> {
+    pub fn listed_shelves(&self) -> Cow<'_, [Shelf]> {
         self.merged_top_songs().1
     }
 
-    fn merged_top_songs(&self) -> (Vec<Track>, Vec<Shelf>) {
+    fn merged_top_songs(&self) -> (Cow<'_, [Track]>, Cow<'_, [Shelf]>) {
         if self.artist.is_none() || self.tracks.is_empty() {
-            return (self.tracks.clone(), self.shelves.clone());
+            return (Cow::Borrowed(&self.tracks), Cow::Borrowed(&self.shelves));
         }
         let mut tracks = self.tracks.clone();
         let mut seen: HashSet<String> = tracks.iter().map(|t| t.video_id.clone()).collect();
@@ -331,13 +332,14 @@ impl PageView {
                 _ => shelves.push(shelf.clone()),
             }
         }
-        (tracks, shelves)
+        (Cow::Owned(tracks), Cow::Owned(shelves))
     }
 
     /// Every playable row on the page, in display order, for queueing.
     pub fn playable_tracks(&self) -> Vec<Track> {
         self.listed_tracks()
-            .into_iter()
+            .iter()
+            .cloned()
             .chain(
                 self.listed_shelves()
                     .iter()
@@ -848,8 +850,8 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(ids(page.listed_tracks()), ["a", "b", "c"]);
-        assert_eq!(shelf_ids(page.listed_shelves()), ["Albums"]);
+        assert_eq!(ids(page.listed_tracks().into_owned()), ["a", "b", "c"]);
+        assert_eq!(shelf_ids(page.listed_shelves().into_owned()), ["Albums"]);
         assert_eq!(ids(page.playable_tracks()), ["a", "b", "c"]);
     }
 
@@ -863,8 +865,11 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(ids(page.listed_tracks()), ["a"]);
-        assert_eq!(shelf_ids(page.listed_shelves()), ["Singles", "Videos"]);
+        assert_eq!(ids(page.listed_tracks().into_owned()), ["a"]);
+        assert_eq!(
+            shelf_ids(page.listed_shelves().into_owned()),
+            ["Singles", "Videos"]
+        );
     }
 
     #[test]
@@ -874,8 +879,8 @@ mod tests {
             vec![song_shelf("Top songs", &["a", "b"], ShelfLayout::List)],
             false,
         );
-        assert_eq!(ids(page.listed_tracks()), ["a"]);
-        assert_eq!(shelf_ids(page.listed_shelves()), ["Top songs"]);
+        assert_eq!(ids(page.listed_tracks().into_owned()), ["a"]);
+        assert_eq!(shelf_ids(page.listed_shelves().into_owned()), ["Top songs"]);
     }
 
     #[test]
@@ -887,7 +892,7 @@ mod tests {
             false,
         );
         let joined = first.appending(&next);
-        assert_eq!(ids(joined.listed_tracks()), ["a", "b", "c"]);
+        assert_eq!(ids(joined.listed_tracks().into_owned()), ["a", "b", "c"]);
         assert!(joined.listed_shelves().is_empty());
     }
 

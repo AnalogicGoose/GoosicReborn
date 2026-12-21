@@ -1484,8 +1484,9 @@ impl WgpuRendererCore {
                     label: Some("main_encoder"),
                 });
 
-        // GOOSIC-SPIKE: glass ends the main pass, draws over a copy of the frame so far, and
-        // a new main pass resumes on top, keeping the depth buffer.
+        // GOOSIC-SPIKE: glass ends the main pass, blurs a copy of the frame so far, and a new
+        // main pass resumes with the glass itself. The depth buffer starts again with it: a frame
+        // with glass draws in paint order, so nothing that follows lies below what came before.
         let has_glass = !scene.glasses.is_empty();
         if has_glass {
             let format = frame_view.texture().format();
@@ -1494,17 +1495,13 @@ impl WgpuRendererCore {
                     Arc::clone(&self.resources.device),
                     Arc::clone(&self.resources.queue),
                     format,
+                    DEPTH_FORMAT,
                 ));
             }
             if let Some(glass) = self.glass.as_mut() {
-                glass.begin_frame(&mut encoder, size, scene.glasses.len());
+                glass.begin_frame(size, scene.glasses.len());
             }
         }
-        let depth_store = if has_glass {
-            wgpu::StoreOp::Store
-        } else {
-            wgpu::StoreOp::Discard
-        };
         let begin_main_pass = |encoder: &mut wgpu::CommandEncoder,
                                first: bool,
                                queries: &mut Option<&mut (dyn FrameQueries + 'static)>| {
@@ -1534,12 +1531,8 @@ impl WgpuRendererCore {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: if first {
-                                wgpu::LoadOp::Clear(0.0)
-                            } else {
-                                wgpu::LoadOp::Load
-                            },
-                            store: depth_store,
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: wgpu::StoreOp::Discard,
                         }),
                         stencil_ops: None,
                     }),
@@ -1657,19 +1650,33 @@ impl WgpuRendererCore {
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                     PrimitiveBatch::Glasses(range) => {
-                        drop(pass);
-                        if let Some(glass) = self.glass.as_mut() {
-                            for paint in &scene.glasses[range] {
-                                glass.draw_glass(
-                                    &mut encoder,
-                                    frame_view.texture(),
-                                    frame_view,
-                                    paint,
+                        let Some(glass) = self.glass.as_mut() else {
+                            continue;
+                        };
+                        let (batch, after) = scene.glasses[range.start..].split_at(range.len());
+                        let groups = crate::glass::GlassRenderer::groups(batch);
+                        for (index, group) in groups.iter().enumerate() {
+                            // Ends the pass before anything else is recorded.
+                            drop(pass);
+                            let later = groups[index + 1..].iter().flatten().copied();
+                            let prepared = glass.prepare(
+                                &mut encoder,
+                                frame_view.texture(),
+                                group,
+                                later.chain(after),
+                            );
+                            pass = begin_main_pass(&mut encoder, false, &mut queries);
+                            if let Some(prepared) = prepared {
+                                glass.paint(&mut pass, &prepared);
+                                pass.set_scissor_rect(
+                                    0,
+                                    0,
+                                    size.width.0 as u32,
+                                    size.height.0 as u32,
                                 );
                             }
                         }
-                        pass = begin_main_pass(&mut encoder, false, &mut queries);
-                        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+                        pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
                     }
                 }
             }
@@ -1678,6 +1685,9 @@ impl WgpuRendererCore {
             }
         }
 
+        if has_glass && let Some(glass) = self.glass.as_mut() {
+            glass.end_frame();
+        }
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
@@ -1693,9 +1703,7 @@ impl WgpuRendererCore {
         {
             return;
         }
-        // GOOSIC-SPIKE: a frame with glass resumes its main pass after each glass and needs the
-        // depth buffer kept, which a transient (tile-memory-only) attachment cannot do.
-        let usage = if self.transient_attachments && false {
+        let usage = if self.transient_attachments {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
         } else {
             wgpu::TextureUsages::RENDER_ATTACHMENT

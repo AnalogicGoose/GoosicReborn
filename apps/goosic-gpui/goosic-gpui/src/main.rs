@@ -8,6 +8,7 @@
 mod appearance;
 mod artwork;
 mod backdrop;
+mod covers;
 mod dialog;
 mod frame;
 mod full_player;

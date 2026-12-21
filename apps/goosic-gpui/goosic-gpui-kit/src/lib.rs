@@ -17,6 +17,8 @@
 //!   adapted from GPUI's `examples/input.rs`; [`init`] binds its keys),
 //!   [`ScrollView`] with edge fades, [`Segmented`], [`Popover`], [`Menu`] (also the context menu),
 //!   [`tooltip`] and [`Toast`].
+//! - **Long pages** ([`sight`]): [`Sight`] tells a page which of its sections, rows and cards are
+//!   near the window, and it builds only those.
 //! - **Decor** ([`decor`]): `Skeleton` for loading pages and `HeroHeader` for an artist.
 //! - **Icons** ([`icons`]): [`Icon`], drawn by [`icon`] and taken by every control through
 //!   [`Glyph`]. The application must be given [`Assets`], or none of them draw.
@@ -35,6 +37,7 @@ pub mod motion;
 pub mod overlay;
 pub mod scroll;
 pub mod segmented;
+pub mod sight;
 pub mod text_field;
 pub mod themed;
 pub mod timeline;
@@ -51,6 +54,7 @@ pub use keys::{focus_navigation, focus_region, init};
 pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;
+pub use sight::Sight;
 pub use spark_glass::GlassPreset;
 pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;

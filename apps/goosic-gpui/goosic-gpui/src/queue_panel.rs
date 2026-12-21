@@ -7,7 +7,7 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{icon, Button, Icon, ListRow, Size, Space, TextRole, Theme};
 use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
 use gpui::{
-    div, prelude::*, px, retain_all, uniform_list, Context, Entity, ScrollStrategy, SharedString,
+    div, prelude::*, px, uniform_list, Context, Entity, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window,
 };
 
@@ -233,7 +233,6 @@ impl Render for QueuePanel {
             .into_any_element()
         };
         div()
-            .image_cache(retain_all("queue-covers"))
             .size_full()
             .flex()
             .flex_col()
