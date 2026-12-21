@@ -47,6 +47,9 @@ for the narrow window's rail, which stays Windows'.
 - A stored Liquid Glass tint, from 0 to 1, with 0.5 as the default.
 
 ## Codex (JARVIS): web host, ShellState, shared rules, invariants. Team: terra
+**State progress:** C2 #413–415 merged. Account and settings reads on
+`feature/gpui-state-snapshots`. Next, confirmed preference writes and login coordination
+with #424–426. The GPUI client still needs Claude’s C1 binding.
 
 **Doing:** C1 #410, dispatch #411, observer #417, C2 #413 and navigation #414–415
 merged. Volume bootstrap on `feature/gpui-host-volume`. 14 of 93 mapped operations connected.

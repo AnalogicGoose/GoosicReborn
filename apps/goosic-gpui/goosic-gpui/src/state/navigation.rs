@@ -1,5 +1,5 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
-use super::{ShellState, Unavailable};
+use super::{snapshots::Reply, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
 use goosic_protocol::{CatalogPage, RequestPayload};
 use goosic_shell_support::catalog::PageView;
@@ -21,8 +21,8 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Connection {
-    client: Arc<ServiceClient>,
-    replies: mpsc::UnboundedSender<(u64, Option<CatalogPage>)>,
+    pub(super) client: Arc<ServiceClient>,
+    pub(super) replies: mpsc::UnboundedSender<Reply>,
 }
 
 impl ShellState {
@@ -30,11 +30,10 @@ impl ShellState {
     pub fn connected(client: Arc<ServiceClient>, cx: &mut gpui::Context<Self>) -> Self {
         let (replies, mut receiver) = mpsc::unbounded();
         cx.spawn(async move |this, cx| {
-            while let Some((ticket, page)) = receiver.next().await {
+            while let Some(reply) = receiver.next().await {
                 if this
                     .update(cx, |state, cx| {
-                        if state.pending.as_ref().is_some_and(|p| p.ticket == ticket) {
-                            state.finish_page(ticket, page);
+                        if state.apply_reply(reply) {
                             cx.notify();
                         }
                     })
@@ -66,7 +65,7 @@ impl ShellState {
         let command = if matches!(direction, Direction::Continue) {
             if self.pending.is_some()
                 || self.page.is_none()
-                || self.page_epoch != self.accounts.as_ref().map(|a| a.epoch)
+                || self.page_epoch != self.account_scope()
             {
                 return Err(Unavailable("continuation"));
             }
@@ -89,7 +88,7 @@ impl ShellState {
                     .filter(|r| r.ok)
                     .and_then(|r| r.payload)
                     .and_then(|p| p.catalog);
-                let _ = replies.unbounded_send((ticket, page));
+                let _ = replies.unbounded_send(Reply::Page(ticket, page));
             })
             .is_none()
         {
@@ -97,6 +96,10 @@ impl ShellState {
             return Err(Unavailable("service"));
         }
         Ok(())
+    }
+
+    pub(super) fn current_page_request(&self, ticket: u64) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.ticket == ticket)
     }
 
     pub(super) fn begin_page(&mut self, route: String, direction: Direction) -> u64 {
@@ -108,7 +111,7 @@ impl ShellState {
             ticket: self.revision,
             route,
             direction,
-            epoch: self.accounts.as_ref().map(|a| a.epoch),
+            epoch: self.account_scope(),
         });
         self.page_failed = false;
         self.revision
@@ -118,7 +121,7 @@ impl ShellState {
         let Some(request) = self.pending.take_if(|p| p.ticket == ticket) else {
             return false;
         };
-        if request.epoch != self.accounts.as_ref().map(|a| a.epoch) {
+        if request.epoch != self.account_scope() {
             return false;
         }
         let Some(page) = page else {
