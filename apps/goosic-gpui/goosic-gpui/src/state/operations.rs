@@ -112,6 +112,16 @@ impl ShellState {
         Ok(true)
     }
 
+    /// ShellViewModel.Queue.cs:884 LoadMoreAsync
+    pub fn load_more(&mut self) -> Result<(), Unavailable> {
+        self.browse(self.route.clone(), Direction::Continue)
+    }
+
+    /// ShellViewModel.cs:1971 RetryPageAsync
+    pub fn retry_page(&mut self) -> Result<(), Unavailable> {
+        self.browse(self.route.clone(), Direction::Replace)
+    }
+
     pending! {
         "ShellViewModel.Account.cs:257 RefreshAccountsAsync" => refresh_accounts() -> ();
         "ShellViewModel.Account.cs:347 SignInAsync" => sign_in() -> ();
@@ -152,7 +162,6 @@ impl ShellState {
         "ShellViewModel.Queue.cs:829 PlayEntityAsync" => play_entity(kind: String, id: String, shuffle: bool) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:870 PlayPage" => play_page(shuffle: bool) -> Option<QueueTrack>;
         "ShellViewModel.Queue.cs:881 ArtworkFileAsync" => artwork_file_for_track(track: QueueTrack) -> Option<String>;
-        "ShellViewModel.Queue.cs:884 LoadMoreAsync" => load_more() -> ();
         "ShellViewModel.Queue.cs:979 LinkFor" => link_for(track: QueueTrack) -> String;
         "ShellViewModel.Queue.cs:983 LinkFor" => link_for_card(card: CatalogItem) -> String;
         "ShellViewModel.SavedQueue.cs:72 RestoreSavedQueue" => restore_saved_queue() -> ();
@@ -192,7 +201,6 @@ impl ShellState {
         "ShellViewModel.cs:1644 OpenEntityAsync" => open_entity(kind: String, id: String, title: String, remember: bool) -> ();
         "ShellViewModel.cs:1796 SearchAsync" => search(query: String, filter: String, remember: bool, update_input: bool) -> ();
         "ShellViewModel.cs:1895 ReportDetail" => report_detail(message: String) -> ();
-        "ShellViewModel.cs:1971 RetryPageAsync" => retry_page() -> ();
         "ShellViewModel.cs:2004 RememberEntityThumbnail" => remember_entity_thumbnail(kind: String, id: String, thumbnail: Option<String>) -> ();
     }
 }

@@ -2,6 +2,7 @@
 use super::{ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
 use goosic_protocol::{CatalogPage, RequestPayload};
+use goosic_shell_support::catalog::PageView;
 use goosic_shell_support::{client::ServiceClient, navigation::Route};
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ pub(super) enum Direction {
     Push,
     Replace,
     Back,
+    Continue,
 }
 
 pub(super) struct Pending {
@@ -60,13 +62,28 @@ impl ShellState {
         let connection = self.connection.as_ref().ok_or(Unavailable("service"))?;
         let client = connection.client.clone();
         let replies = connection.replies.clone();
-        let ticket = self.begin_page(route, direction);
-        let request = RequestPayload {
-            catalog_id: Some(id.into()),
-            ..Default::default()
+        let mut request = RequestPayload::default();
+        let command = if matches!(direction, Direction::Continue) {
+            if self.pending.is_some()
+                || self.page.is_none()
+                || self.page_epoch != self.accounts.as_ref().map(|a| a.epoch)
+            {
+                return Err(Unavailable("continuation"));
+            }
+            request.continuation = Some(
+                self.next_cursor
+                    .clone()
+                    .filter(|c| !c.is_empty())
+                    .ok_or(Unavailable("cursor"))?,
+            );
+            "catalog.continue"
+        } else {
+            request.catalog_id = Some(id.into());
+            "catalog.browse"
         };
+        let ticket = self.begin_page(route, direction);
         if client
-            .send("catalog.browse", request, move |result| {
+            .send(command, request, move |result| {
                 let page = result
                     .ok()
                     .filter(|r| r.ok)
@@ -108,7 +125,20 @@ impl ShellState {
             self.page_failed = true;
             return false;
         };
+        let mut view = PageView::from_wire(&page);
+        let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
         match request.direction {
+            Direction::Continue => {
+                let Some(previous) = self.page.as_ref() else {
+                    return false;
+                };
+                if cursor.is_some() && cursor == self.next_cursor {
+                    // Do not create an infinite scroll loop or imply completeness.
+                    cursor = None;
+                    view.truncated = true;
+                }
+                view = previous.appending(&view);
+            }
             Direction::Back => {
                 self.history.pop();
             }
@@ -118,7 +148,9 @@ impl ShellState {
             _ => {}
         }
         self.route = request.route;
-        self.page = Some(page);
+        self.page_epoch = request.epoch;
+        self.page = Some(view);
+        self.next_cursor = cursor;
         true
     }
 }
