@@ -24,6 +24,10 @@ pub enum Command {
         start_position: f64,
         #[serde(deserialize_with = "gain")]
         volume: f64,
+        /// The song's catalog title, so the host can tell another version of it from a
+        /// different song. Compared here and never reported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     #[serde(rename = "playback.play")]
     Play { generation: u64 },
@@ -103,6 +107,11 @@ pub enum Event {
     PlayOutcome {
         generation: u64,
         outcome: Outcome,
+    },
+    /// The page left the granted song for one of its own. It has been paused.
+    MovedOn {
+        generation: u64,
+        outcome: Moved,
     },
     Rejected {
         reason: Rejection,
@@ -224,6 +233,7 @@ macro_rules! choices {
 }
 choices!(State: Playing,Paused,Ended);
 choices!(Outcome: Started,Blocked,Failed);
+choices!(Moved: Ended,Refused);
 choices!(Rejection: InvalidSample,StaleGeneration,InvalidCommand);
 choices!(LoginState: SignedIn,Cancelled,Failed);
 choices!(Surface: Playback,Login,Personal);

@@ -23,10 +23,11 @@ mod profile;
 mod storage;
 use goosic_web_host::protocol::Outcome;
 use std::io::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use goosic_shell_support::page_swap::{self, EarlySwitchDecision};
 use goosic_shell_support::{bridge, official_seek::OfficialSeek};
-use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Rejection, State};
+use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Moved, Rejection, State};
 use profile::Profile;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -57,7 +58,12 @@ enum UserEvent {
         generation: u64,
         start_position: f64,
         volume: Option<f64>,
+        title: String,
     },
+    /// What the page calls the video it left the song for, with the load's token.
+    PageTitle(String, String, String),
+    /// A page setting answered, with the load's token.
+    Setting(String, Setting, String),
     Command(Command),
     StdinClosed,
     Invalid,
@@ -96,7 +102,75 @@ struct Load {
     last_page_sequence: u64,
     heard_playing: bool,
     play_requests: u32,
+    /// The song itself has been heard, not only an advertisement before it.
+    heard_song: bool,
+    /// The listener wants silence, whatever the page starts by itself.
+    paused: bool,
+    gain: Option<f64>,
+    title: String,
+    /// How many other versions of the song have been loaded in its place.
+    adoptions: u32,
+    /// Reports in a row about some other video.
+    stray: u32,
+    moved_on: bool,
+    settings: Settings,
 }
+
+/// The two switches on the official page that change which song plays.
+#[derive(Clone, Copy)]
+enum Setting {
+    Automix,
+    SongVersion,
+}
+
+/// How many more times each is looked for: they are drawn some time after the player.
+struct Settings {
+    automix: u32,
+    song_version: u32,
+    next: Instant,
+}
+
+impl Settings {
+    fn new(now: Instant) -> Self {
+        Self {
+            automix: bridge::AUTOMIX_ATTEMPTS,
+            song_version: bridge::SONG_VERSION_ATTEMPTS,
+            next: now,
+        }
+    }
+
+    /// The scripts to run now. The page reports about twice a second, which is the clock.
+    fn due(&mut self, now: Instant) -> Vec<(Setting, &'static str)> {
+        if now < self.next {
+            return Vec::new();
+        }
+        self.next = now + Duration::from_millis(450);
+        let mut due = Vec::new();
+        if self.automix > 0 {
+            self.automix -= 1;
+            due.push((Setting::Automix, bridge::AUTOMIX_OFF_SCRIPT));
+        }
+        if self.song_version > 0 {
+            self.song_version -= 1;
+            due.push((Setting::SongVersion, bridge::SONG_VERSION_SCRIPT));
+        }
+        due
+    }
+
+    fn answered(&mut self, which: Setting, answer: &str) {
+        match which {
+            Setting::Automix if answer != "absent" => self.automix = 0,
+            Setting::SongVersion if bridge::song_version_settled(answer) => self.song_version = 0,
+            _ => {}
+        }
+    }
+}
+
+/// What the page's player calls the video it is showing; empty when it cannot be read.
+const PAGE_TITLE_SCRIPT: &str = r#"(() => {
+  const data = document.getElementById('movie_player')?.getVideoData?.();
+  return data && data.video_id ? String(data.title || '') : '';
+})()"#;
 
 /// The lease-wide sample sequence. It survives a new load within the same generation.
 struct Lease {
@@ -159,9 +233,16 @@ fn main() {
                     }
                 }
             }
-            Event::WindowEvent { window_id, event: tao::event::WindowEvent::CloseRequested, .. }
-                if session.as_ref().is_some_and(|s| s.owns(window_id)) => login::Session::finish(&mut session, None, false),
-            Event::UserEvent(UserEvent::Login(reply)) => login::Session::receive(&mut session, reply),
+            Event::WindowEvent {
+                window_id,
+                event: tao::event::WindowEvent::CloseRequested,
+                ..
+            } if session.as_ref().is_some_and(|s| s.owns(window_id)) => {
+                login::Session::finish(&mut session, None, false)
+            }
+            Event::UserEvent(UserEvent::Login(reply)) => {
+                login::Session::receive(&mut session, reply)
+            }
             Event::MainEventsCleared => {
                 login::Session::tick(&mut session, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
@@ -245,12 +326,15 @@ fn main() {
                 login::Session::finish(&mut session, None, false);
                 profile = None;
             }
-            Event::UserEvent(UserEvent::Command(Command::Begin { request_id })) =>
-                login::Session::begin(&mut session, request_id, target, &proxy),
-            Event::UserEvent(UserEvent::Command(Command::Commit { request_id })) =>
-                login::Session::finish(&mut session, Some(request_id), true),
-            Event::UserEvent(UserEvent::Command(Command::Cancel { request_id })) =>
-                login::Session::finish(&mut session, Some(request_id), false),
+            Event::UserEvent(UserEvent::Command(Command::Begin { request_id })) => {
+                login::Session::begin(&mut session, request_id, target, &proxy)
+            }
+            Event::UserEvent(UserEvent::Command(Command::Commit { request_id })) => {
+                login::Session::finish(&mut session, Some(request_id), true)
+            }
+            Event::UserEvent(UserEvent::Command(Command::Cancel { request_id })) => {
+                login::Session::finish(&mut session, Some(request_id), false)
+            }
             Event::UserEvent(UserEvent::Command(Command::Read { request_id, .. })) => {
                 // TODO(contract C1): private reads need an account-scoped reader.
                 report(&Report::Error {
@@ -263,6 +347,7 @@ fn main() {
                 generation,
                 start_position,
                 volume,
+                title,
             }) => {
                 let Some(active) = profile.as_mut() else {
                     error(Code::NoProfile);
@@ -288,42 +373,69 @@ fn main() {
                         sequence: 0,
                     });
                 }
-                let token = uuid::Uuid::new_v4().to_string();
-                let observer = bridge::observer_script_for(
-                    &token,
-                    generation,
-                    &video_id,
-                    bridge::ObserverTarget::Wry,
+                let started = start(
+                    active,
+                    &window,
+                    Song {
+                        video_id,
+                        generation,
+                        start_position,
+                        gain: volume,
+                        title,
+                        adoptions: 0,
+                        paused: false,
+                    },
+                    &proxy,
                 );
-                // Wry installs initialisation scripts on subsequent navigations too.
-                // Never initialise the bridge in a subframe or on a different origin.
-                let observer = format!(
-                    "if (window === window.top && location.origin === 'https://{}') {{\n{observer}\n}}",
-                    bridge::ALLOWED_HOST
-                );
-                // The spike has no volume preference. Do not override the page's
-                // saved level until the shell supplies a C1 gain.
-                let observer = match volume {
-                    Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
-                    None => observer,
-                };
-                match build_web_view(active, &window, &video_id, &observer, token.clone(), proxy.clone()) {
-                    Ok(view) => web_view = Some(view),
-                    Err(_) => {
-                        error(Code::Unavailable);
-                        return;
-                    }
+                match started {
+                    Some((view, started)) => (web_view, load) = (Some(view), Some(started)),
+                    None => error(Code::Unavailable),
                 }
-                load = Some(Load {
-                    listener: None,
-                    seek: OfficialSeek::new(start_position),
-                    token,
-                    generation,
-                    video_id,
-                    last_page_sequence: 0,
-                    heard_playing: false,
-                    play_requests: 0,
-                });
+            }
+            Event::UserEvent(UserEvent::Setting(token, which, answer)) => {
+                if let Some(current) = load.as_mut().filter(|l| l.token == token) {
+                    current.settings.answered(which, &answer);
+                }
+            }
+            Event::UserEvent(UserEvent::PageTitle(token, page_video, page_title)) => {
+                let Some(current) = load.as_ref().filter(|l| l.token == token) else {
+                    return;
+                };
+                let decision = page_swap::decide_early_switch(
+                    &page_swap::EarlySwitch {
+                        requested_video_id: &current.video_id,
+                        page_video_id: &page_video,
+                        page_title: &page_title,
+                        adoptions: current.adoptions,
+                    },
+                    Some(&current.video_id),
+                    &current.title,
+                );
+                match (decision, profile.as_mut()) {
+                    // The version is loaded afresh. This document's observer pauses anything but
+                    // the video it was made for, so adopting it in place could never play.
+                    (EarlySwitchDecision::Adopt { video_id }, Some(active)) => {
+                        let song = Song {
+                            video_id,
+                            generation: current.generation,
+                            start_position: 0.,
+                            gain: current.gain,
+                            title: current.title.clone(),
+                            adoptions: current.adoptions + 1,
+                            paused: current.paused,
+                        };
+                        web_view = None;
+                        load = None;
+                        match start(active, &window, song, &proxy) {
+                            Some((view, started)) => (web_view, load) = (Some(view), Some(started)),
+                            None => error(Code::Unavailable),
+                        }
+                    }
+                    _ => report(&Report::MovedOn {
+                        generation: current.generation,
+                        outcome: Moved::Refused,
+                    }),
+                }
             }
             Event::UserEvent(UserEvent::Command(command)) => {
                 let (Some(view), Some(current)) = (&web_view, &mut load) else {
@@ -336,6 +448,7 @@ fn main() {
                 let script = match command {
                     Command::Play { generation } if generation == current.generation => {
                         current.play_requests = bridge::PLAY_ATTEMPTS;
+                        current.paused = false;
                         let pending = play::Pending::new(Instant::now());
                         let script = pending.script();
                         current.listener = Some(pending);
@@ -344,9 +457,11 @@ fn main() {
                     Command::Pause { generation } if generation == current.generation => {
                         current.play_requests = bridge::PLAY_ATTEMPTS;
                         current.listener = None;
+                        current.paused = true;
                         bridge::PAUSE_SCRIPT.into()
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
+                        current.gain = Some(volume);
                         format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
                     Command::Seek {
@@ -378,8 +493,26 @@ fn main() {
                 let (Some(current), Some(lease)) = (load.as_mut(), lease.as_mut()) else {
                     return;
                 };
-                match accept(current, &url, &body) {
+                let accepted = accept(current, &url, &body);
+                if let (Some(view), false) = (&web_view, current.moved_on) {
+                    for (which, script) in current.settings.due(Instant::now()) {
+                        ask(
+                            view,
+                            script,
+                            &proxy,
+                            &current.token,
+                            move |token, answer| UserEvent::Setting(token, which, answer),
+                        );
+                    }
+                }
+                match accepted {
                     Ok(event) => {
+                        // A pause sent while the page was still loading had nothing to pause.
+                        if current.paused && event.state == "playing" {
+                            if let Some(view) = &web_view {
+                                let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
+                            }
+                        }
                         if let (Some(view), Some(script)) =
                             (&web_view, current.seek.observe(&event))
                         {
@@ -423,7 +556,34 @@ fn main() {
                             advertisement: event.is_advertisement,
                         });
                     }
-                    Err(_) => report(&Report::Rejected {
+                    Err(Refusal::Elsewhere(page_video)) => {
+                        if current.moved_on {
+                            return;
+                        }
+                        current.stray += 1;
+                        if current.stray < page_swap::STRAY_REPORTS_TO_ACT {
+                            return;
+                        }
+                        current.moved_on = true;
+                        let Some(view) = &web_view else { return };
+                        // Rust granted one song. The page's own choice must not keep sounding.
+                        let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
+                        if current.heard_song {
+                            report(&Report::MovedOn {
+                                generation: current.generation,
+                                outcome: Moved::Ended,
+                            });
+                        } else {
+                            ask(
+                                view,
+                                PAGE_TITLE_SCRIPT,
+                                &proxy,
+                                &current.token,
+                                |token, title| UserEvent::PageTitle(token, page_video, title),
+                            );
+                        }
+                    }
+                    Err(Refusal::Invalid) => report(&Report::Rejected {
                         reason: Rejection::InvalidSample,
                     }),
                 }
@@ -447,13 +607,30 @@ fn wake(load: &Option<Load>, session: &Option<login::Session>) -> ControlFlow {
         .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
 }
 
+enum Refusal {
+    /// Nothing of why is kept: a reason can quote the page.
+    Invalid,
+    /// The page is showing this video instead. Never reported: the shell learns only that the
+    /// page moved on.
+    Elsewhere(String),
+}
+
 /// The same two checks the native hosts make, in the same order: where the message came from,
 /// then the shared validation against this load.
-fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent, String> {
+fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent, Refusal> {
     if !goosic_shell_support::login::is_exact_completion_origin(url) {
-        return Err("it did not come from the official page".into());
+        return Err(Refusal::Invalid);
     }
-    let event = bridge::parse_event(body.as_bytes()).ok_or("an invalid bridge message")?;
+    let event = bridge::parse_event(body.as_bytes()).ok_or(Refusal::Invalid)?;
+    // This document, under this lease, showing some other video: the page has left the song.
+    if event.version == bridge::EVENT_VERSION
+        && event.token == load.token
+        && event.generation == load.generation
+        && event.video_id != load.video_id
+        && bridge::is_valid_video_id(&event.video_id)
+    {
+        return Err(Refusal::Elsewhere(event.video_id));
+    }
     // Shared rejection details can contain page-supplied identifiers.
     if bridge::rejection_reason(
         &event,
@@ -465,13 +642,105 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
     .is_some()
         || !matches!(event.state.as_str(), "paused" | "playing" | "ended")
     {
-        return Err("invalid sample".into());
+        return Err(Refusal::Invalid);
     }
     load.last_page_sequence = event.sequence;
+    load.stray = 0;
+    load.heard_song |=
+        page_swap::heard_playing(&event.state, event.duration, event.is_advertisement);
     if event.state == "playing" {
         load.heard_playing = true;
     }
     Ok(event)
+}
+
+/// Runs a script whose answer is a string, and sends it back marked with the load it was for.
+fn ask(
+    view: &wry::WebView,
+    script: &str,
+    proxy: &EventLoopProxy<UserEvent>,
+    token: &str,
+    event: impl FnOnce(String, String) -> UserEvent + Send + 'static,
+) {
+    let (proxy, token) = (proxy.clone(), token.to_owned());
+    // The callback is an `Fn`, though a script answers once.
+    let event = std::sync::Mutex::new(Some(event));
+    let _ = view.evaluate_script_with_callback(script, move |raw| {
+        let answer = serde_json::from_str::<String>(&raw).unwrap_or_default();
+        if let Some(event) = event.lock().ok().and_then(|mut event| event.take()) {
+            let _ = proxy.send_event(event(token.clone(), answer));
+        }
+    });
+}
+
+/// One song to load, and what the listener has asked of it so far.
+struct Song {
+    video_id: String,
+    generation: u64,
+    start_position: f64,
+    gain: Option<f64>,
+    title: String,
+    adoptions: u32,
+    paused: bool,
+}
+
+fn start(
+    profile: &mut Profile,
+    window: &tao::window::Window,
+    song: Song,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<(wry::WebView, Load)> {
+    let token = uuid::Uuid::new_v4().to_string();
+    let observer = bridge::observer_script_for(
+        &token,
+        song.generation,
+        &song.video_id,
+        bridge::ObserverTarget::Wry,
+    );
+    // Wry installs initialisation scripts on subsequent navigations too.
+    // Never initialise the bridge in a subframe or on a different origin.
+    let observer = format!(
+        "if (window === window.top && location.origin === 'https://{}') {{\n{observer}\n}}",
+        bridge::ALLOWED_HOST
+    );
+    // The spike has no volume preference. Do not override the page's
+    // saved level until the shell supplies a C1 gain.
+    let observer = match song.gain {
+        Some(gain) => format!("{}\n{observer}", bridge::volume_bootstrap(gain, false)),
+        None => observer,
+    };
+    let view = build_web_view(
+        profile,
+        window,
+        &song.video_id,
+        &observer,
+        token.clone(),
+        proxy.clone(),
+    )
+    .ok()?;
+    let load = Load {
+        listener: None,
+        seek: OfficialSeek::new(song.start_position),
+        token,
+        generation: song.generation,
+        video_id: song.video_id,
+        last_page_sequence: 0,
+        heard_playing: false,
+        play_requests: if song.paused {
+            bridge::PLAY_ATTEMPTS
+        } else {
+            0
+        },
+        heard_song: false,
+        paused: song.paused,
+        gain: song.gain,
+        title: song.title,
+        adoptions: song.adoptions,
+        stray: 0,
+        moved_on: false,
+        settings: Settings::new(Instant::now()),
+    };
+    Some((view, load))
 }
 
 // A callback can arrive after a new document starts in the same generation.
@@ -558,11 +827,13 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                     generation,
                     start_position,
                     volume,
+                    title,
                 }) => UserEvent::Load {
                     video_id,
                     generation,
                     start_position,
                     volume: Some(volume),
+                    title: title.unwrap_or_default(),
                 },
                 Ok(command) => UserEvent::Command(command),
                 Err(_) => match serde_json::from_slice::<Spike>(&bytes) {
@@ -578,6 +849,7 @@ fn spawn_stdin_reader(proxy: EventLoopProxy<UserEvent>) {
                             generation,
                             start_position: 0.0,
                             volume: None,
+                            title: String::new(),
                         }
                     }
                     _ => UserEvent::Invalid,
@@ -607,9 +879,10 @@ fn linux_user_agent() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn page_data_never_becomes_a_diagnostic_or_state() {
-        let mut load = Load {
+    const URL: &str = "https://music.youtube.com/watch?secret=private";
+
+    fn loaded() -> Load {
+        Load {
             listener: None,
             seek: OfficialSeek::default(),
             token: "private".into(),
@@ -618,8 +891,63 @@ mod tests {
             last_page_sequence: 0,
             heard_playing: false,
             play_requests: 0,
-        };
-        let url = "https://music.youtube.com/watch?secret=private";
+            heard_song: false,
+            paused: false,
+            gain: None,
+            title: "A song".into(),
+            adoptions: 0,
+            stray: 0,
+            moved_on: false,
+            settings: Settings::new(Instant::now()),
+        }
+    }
+
+    fn sample(video_id: &str, sequence: u64, advertisement: bool) -> String {
+        serde_json::json!({
+            "version": bridge::EVENT_VERSION, "token": "private", "generation": 1,
+            "videoId": video_id, "sequence": sequence, "state": "playing", "currentTime": 0,
+            "duration": 1, "isAdvertisement": advertisement, "volume": 1, "muted": false
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn only_another_video_in_the_same_document_means_the_page_moved_on() {
+        let mut load = loaded();
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 1, true)).is_ok());
+        assert!(!load.heard_song, "an advertisement is not the song");
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 2, false)).is_ok());
+        assert!(load.heard_song);
+        assert!(matches!(
+            accept(&mut load, URL, &sample("zyxwvutsrqp", 3, false)),
+            Err(Refusal::Elsewhere(video)) if video == "zyxwvutsrqp"
+        ));
+        // A document this load replaced says nothing about the song playing now.
+        load.token = "newer".into();
+        assert!(matches!(
+            accept(&mut load, URL, &sample("zyxwvutsrqp", 4, false)),
+            Err(Refusal::Invalid)
+        ));
+    }
+
+    #[test]
+    fn the_page_settings_are_asked_for_until_they_answer() {
+        let now = Instant::now();
+        let mut settings = Settings::new(now);
+        assert_eq!(settings.due(now).len(), 2);
+        assert!(settings.due(now).is_empty(), "not again at once");
+        settings.answered(Setting::Automix, "absent");
+        settings.answered(Setting::SongVersion, "pending");
+        assert_eq!(settings.due(now + Duration::from_secs(1)).len(), 2);
+        settings.answered(Setting::Automix, "turned off");
+        settings.answered(Setting::SongVersion, "song");
+        assert!(settings.due(now + Duration::from_secs(2)).is_empty());
+    }
+
+    #[test]
+    fn page_data_never_becomes_a_diagnostic_or_state() {
+        let mut load = loaded();
+        let url = URL;
         let mut body = serde_json::json!({
             "version": bridge::EVENT_VERSION, "token": "private", "generation": 1,
             "videoId": "private", "sequence": 1, "state": "playing", "currentTime": 0,
@@ -627,10 +955,10 @@ mod tests {
         });
         for field in ["videoId", "state"] {
             body[field] = "private".into();
-            assert_eq!(
-                accept(&mut load, url, &body.to_string()).unwrap_err(),
-                "invalid sample"
-            );
+            assert!(matches!(
+                accept(&mut load, url, &body.to_string()),
+                Err(Refusal::Invalid)
+            ));
             body[field] = if field == "state" {
                 "playing"
             } else {
@@ -638,14 +966,10 @@ mod tests {
             }
             .into();
         }
-        assert!(
-            accept(&mut load, url, r#"{"probe":true,"data":"private"}"#).unwrap_err()
-                == "an invalid bridge message"
-        );
-        assert!(
-            accept(&mut load, url, &body.to_string())
-                .unwrap()
-                .is_advertisement
-        );
+        assert!(matches!(
+            accept(&mut load, url, r#"{"probe":true,"data":"private"}"#),
+            Err(Refusal::Invalid)
+        ));
+        assert!(accept(&mut load, url, &body.to_string()).is_ok_and(|event| event.is_advertisement));
     }
 }

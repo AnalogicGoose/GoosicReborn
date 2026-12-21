@@ -47,6 +47,17 @@ Only playing, paused and ended are states. The shell forwards samples to the ser
 uses its acknowledged state. A playOutcome of started, blocked or failed describes the
 page's play attempt and grants no authority.
 
+`playback.load` may carry `title`, the song's catalog title. The official page can leave
+the granted song for a video of its own. Two reports in a row about another video, from the
+document and lease of the current load, are the page having moved. The host pauses it at
+once, because Rust granted one song. If the song had been heard, that was its end:
+`movedOn` with outcome `ended`. If not, the host compares the page's title with `title`.
+Another version of the same song is loaded in its place, under the same generation and at
+most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
+`refused`, and the shell passes over the song. Neither event names the page's video or
+title. After each load the host also turns off the page's Automix, which fades out of a
+song before it ends, and prefers the song where the page offers its music video.
+
 ## Accounts and private reads
 
 Use a fresh positive u64 requestId for each login.begin and personal.read. A login
