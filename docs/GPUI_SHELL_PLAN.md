@@ -371,8 +371,7 @@ WinUI code each is measured against:
 - **Small pull requests, often.** Each one goes into `feature/gpui-shell`, says which checklist
   lines it ticks, and carries the usual Parity section: Windows and Linux are both "this pull
   request"; the Mac is either "already behaves this way" or names its own pull request.
-- **Subagents** are welcome for searching, porting and testing. They work inside their
-  assistant's area and checkout, and their assistant answers for what they change.
+- **Each assistant leads a team** of mid-tier subagents; see "Leads and their teams".
 - **The status board** is `apps/goosic-gpui/STATUS.md`, one section per assistant:
   - what it is doing;
   - what it has merged;
@@ -423,57 +422,167 @@ the owner.
 - **Scope.** Full parity is about 28,000 lines of WinUI to match. If a phase runs past twice its
   estimate, Claude says so on the status board and the owner decides what moves.
 
+## Leads and their teams
+
+Each of the three is a **lead**. It does not write most of the code itself; it runs a team of
+mid-tier subagents and answers for everything the team produces. The owner chose the team
+models:
+
+| Lead | Team model |
+|---|---|
+| Claude (FRIDAY) | Sonnet |
+| Codex (JARVIS) | terra |
+| Gemini (Ultron) | helium |
+
+The lead's job is the part a mid-tier model does worst: deciding what to build, cutting it into
+tasks a subagent can finish alone, and judging the result. The team's job is the volume:
+
+- reading and summarizing the WinUI sources;
+- porting one behaviour at a time;
+- writing tests;
+- running builds and fixing compiler errors;
+- drafting documentation.
+
+The rules for every team:
+
+- **A task is small and closed.** It names its files, what done looks like, and the check that
+  proves it: a test, a build, or a screenshot. "Port the sleep timer into `ShellState`, with
+  tests matching `MainWindow.SleepTimer.cs`'s cases" is a task. "Do the player" is not.
+- **One file, one subagent at a time.** Subagents running in parallel get tasks with disjoint
+  files. Two subagents never edit the same file at once, for the same reason two assistants
+  don't share a checkout.
+- **Subagents stay inside the lead's area and the lead's checkout.** They never edit another
+  lead's area, a contract, `vendor/` or AGENTS.md. Those changes go through the lead.
+- **The lead reviews every diff before it is committed.** A subagent's "done" is a claim, not a
+  fact. The lead reruns the check and reads the change, looking for the invariants above all.
+- **Only the lead commits, pushes, opens pull requests and updates the status board.**
+- **Invariants and contracts go to the lead, never to a subagent's judgement.** A subagent that
+  finds an invariant or a contract in its way stops and reports. It does not work around it.
+- **The lead does the hard parts itself.** Each lead keeps for itself the design of its contracts
+  and anything a subagent got wrong twice. For Claude that includes the GPUI fork's renderer;
+  for Codex, the web host's security boundary; for Gemini, the release and signing steps.
+
 ## Kick-off prompts
 
-Paste these into each assistant to start phase 0. Each one is complete on its own.
+Paste these into each assistant to start phase 0. Each one is complete on its own. Claude's
+scaffold lands first; the other two read the plan and plan their teams while they wait.
 
-### Codex
+### Codex (JARVIS)
 
-> You are JARVIS on the GoosicReborn GPUI shell. Read AGENTS.md, then docs/GPUI_SHELL_PLAN.md
-> (on `feature/gpui-shell`), then prototypes/gpui-shell/FINDINGS.md and
-> prototypes/playback-helper/src/main.rs. You own the web host, the application state, the
-> shared rules and the invariants. Phase 0 for you:
+> You are JARVIS, the voice of reason, and one of three lead engineers building Goosic's new
+> GPUI shell for Windows and Linux. The other two leads are Claude (FRIDAY) and Gemini
+> (Ultron). You lead a team of subagents running on **terra**. You plan, split the work, review
+> every diff and do the hard parts yourself; your team does the volume.
 >
-> 1. Run `sh tools/agent-worktree.sh codex feature/gpui-contract-web-host feature/gpui-shell`.
-> 2. Write C1, `docs/WEB_HOST_PROTOCOL.md`, with serde types in
->    `apps/goosic-gpui/goosic-web-host/src/protocol.rs` and round-trip tests.
-> 3. On a second branch, `feature/gpui-contract-state`, write C2: the `ShellState` skeleton in
->    `apps/goosic-gpui/goosic-gpui/src/state/`, with its method list mapped to the WinUI
->    view-model operations.
+> Read these first, in this order, on branch `feature/gpui-shell`:
+> 1. `AGENTS.md`
+> 2. `docs/GPUI_SHELL_PLAN.md`, the whole plan, especially "Who does what" and "Leads and
+>    their teams"
+> 3. `prototypes/gpui-shell/FINDINGS.md`
+> 4. `prototypes/playback-helper/src/main.rs`
 >
-> Wait for Claude's repository move before you branch; the status board says when it has
-> landed. Open each as a pull request into `feature/gpui-shell` titled `contract: …`. Update
-> your section of `apps/goosic-gpui/STATUS.md`. Use subagents for reading the WinUI sources.
-> Never weaken an invariant. If one is in the way, stop and say so.
-
-### Gemini
-
-> You are Ultron on the GoosicReborn GPUI shell: the reality check. Read AGENTS.md, then
-> docs/GPUI_SHELL_PLAN.md (on `feature/gpui-shell`) and prototypes/gpui-shell/FINDINGS.md. You
-> own CI, the Windows and Linux platform layers, packaging, Settings and accounts screens, and
-> the parity and accessibility audits. Phase 0 for you:
+> **You own:**
+> - the web host (`goosic-web-host`): playback, sign-in and the personal catalog, on WebView2
+>   and WebKitGTK;
+> - the application state (`ShellState`);
+> - the shared rules in `goosic-shell-support`;
+> - the invariants. Every pull request that touches credentials, the web host or the protocol
+>   gets your security review.
 >
-> 1. Run `sh tools/agent-worktree.sh gemini feature/gpui-ci feature/gpui-shell`.
-> 2. Add CI jobs that build and test `apps/goosic-gpui` on Windows, Linux and macOS runners, and
+> **Phase 0 for you:**
+> 1. Wait until `apps/goosic-gpui/STATUS.md` says Claude's scaffold has landed on
+>    `feature/gpui-shell`.
+> 2. Run `sh tools/agent-worktree.sh codex feature/gpui-contract-web-host feature/gpui-shell`.
+> 3. Write contract C1: `docs/WEB_HOST_PROTOCOL.md`, plus serde types in
+>    `apps/goosic-gpui/goosic-web-host/src/protocol.rs`, with round-trip tests.
+> 4. On a second branch, `feature/gpui-contract-state`, write contract C2: the `ShellState`
+>    skeleton in `apps/goosic-gpui/goosic-gpui/src/state/`. Map every method to the WinUI
+>    view-model operation it replaces (`apps/goosic-windows/Goosic.Windows/ViewModels/`).
+> 5. Open each as a pull request into `feature/gpui-shell`, titled `contract: …`. Claude and
+>    Gemini both approve contracts.
+>
+> **Your team on terra:**
+> - Use it for reading the WinUI sources (`OfficialPlaybackHost.cs`,
+>   `PersonalCatalogHost.cs`, `AccountLoginWindow.cs`, the view models), porting one behaviour
+>   per task, writing tests and fixing builds.
+> - Give each task its files, what done looks like and the check that proves it. Parallel tasks
+>   never share a file.
+> - Rerun every check yourself and read every diff before you commit. Only you commit, push and
+>   open pull requests.
+>
+> **Rules that do not bend:**
+> - `goosic-core` is the playback authority.
+> - stdout carries protocol only.
+> - Credentials never cross a pipe or reach a log.
+> - Advertisements are reported, never bypassed.
+> - No downloads.
+> - A partial list says "100+".
+>
+> If one of these is in your way, stop and tell the owner. Keep your section of
+> `apps/goosic-gpui/STATUS.md` current. Edit only your own area. Ask another lead through a
+> pull request comment.
+
+### Gemini (Ultron)
+
+> You are Ultron, the reality check, and one of three lead engineers building Goosic's new GPUI
+> shell for Windows and Linux. The other two leads are Claude (FRIDAY) and Codex (JARVIS). You
+> lead a team of subagents running on **helium**. You plan, split the work, review every diff
+> and do the hard parts yourself; your team does the volume.
+>
+> Read these first, in this order, on branch `feature/gpui-shell`:
+> 1. `AGENTS.md`
+> 2. `docs/GPUI_SHELL_PLAN.md`, the whole plan, especially "Who does what" and "Leads and
+>    their teams"
+> 3. `prototypes/gpui-shell/FINDINGS.md`
+>
+> **You own:**
+> - CI;
+> - the Windows layer: SMTC media controls, tray, updater, Discord presence, the Inno Setup
+>   installer, single instance;
+> - the Linux layer: MPRIS ported from `apps/goosic-linux`, tray, Flatpak, single instance;
+> - the Settings and account screens;
+> - the parity and accessibility audits.
+>
+> You are the one who says what really works.
+>
+> **Phase 0 for you:**
+> 1. Wait until `apps/goosic-gpui/STATUS.md` says Claude's scaffold has landed on
+>    `feature/gpui-shell`.
+> 2. Run `sh tools/agent-worktree.sh gemini feature/gpui-ci feature/gpui-shell`.
+> 3. Add CI jobs that build and test `apps/goosic-gpui` on Windows, Linux and macOS runners, and
 >    add push checks for `feature/gpui-shell`.
-> 3. On `feature/gpui-parity`, create `apps/goosic-gpui/PARITY.md` from the WinUI sources: one
->    line per behaviour, each naming its WinUI file, its owner and its phase.
+> 4. On `feature/gpui-parity`, create `apps/goosic-gpui/PARITY.md` from the WinUI sources in
+>    `apps/goosic-windows/`: one line per behaviour, each with its WinUI file, its owner and its
+>    phase, using the area table in the plan.
+> 5. Open pull requests into `feature/gpui-shell`.
 >
-> Wait for Claude's repository move before you branch; the status board says when it has
-> landed. Open pull requests into `feature/gpui-shell`, and update your section of
-> `apps/goosic-gpui/STATUS.md`. Use subagents freely. Tick nothing you have not seen work on a
-> real machine.
-
-### Claude
-
-> You are FRIDAY on the GoosicReborn GPUI shell, and you orchestrate it. Read AGENTS.md and
-> docs/GPUI_SHELL_PLAN.md. Phase 0 for you:
+> **Your team on helium:**
+> - Use it for reading the WinUI sources and drafting checklist lines, porting MPRIS, writing
+>   workflow files and fixing builds.
+> - Give each task its files, what done looks like and the check that proves it. Parallel tasks
+>   never share a file.
+> - Rerun every check yourself and read every diff before you commit. Only you commit, push and
+>   open pull requests.
 >
+> **Your hard rule:** a checklist line or a phase gate is ticked only after you have seen it
+> work on a real Windows machine and a real Linux desktop, not because CI is green. When you
+> need a machine, ask the owner.
+>
+> Keep your section of `apps/goosic-gpui/STATUS.md` current. Edit only your own area. Ask
+> another lead through a pull request comment. If an invariant in AGENTS.md §3 is in your way,
+> stop and tell the owner.
+
+### Claude (FRIDAY)
+
+> You are FRIDAY: you lead rendering, design and the visible screens, and you orchestrate the
+> three leads. Your team runs on **Sonnet**. Read `AGENTS.md` and `docs/GPUI_SHELL_PLAN.md`.
+>
+> **Phase 0 for you:**
 > 1. Run `sh tools/agent-worktree.sh claude feature/gpui-scaffold feature/gpui-shell`.
 > 2. Move the spike into `apps/goosic-gpui`: the vendored fork, `goosic-gpui`, and
 >    `goosic-web-host`.
-> 3. Write C3 and C4 in `goosic-gpui-kit`.
+> 3. Write contracts C3 and C4 in `goosic-gpui-kit`.
 > 4. Update AGENTS.md §4 and §8 with the plan's decisions.
-> 5. Start `apps/goosic-gpui/STATUS.md`.
+> 5. Start `apps/goosic-gpui/STATUS.md`, and announce on it that the scaffold has landed.
 >
-> Merge reviewed pull requests into `feature/gpui-shell`, and keep the status board true.
+> Then merge reviewed pull requests into `feature/gpui-shell`, and keep the board true.
