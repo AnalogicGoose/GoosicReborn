@@ -51,9 +51,9 @@ contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-
 
 **Next up** (Codex rewrites this list as it goes):
 
-1. Wire C1 into the host and coordinate the shell client migration with Claude.
-2. C2, `ShellState`, with routes, catalog pages, queue and player.
-3. The web host at transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
+1. C2 next. Guest dispatch on `feature/gpui-host-dispatch` above #410. Remove spike load once Claude migrates helper.rs.
+2. `ShellState`, with routes, catalog pages, queue and player.
+3. Ad-safe seek, volume bootstrap, play outcomes, then transport parity with `OfficialPlaybackHost.cs` on WKWebView, WebView2 and
    WebKitGTK; per-account profiles.
 4. Phase 2: sign-in, the personal catalog, likes, library, playlist editing, "100+" rules.
 5. Phase 3: lyrics timing, queue panel state, saved queue, sleep timer, stall recovery.

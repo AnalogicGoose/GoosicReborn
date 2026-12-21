@@ -11,7 +11,8 @@ The [wire types](../apps/goosic-gpui/goosic-web-host/src/protocol.rs) and exact
 [event](../apps/goosic-gpui/goosic-web-host/tests/events.rs) fixtures define the spelling.
 Unknown fields and variants are refused. Invalid commands must cause no side effects.
 A capability still under construction answers `error` with code `unavailable`.
-This is the target contract. The scaffold client still sends the spike's guest load until
+The host limits commands to 65,536 bytes before LF and closes on oversized or incomplete input.
+The scaffold client still sends the spike’s guest load until
 the two endpoints migrate.
 
 ## Profile and lifetime
