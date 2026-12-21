@@ -13,17 +13,25 @@
 //! - **Components** ([`components`]): [`Button`], [`IconButton`], [`Switch`], [`Slider`],
 //!   [`Card`], [`Shelf`], [`ListRow`], [`Heading`], and [`glass_surface`]. Each interactive one
 //!   takes its accessible name in its constructor.
-//! - **Still to come in phase 1**, with these names: `TextField` (with input-method support,
-//!   ported from GPUI's `examples/input.rs`), `Menu` and `ContextMenu`, `Popover`, `Tooltip`,
-//!   `Tabs` and `Segmented`, `ScrollView` with edge fades, `Toast`, `Skeleton`, `HeroHeader`,
-//!   an icon set, keyboard focus rings, and the fix for GPUI publishing its accessibility tree
-//!   only after the first request.
+//! - **Fields, scrolling and overlays:** [`TextField`] (an entity, with input-method support,
+//!   adapted from GPUI's `examples/input.rs`; call [`text_field::bind_keys`] once at start-up),
+//!   [`ScrollView`] with edge fades, [`Segmented`], [`Popover`], [`Menu`] (also the context menu),
+//!   [`tooltip`] and [`Toast`].
+//! - **Still to come**, with these names: `Skeleton`, `HeroHeader`, the icon set, and focus
+//!   rings on every interactive component.
 //!
 //! Changing a name or a signature here is a contract change: a pull request titled
 //! `contract: …` that Codex and Gemini approve.
 
 pub mod components;
+pub mod decor;
 mod glass;
+pub mod icons;
+pub mod keys;
+pub mod overlay;
+pub mod scroll;
+pub mod segmented;
+pub mod text_field;
 pub mod tokens;
 
 pub use components::{
@@ -31,5 +39,11 @@ pub use components::{
     Slider, Switch,
 };
 pub use glass::glass_surface;
+pub use icons::{icon, Assets, Icon};
+pub use keys::{focus_navigation, init};
+pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
+pub use scroll::ScrollView;
+pub use segmented::Segmented;
 pub use spark_glass::GlassPreset;
+pub use text_field::{TextField, TextFieldEvent};
 pub use tokens::{Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme};

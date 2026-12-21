@@ -1448,6 +1448,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Mark this element as disabled for assistive technology. GOOSIC-SPIKE: GPUI 0.3.0 had no
+    /// way to say a control is present but unavailable.
+    fn aria_disabled(mut self, disabled: bool) -> Self {
+        self.interactivity().aria.disabled = disabled;
+        self
+    }
+
     /// Set the toggled state for this element.
     fn aria_toggled(mut self, toggled: accesskit::Toggled) -> Self {
         self.interactivity().aria.toggled = Some(toggled);
@@ -2200,6 +2207,8 @@ pub(crate) struct AriaProperties {
     pub(crate) selected: Option<bool>,
     pub(crate) expanded: Option<bool>,
     pub(crate) toggled: Option<accesskit::Toggled>,
+    // GOOSIC-SPIKE: the disabled flag.
+    pub(crate) disabled: bool,
     pub(crate) numeric_value: Option<f64>,
     pub(crate) min_numeric_value: Option<f64>,
     pub(crate) max_numeric_value: Option<f64>,
@@ -3672,6 +3681,10 @@ impl Interactivity {
         }
         if let Some(toggled) = self.aria.toggled {
             node.set_toggled(toggled);
+        }
+        // GOOSIC-SPIKE: the disabled flag.
+        if self.aria.disabled {
+            node.set_disabled();
         }
         if let Some(value) = self.aria.numeric_value {
             node.set_numeric_value(value);

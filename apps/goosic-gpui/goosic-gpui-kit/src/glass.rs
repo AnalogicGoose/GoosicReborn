@@ -14,8 +14,12 @@ use crate::tokens::{Glass, Theme};
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
     if theme.reduce_transparency {
+        // An absolute child with no offsets sits at its static position, inside the parent's
+        // padding; pin it to the corner so the surface covers the whole element.
         let solid = div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .bg(theme.colors.glass_solid)
             .border_1()
@@ -35,7 +39,8 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             let scale = window.scale_factor();
             let width = f32::from(bounds.size.width) * scale;
             let height = f32::from(bounds.size.height) * scale;
-            let built = preset.build_surface(0, vec2(0., 0.), vec2(width, height), dark, 1.0, scale);
+            let built =
+                preset.build_surface(0, vec2(0., 0.), vec2(width, height), dark, 1.0, scale);
             // SparkGlass's square presets (the docked sidebar) have a radius of zero, which the
             // glass pass's shape does not survive: it frosts the whole margin around the surface.
             // The design's own radius is used when larger, and never less than half a point.
@@ -69,6 +74,8 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
     .into_any_element()
 }

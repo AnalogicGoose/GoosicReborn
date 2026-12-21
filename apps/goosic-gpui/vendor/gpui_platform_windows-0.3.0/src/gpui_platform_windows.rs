@@ -15,6 +15,9 @@ mod system_notifications;
 mod system_settings;
 mod util;
 mod vsync;
+// GOOSIC-SPIKE: the wgpu renderer.
+#[cfg(feature = "wgpu")]
+mod wgpu_graphics;
 mod window;
 mod wrapper;
 
