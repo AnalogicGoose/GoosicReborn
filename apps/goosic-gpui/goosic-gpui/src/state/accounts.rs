@@ -540,6 +540,8 @@ impl ShellState {
     pub fn host_gone(&mut self) {
         self.host = Host::Gone;
         self.open_profile = None;
+        // Their cursors were this host's, and another host counts its own from one again.
+        self.copies.clear();
         self.waiting.clear();
         if matches!(self.work, Some(Work::SigningIn { .. })) {
             self.work = None;

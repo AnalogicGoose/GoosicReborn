@@ -500,3 +500,29 @@ fn what_one_account_asked_for_never_reaches_the_next() {
     state.take_snapshot(snapshot(3, false));
     assert!(state.waiting.is_empty());
 }
+
+#[test]
+fn a_copy_that_could_not_be_read_again_is_still_only_the_first_part() {
+    use super::super::navigation::Direction;
+    let (mut state, _) = signed_in();
+    let place = playlist("PL1").key();
+    let _ = state.browse(place.clone(), Direction::Push);
+    answer(&mut state, &["a", "b"], &[], Some(7));
+    let _ = state.show_library_section(Section::Playlists);
+    answer(&mut state, &[], &[], None);
+    let _ = state.browse(place, Direction::Push);
+    assert!(state.refreshing());
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        code: Code::Unavailable,
+        request_id: Some(request_id),
+    });
+    assert!(!state.refreshing());
+    assert_eq!(state.song_count().as_deref(), Some("2+ songs"));
+    assert!(state.load_more().is_ok());
+    let sent = commands(&mut state);
+    assert!(matches!(
+        sent.last(),
+        Some(Command::Read { cursor: Some(handle), .. }) if handle.get() == 7
+    ));
+}

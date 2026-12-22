@@ -39,10 +39,12 @@ pub(super) struct Origin {
     pub(super) personal: bool,
 }
 
-/// A copy of a page the account answered, for the next visit.
+/// A copy of a page the account answered, for the next visit. It keeps the way on, because the copy
+/// stands when it cannot be read again and must not pass for the whole list.
 pub(super) struct Copy {
     page: PageView,
     entries: Vec<Option<String>>,
+    cursor: Option<String>,
 }
 
 /// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
@@ -188,13 +190,14 @@ impl ShellState {
             return false;
         };
         let (page, entries) = (copy.page.clone(), copy.entries.clone());
+        let cursor = copy.cursor.clone();
         self.pending = None;
         self.arrive(route.to_owned(), direction);
         self.page_failed = false;
         self.failed = None;
         self.page_epoch = self.account_scope();
         self.page_is_personal = true;
-        self.next_cursor = None;
+        self.next_cursor = cursor;
         self.put_page(page, entries);
         true
     }
@@ -259,6 +262,13 @@ impl ShellState {
         self.pending
             .as_ref()
             .is_some_and(|p| p.direction == Direction::Continue)
+    }
+
+    /// The page on screen is being read again, so it has no next part to ask for yet.
+    pub fn refreshing(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.direction == Direction::Refresh)
     }
 
     /// The next part of the page on screen did not load.
@@ -392,6 +402,7 @@ impl ShellState {
             let copy = Copy {
                 page: view.clone(),
                 entries: entries.clone(),
+                cursor: cursor.clone(),
             };
             self.copies.insert(request.route.clone(), copy);
         }
