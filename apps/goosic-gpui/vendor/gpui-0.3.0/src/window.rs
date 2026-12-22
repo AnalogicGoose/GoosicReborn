@@ -5498,11 +5498,47 @@ impl Window {
             return;
         }
         let shape = self.snap_bounds(bounds);
+        // With the platform's glass there is no other: this renderer's own is never started. Small
+        // buttons scroll with the page, which a view follows a frame late, so those painted before
+        // any glass are a plain translucent fill in the page.
+        let scene = &self.next_frame.scene;
+        let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
+        let is_small = shape.size.width <= small && shape.size.height <= small;
+        let native = crate::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed);
+        if native && is_small && !scene.glasses.iter().any(|glass| glass.native) {
+            let (fill, edge) = if params.dark_tint { (1., 0.12) } else { (0., 0.07) };
+            let radius = corner_radius.min(bounds.size.width / 2.).min(bounds.size.height / 2.);
+            self.paint_quad(crate::quad(
+                bounds,
+                radius,
+                crate::hsla(0., 0., fill, edge),
+                px(1.),
+                crate::hsla(0., 0., 1., 0.14),
+                crate::BorderStyle::default(),
+            ));
+            return;
+        }
+        if native {
+            let window = Bounds {
+                origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+                size: self.viewport_size.scale(self.scale_factor()),
+            };
+            let glass = crate::PaintGlass {
+                order: 0,
+                bounds: window,
+                content_mask: ContentMask { bounds: window },
+                shape,
+                corner_radius: corner_radius.scale(self.scale_factor()),
+                params,
+                native: true,
+            };
+            self.next_frame.scene.insert_primitive(glass);
+            return;
+        }
         // Its place in the drawing order comes from these bounds, and glasses that share a place
         // are drawn together. A small button's shadow is too faint to order anything by, and a
         // page of shelves has two on each.
-        let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
-        let margin = if shape.size.width <= small && shape.size.height <= small {
+        let margin = if is_small {
             ScaledPixels(0.)
         } else {
             ScaledPixels(crate::GLASS_MARGIN)
@@ -5521,6 +5557,7 @@ impl Window {
             shape,
             corner_radius: corner_radius.scale(self.scale_factor()),
             params,
+            native: false,
         };
         self.next_frame.scene.insert_primitive(glass);
     }

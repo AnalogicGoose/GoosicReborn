@@ -28,9 +28,14 @@ the artwork behind the page, Settings, the saved queue and the keyboard shortcut
 end, switching and signing out, Liked Music, the library's lists, history, likes, subscriptions and
 playlist editing. The host's reads and changes have tests on recorded answers only.
 
+**The Mac (2026-12-21):** the owner made this shell the Mac's next app. What is there and what has
+been seen is in [`MAC_PARITY.md`](MAC_PARITY.md). C1 gained `playback.present` and `media` for the
+system's media controls, which need Codex's and Gemini's reviews. On Windows and Linux the host
+answers `unavailable`, and those controls are still to be written.
+
 **Next up:**
 
-1. What a first real sign-in shows.
+1. What a first real sign-in shows, in the packaged Mac app too, where it should already be there.
 2. Rows that are only drawn when seen, for lists of several hundred songs.
 3. Editing a playlist's description, which the host cannot do yet.
 

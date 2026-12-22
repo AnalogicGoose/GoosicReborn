@@ -78,6 +78,7 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
                         frost: SIDEBAR_BLUR * window.scale_factor(),
                         dark_tint: dark,
                         shadow: if docked { 0. } else { 1. },
+                        tint: 1.,
                         sidebar_page: Some([page.r, page.g, page.b]),
                         opacity: 1.,
                         ..Default::default()

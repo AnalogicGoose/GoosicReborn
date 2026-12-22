@@ -434,9 +434,16 @@ impl MacPlatform {
                     }
                     item.setEnabled(!disabled);
 
-                    let tag = actions.len() as NSInteger;
+                    // GOOSIC-SPIKE: AppKit asks `validateMenuItem:` again as a menu opens, which
+                    // knew only whether anything handles the action and so enabled every disabled
+                    // item. A tag with no action behind it is answered with no.
+                    let tag = if *disabled {
+                        -1
+                    } else {
+                        actions.push(action.boxed_clone());
+                        actions.len() as NSInteger - 1
+                    };
                     item.setTag(tag);
-                    actions.push(action.boxed_clone());
                     item
                 }
                 MenuItem::Submenu(Menu {
@@ -1591,9 +1598,11 @@ extern "C-unwind" fn validate_menu_item(this: &AnyObject, _: Sel, item: *mut Any
                 msg_send![item, tag]
             };
             let index = tag as usize;
-            if let Some(action) = lock.menu_actions.get(index) {
-                let action = action.boxed_clone();
-                drop(lock);
+            // GOOSIC-SPIKE: the lock is let go of either way. Held for a tag with no action, it
+            // was taken again below and the app hung as the menu opened.
+            let action = lock.menu_actions.get(index).map(|action| action.boxed_clone());
+            drop(lock);
+            if let Some(action) = action {
                 result = callback(action.as_ref());
             }
             platform

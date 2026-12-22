@@ -74,6 +74,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod native_glass;
 mod native_views;
 
 const WINDOW_STATE_IVAR: &CStr = c"windowState";
@@ -718,6 +719,7 @@ struct MacWindowState {
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
+    native_glass: native_glass::NativeGlass,
 }
 
 impl MacWindowState {
@@ -1044,6 +1046,10 @@ impl MacWindow {
     ) -> Result<Self> {
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+            gpui::NATIVE_GLASS.store(
+                native_glass::is_available(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
             if allows_automatic_window_tabbing {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
@@ -1232,6 +1238,7 @@ impl MacWindow {
                     accesskit_adapter: None,
                     sheet_parent: None,
                     native_views: native_views::NativeViews::default(),
+                    native_glass: native_glass::NativeGlass::default(),
                 })
             });
             let mut window = Self(state, marker, view_link);
@@ -2263,8 +2270,13 @@ impl PlatformWindow for MacWindow {
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
         this.renderer.draw(scene);
+        // GOOSIC-SPIKE: the platform's glass goes where this scene has it.
+        let glass = native_glass::plan(&this, scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
+        if let Some(glass) = glass {
+            native_glass::apply(glass);
+        }
     }
 
     unsafe fn attach_native_view(

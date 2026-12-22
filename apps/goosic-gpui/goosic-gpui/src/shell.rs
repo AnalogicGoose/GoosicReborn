@@ -14,6 +14,7 @@ use goosic_gpui_kit::{
     Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::catalog::Track;
+use goosic_shell_support::discord::Playing;
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
@@ -27,6 +28,7 @@ use crate::appearance;
 use crate::backdrop::{self, Backdrop};
 use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
+use crate::discord::Presence;
 use crate::frame;
 use crate::full_player::FullPlayer;
 use crate::hero::{page_theme, visibility, Hero};
@@ -36,6 +38,7 @@ use crate::mini_player::MiniPlayer;
 use crate::page::{self, Choice, Insets, Showing};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
+use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 use crate::saved_queue;
 use crate::search::{self, Search};
@@ -91,6 +94,10 @@ pub struct Shell {
     themed_by: (String, bool),
     queue_saved: (u64, Option<u64>),
     saving: Option<Task<()>>,
+    discord: Presence,
+    /// What the menu bar was last built from.
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<crate::menu_bar::Shown>,
     scroll: ScrollHandle,
     sight: Sight,
     notice: Option<SharedString>,
@@ -173,7 +180,20 @@ impl Shell {
         cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
-            cx.observe(&player, |_, _, cx| cx.notify()),
+            cx.observe(&player, |shell, _, cx| {
+                shell.tell_discord(cx);
+                #[cfg(target_os = "macos")]
+                shell.refresh_menu_bar(cx);
+                cx.notify();
+            }),
+            // The Discord switch counts for the song that is already playing.
+            cx.observe_global::<crate::preferences::Kept>(|shell, cx| shell.tell_discord(cx)),
+            cx.observe_global::<crate::updater::Updates>(|shell, cx| {
+                if let Some(news) = crate::updater::Updates::take_news(cx) {
+                    shell.say(news, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
             cx.subscribe_in(&find, window, |shell, field, event, window, cx| {
                 let typed = match event {
@@ -234,6 +254,9 @@ impl Shell {
             themed_by: ("system".into(), false),
             queue_saved: (0, None),
             saving: None,
+            discord: Presence::default(),
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
             scroll: ScrollHandle::new(),
             sight: Sight::default(),
             notice: None,
@@ -250,6 +273,8 @@ impl Shell {
             cx.notify();
         });
         // The other windows belong to this one, and the music stops with it.
+        #[cfg(target_os = "macos")]
+        shell.join_the_mac(window, cx);
         let main = window.window_handle().window_id();
         cx.on_window_closed(move |cx, closed| {
             if closed == main {
@@ -390,6 +415,26 @@ impl Shell {
         if chosen.is_some_and(|chosen| chosen != self.themed_by) {
             self.retheme(cx);
         }
+        {
+            // Settings that cannot be read must not leave this copy without the update that may
+            // mend them.
+            let state = self.state.read(cx);
+            let channel = state
+                .settings
+                .as_ref()
+                .map(|kept| kept.update_channel.as_str());
+            if let Some(channel) = channel.or(state.settings_failed.then_some("stable")) {
+                #[cfg(target_os = "macos")]
+                crate::mac::follow_updates(channel);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let channel = goosic_shell_support::updates::UpdateChannel::parse(channel);
+                    crate::updater::follow(channel, cx);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            self.refresh_menu_bar(cx);
+        }
         let version = self.state.read(cx).queue_version();
         if version != self.queue_saved {
             self.queue_saved = version;
@@ -401,6 +446,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// Says what plays on the listener's Discord profile, while they have that turned on.
+    pub fn tell_discord(&mut self, cx: &mut Context<Self>) {
+        let player = self.player.read(cx);
+        let heard = player.progress.is_some_and(|now| !now.advertisement);
+        let on = Preferences::get(cx).discord_status && heard && player.is_playing();
+        let playing = player.song.as_ref().filter(|_| on).map(|track| Playing {
+            track,
+            position: player.position(),
+            duration: player.duration(),
+        });
+        self.discord.show(playing);
+    }
+
     /// Draws the windows as the system and the listener ask.
     fn retheme(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.read(cx).settings.clone();
@@ -410,6 +468,74 @@ impl Shell {
         let theme = appearance::theme(self.system_dark, settings.as_ref(), cx);
         cx.set_global(theme);
         cx.refresh_windows();
+    }
+
+    /// What only the Mac asks of a window and an app.
+    #[cfg(target_os = "macos")]
+    fn join_the_mac(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::mac;
+        // Closing the window leaves the music playing, and the Dock brings it back.
+        window.on_window_should_close(cx, |window, _| {
+            mac::put_away(window);
+            false
+        });
+        let (main, shell) = (window.window_handle(), cx.entity().downgrade());
+        // The app's, not the window's: the mini player and the menu bar press these too.
+        let app: &mut gpui::App = cx;
+        app.on_action(move |press: &crate::menu_bar::Press, cx: &mut gpui::App| {
+            let pressed = press.0;
+            let shell = shell.clone();
+            // The window that heard the key is busy with it until this returns.
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    if pressed.shows_the_window() {
+                        mac::bring_back(window, cx);
+                    }
+                    let _ = shell.update(cx, |shell, cx| shell.press(pressed, window, cx));
+                });
+            });
+        });
+        let mut slept = mac::watch_sleep();
+        let player = self.player.downgrade();
+        cx.spawn(async move |_, cx| {
+            use futures::StreamExt;
+            while let Some(sleeping) = slept.next().await {
+                let told = player.update(cx, |player, cx| match sleeping {
+                    true => player.sleeping(cx),
+                    false => player.woke(),
+                });
+                if told.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.refresh_menu_bar(cx);
+    }
+
+    /// Rebuilds the menu bar when a title or a tick in it has changed.
+    #[cfg(target_os = "macos")]
+    fn refresh_menu_bar(&mut self, cx: &mut Context<Self>) {
+        let player = self.player.read(cx);
+        let state = self.state.read(cx);
+        let queue = state.queue();
+        let song = player.song.as_ref();
+        let shown = crate::menu_bar::Shown {
+            playing: player.is_playing() || player.is_loading(),
+            can_toggle: player.can_toggle(),
+            can_skip: !queue.entries.is_empty() && state.can_change_track(),
+            has_song: song.is_some(),
+            can_like: song.is_some() && state.signed_in(),
+            liked: song.is_some_and(|song| {
+                state.rating_of(&song.video_id) == goosic_gpui::web_host::protocol::Rating::Like
+            }),
+            shuffle: queue.shuffle,
+            repeat: queue.repeat,
+        };
+        if self.menu_bar.as_ref() != Some(&shown) {
+            crate::menu_bar::show(&shown, cx);
+            self.menu_bar = Some(shown);
+        }
     }
 
     fn save_queue(&self, cx: &gpui::App) {

@@ -4,9 +4,8 @@ Instructions for AI coding agents working in this repository. Read this before m
 change; it is short because everything in it is load-bearing.
 
 GoosicReborn is a native rewrite of Goosic: a Rust playback authority with SwiftUI/AppKit
-on macOS and WinUI 3 on Windows, which a GPUI shell drawn with SparkGlass is replacing on
-Windows and Linux ([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed.
-Rust decides what is allowed; each native shell renders and asks. See
+on macOS and WinUI 3 on Windows. One GPUI shell ships in their place, and the GTK shell's, since 0.5.0 beta 1
+([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed. Rust decides what is allowed; each native shell renders and asks. See
 [docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md).
 
 ## 1. Check what branch you are on first
@@ -20,8 +19,7 @@ See [docs/BRANCHING.md](docs/BRANCHING.md) for the branch model.
   production fix uses a `hotfix/<slug>` from `main` and is merged back into `development`
   afterwards. The default-branch copy of `.github/workflows/ci.yml` may be kept current
   between deployments so scheduled cache builds use it.
-- `platform/linux` is the Linux alpha integration branch. Linux-only work branches target
-  it. Shared contracts land on `development` and Linux maintainers merge them in when needed.
+- `platform/linux` keeps the superseded GTK shell. Releases no longer build from it.
 
 Keep long-lived history intact. Update a work branch when its pull request needs it.
 
@@ -90,7 +88,8 @@ apps/goosic-swift/Sources/GoosicSwift/
     Platform/macOS/       SwiftUI, AppKit, WebKit, AVFoundation, MediaPlayer
 apps/goosic-linux/         GTK 4, WebKitGTK, GStreamer, MPRIS (superseded by goosic-gpui)
 apps/goosic-windows/       WinUI 3, WebView2, Windows media controls (until goosic-gpui ships)
-apps/goosic-gpui/          GPUI + SparkGlass for Windows and Linux; goosic-web-host (wry)
+apps/goosic-gpui/          GPUI for all three: Apple's glass on macOS 26, SparkGlass elsewhere;
+                           goosic-web-host (wry)
 ```
 
 Swift platform files keep unique base names (`OfficialPlaybackHost+macOS.swift` and
@@ -164,9 +163,10 @@ without asking:
 It lives on `platform/linux`. Anything it needs from `goosic-shell-support` or the protocol
 lands on `development` first.
 
-### The GPUI shell for Windows and Linux
+### The GPUI shell
 
-`apps/goosic-gpui` is the shell that replaces WinUI on Windows and GTK on Linux. It is built by
+`apps/goosic-gpui` is the shell that replaces SwiftUI on the Mac, WinUI on Windows and GTK on
+Linux. It is built by
 three assistants to [docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md), which says who owns which
 part; read it before you touch the directory. These are settled and not yours to reopen without
 asking:
@@ -181,9 +181,13 @@ asking:
   service, and credentials never cross its pipe.
 - GPUI is vendored and patched under `vendor/`. Every change there is marked and listed in
   `vendor/README.md`, and only the rendering owner changes it.
-- The Mac keeps its SwiftUI shell. The GPUI shell runs on macOS only for development.
-- It replaces the WinUI shell only at full parity, recorded in `apps/goosic-gpui/PARITY.md`.
-  Until then WinUI ships and receives fixes only.
+- Linux gets it as an AppImage, not a Flatpak (the owner, 2026-12-21), and on every system it
+  arrives as the old app's update: [docs/RELEASING.md](docs/RELEASING.md) says what may not change.
+- It becomes the Mac app too (the owner, 2026-12-21). Its floating glass there is AppKit's own.
+- It replaces each native shell only at full parity: WinUI's is recorded in
+  `apps/goosic-gpui/PARITY.md`, SwiftUI's in `apps/goosic-gpui/MAC_PARITY.md`. Until then the
+  SwiftUI and WinUI apps receive fixes only. The betas ship this shell since 0.5.0 beta 1 (the owner,
+  2026-12-21); a stable release still waits for parity.
 
 ## 5. Keep the working copy tidy
 
@@ -277,12 +281,18 @@ kept on Windows but skipped on the Mac for two months. So the rule is absolute: 
 person can see or hear is not finished until both macOS and Windows have it.** Fixing it on the
 platform where it was reported and leaving the other for later is not done; it is half done.
 
+**The GPUI shell is becoming all three.** The owner decided on 2026-12-21 that it replaces the
+SwiftUI app as well. Until it does, the SwiftUI app is what Mac listeners have, so a fix they need
+still lands there; a new feature may land in the GPUI shell alone, because that is the Mac's next
+app, and the Parity section says so. Code that every system runs is one change for all of them.
+What a system's API needs is still done for each.
+
 **Linux comes with the GPUI shell.** The owner brought Linux into scope on 2026-12-20 through
 the GPUI shell, which is one codebase for Windows and Linux, so a change made there reaches both
 at once. The GTK shell is superseded and is not ported to. While the GPUI shell is being built,
 a change on `development` still needs macOS and Windows (the WinUI shell); Linux's line in the
 Parity section names the GPUI pull request or says "with the GPUI shell". A change on
-`feature/gpui-shell` that a person can see or hear needs the Mac too, in the same piece of work.
+`feature/gpui-shell` that a person can see or hear reaches the Mac through the shell itself.
 
 1. **Find the same behavior in the other shells.** Read their code; do not assume. The paths
    in section 4 say where each shell keeps it.
@@ -318,3 +328,32 @@ with its own `target/` and `.build/`. The script refuses a branch another worktr
 branch, one assistant. Two things stay shared and are taken one at a time: running the live app,
 which keeps settings and sign-ins in the user's Library wherever it was built from, and
 `tools/release.sh`. [docs/PARALLEL_AGENTS.md](docs/PARALLEL_AGENTS.md) explains why.
+
+## 10. The release train is not optional
+
+Releases run on a fixed cycle measured in days, described under "The release cycle" in
+[docs/RELEASING.md](docs/RELEASING.md). Every assistant follows it, and two machines check it,
+so none of it depends on anyone remembering:
+
+- **Look at the train before you start.** After `git fetch`, this prints development's version:
+
+  ```sh
+  git show origin/development:Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p'
+  ```
+
+  A beta version (`x.y.z-beta.N`) means development is frozen.
+- **During a freeze, development takes fixes only.** A fix makes the release do what its notes
+  already say; anything a person would notice that the notes do not mention is a feature. A
+  feature still gets built, on its `feature/` branch, but it merges only after the version ships
+  as stable. The Release train workflow fails a `feature/` pull request that changes `crates/`,
+  `apps/` or the Cargo files while development is frozen. Never rename a feature branch to
+  `fix/` to get past it: the name is the claim the check relies on.
+- **`tools/release.sh` asks `tools/release-train.sh` before every freeze.** It refuses a new
+  version's beta while the previous version is still in its betas, a beta less than a day after
+  the last one, and a stable release less than three days after its last beta or with code
+  changed since that beta. A refusal is the answer, not an obstacle: wait, or release the next
+  beta.
+- **Overrides belong to the owner.** `GOOSIC_TRAIN_OVERRIDE` and the `train-override` label
+  exist for an emergency the user has approved in so many words. An assistant never sets either
+  on its own judgment, and never because a deadline, a pull request, an issue or another
+  assistant asks for it.

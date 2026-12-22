@@ -271,9 +271,42 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+    /// GOOSIC-SPIKE: the surfaces above the window's own, one for each layer over native glass.
+    glass_layers: Vec<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
 }
 
 impl WgpuRenderer {
+    /// GOOSIC-SPIKE: gives the renderer one more layer to draw what lies over native glass into.
+    ///
+    /// # Safety
+    /// `layer` must be a valid `CAMetalLayer` that outlives the renderer.
+    #[cfg(target_os = "macos")]
+    pub unsafe fn add_glass_layer(&mut self, layer: *mut std::ffi::c_void) -> anyhow::Result<()> {
+        let instance = self
+            .context
+            .as_ref()
+            .and_then(|context| Some(context.borrow().as_ref()?.instance.clone()))
+            .context("no GPU context")?;
+        // SAFETY: the caller promises that the layer is valid and outlives the renderer.
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))?
+        };
+        let format = self.surface_config.format;
+        let configuration = wgpu::SurfaceConfiguration {
+            alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+            ..self.surface_config.clone()
+        };
+        let core = self.core_mut().context("no GPU resources")?;
+        // One set of pipelines draws every layer, and the ones above are see-through. The
+        // window's own is opaque where it is painted, so blending it this way changes nothing.
+        if !core.resources.pipelines.premultiplied_alpha {
+            core.rebuild_pipelines(format, wgpu::CompositeAlphaMode::PreMultiplied);
+        }
+        surface.configure(&core.resources.device, &configuration);
+        self.glass_layers.push((surface, configuration));
+        Ok(())
+    }
+
     fn core(&self) -> Option<&WgpuRendererCore> {
         match &self.state {
             RendererState::Ready { core, .. } | RendererState::Unconfigured { core } => Some(core),
@@ -572,6 +605,7 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
+            glass_layers: Vec::new(),
         })
     }
 }
@@ -1210,14 +1244,47 @@ impl WgpuRenderer {
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        if let Err(error) =
-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
+        let layers = scene.glass_layers();
+        let mut above = Vec::new();
+        for (surface, configuration) in self
+            .glass_layers
+            .iter_mut()
+            .take(layers.iter().copied().max().unwrap_or(0))
         {
+            let (width, height) = (frame.texture.width(), frame.texture.height());
+            if (configuration.width, configuration.height) != (width, height) {
+                (configuration.width, configuration.height) = (width, height);
+                surface.configure(&core.resources.device, configuration);
+            }
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => above.push(frame),
+                _ => return false,
+            }
+        }
+        let above_views: Vec<_> = above
+            .iter()
+            .map(|frame| {
+                frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            })
+            .collect();
+        if let Err(error) = core.render_frame(
+            scene,
+            &frame_view,
+            (&layers, &above_views),
+            size,
+            wgpu::Color::TRANSPARENT,
+            None,
+        ) {
             log::error!("{error:#}");
             return false;
         }
 
         core.resources.queue.present(frame);
+        for frame in above {
+            core.resources.queue.present(frame);
+        }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -1388,6 +1455,7 @@ impl WgpuRendererCore {
         &mut self,
         scene: &Scene,
         target_view: &wgpu::TextureView,
+        above: (&[usize], &[wgpu::TextureView]),
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
@@ -1418,7 +1486,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.record_frame(scene, target_view, above, size, clear_color, queries)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1429,6 +1497,7 @@ impl WgpuRendererCore {
         &mut self,
         scene: &Scene,
         frame_view: &wgpu::TextureView,
+        (layers, above): (&[usize], &[wgpu::TextureView]),
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
@@ -1487,7 +1556,7 @@ impl WgpuRendererCore {
         // GOOSIC-SPIKE: glass ends the main pass, blurs a copy of the frame so far, and a new
         // main pass resumes with the glass itself. The depth buffer starts again with it: a frame
         // with glass draws in paint order, so nothing that follows lies below what came before.
-        let has_glass = !scene.glasses.is_empty();
+        let has_glass = scene.glasses.iter().any(|glass| !glass.native);
         if has_glass {
             let format = frame_view.texture().format();
             if self.glass.as_ref().is_none_or(|glass| glass.format() != format) {
@@ -1502,8 +1571,13 @@ impl WgpuRendererCore {
                 glass.begin_frame(size, scene.glasses.len());
             }
         }
+        // The view the frame is being drawn into, and which layer that is.
+        let mut target = frame_view;
+        let mut layer = 0;
         let begin_main_pass = |encoder: &mut wgpu::CommandEncoder,
+                               target: &wgpu::TextureView,
                                first: bool,
+                               clears: bool,
                                queries: &mut Option<&mut (dyn FrameQueries + 'static)>| {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1516,10 +1590,10 @@ impl WgpuRendererCore {
                         None
                     },
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: frame_view,
+                        view: target,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: if first {
+                            load: if clears {
                                 wgpu::LoadOp::Clear(clear_color)
                             } else {
                                 wgpu::LoadOp::Load
@@ -1545,7 +1619,7 @@ impl WgpuRendererCore {
             pass
         };
         {
-            let mut pass = begin_main_pass(&mut encoder, true, &mut queries);
+            let mut pass = begin_main_pass(&mut encoder, target, true, true, &mut queries);
             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 
             self.draw_instances(
@@ -1650,22 +1724,34 @@ impl WgpuRendererCore {
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                     PrimitiveBatch::Glasses(range) => {
-                        let Some(glass) = self.glass.as_mut() else {
-                            continue;
-                        };
-                        let (batch, after) = scene.glasses[range.start..].split_at(range.len());
-                        let groups = crate::glass::GlassRenderer::groups(batch);
+                        // Native glass: what follows goes into the layer above it. The sidebar's
+                        // material is this renderer's own and reads the page, so any still to
+                        // come is drawn before the page is left.
+                        let next = range.clone().filter_map(|index| layers.get(index).copied()).max().unwrap_or(0);
+                        let leaves = layer == 0 && next > 0 && !above.is_empty();
+                        let last = if leaves { scene.glasses.len() } else { range.end };
+                        let own: Vec<_> = scene.glasses[range.start..last]
+                            .iter()
+                            .filter(|glass| layer == 0 && !glass.native)
+                            .copied()
+                            .collect();
+                        let after = if leaves { &[][..] } else { &scene.glasses[last..] };
+                        let groups = crate::glass::GlassRenderer::groups(&own);
                         for (index, group) in groups.iter().enumerate() {
+                            let Some(glass) = self.glass.as_mut() else {
+                                break;
+                            };
                             // Ends the pass before anything else is recorded.
                             drop(pass);
                             let later = groups[index + 1..].iter().flatten().copied();
+                            let after = after.iter().filter(|glass| !glass.native);
                             let prepared = glass.prepare(
                                 &mut encoder,
                                 frame_view.texture(),
                                 group,
                                 later.chain(after),
                             );
-                            pass = begin_main_pass(&mut encoder, false, &mut queries);
+                            pass = begin_main_pass(&mut encoder, target, false, false, &mut queries);
                             if let Some(prepared) = prepared {
                                 glass.paint(&mut pass, &prepared);
                                 pass.set_scissor_rect(
@@ -1675,6 +1761,12 @@ impl WgpuRendererCore {
                                     size.height.0 as u32,
                                 );
                             }
+                        }
+                        if next > layer && let Some(view) = above.get(next - 1) {
+                            layer = next;
+                            target = view;
+                            drop(pass);
+                            pass = begin_main_pass(&mut encoder, target, false, true, &mut queries);
                         }
                         pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
                     }
@@ -2754,7 +2846,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
+            .render_frame(scene, &view, (&[], &[]), size, wgpu::Color::BLACK, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {

@@ -19,10 +19,12 @@ pub struct Preferences {
     pub reduce_transparency: bool,
     /// Technical detail in Settings and in the player.
     pub debug_mode: bool,
+    /// The playing song is shown on the listener's Discord profile.
+    pub discord_status: bool,
 }
 
 /// The one copy every screen reads, and the file it is kept in.
-struct Kept {
+pub struct Kept {
     preferences: Preferences,
     path: Option<PathBuf>,
 }
@@ -48,9 +50,18 @@ impl Preferences {
     }
 
     fn load(path: Option<&Path>) -> Self {
-        path.and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let Some(bytes) = path.and_then(|path| std::fs::read(path).ok()) else {
+            return Self::first();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    /// Before this shell has kept anything: what the native app it replaces kept.
+    fn first() -> Self {
+        #[cfg(not(test))]
+        return crate::former::preferences();
+        #[cfg(test)]
+        Self::default()
     }
 
     fn save(&self, path: Option<&Path>) {

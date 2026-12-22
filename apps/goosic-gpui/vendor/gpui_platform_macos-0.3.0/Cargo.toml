@@ -337,7 +337,7 @@ version = "=0.3.0"
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
 version = "=0.3.2"
-features = ["std", "objc2-metal", "CALayer", "CAMetalLayer"]
+features = ["std", "objc2-metal", "CALayer", "CAMetalLayer", "CATransaction"]
 
 # GOOSIC-SPIKE: vendored; not part of any surrounding workspace.
 [workspace]

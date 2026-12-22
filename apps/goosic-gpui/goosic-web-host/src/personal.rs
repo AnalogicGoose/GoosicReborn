@@ -14,7 +14,7 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use goosic_protocol::CatalogPage;
-use goosic_shell_support::bridge;
+use goosic_shell_support::{bridge, login};
 use goosic_web_host::protocol::{Change, Code, Event, OwnPlaylist, Reader as Source, Surface};
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
@@ -24,6 +24,18 @@ use crate::{profile::Profile, report, UserEvent};
 
 const PROGRAM: &str =
     include_str!("../../../goosic-swift/Sources/GoosicSwift/Resources/PersonalCatalog.js");
+/// The picture on the page's own account button, which it draws a moment after it loads. The
+/// sign-in reads the same one.
+const PICTURE: &str = r#"(async () => {
+  const photo = (src) => /^https:\/\/(?:[a-z0-9-]+\.)*(?:googleusercontent\.com|ggpht\.com)\//i.test(src);
+  for (let tries = 0; tries < 40; tries += 1) {
+    const images = document.querySelectorAll('ytmusic-settings-button img, #avatar-btn img');
+    const found = Array.from(images, (image) => image.src).find(photo);
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return '';
+})()"#;
 /// How long a request may wait, the page's own load included.
 const REQUEST: Duration = Duration::from_secs(45);
 const IDLE: Duration = Duration::from_secs(300);
@@ -42,6 +54,7 @@ pub enum Reply {
 enum Asked {
     Page(Source),
     Change,
+    Picture,
 }
 
 struct Job {
@@ -110,6 +123,10 @@ impl Reader {
             call("mutate", &(operation, arguments)),
             Asked::Change,
         );
+    }
+
+    pub fn picture(&mut self, request: NonZeroU64) {
+        self.push(request, PICTURE.into(), Asked::Picture);
     }
 
     fn push(&mut self, request: NonZeroU64, call: String, asked: Asked) {
@@ -284,6 +301,10 @@ impl Reader {
                 match (verdict, job.asked) {
                     ("ok", Asked::Page(source)) => self.answer_page(job.request, source, body),
                     ("ok", Asked::Change) => answer_change(job.request, body),
+                    ("ok", Asked::Picture) => report(&Event::Picture {
+                        request_id: job.request,
+                        avatar_url: login::account_picture(Some(body)),
+                    }),
                     ("signedOut", _) => failed(job.request, Code::SignedOut),
                     _ => failed(job.request, Code::Unavailable),
                 }
@@ -419,6 +440,7 @@ fn open(
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let view = builder.build_gtk(window.default_vbox()?).ok()?;
+        profile.settle(&view);
         crate::navigation::protect(&view, bridge::allows_player_document, refused);
         view.load_url(&url).ok()?;
         Some(view)
