@@ -1367,7 +1367,8 @@ impl Render for Shell {
         } else {
             scroller.under_title_bar()
         };
-        let names_itself = is_artist || is_collection && !failed || on_landing;
+        let names_itself =
+            names_itself(is_artist, is_collection, failed, wants_account, on_landing);
         let page = focus_region(div().id("page-region"), 1)
             .absolute()
             .top_0()
@@ -1655,9 +1656,32 @@ fn fades(id: &'static str, content: impl IntoElement) -> gpui::AnyElement {
     arrive(id, px(0.), content).fills().into_any_element()
 }
 
+/// Whether a page shows its own name, in its hero or its search field, so the shell adds no heading.
+/// An album or playlist that asks for an account in place of its hero still needs one.
+fn names_itself(
+    artist: bool,
+    collection: bool,
+    failed: bool,
+    wants_account: bool,
+    landing: bool,
+) -> bool {
+    artist || collection && !failed && !wants_account || landing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_collection_asking_for_an_account_keeps_its_heading() {
+        // Liked Music, signed out: the sign-in message stands where its hero would be.
+        assert!(!names_itself(false, true, false, true, false));
+        // Its hero names it once it can show.
+        assert!(names_itself(false, true, false, false, false));
+        assert!(!names_itself(false, true, true, false, false));
+        assert!(names_itself(true, false, false, true, false));
+        assert!(!names_itself(false, false, false, true, false));
+    }
 
     #[test]
     fn the_sidebar_choice_holds_until_the_window_crosses_the_docking_width() {
