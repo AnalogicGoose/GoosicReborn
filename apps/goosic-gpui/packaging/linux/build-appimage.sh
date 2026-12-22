@@ -89,11 +89,14 @@ find "$app/usr/libexec" "$app/usr/lib/fallback" "$libs" -type f | while read -r 
 done
 install -Dm755 "$here/web-host.sh" "$app/usr/bin/goosic-web-host"
 
-# WebKit finds its own helpers by an absolute path from when it was built. `././` is as long as
-# `/usr`, and web-host.sh starts it from the folder that makes it right.
+# WebKit finds its own helpers by an absolute path from when it was built. The path that replaces it
+# must be exactly as long, or everything after it in the library moves; web-host.sh starts WebKit
+# from the folder that makes it right.
 library=$(readlink -f "$(find "$app/usr/lib" -name "lib$webkit.so.0" | head -1)")
-sed -i "s|/usr/lib/x86_64-linux-gnu/$webkit|././lib/x86_64-linux-gnu/$webkit|g" "$library"
-grep -aq "././lib/x86_64-linux-gnu/$webkit" "$library" || { echo "WebKit's helper path was not found in it" >&2; exit 1; }
+size=$(stat -c %s "$library")
+sed -i "s|/usr/lib/x86_64-linux-gnu/$webkit|././/lib/x86_64-linux-gnu/$webkit|g" "$library"
+grep -aq "././/lib/x86_64-linux-gnu/$webkit" "$library" || { echo "WebKit's helper path was not found in it" >&2; exit 1; }
+[ "$(stat -c %s "$library")" = "$size" ] || { echo "WebKit's library changed size" >&2; exit 1; }
 
 # The picture loaders' list names each by its place on this machine; web-host.sh completes it.
 loaders=$(find "$libs/gdk-pixbuf-2.0" -name loaders.cache)
