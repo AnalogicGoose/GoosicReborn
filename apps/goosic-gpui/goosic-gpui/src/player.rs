@@ -96,6 +96,10 @@ pub struct Player {
     heard: mpsc::UnboundedSender<Heard>,
     restarts: u8,
     awaiting_start: bool,
+    /// The page is being loaded again to bring back a song that stalled.
+    reviving: bool,
+    /// Counts the waits for a start, so that only the last one is watched.
+    starts: u64,
     listener_paused: bool,
     /// The gain the listener asked for; the slider works in positions.
     gain: f64,
@@ -192,6 +196,8 @@ impl Player {
             heard,
             restarts: 0,
             awaiting_start: false,
+            reviving: false,
+            starts: 0,
             listener_paused: false,
             gain: 1.,
             muted: false,
@@ -230,17 +236,17 @@ impl Player {
         self.recovery.reset();
         self.hold.release();
         self.request += 1;
-        let request = self.request;
         self.song = Some(song);
         self.progress = None;
         self.problem = None;
         self.generation = None;
         self.listener_paused = false;
         self.awaiting_start = true;
+        self.reviving = false;
         cx.notify();
 
         self.take_lease(client);
-        self.watch_start(request, cx);
+        self.watch_start(cx);
     }
 
     /// Gives back the lease the last song had, if any, and claims the next. One exchange runs at a
@@ -549,18 +555,21 @@ impl Player {
 
     /// A page that loads and never plays is asked once, then given up on, so "loading" can never
     /// become a permanent spinner.
-    fn watch_start(&self, request: u64, cx: &mut Context<Self>) {
+    fn watch_start(&mut self, cx: &mut Context<Self>) {
+        self.starts += 1;
+        let (request, start) = (self.request, self.starts);
         cx.spawn(async move |this, cx| {
-            let started = Instant::now();
+            let started = cx.background_executor().now();
             let mut nudged = false;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let watching = this.update(cx, |player, cx| {
-                    if player.request != request {
+                    if (player.request, player.starts) != (request, start) {
                         return false;
                     }
+                    let waited = cx.background_executor().now() - started;
                     match playback::start_watch(
-                        started.elapsed().as_secs_f64(),
+                        waited.as_secs_f64(),
                         !player.awaiting_start,
                         player.listener_paused,
                         nudged,
@@ -574,7 +583,11 @@ impl Player {
                             true
                         }
                         StartWatchAction::GiveUp => {
-                            player.refused(cx);
+                            if player.reviving {
+                                player.lost(cx);
+                            } else {
+                                player.refused(cx);
+                            }
                             false
                         }
                         StartWatchAction::Done => false,
@@ -586,6 +599,15 @@ impl Player {
             }
         })
         .detach();
+    }
+
+    /// A song that did play could not be brought back. It is kept for the listener to try again:
+    /// the connection is the likely cause, and the next song would only fail the same way.
+    fn lost(&mut self, cx: &mut Context<Self>) {
+        if let Some(generation) = self.generation {
+            self.send(Command::Pause { generation });
+        }
+        self.stop(PlaybackInterruption::Stalled.message(false), cx);
     }
 
     /// The official player will not play this song: say so, and let the queue move on.
@@ -639,7 +661,10 @@ impl Player {
             // its lease is on the way, the press is about what happens then.
             match self.song.clone() {
                 Some(song) if !self.awaiting_start || stopped => self.play(song, cx),
-                _ => self.listener_paused = !self.listener_paused,
+                _ => {
+                    self.listener_paused = !self.listener_paused;
+                    self.watch_resumed_start(cx);
+                }
             }
             cx.notify();
             return;
@@ -654,7 +679,15 @@ impl Player {
         } else {
             Command::Play { generation }
         });
+        self.watch_resumed_start(cx);
         cx.notify();
+    }
+
+    /// A pause ends the watch on a song that has not started, so asking for it again begins one.
+    fn watch_resumed_start(&mut self, cx: &mut Context<Self>) {
+        if self.awaiting_start && !self.listener_paused {
+            self.watch_start(cx);
+        }
     }
 
     /// Where the song is, or where a seek is taking it.
@@ -899,7 +932,7 @@ impl Player {
                 if verdict.advance {
                     self.ended(cx);
                 } else {
-                    self.watch_stall(progress, generation);
+                    self.watch_stall(progress, generation, cx);
                 }
                 cx.notify();
             }
@@ -912,7 +945,7 @@ impl Player {
     }
 
     /// A song whose stream stops arriving is brought back before the listener is told.
-    fn watch_stall(&mut self, progress: Progress, generation: u64) {
+    fn watch_stall(&mut self, progress: Progress, generation: u64, cx: &mut Context<Self>) {
         let now = Instant::now();
         let change = self.watch.observe(
             &WatchSample {
@@ -938,7 +971,9 @@ impl Player {
             StallStep::Reload { position } => {
                 self.watch.reset();
                 self.awaiting_start = true;
+                self.reviving = true;
                 self.load(playback::resume_position(position).unwrap_or(0.));
+                self.watch_start(cx);
                 return;
             }
             StallStep::Wait | StallStep::GiveUp => {}
@@ -1089,6 +1124,40 @@ mod tests {
             });
             assert!(state.read_with(cx, |state, _| state.host_is_ready()));
         }
+    }
+
+    /// Nothing answers after the reload, as when the connection is gone.
+    #[gpui::test]
+    fn a_song_that_cannot_be_brought_back_is_kept_to_try_again(cx: &mut gpui::TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        player.update(cx, |player, cx| {
+            player.generation = Some(1);
+            player.awaiting_start = true;
+            player.reviving = true;
+            player.watch_start(cx);
+        });
+        let wait = |cx: &mut gpui::TestAppContext, seconds| {
+            for _ in 0..seconds {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        };
+        wait(cx, 10);
+        // Paused and asked for again: the wait starts over, and the first watch says nothing.
+        player.update(cx, |player, cx| {
+            player.toggle(cx);
+            player.toggle(cx);
+            assert!(player.is_loading());
+        });
+        wait(cx, 15);
+        assert!(player.read_with(cx, |player, _| player.is_loading()));
+        wait(cx, 10);
+        player.read_with(cx, |player, _| {
+            assert!(!player.is_loading() && player.generation.is_none());
+            assert!(player.problem.is_some());
+        });
     }
 
     #[test]

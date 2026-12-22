@@ -230,6 +230,7 @@ impl ShellState {
 
     fn put_page(&mut self, page: PageView, entries: Vec<Option<String>>) {
         self.page = Some(page);
+        self.page_cut_short = false;
         self.row_entries = entries;
         if let Some((key, shuffle)) = self.play_when_shown.take() {
             if key == self.route {

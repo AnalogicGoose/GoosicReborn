@@ -93,6 +93,8 @@ pub struct ShellState {
 
     /// The page on screen came from the account's reader, and so does the rest of it.
     page_is_personal: bool,
+    /// The rest of the page went with the host that was reading it.
+    page_cut_short: bool,
     /// The playlist entry each row of the page is, when the account may edit it.
     row_entries: Vec<Option<String>>,
     shown_playlist: Option<String>,

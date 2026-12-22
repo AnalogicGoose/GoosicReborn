@@ -526,3 +526,32 @@ fn a_copy_that_could_not_be_read_again_is_still_only_the_first_part() {
         Some(Command::Read { cursor: Some(handle), .. }) if handle.get() == 7
     ));
 }
+
+#[test]
+fn a_page_whose_host_went_is_read_again_by_the_next_one() {
+    use super::super::navigation::Direction;
+    let (mut state, _) = signed_in();
+    let _ = state.browse(playlist("PL1").key(), Direction::Push);
+    answer(&mut state, &["a", "b"], &[], Some(7));
+    state.host_gone();
+    assert_eq!(state.song_count().as_deref(), Some("2+ songs"));
+    assert!(state.load_more().is_err(), "the old host's cursor is gone");
+    state.host_starting();
+    state.hear(Event::Ready {
+        engine: Engine::WKWebView,
+    });
+    assert!(state.refreshing());
+    assert_eq!(shown(&state), ["a", "b"]);
+    answer(&mut state, &["a", "b"], &[], Some(1));
+    assert!(state.load_more().is_ok());
+
+    // A page that had arrived whole is left alone.
+    let (mut state, _) = signed_in();
+    let _ = state.browse(playlist("PL1").key(), Direction::Push);
+    answer(&mut state, &["a", "b"], &[], None);
+    state.host_gone();
+    state.hear(Event::Ready {
+        engine: Engine::WKWebView,
+    });
+    assert!(!state.refreshing());
+}
