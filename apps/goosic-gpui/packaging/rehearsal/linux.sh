@@ -44,6 +44,8 @@ check 'the Flatpak'"'"'s account came over' 'grep -q "$account" "$HOME/.config/g
 check 'its cookies are in use' '[ "$(sqlite3 "$ours/cookies.sqlite" "SELECT value FROM moz_cookies WHERE name='"'REHEARSAL'"'")" = kept ]'
 check 'its page was reached, and left cookies in the same jar' '[ "$(sqlite3 "$ours/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" -gt 1 ]'
 check 'the Flatpak still has its own' '[ -f "$jar/cookies.sqlite" ] && [ -f "$flatpak/config/goosic/accounts.json" ]'
+timeout 20 "$HOME/Goosic.AppImage" > /dev/null 2>&1
+check 'opening it again does not start a second one' '[ "$(pgrep -cx goosic)" = 1 ]'
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 kill "$(pgrep -x goosic)"; sleep 5
 check 'closing it ends all of it' '! pgrep -f "goosic-web-host|goosic-service" > /dev/null'

@@ -63,6 +63,9 @@ $kept = Get-Content "$env:APPDATA\goosic\accounts.json" -Raw | ConvertFrom-Json
 Check 'the account is still there' ($kept.activeAccountId -eq $account)
 Check 'its web profile was not copied or replaced' ((Test-Path $theirs) -and -not (Test-Path "$env:LOCALAPPDATA\goosic\gpui-web-profiles\$profile"))
 Check 'its web engine opened that profile' (@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object CommandLine -Like '*Goosic\WebView2\profiles*').Count -gt 0)
+Start-Process $exe
+Start-Sleep 5
+Check 'opening it again does not start a second one' (@((Running) | Where-Object ProcessName -EQ 'Goosic.Windows').Count -eq 1)
 '== The log'
 Get-Content "$env:APPDATA\goosic\logs\goosic-gpui.log" -ErrorAction SilentlyContinue
 

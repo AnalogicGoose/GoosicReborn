@@ -41,6 +41,9 @@ mod settings;
 mod shell;
 mod shortcuts;
 mod sidebar;
+// The Mac opens the copy that is running.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod single;
 // The Mac has Sparkle.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
@@ -55,6 +58,10 @@ use gpui_platform::application;
 use shell::Shell;
 
 fn main() {
+    #[cfg(not(target_os = "macos"))]
+    let Some(held) = single::hold() else {
+        return;
+    };
     logging::start();
     #[cfg(not(any(windows, target_os = "macos")))]
     former::bring_over();
@@ -66,7 +73,7 @@ fn main() {
             let _ = main.update(cx, |_, window, cx| mac::bring_back(window, cx));
         }
     });
-    app.run(|cx: &mut App| {
+    app.run(move |cx: &mut App| {
         artwork::install(cx);
         updater::install(cx);
         goosic_gpui_kit::init(cx);
@@ -87,7 +94,7 @@ fn main() {
             })
             .unwrap_or((1280., 800.));
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // No title bar of the system's: `frame` has what replaces it. The point is
@@ -104,8 +111,22 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| match opened.await {
+            #[cfg(not(target_os = "macos"))]
+            Ok(window) => cx.update(|cx| {
+                if let Some(held) = held {
+                    single::answer(held, window.into(), cx);
+                }
+            }),
+            #[cfg(target_os = "macos")]
+            Ok(_) => {}
+            Err(error) => {
+                log::error!("the window did not open: {error}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }
