@@ -904,6 +904,14 @@ impl Player {
                 if !current {
                     return;
                 }
+                if let Some(song) = self.song.as_ref().filter(|_| !progress.advertisement) {
+                    let (video_id, length) = (song.video_id.clone(), progress.duration);
+                    let _ = self.state.update(cx, |state, cx| {
+                        if state.measured_length(&video_id, length) {
+                            cx.notify();
+                        }
+                    });
+                }
                 if progress.playing() {
                     self.awaiting_start = false;
                     self.restarts = 0;
