@@ -105,6 +105,7 @@ typedef struct {
   double controls_width;
   double pane_x;
   double pane_width;
+  double continues;
 } GoosicImmersiveLayout;
 
 GoosicImmersiveLayout goosic_immersive_layout(double width, double height, double aspect,

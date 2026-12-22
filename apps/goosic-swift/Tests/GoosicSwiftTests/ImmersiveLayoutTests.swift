@@ -10,6 +10,7 @@ final class ImmersiveLayoutTests: XCTestCase {
         XCTAssertEqual(at.cover_width, 470, accuracy: 1e-9)
         XCTAssertEqual(at.controls_y, 456.05, accuracy: 1e-9)
         XCTAssertGreaterThan(at.pane_x, at.cover_width)
+        XCTAssertEqual(at.continues, 282, accuracy: 1e-9)
     }
 
     func testACoverAloneIsInTheMiddle() {

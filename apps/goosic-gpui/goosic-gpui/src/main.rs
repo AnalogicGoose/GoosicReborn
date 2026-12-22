@@ -15,6 +15,7 @@ mod frame;
 mod full_player;
 mod gallery;
 mod hero;
+mod lyric_text;
 mod lyrics_view;
 mod menus;
 mod mini_player;

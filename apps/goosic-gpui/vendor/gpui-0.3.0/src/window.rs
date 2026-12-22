@@ -5721,6 +5721,41 @@ impl Window {
         font_size: Pixels,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_with(origin, font_id, glyph_id, font_size, color, None)
+    }
+
+    /// GOOSIC-SPIKE: as `paint_glyph`, moved, scaled or turned by `transformation`, which is in
+    /// device pixels from the window's corner. The glyph is not rasterised again for it, so a
+    /// letter can move by less than a pixel at a time. Its edges are grey, never coloured for a
+    /// screen's stripes, which would be wrong once it has moved.
+    pub fn paint_transformed_glyph(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+    ) -> Result<()> {
+        self.paint_glyph_with(
+            origin,
+            font_id,
+            glyph_id,
+            font_size,
+            color,
+            Some(transformation),
+        )
+    }
+
+    fn paint_glyph_with(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: Option<TransformationMatrix>,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -5738,7 +5773,9 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let subpixel_rendering =
+            transformation.is_none() && self.should_use_subpixel_rendering(font_id, font_size);
+        let transformation = transformation.unwrap_or_else(TransformationMatrix::unit);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5769,7 +5806,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5779,7 +5816,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             }
         }

@@ -10,6 +10,9 @@ const COVER_PART: f64 = 0.47;
 /// How much of the cover's edge the controls stand over.
 const OVERLAP: f64 = 0.07;
 
+/// How far past the cover's edge its colours carry on, as a part of its width.
+const CONTINUES: f64 = 0.6;
+
 /// How far across and down the cover starts to dissolve. It is gone at its edge.
 pub const DISSOLVES_ACROSS: f64 = 0.64;
 /// The same on either side of a cover in the middle, which has two sides to lose.
@@ -28,6 +31,8 @@ pub struct Layout {
     pub controls_width: f64,
     pub pane_x: f64,
     pub pane_width: f64,
+    /// How far past the cover its own colours carry on before the backdrop's take over.
+    pub continues: f64,
 }
 
 /// `aspect` is the cover's width over its height, `controls` the height of the controls, and
@@ -52,6 +57,7 @@ pub fn layout(width: f64, height: f64, aspect: f64, controls: f64, opened: f64) 
         controls_width: edge - margin * 2.,
         pane_x,
         pane_width: (width - pane_x - (width * 0.03).clamp(24., 96.)).max(0.),
+        continues: edge * CONTINUES,
     }
 }
 

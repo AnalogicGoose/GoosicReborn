@@ -29,6 +29,7 @@
 //! | [`lyrics_motion`] | `LyricsTiming.swift`, C# lyrics rules | drawing spans, rests, interludes and row motion |
 //! | [`artwork`] | `ArtworkCache.swift`, `CoverShape.swift`, C# `CoverShape` | which hosts artwork may come from, its cache key, the playing cover's shape |
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
+//! | [`artwork_field`] | `NativeMacFullPlayer.swift` | the full player's moving colours, made from the cover |
 //! | [`immersive`] | `ImmersiveLayout.swift` | where the full player puts its cover, controls and side pane |
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
@@ -38,6 +39,7 @@
 use std::time::Duration;
 
 pub mod artwork;
+pub mod artwork_field;
 pub mod bridge;
 pub mod catalog;
 pub mod client;

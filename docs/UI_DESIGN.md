@@ -434,8 +434,8 @@ import never changes audio or playback authority. See [LYRICS_TIMING.md](LYRICS_
 the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
-browser is light. Its backdrop is the cover's own colours at their full depth, darkened with
-black rather than veiled in grey, so a vivid cover gives a vivid field. On December 21, 2026 the
+browser is light. Its backdrop is the cover's own colours at their full depth, never veiled in grey, so a vivid
+cover gives a vivid field. On December 21, 2026 the
 owner chose the layout of Music's full screen on the iPad: the cover has no frame. It starts at the
 window's top leading corner, and past its middle it loses its detail and then itself, into those same
 colours, so no edge of it can be seen. With neither Lyrics nor Up Next open it is in the middle of the
@@ -472,9 +472,19 @@ text. Use the same texture at different orientations across the compositor layer
 warm and cool regions can appear in several places. Animate the finished artwork so the soft
 colour boundaries travel visibly behind the controls over a few seconds. An off-centre pivot
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
-as it turns. Missing or unreadable artwork leaves the dark fallback. Stop decorative animation
-when the player is hidden or minimised, or when the effective motion preference suppresses it.
-While playback is paused the backdrop holds still where it is, as the artwork steps back, and
+as it turns. Missing or unreadable artwork leaves the dark fallback.
+
+The artwork and the backdrop are one picture. On December 21, 2026 the owner asked for the moving
+colours to blend with the cover, so the cover carries on past the edges where it dissolves: mirrored,
+further out of focus the further it goes, and giving way to the swirl over six tenths of its own
+width (`Layout::continues`). A red sleeve at the cover's side runs on as red beside it. In the GPUI
+shell what carries on is also stirred slowly in time with the swirl; on the Mac it is drawn once for
+each cover and the swirl moves beneath it. The GPUI shell holds every colour there to a lightness
+that white text stands out from by three to one. Its field is `artwork_field` in
+`goosic-shell-support`, a small picture made again thirty times a second while the song plays.
+
+Stop decorative animation when the player is hidden or minimised, or when the effective motion preference suppresses it.
+While playback is paused the backdrop holds still where it is, and
 carries on from the same place on resume: a paused player draws nothing on a clock. The drift is
 slow and the texture soft, so macOS asks Core Animation for at most 30 frames a second for it,
 which looks the same and composites the window a quarter as often on a 120 Hz display; the
@@ -660,8 +670,10 @@ GPUI shell, the Windows and Linux columns of the table above read:
   panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
   lyrics follow the Mac's per-row spring. Text cannot be blurred here, so a distant lyric line is
   drawn a few times around its place to soften it, and the sung line's glow is made the same way;
-  the word lift is not drawn. The full player's artwork drifts only while its song plays in the
-  active window. Nothing asks for a frame once it has settled, and reduced motion settles at once.
+  each word lifts and a held word's letters swell and glow in turn, as on the Mac
+  (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
+  moves only while its song plays in the active window. Nothing asks for a frame once it has
+  settled, and reduced motion settles at once.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
   down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
   press opens the menu a right click does.

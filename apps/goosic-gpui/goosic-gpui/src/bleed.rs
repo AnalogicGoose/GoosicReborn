@@ -1,31 +1,44 @@
 //! The full player's cover, which has no frame: towards its edges it loses its detail and then
 //! itself, into the artwork's colours behind it. GPUI cannot mask a picture, so the edges are drawn
-//! into a copy of it, once for each song and away from the window's thread.
+//! into a copy of it, once for each song and away from the window's thread. The colours are the
+//! same cover's, moving (`artwork_field`), and at the cover's edge they are its own.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use goosic_gpui_kit::{Motion, Theme};
 use goosic_shell_support::artwork::cover_aspect;
+use goosic_shell_support::artwork_field::{compose, Scene, Texture};
 use goosic_shell_support::immersive::{DISSOLVES_ACROSS, DISSOLVES_ALONE, DISSOLVES_DOWN};
 use gpui::{
-    div, img, prelude::*, AnyElement, Context, ImgResourceLoader, ObjectFit, Pixels, RenderImage,
-    Resource, Task, Window,
+    div, img, prelude::*, relative, AnyElement, Context, ImgResourceLoader, ObjectFit, Pixels,
+    RenderImage, Resource, Task, Window,
 };
 
 use crate::artwork::sized_artwork_url;
-use crate::backdrop::{blurred, EDGE};
 
 /// The widest copy, in pixels.
 const WIDEST: usize = 960;
 /// The edge asked of the image host.
 const ASKED: u32 = 1080;
+/// How many pixels across the moving colours are made. They hold no detail.
+const FIELD: usize = 112;
+/// How often they are made again: they are soft and slow, and more could not be seen.
+pub const FIELD_FRAME: Duration = Duration::from_millis(33);
 
 struct Pictures {
     /// Whole at the leading edge, for the window's corner.
     corner: Arc<RenderImage>,
     /// Dissolving on both sides, for the middle of the window.
     middle: Arc<RenderImage>,
+    colors: Texture,
+}
+
+struct Field {
+    picture: Arc<RenderImage>,
+    made: Instant,
+    scene: Scene,
+    part: f32,
 }
 
 #[derive(Default)]
@@ -38,6 +51,8 @@ pub struct Bleed {
     part: f32,
     aspect: f64,
     baking: Option<Task<()>>,
+    /// The colours as last made, and when.
+    field: Option<Field>,
 }
 
 impl Bleed {
@@ -60,7 +75,7 @@ impl Bleed {
     ) {
         let wanted = url.and_then(|url| sized_artwork_url(url, ASKED));
         if self.url != wanted {
-            let old = std::mem::replace(&mut self.now, None);
+            let old = self.now.take();
             if let Some(old) = old {
                 release(self.before.replace(old), window, cx);
             }
@@ -113,8 +128,78 @@ impl Bleed {
         if self.url.is_some() {
             release(self.now.take(), window, cx);
             release(self.before.take(), window, cx);
+            if let Some(field) = self.field.take() {
+                cx.drop_image(field.picture, Some(window));
+            }
             *self = Self::default();
         }
+    }
+
+    /// The colours behind everything, over all of their parent. While `moving` they are made again
+    /// no more often than [`FIELD_FRAME`].
+    pub fn field(
+        &mut self,
+        scene: Scene,
+        moving: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<AnyElement> {
+        let (now, before) = (self.now.as_ref(), self.before.as_ref());
+        let shown = match (now, before) {
+            (None, None) => return None,
+            (Some(_), None) => self.part,
+            (None, Some(_)) if self.url.is_none() => 1. - self.part,
+            _ => 1.,
+        };
+        let fresh = self.field.as_ref().is_some_and(|field| {
+            (moving && field.made.elapsed() < FIELD_FRAME)
+                || (field.scene == scene && field.part == self.part)
+        });
+        if !fresh {
+            let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
+            let rows = (rows as usize).clamp(16, FIELD * 2);
+            let pixels = compose(
+                now.map(|held| &held.colors),
+                before.map(|held| &held.colors),
+                self.part,
+                scene,
+                (FIELD, rows),
+            );
+            let picture = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels)?;
+            let picture = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
+            let field = Field {
+                picture,
+                made: Instant::now(),
+                scene,
+                part: self.part,
+            };
+            if let Some(old) = self.field.replace(field) {
+                cx.drop_image(old.picture, Some(window));
+            }
+        }
+        let picture = &self.field.as_ref()?.picture;
+        // Its outermost pixels would be blended with their neighbours in memory, so they lie
+        // outside the window.
+        let past = 1. / FIELD as f32;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .opacity(shown)
+                .child(
+                    img(picture.clone())
+                        .absolute()
+                        .left(relative(-past))
+                        .top(relative(-past))
+                        .w(relative(1. + 2. * past))
+                        .h(relative(1. + 2. * past))
+                        .object_fit(ObjectFit::Fill),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The cover, `cornered` from 0 in the middle of the window to 1 in its corner.
@@ -168,8 +253,9 @@ fn bake(cover: &RenderImage) -> Option<(Pictures, f64)> {
     let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
     let pixels = cover.as_bytes(0)?;
     let aspect = cover_aspect(width as f64, height as f64);
+    let colors = Texture::new(pixels, width, height)?;
     let picture = |both| {
-        let (pixels, width, height) = dissolved(pixels, width, height, both)?;
+        let (pixels, width, height) = dissolved(pixels, &colors, width, height, both)?;
         let picture = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
     };
@@ -177,6 +263,7 @@ fn bake(cover: &RenderImage) -> Option<(Pictures, f64)> {
         Pictures {
             corner: picture(false)?,
             middle: picture(true)?,
+            colors,
         },
         aspect,
     ))
@@ -210,11 +297,11 @@ fn between(pixels: &[u8], width: usize, height: usize, x: f32, y: f32) -> [f32; 
 /// its middle square.
 fn dissolved(
     pixels: &[u8],
+    colors: &Texture,
     width: usize,
     height: usize,
     both: bool,
 ) -> Option<(Vec<u8>, usize, usize)> {
-    let soft = blurred(pixels, width, height)?;
     let shown = height.min(width);
     let above = (height - shown) / 2;
     let wide = width.min(WIDEST);
@@ -246,13 +333,9 @@ fn dissolved(
             let mut color = between(pixels, width, height, from_x, from_y);
             let blur = smooth(0., 0.5, near);
             if blur > 0. {
-                let scale = EDGE as f32;
-                let gone = between(
-                    &soft,
-                    EDGE,
-                    EDGE,
-                    from_x / width as f32 * scale,
-                    from_y / height as f32 * scale,
+                let gone = colors.soft(
+                    (from_x + 0.5) / width as f32,
+                    (from_y + 0.5) / height as f32,
                 );
                 for (color, gone) in color.iter_mut().zip(gone) {
                     *color += (gone - *color) * blur;
@@ -269,6 +352,16 @@ fn dissolved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dissolved(
+        pixels: &[u8],
+        width: usize,
+        height: usize,
+        both: bool,
+    ) -> Option<(Vec<u8>, usize, usize)> {
+        let colors = Texture::new(pixels, width, height)?;
+        super::dissolved(pixels, &colors, width, height, both)
+    }
 
     #[test]
     fn a_cover_is_whole_in_its_corner_and_gone_at_its_edges() {

@@ -1226,7 +1226,7 @@ impl Render for Shell {
         let art_behind = (!is_artist)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
-                self.backdrop.layer(tint, None)
+                self.backdrop.layer(tint)
             })
             .flatten();
         scroller = if is_artist || art_behind.is_some() {

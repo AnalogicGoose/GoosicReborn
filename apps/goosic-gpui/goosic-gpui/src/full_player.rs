@@ -2,7 +2,7 @@
 //! dissolves into its own colours, with the song and its controls over its foot, beside the lyrics
 //! or Up Next. It covers the window and everything in it.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use goosic_gpui::state::{ShellState, Words};
 use goosic_gpui::web_host::protocol::Rating;
@@ -11,14 +11,14 @@ use goosic_gpui_kit::{
     explicit_badge, glass_surface, icon, themed, Glass, Icon, IconButton, Motion, Size, Slider,
     Space, Theme,
 };
+use goosic_shell_support::artwork_field::Scene;
 use goosic_shell_support::immersive;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Entity, FocusHandle,
     FontWeight, Pixels, Subscription, Task, Window,
 };
 
-use crate::backdrop::Backdrop;
-use crate::bleed::Bleed;
+use crate::bleed::{Bleed, FIELD_FRAME};
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::Kind;
@@ -34,10 +34,6 @@ const SIDE_BY_SIDE: Pixels = px(860.);
 /// How tall the song's name, its timeline, the buttons and the volume are together.
 const CONTROLS: Pixels = px(222.);
 
-/// Once round for the artwork's colours, and how often they are drawn.
-const DRIFT_SECONDS: f32 = 48.;
-const DRIFT_FRAME: Duration = Duration::from_millis(50);
-
 pub struct FullPlayer {
     state: Entity<ShellState>,
     player: Entity<Player>,
@@ -46,11 +42,10 @@ pub struct FullPlayer {
     pane: Option<Panel>,
     /// What the column last showed, drawn while it closes.
     last_pane: Panel,
-    backdrop: Backdrop,
     cover: Bleed,
-    /// How far round the artwork's colours have wandered, and since when they last moved. They
+    /// How long the artwork's colours have moved, in seconds, and since when they last did. They
     /// stop where they are while paused.
-    drift: f32,
+    drift: f64,
     drifted: Option<Instant>,
     drifts: Option<Task<()>>,
     choose: OnChoose,
@@ -78,7 +73,6 @@ impl FullPlayer {
             queue,
             pane: Some(Panel::Lyrics),
             last_pane: Panel::Lyrics,
-            backdrop: Backdrop::vivid(),
             cover: Bleed::default(),
             drift: 0.,
             drifted: None,
@@ -120,21 +114,22 @@ impl FullPlayer {
         cx.notify();
     }
 
-    /// Moves the colours on, twenty times a second: they are soft and slow, and more could not be
-    /// seen. A window that is not drawn asks for no more.
-    fn wander(&mut self, still: bool, cx: &mut Context<Self>) {
+    /// Moves the colours on, and says whether they are moving. A window that is not drawn asks for
+    /// no more.
+    fn wander(&mut self, still: bool, cx: &mut Context<Self>) -> bool {
         let now = Instant::now();
         if still || !self.player.read(cx).is_playing() {
             (self.drifted, self.drifts) = (None, None);
-            return;
+            return false;
         }
         let since = self.drifted.replace(now);
-        let passed = since.map_or(0., |since| now.duration_since(since).as_secs_f32());
-        self.drift += passed.min(0.1) * std::f32::consts::TAU / DRIFT_SECONDS;
+        let passed = since.map_or(0., |since| now.duration_since(since).as_secs_f64());
+        self.drift += passed.min(0.1);
         self.drifts = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DRIFT_FRAME).await;
+            cx.background_executor().timer(FIELD_FRAME).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
+        true
     }
 
     fn missing(&self, cx: &gpui::App) -> bool {
@@ -324,10 +319,9 @@ impl Render for FullPlayer {
         theme.colors.text_tertiary = gpui::white().opacity(0.55);
         let song = self.player.read(cx).song.clone();
         let url = song.as_ref().and_then(|song| song.thumbnail.clone());
-        self.backdrop.show(url.as_deref(), window, cx);
         self.cover
             .show(url.as_deref(), |full| &mut full.cover, window, cx);
-        self.wander(theme.reduce_motion || !window.is_window_active(), cx);
+        let moving = self.wander(theme.reduce_motion || !window.is_window_active(), cx);
 
         let view = window.viewport_size();
         let (width, height) = (view.width, view.height);
@@ -433,16 +427,21 @@ impl Render for FullPlayer {
                     .child(controls),
             );
         let leave = self.choose.clone();
-        let drift = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
+        let scene = Scene {
+            width: f32::from(width).into(),
+            height: f32::from(height).into(),
+            cover_x: at.cover_x,
+            cover_width: at.cover_width,
+            cover_height: at.cover_height,
+            continues: at.continues,
+            strength: cover_shown.into(),
+            seconds: self.drift,
+        };
+        // A panel on its way moves the cover, and the colours with it.
+        let moving = moving && (opened == 0. || opened == 1.);
+        let drift = whole()
             .bg(rgb(0x121212))
-            .children(
-                self.backdrop
-                    .layer(gpui::black().opacity(0.46), Some(self.drift)),
-            );
+            .children(self.cover.field(scene, moving, window, cx));
         themed(
             theme.clone(),
             div()

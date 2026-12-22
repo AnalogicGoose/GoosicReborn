@@ -11,24 +11,21 @@ use std::time::{Duration, Instant};
 use goosic_gpui::state::{ShellState, Words};
 use goosic_gpui_kit::motion::{arrive, follow, follow_after, touched};
 use goosic_gpui_kit::{icon, Button, Icon, Motion, Size, Space, TextRole, Theme};
-use goosic_protocol::{LyricsDocument, LyricsLine};
+use goosic_protocol::LyricsDocument;
 use goosic_shell_support::lyrics::active_line_index;
 use goosic_shell_support::lyrics_motion::{self as motion, Interlude};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FontWeight, HighlightStyle,
-    Hsla, Pixels, ScrollHandle, SharedString, StyledText, Subscription, Task, Window,
+    div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FontWeight, Pixels,
+    ScrollHandle, SharedString, Subscription, Task, Window,
 };
 
+use crate::lyric_text::{Column, Look, LyricText};
 use crate::player::Player;
 
-/// A letter not yet sung, in the line that is.
-const UNSUNG: f32 = 0.4;
 /// How often a line sung word by word is drawn.
 const SWEEP: Duration = Duration::from_millis(16);
-/// How many letters the light spreads over as it passes.
-const FEATHER: f32 = 2.5;
 /// The softest a line far from the one being sung is drawn, in points.
-const MAX_BLUR: f32 = 2.4;
+const MAX_BLUR: f32 = 3.;
 /// Lines further away than this are out of sight, and are not worth softening.
 const SOFTENED_ROWS: usize = 6;
 /// How long the column takes to settle on another line.
@@ -127,65 +124,6 @@ fn blur(offset: isize, idle: bool, softened: bool, resting: bool) -> f32 {
 /// A line follows the one above it a beat later, so a change travels down the column.
 fn beat(offset: isize) -> Duration {
     Duration::from_millis(motion::row_delay_ms(offset.clamp(0, 6) as usize, 0))
-}
-
-/// Eight copies around a circle.
-fn ring(radius: f32) -> impl Iterator<Item = (f32, f32)> {
-    (0..8).map(move |step| {
-        let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-        (cos * radius, sin * radius)
-    })
-}
-
-/// `text` out of focus by `radius`, as opaque as `shade`. There is no blur for text to go
-/// through, so it is drawn a few times around where it belongs, which costs a few glyphs each.
-fn soft(text: &str, color: Hsla, shade: f32, radius: f32) -> AnyElement {
-    if radius < 0.15 {
-        return div()
-            .text_color(color.opacity(shade))
-            .child(text.to_owned())
-            .into_any_element();
-    }
-    let spots: Vec<_> = ring(radius * 0.75).chain([(0., 0.)]).collect();
-    // Drawn over one another they come to `shade`, however few of them overlap.
-    let each = 1. - (1. - shade.min(0.98)).powf(1. / spots.len() as f32);
-    div()
-        .relative()
-        .text_color(color.opacity(each))
-        .children(spots.into_iter().enumerate().map(|(index, (x, y))| {
-            let copy = div().relative().left(px(x)).top(px(y));
-            // The first is laid out in the line's place, and the others over it.
-            let copy = if index == 0 {
-                copy
-            } else {
-                copy.absolute().w_full()
-            };
-            copy.child(text.to_owned())
-        }))
-        .into_any_element()
-}
-
-/// Light around the line being sung, `glow` of the way lit.
-fn glowing(text: &str, glow: f32, line: AnyElement) -> AnyElement {
-    if glow <= 0.01 {
-        return line;
-    }
-    div()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .text_color(gpui::white().opacity(0.028 * glow))
-                .children([3., 6.].into_iter().flat_map(ring).map(|(x, y)| {
-                    let copy = div().absolute().w_full().left(px(x)).top(px(y));
-                    copy.child(text.to_owned())
-                })),
-        )
-        .child(div().relative().child(line))
-        .into_any_element()
 }
 
 /// The part of a move still to go: a critically damped spring that answers in 400 ms.
@@ -309,47 +247,6 @@ impl LyricsView {
             .into_any_element()
     }
 
-    fn line(
-        &self,
-        line: &LyricsLine,
-        sung: Option<f64>,
-        (shade, radius, glow): (f32, f32, f32),
-        theme: &Theme,
-    ) -> AnyElement {
-        let text = if line.text.trim().is_empty() {
-            "♪".to_owned()
-        } else {
-            line.text.clone()
-        };
-        let color = theme.colors.text_primary;
-        let whole: String = line.words.iter().map(|word| word.text.as_str()).collect();
-        let Some(ms) = sung.filter(|_| !line.words.is_empty() && whole == line.text) else {
-            return glowing(&text, glow, soft(&text, color, shade, radius));
-        };
-        let mut highlights = Vec::new();
-        let mut at = 0;
-        let mut shade = |range: std::ops::Range<usize>, fill: f32| {
-            let color = color.opacity(shade * (UNSUNG + fill * (1. - UNSUNG)));
-            highlights.push((range, HighlightStyle::color(color)));
-        };
-        for (word, sweep) in line.words.iter().zip(motion::sweeps(line)) {
-            let progress = sweep.progress(ms) as f32;
-            if progress <= 0. || progress >= 1. {
-                shade(at..at + word.text.len(), progress.clamp(0., 1.));
-            } else {
-                let count = word.text.chars().count() as f32 + FEATHER - 1.;
-                for (index, (start, letter)) in word.text.char_indices().enumerate() {
-                    let from = at + start;
-                    let fill = ((progress * count - index as f32) / FEATHER).clamp(0., 1.);
-                    shade(from..from + letter.len_utf8(), fill);
-                }
-            }
-            at += word.text.len();
-        }
-        let words = StyledText::new(text.clone()).with_highlights(highlights);
-        glowing(&text, glow, words.into_any_element())
-    }
-
     fn column(
         &mut self,
         document: &LyricsDocument,
@@ -416,6 +313,11 @@ impl LyricsView {
         let count = lines.len();
         let hover = theme.colors.fill_hover;
         let moving = self.moving;
+        // The column fades towards its ends rather than stopping at them.
+        let edges = (synced && !theme.increase_contrast).then(|| Column {
+            bounds: self.scroll.bounds(),
+            immersive: self.immersive,
+        });
         let mut rows = Vec::with_capacity(count);
         for (index, line) in lines.iter().enumerate() {
             let current = Some(index) == active && !resting;
@@ -439,6 +341,12 @@ impl LyricsView {
             // White light needs something darker than itself to be seen on.
             let lit = current && synced && theme.dark && !theme.increase_contrast;
             let glow = eased("lyric-glow", if lit { 1. } else { 0. });
+            let swept = current
+                && self.follows
+                && !still
+                && !theme.increase_contrast
+                && !line.words.is_empty();
+            let level = eased("lyric-level", if swept { 1. } else { 0. });
             let shade = shade + (1. - shade) * reveal;
             let radius = radius * (1. - reveal);
             // Each row below the current one sets off a beat after the one above it.
@@ -453,8 +361,15 @@ impl LyricsView {
                     self.dots(gap, current, size, ms, theme, id, window, cx)
                 }
                 None => {
-                    let sung = (current && !still).then_some(ms);
-                    self.line(line, sung, (shade, radius, glow), theme)
+                    let look = Look {
+                        color: theme.colors.text_primary,
+                        shade,
+                        blur: radius,
+                        glow,
+                        level,
+                        position_ms: ms,
+                    };
+                    LyricText::new(line, look, edges).into_any_element()
                 }
             };
             let at = line.at_ms;

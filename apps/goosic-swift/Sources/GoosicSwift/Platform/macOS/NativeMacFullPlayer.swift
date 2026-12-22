@@ -383,16 +383,74 @@ private struct NativeMacFullPlayerCover: View {
     private func stays(from: Double, _ start: UnitPoint, _ end: UnitPoint) -> LinearGradient {
         ramp(from: from + (1 - from) * 0.12, to: 1, start, end) { 1 - $0 }
     }
+}
 
-    /// A soft ramp, so neither end of it can be seen as a line.
-    private func ramp(from: Double, to: Double, _ start: UnitPoint, _ end: UnitPoint,
-                      _ opacity: (Double) -> Double) -> LinearGradient {
-        let steps = 8
-        return LinearGradient(stops: (0...steps).map { step in
-            let part = Double(step) / Double(steps)
-            return Gradient.Stop(color: .black.opacity(opacity(part * part * (3 - 2 * part))),
-                                 location: from + (to - from) * part)
-        }, startPoint: start, endPoint: end)
+/// A soft ramp, so neither end of it can be seen as a line.
+private func ramp(from: Double, to: Double, _ start: UnitPoint, _ end: UnitPoint,
+                  _ opacity: (Double) -> Double) -> LinearGradient {
+    let steps = 8
+    return LinearGradient(stops: (0...steps).map { step in
+        let part = Double(step) / Double(steps)
+        return Gradient.Stop(color: .black.opacity(opacity(part * part * (3 - 2 * part))),
+                             location: from + (to - from) * part)
+    }, startPoint: start, endPoint: end)
+}
+
+/// What the cover runs into: itself, mirrored past its edges, out of focus and thinning out over
+/// the moving colours, so the two are one picture with no place where the artwork stops.
+private struct NativeMacFullPlayerContinuation: View {
+    let thumbnail: String?
+    let cover: CGSize
+    /// In the window's corner, with nothing before it; otherwise it carries on to both sides.
+    let cornered: Bool
+    /// How far past the cover it reaches, from `ImmersiveLayout`.
+    let continues: CGFloat
+
+    private var before: CGFloat { cornered ? 0 : continues }
+    private var width: CGFloat { before + cover.width + continues }
+    private var height: CGFloat { cover.height + continues }
+
+    var body: some View {
+        // The list's own thumbnail: no detail of it is left to see.
+        NativeMacCachedImage(url: thumbnail, maxPixels: 240) { image in
+            if let image { carried(image) } else { Color.clear }
+        }
+        .frame(width: width, height: height)
+        .offset(x: -before)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func carried(_ image: Image) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(cornered ? [CGFloat(0), 1] : [-1, 0, 1], id: \.self) { side in
+                ForEach([CGFloat(0), 1], id: \.self) { below in
+                    Color.clear.overlay { image.resizable().scaledToFill() }.clipped()
+                        .frame(width: cover.width, height: cover.height)
+                        .scaleEffect(x: side == 0 ? 1 : -1, y: below == 0 ? 1 : -1)
+                        .offset(x: before + side * cover.width, y: below * cover.height)
+                }
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
+        // One picture before it is blurred, or each piece would keep its own edges.
+        .drawingGroup(opaque: true)
+        .blur(radius: 56, opaque: true)
+        // As deep as the moving colours are, and no lighter: white text stands on this too.
+        .saturation(1.4)
+        .colorMultiply(Color(white: 0.76))
+        .mask { fade(from: (before + cover.width) / width, .leading, .trailing) }
+        .mask {
+            if cornered { Color.black } else { fade(from: (before + cover.width) / width, .trailing, .leading) }
+        }
+        .mask { fade(from: cover.height / height, .top, .bottom) }
+        // Drawn once for each cover, as the cover is.
+        .drawingGroup()
+    }
+
+    private func fade(from: Double, _ start: UnitPoint, _ end: UnitPoint) -> LinearGradient {
+        ramp(from: from, to: 1, start, end) { 1 - $0 }
     }
 }
 
@@ -439,6 +497,12 @@ struct NativeMacFullPlayer: View {
                 let at = ImmersiveLayout.layout(size: proxy.size, aspect: aspect, controls: Self.controlsHeight,
                                                 paneOpen: visibleRightPane != .none)
                 ZStack(alignment: .topLeading) {
+                    NativeMacFullPlayerContinuation(
+                        thumbnail: model.currentTrack?.thumbnail,
+                        cover: CGSize(width: at.cover_width, height: at.cover_height),
+                        cornered: visibleRightPane != .none, continues: at.continues)
+                        .offset(x: at.cover_x)
+
                     // Clicking the cover goes back, as it did in the previous Goosic.
                     Button(action: close) {
                         NativeMacFullPlayerCover(thumbnail: model.currentTrack?.thumbnail,
