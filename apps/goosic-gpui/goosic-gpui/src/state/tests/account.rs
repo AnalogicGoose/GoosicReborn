@@ -147,6 +147,7 @@ fn an_accounts_profile_opens_before_anything_is_asked_of_it() {
     );
     assert!(matches!(sent[1], Command::Change { .. }));
     assert!(matches!(sent[2], Command::Read { .. }));
+    assert!(matches!(sent[3], Command::Picture { .. }));
     assert_eq!(state.library.playlists_are, Playlists::Loading);
 }
 
@@ -158,7 +159,7 @@ fn what_was_asked_before_the_host_was_ready_waits_for_the_profile() {
     state.hear(Event::Ready {
         engine: Engine::WKWebView,
     });
-    assert_eq!(commands(&mut state).len(), 3);
+    assert_eq!(commands(&mut state).len(), 4);
 }
 
 #[test]

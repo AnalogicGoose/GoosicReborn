@@ -78,10 +78,12 @@ Use a fresh positive u64 requestId for each login.begin and personal.read. A log
 starts in a new temporary profile while the previous profile stays open. A second
 begin cannot take over a pending attempt. Only the official completion origin and a
 validated identity can produce login.staged. The account object contains accountId,
-webkitProfileId and displayName. The first two are distinct, non-guest UUIDs generated
+webkitProfileId, displayName and, when the page showed one, avatarUrl. The first two are distinct, non-guest UUIDs generated
 by the host. The label is cleaned display text and can include a user’s email address.
-Never log it. No account-menu response, separate email, avatar URL, cookies, signing
-material, media URLs or credentials are forwarded.
+Never log it. avatarUrl is the address of the account's public picture, and only an https address
+on Google's image hosts is accepted by either side. It is on every account icon, so the shell has
+to have it, and the service has always stored it. No account-menu response, separate email,
+cookies, signing material, media URLs or credentials are forwarded.
 
 The shell stores the metadata with accounts.upsert, quiesces playback under Rust
 authority and waits for accounts.activate to succeed. It sends login.commit with
@@ -125,6 +127,11 @@ happened or was reported as failed.
 
 A read or change the page answers as signed out is refused with `signedOut`. The session has
 ended; the shell keeps the account and offers to sign in again.
+
+personal.picture asks for the active account's picture as the page's own account button shows it,
+and is answered by personal.picture with the requestId and avatarUrl, or null when the page showed
+none. The shell asks once when a profile opens, which is how an account saved before it was sent,
+or one whose picture has changed, gets the right one without signing in again.
 
 ## Refusals
 
