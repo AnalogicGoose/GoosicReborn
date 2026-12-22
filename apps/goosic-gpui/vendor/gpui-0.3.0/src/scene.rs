@@ -71,6 +71,42 @@ pub struct Scene {
 
 #[expect(missing_docs)]
 impl Scene {
+    /// GOOSIC-SPIKE: for each of `glasses`, the layer above it: 1 or more where the platform draws
+    /// it, 0 where the renderer does. The scene must be finished.
+    pub fn glass_layers(&self) -> Vec<usize> {
+        let mut layer = 0;
+        let mut since: DrawOrder = 0;
+        self.glasses
+            .iter()
+            .map(|glass| {
+                if !glass.native {
+                    return 0;
+                }
+                if layer == 0
+                    || layer < MAX_GLASS_LAYERS && self.covers(glass.shape, since, glass.order)
+                {
+                    layer += 1;
+                    since = glass.order;
+                }
+                layer
+            })
+            .collect()
+    }
+
+    /// Whether anything painted after `from` and before `to` shows within `area`.
+    fn covers(&self, area: Bounds<ScaledPixels>, from: DrawOrder, to: DrawOrder) -> bool {
+        macro_rules! any {
+            ($($list:ident),*) => {
+                $(self.$list.iter().any(|item| {
+                    item.order > from
+                        && item.order <= to
+                        && item.bounds.intersect(&item.content_mask.bounds).intersects(&area)
+                }))||*
+            };
+        }
+        any!(shadows, quads, underlines, monochrome_sprites, subpixel_sprites, polychrome_sprites)
+    }
+
     pub fn clear(&mut self) {
         self.paint_operations.clear();
         self.primitive_bounds.clear();
@@ -1267,7 +1303,18 @@ pub struct PaintGlass {
     pub shape: Bounds<ScaledPixels>,
     pub corner_radius: ScaledPixels,
     pub params: GlassParams,
+    /// The platform draws this glass itself, with a view of its own between two layers of the
+    /// scene. Its `bounds` cover the window, so everything painted before it lies in a layer
+    /// beneath it and everything painted after it in one above.
+    pub native: bool,
 }
+
+/// GOOSIC-SPIKE: set by a platform that has a glass of its own to draw [`PaintGlass`] with.
+pub static NATIVE_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// GOOSIC-SPIKE: the most layers a scene is split into above its first. Glass over the content
+/// of another glass, such as a menu over the player, needs a layer more.
+pub const MAX_GLASS_LAYERS: usize = 3;
 
 impl From<PaintGlass> for Primitive {
     fn from(glass: PaintGlass) -> Self {

@@ -25,6 +25,8 @@ pub struct WgpuMacRenderer {
     layer: Retained<CAMetalLayer>,
     renderer: WgpuRenderer,
     presents_with_transaction: bool,
+    /// What lies over native glass, from the lowest layer up.
+    glass_layers: Vec<Retained<CAMetalLayer>>,
 }
 
 impl WgpuMacRenderer {
@@ -51,6 +53,7 @@ impl WgpuMacRenderer {
             layer,
             renderer,
             presents_with_transaction: false,
+            glass_layers: Vec::new(),
         })
     }
 
@@ -90,7 +93,24 @@ impl WgpuMacRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        let layers = scene.glass_layers().into_iter().max().unwrap_or(0);
+        while self.glass_layers.len() < layers {
+            let layer = CAMetalLayer::new();
+            layer.setContentsScale(self.layer.contentsScale());
+            let ptr = Retained::as_ptr(&layer) as *mut c_void;
+            // SAFETY: `layer` is retained by `self` for as long as the renderer exists.
+            if let Err(error) = unsafe { self.renderer.add_glass_layer(ptr) } {
+                log::error!("no layer for native glass: {error:#}");
+                gpui::NATIVE_GLASS.store(false, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+            self.glass_layers.push(layer);
+        }
         self.renderer.draw(scene);
+    }
+
+    pub fn glass_layers(&self) -> &[Retained<CAMetalLayer>] {
+        &self.glass_layers
     }
 
     #[cfg(any(test, feature = "test-support"))]

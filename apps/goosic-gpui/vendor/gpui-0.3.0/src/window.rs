@@ -5498,11 +5498,36 @@ impl Window {
             return;
         }
         let shape = self.snap_bounds(bounds);
+        // Small buttons scroll with the page, which a view follows a frame late; those painted
+        // before any other glass stay in the page. So does a docked sidebar, whose material is not
+        // the platform's glass; one that floats, and casts a shadow, may lie over the player.
+        let scene = &self.next_frame.scene;
+        let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
+        let is_small = shape.size.width <= small && shape.size.height <= small;
+        if crate::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+            && (params.sidebar_page.is_none() || params.shadow > 0.)
+            && (!is_small || scene.glasses.iter().any(|glass| glass.native))
+        {
+            let window = Bounds {
+                origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+                size: self.viewport_size.scale(self.scale_factor()),
+            };
+            let glass = crate::PaintGlass {
+                order: 0,
+                bounds: window,
+                content_mask: ContentMask { bounds: window },
+                shape,
+                corner_radius: corner_radius.scale(self.scale_factor()),
+                params,
+                native: true,
+            };
+            self.next_frame.scene.insert_primitive(glass);
+            return;
+        }
         // Its place in the drawing order comes from these bounds, and glasses that share a place
         // are drawn together. A small button's shadow is too faint to order anything by, and a
         // page of shelves has two on each.
-        let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
-        let margin = if shape.size.width <= small && shape.size.height <= small {
+        let margin = if is_small {
             ScaledPixels(0.)
         } else {
             ScaledPixels(crate::GLASS_MARGIN)
@@ -5521,6 +5546,7 @@ impl Window {
             shape,
             corner_radius: corner_radius.scale(self.scale_factor()),
             params,
+            native: false,
         };
         self.next_frame.scene.insert_primitive(glass);
     }

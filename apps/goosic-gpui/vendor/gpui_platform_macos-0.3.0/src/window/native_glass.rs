@@ -1,0 +1,298 @@
+//! GOOSIC-SPIKE: draws a scene's glass with AppKit's own `NSGlassEffectView`.
+//!
+//! AppKit's glass bends what lies beneath it in the window, and GPUI's content is one picture, so
+//! the picture is cut in layers: what was painted before a glass stays in the GPUI view, the glass
+//! is a view above it, and what was painted after it goes into a clear layer above that. None of
+//! these views takes the mouse. GPUI's view receives every event, as it does without them.
+
+use super::MacWindowState;
+use gpui::{Bounds, GlassParams, ScaledPixels, Scene};
+use objc2::{
+    MainThreadMarker, class, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
+    sel,
+};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
+    NSView, NSWindowOrderingMode,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_quartz_core::{CAMetalLayer, CATransaction};
+use std::{cell::RefCell, rc::Rc, sync::OnceLock};
+
+/// Whether this macOS has glass to draw with. `GOOSIC_NATIVE_GLASS=0` turns it off.
+pub(crate) fn is_available() -> bool {
+    AnyClass::get(c"NSGlassEffectView").is_some()
+        && std::env::var_os("GOOSIC_NATIVE_GLASS").is_none_or(|value| value != "0")
+}
+
+#[derive(Default)]
+pub(super) struct NativeGlass(Rc<RefCell<Views>>);
+
+#[derive(Default)]
+struct Views {
+    /// Holds everything here, over the GPUI view.
+    host: Option<Retained<NSView>>,
+    layers: Vec<LayerViews>,
+}
+
+struct LayerViews {
+    glasses: Vec<GlassView>,
+    /// Shows what was painted after `glasses`.
+    content: Retained<NSView>,
+}
+
+struct GlassView {
+    view: Retained<NSView>,
+    shown: Option<Place>,
+}
+
+/// One glass, in points from the window's top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    /// `[x, y, width, height]`.
+    frame: [f64; 4],
+    radius: f64,
+    dark: bool,
+    clear: bool,
+    opacity: f64,
+}
+
+impl Place {
+    fn new(shape: Bounds<ScaledPixels>, radius: ScaledPixels, params: GlassParams, scale: f64) -> Self {
+        let points = |value: ScaledPixels| f64::from(value) / scale;
+        let (width, height) = (points(shape.size.width), points(shape.size.height));
+        Self {
+            frame: [points(shape.origin.x), points(shape.origin.y), width, height],
+            radius: points(radius).min(width / 2.).min(height / 2.),
+            dark: params.dark_tint,
+            clear: params.tint < 1.,
+            opacity: f64::from(params.opacity),
+        }
+    }
+
+    /// How well a view last shown at `other` stands in for this one: the same glass a frame ago
+    /// is the one that moved least.
+    fn distance(&self, other: &Self) -> f64 {
+        let moved: f64 = self
+            .frame
+            .iter()
+            .zip(other.frame)
+            .map(|(here, there)| (here - there).abs())
+            .sum();
+        moved + if self.clear == other.clear { 0. } else { 1e6 }
+    }
+}
+
+/// What a scene asks of the window's glass views.
+pub(super) struct Plan {
+    views: Rc<RefCell<Views>>,
+    gpui_view: *mut AnyObject,
+    layers: Vec<(Retained<CAMetalLayer>, Vec<Place>)>,
+}
+
+/// Works out the glass `scene` shows. It has been drawn, so its layers exist.
+pub(super) fn plan(state: &MacWindowState, scene: &Scene) -> Option<Plan> {
+    let above = scene.glass_layers();
+    let count = above.iter().copied().max().unwrap_or(0);
+    let views = &state.native_glass.0;
+    if count == 0 && views.borrow().host.is_none() {
+        return None;
+    }
+    let scale = f64::from(state.scale_factor());
+    let layers = state
+        .renderer
+        .glass_layers()
+        .iter()
+        .enumerate()
+        .take(count)
+        .map(|(index, layer)| {
+            let places = scene
+                .glasses
+                .iter()
+                .zip(&above)
+                .filter(|(_, layer)| **layer == index + 1)
+                .map(|(glass, _)| Place::new(glass.shape, glass.corner_radius, glass.params, scale))
+                .collect();
+            (layer.clone(), places)
+        })
+        .collect();
+    Some(Plan {
+        views: views.clone(),
+        gpui_view: state.native_view.as_ptr(),
+        layers,
+    })
+}
+
+/// Shows a plan. The window state must be unlocked: AppKit calls back into it as views change.
+pub(super) fn apply(plan: Plan) {
+    let Some(_main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let mut views = plan.views.borrow_mut();
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    // SAFETY: this runs on the main thread, and the GPUI view is live and in the content view.
+    unsafe { show(&mut views, plan.gpui_view, plan.layers) };
+    CATransaction::commit();
+}
+
+unsafe fn show(
+    views: &mut Views,
+    gpui_view: *mut AnyObject,
+    layers: Vec<(Retained<CAMetalLayer>, Vec<Place>)>,
+) {
+    let host = match &views.host {
+        Some(host) => host.clone(),
+        None => unsafe {
+            let host = clear_view(msg_send![gpui_view, frame]);
+            let content_view: *mut AnyObject = msg_send![gpui_view, superview];
+            let _: () = msg_send![
+                content_view,
+                addSubview: &*host,
+                positioned: NSWindowOrderingMode::Above,
+                relativeTo: gpui_view
+            ];
+            views.host = Some(host.clone());
+            host
+        },
+    };
+    while views.layers.len() < layers.len() {
+        let metal = &layers[views.layers.len()].0;
+        unsafe {
+            let content = clear_view(host.bounds());
+            // Given its layer first, the view hosts it rather than managing one of its own.
+            let _: () = msg_send![&*content, setLayer: &**metal];
+            content.setWantsLayer(true);
+            host.addSubview(&content);
+            views.layers.push(LayerViews {
+                glasses: Vec::new(),
+                content,
+            });
+        }
+    }
+    let count = layers.len();
+    for (index, layer) in views.layers.iter_mut().enumerate() {
+        let hidden = index >= count;
+        if layer.content.isHidden() != hidden {
+            layer.content.setHidden(hidden);
+        }
+        let places = layers.get(index).map_or(&[][..], |(_, places)| places);
+        let mut free: Vec<usize> = (0..layer.glasses.len()).collect();
+        for place in places {
+            let nearest = free
+                .iter()
+                .enumerate()
+                .map(|(at, glass)| {
+                    let shown = layer.glasses[*glass].shown;
+                    (at, shown.map_or(1e7, |shown| place.distance(&shown)))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let glass = match nearest {
+                Some((at, _)) => free.swap_remove(at),
+                None => {
+                    // SAFETY: the class exists, or no glass would have been asked for.
+                    let view: Retained<NSView> =
+                        unsafe { msg_send![class!(NSGlassEffectView), new] };
+                    unsafe {
+                        let _: () = msg_send![
+                            &*host,
+                            addSubview: &*view,
+                            positioned: NSWindowOrderingMode::Below,
+                            relativeTo: &*layer.content
+                        ];
+                    }
+                    layer.glasses.push(GlassView { view, shown: None });
+                    layer.glasses.len() - 1
+                }
+            };
+            layer.glasses[glass].show(*place);
+        }
+        for glass in free {
+            layer.glasses[glass].hide();
+        }
+    }
+}
+
+impl GlassView {
+    fn show(&mut self, place: Place) {
+        let last = self.shown.replace(place);
+        if last == Some(place) {
+            return;
+        }
+        let changed = |part: fn(&Place) -> f64| last.is_none_or(|last| part(&last) != part(&place));
+        if last.is_none_or(|last| last.frame != place.frame) {
+            let [x, y, width, height] = place.frame;
+            self.view
+                .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        }
+        // SAFETY: `view` is an `NSGlassEffectView`, whose properties these are.
+        unsafe {
+            if changed(|place| place.radius) {
+                let _: () = msg_send![&*self.view, setCornerRadius: place.radius];
+            }
+            if changed(|place| f64::from(place.clear)) {
+                let _: () = msg_send![&*self.view, setStyle: place.clear as isize];
+            }
+            if changed(|place| f64::from(place.dark)) {
+                let name = if place.dark {
+                    NSAppearanceNameDarkAqua
+                } else {
+                    NSAppearanceNameAqua
+                };
+                let appearance = NSAppearance::appearanceNamed(name);
+                let _: () = msg_send![&*self.view, setAppearance: appearance.as_deref()];
+            }
+        }
+        if changed(|place| place.opacity) {
+            self.view.setAlphaValue(place.opacity);
+        }
+        if last.is_none() {
+            self.view.setHidden(false);
+        }
+    }
+
+    fn hide(&mut self) {
+        if self.shown.take().is_some() {
+            self.view.setHidden(true);
+        }
+    }
+}
+
+/// A view that fills its parent, measures from the top left and lets every click through.
+unsafe fn clear_view(frame: NSRect) -> Retained<NSView> {
+    let view: Retained<NSView> = unsafe { msg_send![clear_view_class(), new] };
+    view.setFrame(frame);
+    view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    view
+}
+
+fn clear_view_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let name = c"GPUIGlassLayerView";
+        let Some(mut decl) = ClassBuilder::new(name, class!(NSView)) else {
+            return AnyClass::get(name).unwrap_or(class!(NSView));
+        };
+        // SAFETY: the functions have the signatures of the methods they stand in for.
+        unsafe {
+            decl.add_method(
+                sel!(hitTest:),
+                hit_test as extern "C" fn(_, Sel, NSPoint) -> *mut AnyObject,
+            );
+            decl.add_method(sel!(isFlipped), is_flipped as extern "C" fn(_, Sel) -> Bool);
+        }
+        decl.register()
+    })
+}
+
+extern "C" fn hit_test(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
+    std::ptr::null_mut()
+}
+
+extern "C" fn is_flipped(_: &AnyObject, _: Sel) -> Bool {
+    Bool::YES
+}
