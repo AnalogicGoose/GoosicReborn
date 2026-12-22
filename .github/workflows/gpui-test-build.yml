@@ -18,6 +18,8 @@ env:
     # The version after the last release, so that an updater would take it for an update.
     VERSION: 0.4.8-beta.8
     RELEASED: 0.4.8-beta.7
+    # Lets the rehearsals hand the app's own updater a file. Never set for a release.
+    GOOSIC_REHEARSAL: 1
 jobs:
     windows:
         name: Setup (Windows)

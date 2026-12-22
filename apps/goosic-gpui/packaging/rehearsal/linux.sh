@@ -66,6 +66,18 @@ run 2-guest-playing
 sleep 50; shot 2-guest-playing
 check 'it is still running' 'pgrep -x goosic > /dev/null'
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
-pkill -x goosic; sleep 2; kill $screen
+pkill -x goosic; sleep 3
+if [ -f "$image" ]; then
+    echo '== The new app updating itself'
+    unset GOOSIC_DEMO_SONG
+    cp "$image" "$HOME/next"; next=$(stat -c %i "$HOME/next")
+    GOOSIC_UPDATE_FILE=$HOME/next run 3-updated-itself
+    sleep 40; shot 3-updated-itself
+    check 'the new file took the old one'"'"'s place' '[ "$(stat -c %i "$HOME/Goosic.AppImage")" = "$next" ]'
+    check 'the updated app opened by itself' '[ "$(alive "usr/bin/goosic$" | wc -l)" -eq 1 ] && ! kill -0 $app 2> /dev/null'
+    check 'its web host is running' 'pgrep -f libexec/goosic-web-host > /dev/null'
+    pkill -x goosic; sleep 2
+fi
+kill $screen
 for log in "$shots"/*.log; do echo "== $log"; tail -40 "$log"; done
 [ "$failures" -eq 0 ] || { echo "$failures checks failed"; exit 1; }

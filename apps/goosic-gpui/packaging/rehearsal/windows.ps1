@@ -90,6 +90,20 @@ Check 'it is still running' ((Running).ProcessName -contains 'Goosic.Windows')
 Get-Content "$env:APPDATA\goosic\logs\goosic-gpui.log" -ErrorAction SilentlyContinue
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object Message
 
+'== The new app updating itself'
+Running | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep 2
+$env:GOOSIC_DEMO_SONG = $null
+$env:GOOSIC_UPDATE_FILE = $NewSetup
+$first = Start-Process $exe -PassThru
+$env:GOOSIC_UPDATE_FILE = $null
+Start-Sleep 40
+Shot '4-updated-itself'
+$now = @(Running | Where-Object ProcessName -EQ 'Goosic.Windows')
+Check 'it closed for the update' $first.HasExited
+Check 'the updated app opened by itself' ($now.Count -eq 1 -and $now[0].Id -ne $first.Id)
+Check 'its web host is running' ((Running).ProcessName -contains 'goosic-web-host')
+
 '== Uninstalling'
 Running | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait

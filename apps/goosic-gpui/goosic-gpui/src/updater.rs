@@ -123,12 +123,25 @@ pub fn updates_itself() -> bool {
     *CAN.get_or_init(|| installed().is_some())
 }
 
+/// A test build installs this file as if it had just downloaded it (packaging/rehearsal). A release
+/// is not built with the switch, and has no such door.
+fn rehearsed() -> Option<PathBuf> {
+    option_env!("GOOSIC_REHEARSAL")?;
+    std::env::var_os("GOOSIC_UPDATE_FILE").map(PathBuf::from)
+}
+
 /// Looks once, shortly after launch, for a copy that can do something about what it finds.
 pub fn look_after_launch(channel: UpdateChannel, cx: &mut App) {
     if cx.global::<Updates>().looked || !updates_itself() {
         return;
     }
     cx.global_mut::<Updates>().looked = true;
+    if let (Some(file), Some(target)) = (rehearsed(), installed()) {
+        match hand_over(&file, &target) {
+            Ok(()) => return cx.quit(),
+            Err(error) => log::error!("the rehearsed update failed: {error}"),
+        }
+    }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLES).await;
         cx.update(|cx| check(channel, false, cx));
@@ -327,6 +340,7 @@ fn hand_over(file: &Path, target: &Path) -> Result<()> {
         Command::new(file)
             .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
             .args(["/CLOSEAPPLICATIONS", "/RELAUNCH=1"])
+            .env_remove("GOOSIC_UPDATE_FILE")
             .spawn()?;
         return Ok(());
     }
@@ -337,6 +351,7 @@ fn hand_over(file: &Path, target: &Path) -> Result<()> {
         .args(["-c", "sleep 2; exec \"$0\""])
         .arg(target)
         .current_dir("/")
+        .env_remove("GOOSIC_UPDATE_FILE")
         .spawn()?;
     Ok(())
 }
