@@ -53,6 +53,14 @@ pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) ->
         })
 }
 
+/// A control drawn over a band. Nothing else stops the band from taking the press too: Windows,
+/// which asks only whether the pointer is over the band, would move the window instead of
+/// clicking, and on every system a double click would also zoom the window and a press dragged
+/// off the control would move it.
+pub fn over_band(control: impl IntoElement) -> Div {
+    div().flex().flex_none().occlude().child(control)
+}
+
 /// Whether nobody else draws Minimise, Maximise and Close.
 fn draws_caption(window: &Window) -> bool {
     cfg!(target_os = "windows")
@@ -235,4 +243,66 @@ pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
             .map(|(_, strip)| strip.into_any_element()),
     );
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, Modifiers, TestAppContext};
+
+    /// A band with one control on it, as Back is on the title band.
+    struct Top {
+        over: bool,
+        band: Rc<Cell<u32>>,
+        control: Rc<Cell<u32>>,
+    }
+
+    impl Render for Top {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (band, pressed) = (self.band.clone(), self.control.clone());
+            let control = div()
+                .id("control")
+                .debug_selector(|| "control".into())
+                .w(px(40.))
+                .h(px(30.))
+                .on_click(move |_, _, _| pressed.set(pressed.get() + 1));
+            let control = if self.over {
+                over_band(control).into_any_element()
+            } else {
+                control.into_any_element()
+            };
+            div().size_full().relative().child(
+                drag_band("band", window, cx)
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| band.set(band.get() + 1))
+                    .child(div().absolute().top(px(10.)).left(px(10.)).child(control)),
+            )
+        }
+    }
+
+    /// Returns how often the band and the control each heard one click on the control.
+    fn click(over: bool, cx: &mut TestAppContext) -> (u32, u32) {
+        let (band, control) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let top = Top {
+            over,
+            band: band.clone(),
+            control: control.clone(),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| top);
+        cx.run_until_parked();
+        let at = cx.debug_bounds("control").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        (band.get(), control.get())
+    }
+
+    /// The band hears every press over it unless the control stands in its way, and that same
+    /// press is what Windows takes for the title bar's.
+    #[gpui::test]
+    fn a_control_over_the_band_keeps_its_press(cx: &mut TestAppContext) {
+        assert_eq!(click(false, cx), (1, 1), "the band hears it too");
+        assert_eq!(click(true, cx), (0, 1));
+    }
 }

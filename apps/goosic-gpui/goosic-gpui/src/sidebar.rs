@@ -423,10 +423,10 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(
+                    .child(crate::frame::over_band(
                         IconButton::new("menu", Icon::Sidebar, "Collapse sidebar")
                             .on_click(move |_, window, cx| menu(window, cx)),
-                    ),
+                    )),
             )
             .child(
                 div()

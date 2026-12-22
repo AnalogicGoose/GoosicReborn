@@ -1417,6 +1417,8 @@ impl Render for Shell {
                     .absolute()
                     .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
                     .left(insets.left.max(beside_menu))
+                    // The band beneath must not take Back's press as its own.
+                    .occlude()
                     .child(themed(
                         page_theme,
                         IconButton::new("back", Icon::Back, "Back")

@@ -116,54 +116,61 @@ impl MiniPlayer {
         let row = div().relative().flex().flex_1().items_center();
         if self.volume_open {
             let set = self.player.clone();
-            return row.gap(Space::S).px(Space::S).child(speaker).child(
-                div().flex_1().child(
-                    Slider::new("mini-volume-slider", "Volume", volume as f32)
-                        .value_text(format!("{:.0}%", volume * 100.))
-                        .on_change(move |value, _, cx| {
-                            set.update(cx, |player, cx| {
-                                player.set_volume_position(value.into(), cx)
-                            });
-                        }),
-                ),
-            );
+            // Each control is over the band that moves the window, which must not take its press.
+            return row
+                .gap(Space::S)
+                .px(Space::S)
+                .child(frame::over_band(speaker))
+                .child(
+                    div().flex_1().occlude().child(
+                        Slider::new("mini-volume-slider", "Volume", volume as f32)
+                            .value_text(format!("{:.0}%", volume * 100.))
+                            .on_change(move |value, _, cx| {
+                                set.update(cx, |player, cx| {
+                                    player.set_volume_position(value.into(), cx)
+                                });
+                            }),
+                    ),
+                );
         }
         let (more, show) = (self.choose.clone(), self.choose.clone());
         row.justify_between()
-            .child(
+            .child(frame::over_band(
                 IconButton::new("mini-show", Icon::FullPlayer, "Show in Goosic").on_click(
                     move |_, window, cx| {
                         show(Choice::ShowMain, window, cx);
                         window.remove_window();
                     },
                 ),
-            )
-            .child(IconButton::new("mini-more", Icon::More, "More").on_click(
-                move |event, window, cx| {
-                    let menu = Choice::Menu(Kind::Player, event.position(), false);
-                    more(menu, window, cx)
-                },
             ))
-            .child(
+            .child(frame::over_band(
+                IconButton::new("mini-more", Icon::More, "More").on_click(
+                    move |event, window, cx| {
+                        let menu = Choice::Menu(Kind::Player, event.position(), false);
+                        more(menu, window, cx)
+                    },
+                ),
+            ))
+            .child(frame::over_band(
                 IconButton::new("mini-lyrics", Icon::Lyrics, "Lyrics")
                     .selected(self.pane == Some(Panel::Lyrics))
                     .on_click(
                         cx.listener(|mini, _, window, cx| mini.toggle(Panel::Lyrics, window, cx)),
                     ),
-            )
-            .child(
+            ))
+            .child(frame::over_band(
                 IconButton::new("mini-queue", Icon::Queue, "Up Next")
                     .selected(self.pane == Some(Panel::UpNext))
                     .on_click(
                         cx.listener(|mini, _, window, cx| mini.toggle(Panel::UpNext, window, cx)),
                     ),
-            )
-            .child(speaker)
-            .child(
+            ))
+            .child(frame::over_band(speaker))
+            .child(frame::over_band(
                 IconButton::new("mini-close", Icon::Close, "Close the mini player")
                     .glyph_size(px(13.))
                     .on_click(|_, window, _| window.remove_window()),
-            )
+            ))
     }
 }
 
