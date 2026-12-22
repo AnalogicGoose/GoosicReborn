@@ -82,8 +82,10 @@ export NO_STRIP=1
     --deploy-deps-only "$libs/gio/modules" \
     --deploy-deps-only "$(dirname "$(find "$libs/gdk-pixbuf-2.0" -name 'libpixbufloader-*.so' | head -1)")"
 
+# The fallbacks stay as they are: web-host.sh says where theirs is, and OpenGL ES patches its own code
+# as it runs, which an edited file does not survive.
 # linuxdeploy says where the libraries are to what it copied, but not to what was already in place.
-find "$app/usr/libexec" "$app/usr/lib/fallback" "$libs" -type f | while read -r file; do
+find "$app/usr/libexec" "$libs" -type f | while read -r file; do
     head -c4 "$file" | grep -q ELF || continue
     patchelf --set-rpath "\$ORIGIN/$(realpath --relative-to="$(dirname "$file")" "$app/usr/lib")" "$file"
 done
