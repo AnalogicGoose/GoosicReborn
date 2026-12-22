@@ -2,7 +2,9 @@
 
 GoosicReborn treats the previous Goosic application as a product map, not a source-code
 dependency. This document records which music surfaces existed there and where their data now
-comes from in Reborn, so a visually finished screen is not mistaken for a complete catalog.
+comes from in Reborn, so a visually finished screen is not mistaken for a complete catalog. The
+catalog and the personal reader are shared, so what it says about content holds for every shell.
+Presentation described here is the SwiftUI app's; [UI_DESIGN.md](UI_DESIGN.md) has the GPUI shell's.
 
 The public discovery surfaces are Home, Explore, Search, Charts, Moods & genres, New releases,
 artist pages, album pages, and playlist pages. Their metadata can be read anonymously and stays
@@ -60,9 +62,9 @@ Listen again and other discovery shelves are never queue inputs. Guest playback 
 anonymous radio reader. A station keeps its original seed, reader/account identity, and
 continuation; request revisions reject replies from a replaced queue. Album and playlist
 track lists remain explicit ordered queues. The native sidebar also lists the account's
-playlists with their artwork. Library mutation support exists, but complete state derivation
-and UI coverage, category sub-pages, saved queues, podcasts, and channel switching remain
-follow-up work.
+playlists with their artwork. Moods & genres open their own pages, the queue is saved between
+launches, and likes, subscriptions and playlists can be changed from the app. Podcasts and channel
+switching remain follow-up work.
 
 The macOS official renderer receives the saved volume and mute preference with each load.
 A document-start media gate applies those values before content playback and guards later
@@ -77,11 +79,10 @@ session. Credentials, cookies, and raw account responses never enter the NDJSON 
 
 ## Lyrics timing and native adoption
 
-[LYRICS_TIMING.md](LYRICS_TIMING.md) records the shared LRCLIB Lyricsfile reader, optional word
-wire fields, source fallback and the Windows/GTK implementation handoff. Word following requires
+[LYRICS_TIMING.md](LYRICS_TIMING.md) records the shared LRCLIB Lyricsfile reader, the optional word
+fields on the wire, the source fallback and how each shell draws the result. Word following requires
 real timestamps; songs with only line timing emphasize complete lines. The user kept the
-Music-like blur/fade/active-line effects and rejected estimated singing timing and a permanent
-following switch. The service conversion is shared; native word rendering, manual exploration,
-local import and accessibility adoption remain platform work. Do not confuse LRCLIB supporting
-the format with verified word-timed song coverage. The documented September 30 sample had no
-word arrays, so it does not establish live word-following acceptance.
+Music-like blur, fade and active-line effects and rejected estimated singing timing and a permanent
+following switch. The macOS, Windows and GPUI shells draw word motion, let the listener explore by
+hand and import a local timed file. Do not confuse LRCLIB supporting the format with verified
+word-timed coverage: the records sampled on September 30, 2026 had no word arrays.
