@@ -156,6 +156,22 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_the_same_account_keeps_its_page_and_the_one_on_its_way() {
+        let mut state = ShellState::default();
+        let mut account = active(1);
+        assert!(apply(&mut state, account.clone()));
+        let first = state.begin_page("charts".into(), Direction::Push);
+        account.epoch = 2;
+        account.accounts[0].avatar_url = Some("https://yt3.ggpht.com/new=s88".into());
+        assert!(apply(&mut state, account.clone()));
+        assert!(state.apply_reply(Reply::Page(first, Some(CatalogPage::default()))));
+        assert!(state.page.is_some());
+        account.epoch = 3;
+        assert!(apply(&mut state, account));
+        assert_eq!(state.page_epoch, state.account_scope());
+    }
+
+    #[test]
     fn late_and_incomplete_account_responses_cannot_replace_the_last_good_snapshot() {
         let mut state = ShellState::default();
         let expected = active(4);

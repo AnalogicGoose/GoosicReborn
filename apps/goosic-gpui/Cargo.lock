@@ -2394,6 +2394,7 @@ name = "goosic-gpui"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "env_logger",
  "futures",
  "goosic-gpui-kit",
@@ -2404,10 +2405,16 @@ dependencies = [
  "gpui_platform",
  "image",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
@@ -2443,15 +2450,19 @@ dependencies = [
 name = "goosic-web-host"
 version = "0.0.0"
 dependencies = [
+ "block2 0.6.2",
  "dirs 6.0.0",
  "goosic-protocol",
  "goosic-shell-support",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "tao",
  "uuid",
  "webkit2gtk",
+ "winresource",
  "wry",
 ]
 
@@ -4221,8 +4232,15 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
+ "objc2-cloud-kit",
+ "objc2-core-data 0.3.2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-text",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers",
@@ -4257,6 +4275,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
 dependencies = [
+ "bitflags",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]
@@ -4397,6 +4416,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-javascript-core"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a1e6550c4caed348956ce3370c9ffeca70bb1dbed4fa96112e7c6170e074586"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-metal"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4458,6 +4487,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
  "objc2-core-foundation",
 ]
 
@@ -4516,6 +4547,8 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-javascript-core",
+ "objc2-security",
 ]
 
 [[package]]
@@ -7926,6 +7959,16 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml 1.2.3+spec-1.1.0",
+ "version_check",
 ]
 
 [[package]]

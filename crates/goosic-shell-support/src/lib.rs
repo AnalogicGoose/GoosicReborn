@@ -34,6 +34,7 @@
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
+//! | [`discord`] | `DiscordPresence+macOS.swift`, C# `DiscordPresence` | what Discord is told about the playing song |
 //! | [`page_swap`] | `TrackEnd.swift`, C# `PlaybackOrder.IsSameSong` | a page that switches video before the requested track plays |
 
 use std::time::Duration;
@@ -43,6 +44,7 @@ pub mod artwork_field;
 pub mod bridge;
 pub mod catalog;
 pub mod client;
+pub mod discord;
 pub mod framing;
 pub mod hero;
 pub mod immersive;

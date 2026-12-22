@@ -184,7 +184,8 @@ impl Drop for PowerRequest {
 impl WindowsPlatform {
     pub fn new(headless: bool) -> Result<Self> {
         anyhow::ensure!(
-            headless || cfg!(feature = "d3d11"),
+            // GOOSIC-SPIKE: the wgpu renderer draws windows too.
+            headless || cfg!(any(feature = "d3d11", feature = "wgpu")),
             WINDOWING_REQUIRES_D3D11
         );
         unsafe {
@@ -1924,7 +1925,8 @@ mod tests {
 
     use super::{encode_restart_arguments, username_and_password};
 
-    #[cfg(not(feature = "d3d11"))]
+    // GOOSIC-SPIKE: nor the wgpu renderer.
+    #[cfg(not(any(feature = "d3d11", feature = "wgpu")))]
     #[test]
     fn test_platform_runs_headless_without_d3d11() -> anyhow::Result<()> {
         use std::{cell::RefCell, rc::Rc};

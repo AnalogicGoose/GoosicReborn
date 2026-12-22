@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  A native, open-source YouTube Music player powered by one Rust playback authority &#x2014; SwiftUI on macOS, WinUI 3 on Windows, and an experimental GTK 4 shell on Linux.
+  An open-source YouTube Music player for macOS, Windows and Linux. One Rust service manages playback across all three platforms.
 </p>
 
 <p align="center">
@@ -61,20 +61,19 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.7** (macOS and Windows)
-- **Latest experimental:** **0.4.8 beta 7** (macOS, Windows, and Linux) &#x2014; a redesigned mini player on every desktop, recovery for songs that stall, and a Linux sidebar that folds into an icon strip in narrow windows.
+- **Latest experimental:** **0.5.0 beta 1** (macOS, Windows, and Linux) &#x2014; one new app on all three, with a new full player, a floating sidebar, and an AppImage for Linux.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64) | Experimental only | Flatpak bundle in [0.4.8 beta 7](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7) (not in stable releases yet; see [Linux shell notes](docs/LINUX_SHELL.md)) |
+| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 1](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.1) (not in stable releases yet) |
 
-To install the experimental Linux Flatpak bundle:
+To run the experimental Linux AppImage:
 
 ```sh
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user Goosic-0.4.8-beta.7-linux-x86_64.flatpak
-flatpak run io.github.analogicgoose.Goosic
+chmod +x Goosic-0.5.0-beta.1-linux-x86_64.AppImage
+./Goosic-0.5.0-beta.1-linux-x86_64.AppImage
 ```
 
 <details>
@@ -83,9 +82,9 @@ flatpak run io.github.analogicgoose.Goosic
 
 - **Windows:** Run the setup executable, or extract the portable ZIP before launching. The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning.
 - **macOS:** Extract the ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
-- **Linux:** The Flatpak bundle is unsigned and not on Flathub; install it with `flatpak install --user`, and verify its checksum in `SHA256SUMS-linux.txt` on the release page.
+- **Linux:** The AppImage is unsigned; verify its checksum in `SHA256SUMS-linux.txt` on the release page. Coming from the Flatpak, open the AppImage once and it copies your accounts, sign-ins and settings. The Flatpak stays until you uninstall it.
 - **Verification:** Check the release notes for first-launch instructions and SHA-256 checksums, and verify the publisher and download source before overriding a system warning.
-- **In-app updates:** Installed Windows copies update through Goosic (the portable ZIP reports updates but does not install them). On macOS, use **Goosic &rarr; Check for Updates** (Sparkle). On Linux, Goosic finds new releases and opens the Flatpak download for you to install. If a copy is damaged or stops finding updates, Settings can fetch the newest release again.
+- **In-app updates:** Installed Windows copies update through Goosic (the portable ZIP reports updates but does not install them). On macOS, use **Goosic &rarr; Check for Updates** (Sparkle). On Linux, an AppImage kept in a folder you can write to updates itself; an older Flatpak opens the AppImage download instead. If a copy is damaged or stops finding updates, Settings can fetch the newest release again.
 - **Update channels:** All three apps offer **Stable** and **Experimental** channels; experimental releases may be less reliable. A Linux alpha copy left on Stable is not offered betas &#x2014; choose Experimental in Settings to move onto them.
 
 </details>
@@ -103,8 +102,8 @@ flatpak run io.github.analogicgoose.Goosic
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Native Desktop Craft</h3>
-      <p>Built with each OS's own toolkit: SwiftUI and AppKit on macOS (Liquid Glass on macOS 26+, vibrancy on macOS 14&#x2013;25), WinUI 3 on Windows, and an experimental GTK 4 shell using SparkGlass on Linux.</p>
+      <h3>Desktop controls</h3>
+      <p>Since 0.5.0 beta 1, one GPUI interface brings the same player, search and queue controls to all three desktops. Stable 0.4.7 still uses SwiftUI and AppKit on macOS and WinUI 3 on Windows.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Live Catalog &amp; Instant Search</h3>
@@ -124,7 +123,7 @@ flatpak run io.github.analogicgoose.Goosic
   <tr>
     <td width="50%" valign="top">
       <h3>System Media &amp; Discord Status</h3>
-      <p>Native macOS Now Playing and media keys, Windows SMTC, and Linux MPRIS. Includes stay-paused-on-wake protection and opt-in Discord Rich Presence with automatic reconnect.</p>
+      <p>macOS Now Playing and media keys. On Windows and Linux, 0.5.0 beta 1 offers only the web player's own media controls. Includes stay-paused-on-wake protection and opt-in Discord Rich Presence with automatic reconnect.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Isolated Accounts &amp; Zero Telemetry</h3>
@@ -143,16 +142,29 @@ flatpak run io.github.analogicgoose.Goosic
 
 ## Architecture
 
+The [GPUI desktop app](apps/goosic-gpui) shares one Rust interface across macOS,
+Windows and Linux, and ships since 0.5.0 beta 1. Stable 0.4.7 still uses the
+platform-specific interfaces.
+
+The shell starts two private child processes. It asks `goosic-service` for
+permission to start a track, sends the resulting playback generation to
+`goosic-web-host`, then reports player events back to the service. Each child
+exchanges newline-delimited JSON with the shell over standard input and output.
+The children never communicate directly.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/readme/architecture-light.svg" />
-    <img alt="GoosicReborn architecture diagram showing macOS, Windows, and Linux shells communicating with goosic-service over NDJSON stdio to goosic-core, goosic-catalog, goosic-lyrics, and goosic-settings/accounts" src="assets/readme/architecture-light.svg" width="100%" />
+    <img alt="The GPUI shell communicates separately with goosic-service for playback decisions and goosic-web-host for the official player." src="assets/readme/architecture-light.svg" width="100%" />
   </picture>
 </p>
 
 | Crate | Role |
 | :--- | :--- |
+| [`goosic-gpui`](apps/goosic-gpui/goosic-gpui) | Coordinates windows, user input, playback requests and player events. |
+| [`goosic-gpui-kit`](apps/goosic-gpui/goosic-gpui-kit) | Shared controls and glass materials. Windows and Linux use SparkGlass through wgpu. macOS 26 and later use system glass. |
+| [`goosic-web-host`](apps/goosic-gpui/goosic-web-host) | Hosts the official YouTube Music player, sign-in and personal library in the platform web view. See the [web host protocol](docs/WEB_HOST_PROTOCOL.md). |
 | `goosic-core` | Single playback authority: one active owner at a time, lease generations, strictly increasing sample sequences. No UI, WebView, network, cookie, or audio dependencies. |
 | `goosic-service` | Private, single-client NDJSON stdio child process. One request in, one response out; diagnostics stay on stderr. |
 | `goosic-protocol` | Versioned wire contract (protocol `0.5.0`) shared by the service and every shell. |
@@ -186,6 +198,24 @@ flatpak run io.github.analogicgoose.Goosic
 ## Building and Testing
 
 Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md) for reporting bugs, sending your first PR, and how work branches flow through `development`, `main`, and `platform/linux`.
+
+### GPUI development build
+
+Use current stable Rust. The [GPUI workspace](apps/goosic-gpui/Cargo.toml) builds
+the interface and web host separately from the root workspace. From the repository
+root, build both helpers before launching the app.
+
+```sh
+cargo build --locked -p goosic-service
+cargo build --locked --manifest-path apps/goosic-gpui/Cargo.toml --workspace
+cargo run --locked --manifest-path apps/goosic-gpui/Cargo.toml -p goosic-gpui
+```
+
+See the [migration plan](docs/GPUI_SHELL_PLAN.md) and [macOS platform notes](apps/goosic-gpui/MAC_PARITY.md).
+
+### Platform-specific builds
+
+The GTK commands below require the [Linux branch](https://github.com/AnalogicGoose/GoosicReborn/tree/platform/linux), which contains `apps/goosic-linux`.
 
 | Environment | Requirements |
 | :--- | :--- |

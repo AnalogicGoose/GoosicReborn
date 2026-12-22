@@ -33,6 +33,8 @@ pub(super) enum Asked {
     Likes,
     Playlists,
     Change(Change, String),
+    /// The account's own picture.
+    Picture,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,7 @@ impl ShellState {
         if self.personal() {
             self.load_user_playlists();
             self.read(liked_music(), None, Asked::Likes);
+            self.ask_host(Asked::Picture, |request_id| Command::Picture { request_id });
         }
     }
 
@@ -137,7 +140,7 @@ impl ShellState {
                     self.say("YouTube Music didn't make that change. Try again.");
                 }
             }
-            Asked::Likes => {}
+            Asked::Likes | Asked::Picture => {}
         }
     }
 
@@ -175,6 +178,14 @@ impl ShellState {
             }
             Some(Asked::Likes) => self.learn_likes(&page),
             _ => {}
+        }
+    }
+
+    /// The account's picture as its own page shows it. One that is new is kept with the account.
+    pub(super) fn personal_picture(&mut self, request: NonZeroU64, picture: Option<String>) {
+        let asked = self.asked.remove(&request);
+        if let (Some(Asked::Picture), Some(picture)) = (asked, picture) {
+            self.keep_picture(picture);
         }
     }
 

@@ -15,9 +15,13 @@
 //! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
 //! never needs to host a web engine itself.
 
+#[cfg(any(not(target_os = "macos"), test))]
+mod former;
 mod input;
 mod login;
 mod navigation;
+#[cfg(target_os = "macos")]
+mod now_playing;
 mod personal;
 mod play;
 mod profile;
@@ -67,6 +71,12 @@ enum UserEvent {
     PageTitle(String, String, String),
     /// A page setting answered, with the load's token.
     Setting(String, Setting, String),
+    /// A media key or a button of Now Playing, with the load's token.
+    #[cfg(target_os = "macos")]
+    Media(String, goosic_web_host::protocol::MediaCommand),
+    /// Whether the page took what Now Playing is to show.
+    #[cfg(target_os = "macos")]
+    Presented(String, bool),
     Command(Command),
     StdinClosed,
     Invalid,
@@ -117,6 +127,20 @@ struct Load {
     stray: u32,
     moved_on: bool,
     settings: Settings,
+    /// What Now Playing shows, kept for a document that was not ready to be told.
+    #[cfg(target_os = "macos")]
+    shown: Option<goosic_web_host::protocol::Shown>,
+    #[cfg(target_os = "macos")]
+    presented: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn present(view: &wry::WebView, load: &mut Load, proxy: &EventLoopProxy<UserEvent>) {
+    load.presented = true;
+    let (proxy, token) = (proxy.clone(), load.token.clone());
+    now_playing::show(view, load.shown.as_ref(), move |took| {
+        let _ = proxy.send_event(UserEvent::Presented(token.clone(), took));
+    });
 }
 
 /// The two switches on the official page that change which song plays.
@@ -360,7 +384,8 @@ fn main() {
                     | Command::Commit { request_id }
                     | Command::Cancel { request_id }
                     | Command::Read { request_id, .. }
-                    | Command::Change { request_id, .. } => Some(request_id),
+                    | Command::Change { request_id, .. }
+                    | Command::Picture { request_id } => Some(request_id),
                     _ => None,
                 };
                 report(&Report::Error {
@@ -401,6 +426,10 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Command(Command::Change { request_id, change })) => {
                 reader.change(request_id, &change);
+                reader.tick(profile.as_mut(), &library, &proxy);
+            }
+            Event::UserEvent(UserEvent::Command(Command::Picture { request_id })) => {
+                reader.picture(request_id);
                 reader.tick(profile.as_mut(), &library, &proxy);
             }
             Event::UserEvent(UserEvent::Load {
@@ -498,6 +527,34 @@ fn main() {
                     }),
                 }
             }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Media(token, press)) => {
+                if let Some(current) = load.as_ref().filter(|l| l.token == token) {
+                    report(&Report::Media {
+                        generation: current.generation,
+                        press,
+                    });
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Presented(token, took)) => {
+                if let Some(current) = load.as_mut().filter(|l| l.token == token) {
+                    current.presented &= took;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Command(Command::Present { generation, shown })) => {
+                // Nothing to show it in while the page is replaced; the next change says it again.
+                let current = load.as_mut().filter(|l| l.generation == generation);
+                if let (Some(view), Some(current)) = (&web_view, current) {
+                    current.shown = shown;
+                    present(view, current, &proxy);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            Event::UserEvent(UserEvent::Command(Command::Present { .. })) => {
+                error(Code::Unavailable)
+            }
             Event::UserEvent(UserEvent::Command(command)) => {
                 let (Some(view), Some(current)) = (&web_view, &mut load) else {
                     report(&Report::Rejected {
@@ -568,6 +625,10 @@ fn main() {
                 }
                 match accepted {
                     Ok(event) => {
+                        #[cfg(target_os = "macos")]
+                        if let (Some(view), false) = (&web_view, current.presented) {
+                            present(view, current, &proxy);
+                        }
                         // A pause sent while the page was still loading had nothing to pause.
                         if current.paused && event.state == "playing" {
                             if let Some(view) = &web_view {
@@ -822,6 +883,10 @@ fn start(
         stray: 0,
         moved_on: false,
         settings: Settings::new(Instant::now()),
+        #[cfg(target_os = "macos")]
+        shown: None,
+        #[cfg(target_os = "macos")]
+        presented: true,
     };
     Some((view, load))
 }
@@ -851,6 +916,8 @@ fn build_web_view(
     proxy: EventLoopProxy<UserEvent>,
 ) -> wry::Result<wry::WebView> {
     let url = format!("https://{}/watch?v={video_id}", bridge::ALLOWED_HOST);
+    #[cfg(target_os = "macos")]
+    let media = (proxy.clone(), token.clone());
     let sender = proxy.clone();
     let refused = move || {
         let _ = sender.send_event(UserEvent::NavigationRefused(token.clone()));
@@ -878,11 +945,23 @@ fn build_web_view(
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("tao's GTK container");
         let view = builder.build_gtk(vbox)?;
+        profile.settle(&view);
         navigation::protect(&view, bridge::allows_player_document, refused);
         view.load_url(&url)?;
         Ok(view)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        // Built empty: the scripts have to be there before the document is.
+        let view = builder.build(window)?;
+        let (proxy, token) = media;
+        now_playing::install(&view, move |press| {
+            let _ = proxy.send_event(UserEvent::Media(token.clone(), press));
+        });
+        view.load_url(&url)?;
+        Ok(view)
+    }
+    #[cfg(windows)]
     builder.with_url(url).build(window)
 }
 
@@ -984,6 +1063,10 @@ mod tests {
             stray: 0,
             moved_on: false,
             settings: Settings::new(Instant::now()),
+            #[cfg(target_os = "macos")]
+            shown: None,
+            #[cfg(target_os = "macos")]
+            presented: true,
         }
     }
 

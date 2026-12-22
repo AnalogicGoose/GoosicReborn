@@ -1,60 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="758" viewBox="0 0 1200 758" fill="none" role="img" aria-label="GoosicReborn architecture: macOS, Windows and Linux shells, goosic-shell-support, goosic-service over NDJSON stdio, then goosic-core, goosic-catalog, goosic-lyrics and settings and accounts">
-<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#D2D2D7"/></marker><marker id="aa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#0066CC"/></marker></defs>
-<rect x="0" y="0" width="1200" height="758" rx="28" fill="#F5F5F7"/>
-<text x="600.0" y="62" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="1.2" fill="#BF4800">NATIVE DESKTOP SHELLS</text>
-<rect x="48" y="88" width="352" height="128" rx="20" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="76" y="132" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" letter-spacing="-0.4" fill="#1D1D1F">macOS</text>
-<rect x="308" y="110" width="68" height="28" rx="14" fill="#F5F5F7" stroke="#D2D2D7" stroke-width="1"/>
-<text x="342.0" y="129" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#0066CC">Stable</text>
-<text x="76" y="168" text-anchor="start" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="14" font-weight="400" fill="#6E6E73">apps/goosic-swift</text>
-<text x="76" y="194" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#1D1D1F">SwiftUI · AppKit · WKWebView</text>
-<line x1="224.0" y1="216" x2="224.0" y2="262" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<rect x="424" y="88" width="352" height="128" rx="20" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="452" y="132" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" letter-spacing="-0.4" fill="#1D1D1F">Windows</text>
-<rect x="684" y="110" width="68" height="28" rx="14" fill="#F5F5F7" stroke="#D2D2D7" stroke-width="1"/>
-<text x="718.0" y="129" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#0066CC">Stable</text>
-<text x="452" y="168" text-anchor="start" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="14" font-weight="400" fill="#6E6E73">apps/goosic-windows</text>
-<text x="452" y="194" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#1D1D1F">WinUI 3 · WebView2 · SMTC</text>
-<line x1="600.0" y1="216" x2="600.0" y2="262" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<rect x="800" y="88" width="352" height="128" rx="20" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1" stroke-dasharray="6 4"/>
-<text x="828" y="132" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" letter-spacing="-0.4" fill="#1D1D1F">Linux</text>
-<rect x="1020" y="110" width="108" height="28" rx="14" fill="#F5F5F7" stroke="#D2D2D7" stroke-width="1"/>
-<text x="1074.0" y="129" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#6E6E73">Experimental</text>
-<text x="828" y="168" text-anchor="start" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="14" font-weight="400" fill="#6E6E73">apps/goosic-linux</text>
-<text x="828" y="194" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#1D1D1F">GTK 4 · WebKitGTK · SparkGlass</text>
-<line x1="976.0" y1="216" x2="976.0" y2="262" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<rect x="48" y="268" width="1104" height="100" rx="20" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="600.0" y="308" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" font-weight="600" fill="#1D1D1F">goosic-shell-support</text>
-<rect x="854" y="288" width="270" height="28" rx="14" fill="#F5F5F7" stroke="#D2D2D7" stroke-width="1"/>
-<text x="989.0" y="307" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13" font-weight="400" fill="#6E6E73">goosic-shell-support-ffi (C ABI)</text>
-<text x="600.0" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#6E6E73">QueueEngine  ·  lyrics motion  ·  login &amp; bridge validation  ·  NDJSON client  ·  update rules</text>
-<line x1="600.0" y1="368" x2="600.0" y2="410" stroke="#0066CC" stroke-width="1.5" marker-end="url(#aa)"/>
-<rect x="48" y="416" width="1104" height="64" rx="32" fill="#FFFFFF" stroke="#0066CC" stroke-width="1.5"/>
-<circle cx="84" cy="448" r="6" fill="#0071E3"/>
-<text x="106" y="454" text-anchor="start" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" font-weight="600" fill="#1D1D1F">goosic-service</text>
-<text x="300" y="454" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="400" fill="#6E6E73">Private single-client NDJSON stdio channel  ·  Zero telemetry  ·  No daemon</text>
-<line x1="600.0" y1="480" x2="600.0" y2="502" stroke="#0066CC" stroke-width="1.5"/>
-<line x1="177" y1="502" x2="1023" y2="502" stroke="#D2D2D7" stroke-width="1.5"/>
-<line x1="177" y1="502" x2="177" y2="528" stroke="#0066CC" stroke-width="1.5" marker-end="url(#aa)"/>
-<line x1="459" y1="502" x2="459" y2="528" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<line x1="741" y1="502" x2="741" y2="528" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<line x1="1023" y1="502" x2="1023" y2="528" stroke="#D2D2D7" stroke-width="1.5" marker-end="url(#ah)"/>
-<rect x="48" y="534" width="258" height="104" rx="18" fill="#FFFFFF" stroke="#0066CC" stroke-width="1.5"/>
-<text x="177" y="568" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15" font-weight="600" fill="#1D1D1F">goosic-core</text>
-<text x="177" y="596" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#0066CC">Single Playback Authority</text>
-<text x="177" y="618" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#6E6E73">Leases · Generations · Sequences</text>
-<rect x="330" y="534" width="258" height="104" rx="18" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="459" y="568" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15" font-weight="600" fill="#1D1D1F">goosic-catalog</text>
-<text x="459" y="596" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1D1D1F">Anonymous YTM Client</text>
-<text x="459" y="618" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#6E6E73">Read-only · Zero cookies</text>
-<rect x="612" y="534" width="258" height="104" rx="18" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="741" y="568" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15" font-weight="600" fill="#1D1D1F">goosic-lyrics</text>
-<text x="741" y="596" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1D1D1F">Synced Lyrics</text>
-<text x="741" y="618" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#6E6E73">LRCLIB · LRC timing</text>
-<rect x="894" y="534" width="258" height="104" rx="18" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
-<text x="1023" y="568" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15" font-weight="600" fill="#1D1D1F">settings &amp; accounts</text>
-<text x="1023" y="596" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1D1D1F">Local Persistence</text>
-<text x="1023" y="618" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#6E6E73">Prefs · Profile metadata</text>
-<rect x="48" y="666" width="1104" height="52" rx="14" fill="#F5F5F7" stroke="#D2D2D7" stroke-width="1" stroke-dasharray="6 4"/>
-<text x="600.0" y="697" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" fill="#6E6E73"><tspan font-weight="600" fill="#1D1D1F">Security boundary:</tspan> cookies, tokens, and media URLs stay inside each platform’s WebKit / WebView2 store — never on the protocol.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-label="Goosic GPUI process architecture">
+<rect width="1200" height="620" rx="28" fill="#f5f5f7"/>
+<rect x="42" y="38" width="1116" height="187" rx="22" fill="#fff" stroke="#cdced3"/>
+<text x="600" y="86" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="23" fill="#0066cc">macOS   ·   Windows   ·   Linux</text>
+<text x="600" y="145" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="46" fill="#1d1d1f">Goosic GPUI</text>
+<text x="600" y="191" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="24" fill="#606065">Windows, controls, queue and player state</text>
+<path d="M310 237v102m-9 -93 9 -9 9 9m-18 84 9 9 9 -9" stroke="#0066cc" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="42" y="351" width="536" height="229" rx="22" fill="#fff" stroke="#cdced3"/>
+<text x="310" y="401" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="22" fill="#0066cc">Playback authority</text>
+<text x="310" y="454" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="35" fill="#1d1d1f">goosic-service</text>
+<text x="310" y="505" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="23" fill="#606065">goosic-core tracks the active player</text>
+<text x="310" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="23" fill="#606065">and rejects stale playback events.</text>
+<path d="M890 237v102m-9 -93 9 -9 9 9m-18 84 9 9 9 -9" stroke="#0066cc" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="622" y="351" width="536" height="229" rx="22" fill="#fff" stroke="#cdced3"/>
+<text x="890" y="401" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="22" fill="#0066cc">Official web player</text>
+<text x="890" y="454" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="35" fill="#1d1d1f">goosic-web-host</text>
+<text x="890" y="505" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="23" fill="#606065">WKWebView, WebView2 or WebKitGTK</text>
+<text x="890" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="23" fill="#606065">handles playback and sign-in.</text>
+<text x="600" y="284" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="25" fill="#1d1d1f">JSON over stdio</text>
+<text x="600" y="316" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-weight="400" font-size="21" fill="#606065">One channel per child</text>
 </svg>

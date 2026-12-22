@@ -26,6 +26,11 @@ const KEY_CONTEXT: &str = "TextField";
 /// Width of the caret.
 const CARET_WIDTH: Pixels = px(1.5);
 
+/// The editing a menu bar's Edit menu offers.
+pub mod edit {
+    pub use super::act::{Copy, Cut, Paste, SelectAll};
+}
+
 mod act {
     use gpui::actions;
     actions!(
@@ -85,7 +90,12 @@ pub fn bind_keys(cx: &mut App) {
     let context = Rc::new(
         KeyBindingContextPredicate::parse(KEY_CONTEXT).expect("the key context is well-formed"),
     );
-    let table: [(&str, Box<dyn gpui::Action>); 18] = [
+    let table: Vec<(&str, Box<dyn gpui::Action>)> = vec![
+        // The ends of the line on a Mac, whose keyboards have no Home or End.
+        #[cfg(target_os = "macos")]
+        ("cmd-left", Box::new(Home)),
+        #[cfg(target_os = "macos")]
+        ("cmd-right", Box::new(End)),
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
         ("left", Box::new(Left)),

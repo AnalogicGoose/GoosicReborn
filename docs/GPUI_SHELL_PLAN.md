@@ -1,7 +1,7 @@
 # The GPUI shell: a plan for three assistants
 
 On 2026-12-20 the owner committed Goosic to one new shell for Windows and Linux, built in Rust
-on GPUI and drawn with SparkGlass. This document is the plan that Claude, Codex and Gemini
+on GPUI and drawn with SparkGlass, and a day later to the same shell on the Mac. This document is the plan that Claude, Codex and Gemini
 build it from, in parallel, until it reaches full parity with today's WinUI shell. Read
 [AGENTS.md](../AGENTS.md) first. Everything there still holds, apart from the two points this
 plan changes on purpose, which are listed under Decisions.
@@ -16,13 +16,22 @@ also showed what is not done, which is what this plan is for.
 
 These were made by the owner and are not reopened without asking.
 
-- **Windows and Linux get the GPUI shell. The Mac keeps SwiftUI** with Apple's own glass. One
-  design runs everywhere: [UI_DESIGN.md](UI_DESIGN.md) stays the contract, and SparkGlass is how
-  Windows and Linux draw the glass that the Mac gets from the system.
+- **Windows, Linux and the Mac get the GPUI shell.** The plan began with the Mac keeping SwiftUI.
+  On 2026-12-21 the owner, having found this shell the smoother of the two on a Mac, made it the
+  Mac app as well. One design runs everywhere: [UI_DESIGN.md](UI_DESIGN.md) stays the contract. On
+  macOS 26 the floating glass is AppKit's own, set between two layers of the frame, and SparkGlass
+  draws it everywhere else.
+- **The SwiftUI app ships until the GPUI shell does everything it does.**
+  [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md) is that list. The replacement keeps the
+  bundle identifier, the update feed and the storage folders, so it arrives as an ordinary update
+  and people stay signed in. The SwiftUI app receives fixes until then.
 - **Linux is in scope.** This lifts the "Linux is out of scope for now" paragraph in AGENTS.md §8
   for this work. Because the GPUI shell is one codebase, Windows and Linux reach parity together.
-  The GTK shell on `platform/linux` is superseded, and its working parts are ported: MPRIS, the
-  Flatpak and the WebKitGTK user agent.
+  The GTK shell on `platform/linux` is superseded, and its working parts are ported: MPRIS and the
+  WebKitGTK user agent.
+- **Linux is an AppImage** (the owner, 2026-12-21), not a Flatpak. One file replaces itself, as
+  the other two systems' copies do, which nothing inside a Flatpak can. It carries WebKitGTK and
+  GStreamer, so the distribution's own do not matter.
 - **The milestone is full parity.** The GPUI shell replaces the WinUI shell in a release only
   when it does everything the WinUI shell does ([FEATURE_PARITY.md](FEATURE_PARITY.md) and the
   checklist below). Until then, WinUI keeps shipping and receives fixes only. New features land
@@ -74,9 +83,9 @@ apps/goosic-gpui/                 its own Cargo workspace, like apps/goosic-linu
     goosic-gpui/                  the application: screens, state binding, platform glue
     goosic-gpui-kit/              components and design tokens, no Goosic state
     goosic-web-host/              the web engine process (wry + tao)
-    platform/                     windows/ (SMTC, tray, updater), linux/ (MPRIS, tray, Flatpak)
+    platform/                     windows/ (SMTC, tray, updater), linux/ (MPRIS, tray)
     vendor/                       the GPUI fork: six crates, every change marked GOOSIC
-    packaging/                    Inno Setup for Windows, Flatpak manifest for Linux
+    packaging/                    the AppImage, and the update rehearsals (Setup is WinUI's own)
 ```
 
 The workspace stays outside the root one for the reason `apps/goosic-linux` does: CI builds the
@@ -217,7 +226,7 @@ reason, and Gemini is the reality check.
 - **Linux:**
   - MPRIS, ported from `apps/goosic-linux` with its two rules: declare only what Goosic can
     honour, and keep `Position` out of `PropertiesChanged`;
-  - the Flatpak on the GNOME runtime;
+  - the AppImage, and the sign-ins a Flatpak copy leaves behind;
   - the tray, where the desktop has one;
   - single instance;
   - closing the window keeps the music playing.
@@ -386,9 +395,8 @@ WinUI code each is measured against:
 - **Windows and Linux checks.** CI runners build and test. Live checks need a real machine, which
   the owner runs or lends: a Windows PC, a Linux desktop, or UTM virtual machines on this Mac.
   Gemini schedules them, and a gate is never claimed from CI alone.
-- **The Mac.** Anything that changes a shared rule or the design is also done in the SwiftUI app,
-  in the same piece of work, as AGENTS.md §8 asks. The GPUI shell never runs on the Mac as a
-  product. It runs there only for development and screenshots.
+- **The Mac.** The GPUI shell is the Mac's next app. Until it ships there, a fix Mac listeners
+  need also lands in the SwiftUI app, as AGENTS.md §8 asks.
 
 ## Working without stopping
 
