@@ -58,6 +58,8 @@ impl ShellState {
     pub(super) fn forget_library(&mut self) {
         self.library = Library::default();
         self.copies.clear();
+        // What was asked for one account must never reach the next one's profile.
+        self.waiting.clear();
         self.fail_personal();
     }
 

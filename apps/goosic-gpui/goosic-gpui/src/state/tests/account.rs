@@ -385,3 +385,117 @@ fn a_sorted_playlist_plays_in_the_order_shown() {
     assert_eq!(titles, ["a", "b", "c"]);
     assert_eq!(state.current_track().unwrap().video_id, "b");
 }
+
+const NEW_PROFILE: &str = "33333333-3333-4333-8333-333333333333";
+
+/// Signs in up to the host being asked to keep the profile, with Rust agreeing to everything.
+/// Gives back the request.
+fn until_kept(state: &mut ShellState, again: bool) -> NonZeroU64 {
+    let started = if again {
+        state.sign_in_again()
+    } else {
+        state.sign_in()
+    };
+    assert!(started.is_ok());
+    let Some(Command::Begin { request_id }) = commands(state).pop() else {
+        panic!("the window was not asked for");
+    };
+    let id = if again {
+        ID
+    } else {
+        "44444444-4444-4444-8444-444444444444"
+    };
+    let previous = again.then(|| state.account().unwrap().clone());
+    let mut stored = state.accounts.clone().unwrap();
+    stored.epoch += 1;
+    stored.accounts.retain(|account| account.id != id);
+    stored.accounts.push(AccountSummary {
+        id: id.into(),
+        webkit_profile_id: NEW_PROFILE.into(),
+        display_name: "New".into(),
+        email: None,
+        channel: None,
+        avatar_url: None,
+    });
+    state.stored_for_test(request_id, id, "New", previous);
+    state.account_changed(Some(stored.clone()));
+    assert_eq!(state.take_orders(), [Order::Quiet]);
+    stored.epoch += 1;
+    stored.active_account_id = Some(id.into());
+    state.account_changed(Some(stored));
+    assert_eq!(commands(state), [Command::Commit { request_id }]);
+    request_id
+}
+
+#[test]
+fn a_renewed_session_replaces_the_old_one_only_once_the_host_has_kept_it() {
+    use crate::web_host::protocol::LoginState;
+    let (mut state, _) = signed_in();
+    let request_id = until_kept(&mut state, true);
+    assert!(state.account_busy());
+    assert_eq!(state.account().unwrap().webkit_profile_id, PROFILE);
+    state.hear(Event::Login {
+        request_id,
+        state: LoginState::SignedIn,
+    });
+    assert_eq!(state.account().unwrap().webkit_profile_id, NEW_PROFILE);
+    assert!(!state.account_busy());
+    assert!(commands(&mut state).contains(&Command::Erase {
+        webkit_profile_id: PROFILE.into()
+    }));
+}
+
+#[test]
+fn a_profile_the_host_could_not_keep_leaves_the_old_session_alone() {
+    use crate::web_host::protocol::LoginState;
+    let failures: [fn(&mut ShellState, NonZeroU64); 3] = [
+        |state, request_id| {
+            state.hear(Event::Login {
+                request_id,
+                state: LoginState::Failed,
+            })
+        },
+        |state, request_id| {
+            state.hear(Event::Error {
+                code: Code::InvalidCommand,
+                request_id: Some(request_id),
+            })
+        },
+        |state, _| state.host_gone(),
+    ];
+    for fail in failures {
+        let (mut state, _) = signed_in();
+        let request_id = until_kept(&mut state, true);
+        fail(&mut state, request_id);
+        assert!(!state.account_busy());
+        assert_eq!(state.account().unwrap().webkit_profile_id, PROFILE);
+        let sent = commands(&mut state);
+        assert!(!sent.iter().any(|one| matches!(one, Command::Erase { .. })));
+
+        // A new account gives way to the one that was active.
+        let (mut state, _) = signed_in();
+        let request_id = until_kept(&mut state, false);
+        fail(&mut state, request_id);
+        assert!(state.take_orders().contains(&Order::Quiet));
+        assert!(state.account_busy());
+        state.account_changed(Some(snapshot(9, true)));
+        assert!(!state.account_busy());
+        assert_eq!(state.account().unwrap().id, ID);
+    }
+}
+
+#[test]
+fn what_one_account_asked_for_never_reaches_the_next() {
+    let mut state = ShellState::default();
+    state.take_snapshot(snapshot(1, true));
+    assert_eq!(state.waiting.len(), 2);
+    let mut next = snapshot(2, true);
+    next.active_account_id = Some("55555555-5555-4555-8555-555555555555".into());
+    next.accounts[0].id = "55555555-5555-4555-8555-555555555555".into();
+    next.accounts[0].webkit_profile_id = NEW_PROFILE.into();
+    let old = state.waiting.clone();
+    state.take_snapshot(next);
+    assert!(!state.waiting.iter().any(|command| old.contains(command)));
+    state.take_snapshot(snapshot(3, false));
+    assert!(state.waiting.is_empty());
+}
