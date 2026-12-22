@@ -38,6 +38,15 @@ impl Preferences {
         cx.set_global(Kept { preferences, path });
     }
 
+    /// The first ones, kept nowhere.
+    #[cfg(test)]
+    pub fn hold(cx: &mut App) {
+        cx.set_global(Kept {
+            preferences: Self::default(),
+            path: None,
+        });
+    }
+
     pub fn get(cx: &App) -> &Self {
         &cx.global::<Kept>().preferences
     }

@@ -8,6 +8,7 @@
 // An installed app has no console window behind it. A development build keeps its log there.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accessibility;
 mod appearance;
 mod artwork;
 mod backdrop;
@@ -80,6 +81,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        accessibility::start(cx);
         if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
             gallery::open(cx);
             return;
