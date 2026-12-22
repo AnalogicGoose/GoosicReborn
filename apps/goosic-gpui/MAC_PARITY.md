@@ -14,7 +14,7 @@ not that. Everything seen so far was as a guest, on one Apple silicon Mac with m
 | Menu bar | `menu_bar.rs` | Seen: names, greyed items, Play, Pause, Close, About and Quit |
 | Closing the window keeps the music, the Dock brings it back | `mac.rs` | Seen |
 | Now Playing and the media keys | `now_playing.rs` in the web host | Seen: title, artist, album, times, play, pause, next and previous. Seeking from Control Center is built, not seen |
-| Updates through Sparkle | `mac.rs`, `tools/package-macos.sh` | Sparkle starts and asks its first question. No update has been installed by it |
+| Updates through Sparkle | `mac.rs`, `tools/package-macos.sh` | A copy of the released 0.4.8 beta 7 updated itself to this shell from a local feed, with a test identifier and key, and kept its account and WebKit profile. An update from this shell to a later one has not been tried |
 | `Goosic.app`, icon, signature | `tools/package-macos.sh` | Seen for Apple silicon. The Intel half has not been built |
 | Discord status | `discord.rs` | Tested against a stand-in for Discord, not against Discord itself |
 | Pause for sleep | `mac.rs` | Built, not seen |

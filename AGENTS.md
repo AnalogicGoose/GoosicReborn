@@ -182,6 +182,8 @@ asking:
   service, and credentials never cross its pipe.
 - GPUI is vendored and patched under `vendor/`. Every change there is marked and listed in
   `vendor/README.md`, and only the rendering owner changes it.
+- Linux gets it as an AppImage, not a Flatpak (the owner, 2026-12-21), and on every system it
+  arrives as the old app's update: [docs/RELEASING.md](docs/RELEASING.md) says what may not change.
 - It becomes the Mac app too (the owner, 2026-12-21). Its floating glass there is AppKit's own.
 - It replaces each native shell only at full parity: WinUI's is recorded in
   `apps/goosic-gpui/PARITY.md`, SwiftUI's in `apps/goosic-gpui/MAC_PARITY.md`. Until then the

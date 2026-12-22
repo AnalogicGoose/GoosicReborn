@@ -5,6 +5,9 @@
 //! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1), and
 //! `GOOSIC_DEMO_SONG=<video id>` plays one song until the queue is connected.
 
+// An installed app has no console window behind it. A development build keeps its log there.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod appearance;
 mod artwork;
 mod backdrop;
@@ -12,6 +15,7 @@ mod bleed;
 mod covers;
 mod dialog;
 mod discord;
+mod former;
 mod frame;
 mod full_player;
 mod gallery;
@@ -37,6 +41,12 @@ mod settings;
 mod shell;
 mod shortcuts;
 mod sidebar;
+// The Mac opens the copy that is running.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod single;
+// The Mac has Sparkle.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod updater;
 
 use goosic_gpui_kit::{Size, Theme};
 use gpui::{
@@ -48,7 +58,13 @@ use gpui_platform::application;
 use shell::Shell;
 
 fn main() {
+    #[cfg(not(target_os = "macos"))]
+    let Some(held) = single::hold() else {
+        return;
+    };
     logging::start();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    former::bring_over();
     let app = application().with_assets(goosic_gpui_kit::Assets);
     // The Dock icon of an app whose window is closed opens it again.
     #[cfg(target_os = "macos")]
@@ -57,8 +73,9 @@ fn main() {
             let _ = main.update(cx, |_, window, cx| mac::bring_back(window, cx));
         }
     });
-    app.run(|cx: &mut App| {
+    app.run(move |cx: &mut App| {
         artwork::install(cx);
+        updater::install(cx);
         goosic_gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
@@ -77,7 +94,7 @@ fn main() {
             })
             .unwrap_or((1280., 800.));
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // No title bar of the system's: `frame` has what replaces it. The point is
@@ -87,13 +104,29 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(19.), px(19.))),
                 }),
+                // The desktop file's name, which is how a Linux desktop finds the icon.
+                app_id: Some("io.github.analogicgoose.Goosic".into()),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| match opened.await {
+            #[cfg(not(target_os = "macos"))]
+            Ok(window) => cx.update(|cx| {
+                if let Some(held) = held {
+                    single::answer(held, window.into(), cx);
+                }
+            }),
+            #[cfg(target_os = "macos")]
+            Ok(_) => {}
+            Err(error) => {
+                log::error!("the window did not open: {error}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

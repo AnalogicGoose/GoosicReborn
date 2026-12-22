@@ -263,6 +263,30 @@ Goosic would not hear of the release. Change the release so that they do, rather
 check; a fix to the updater reaches only those who can already see it. `GOOSIC_UPDATERS=6` asks
 further back, where versions up to 0.4.7 beta 1 are known to miss every beta.
 
+## Replacing the native apps with the GPUI shell
+
+The GPUI shell reaches people as an ordinary update to the app they have, so each package keeps what
+that app's updater looks for. Until the shell ships, `release.yml` and `tools/release.sh` still build
+the native apps, and nothing below runs in a release.
+
+On the Mac, `GOOSIC_MAC_SHELL=gpui` keeps the bundle identifier, the feed and the signing key, and
+WebKit files sign-ins by bundle identifier, so they stay where they are. On Windows,
+`build-installer.ps1 -Shell gpui` keeps Setup's identity, its folder and the name
+`Goosic.Windows.exe`, which shortcuts and taskbar pins open. Setup only ever adds files, so this one
+first clears WinUI's from its own folder. The shell goes on using the WebView2 profiles WinUI made.
+
+Linux changes package, from a Flatpak to an AppImage, and a Flatpak cannot be replaced from inside.
+An installed copy opens whatever the feed names for `linux-x86_64`, so it downloads the AppImage in
+the browser; the person opens it, and it copies the Flatpak's accounts, cookies and settings once.
+The Flatpak stays until they uninstall it. The release notes have to say so. From then on the
+AppImage replaces itself.
+
+A push to `test-build/<anything>` runs `.github/workflows/gpui-test-build.yml`, which builds both
+packages and rehearses the update on throwaway machines: the last released Setup is installed and
+opened, the new one is started with the arguments the released app would use, and the scripts in
+`apps/goosic-gpui/packaging/rehearsal` check what is left. It publishes nothing. The Mac's is done by
+hand, with a copy of the released app under a test identifier, key and local feed.
+
 ## The macOS build number
 
 Sparkle offers an update only when its `sparkle:version` is higher than the installed app's

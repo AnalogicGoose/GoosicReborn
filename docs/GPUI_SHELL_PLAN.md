@@ -27,8 +27,11 @@ These were made by the owner and are not reopened without asking.
   and people stay signed in. The SwiftUI app receives fixes until then.
 - **Linux is in scope.** This lifts the "Linux is out of scope for now" paragraph in AGENTS.md §8
   for this work. Because the GPUI shell is one codebase, Windows and Linux reach parity together.
-  The GTK shell on `platform/linux` is superseded, and its working parts are ported: MPRIS, the
-  Flatpak and the WebKitGTK user agent.
+  The GTK shell on `platform/linux` is superseded, and its working parts are ported: MPRIS and the
+  WebKitGTK user agent.
+- **Linux is an AppImage** (the owner, 2026-12-21), not a Flatpak. One file replaces itself, as
+  the other two systems' copies do, which nothing inside a Flatpak can. It carries WebKitGTK and
+  GStreamer, so the distribution's own do not matter.
 - **The milestone is full parity.** The GPUI shell replaces the WinUI shell in a release only
   when it does everything the WinUI shell does ([FEATURE_PARITY.md](FEATURE_PARITY.md) and the
   checklist below). Until then, WinUI keeps shipping and receives fixes only. New features land
@@ -80,9 +83,9 @@ apps/goosic-gpui/                 its own Cargo workspace, like apps/goosic-linu
     goosic-gpui/                  the application: screens, state binding, platform glue
     goosic-gpui-kit/              components and design tokens, no Goosic state
     goosic-web-host/              the web engine process (wry + tao)
-    platform/                     windows/ (SMTC, tray, updater), linux/ (MPRIS, tray, Flatpak)
+    platform/                     windows/ (SMTC, tray, updater), linux/ (MPRIS, tray)
     vendor/                       the GPUI fork: six crates, every change marked GOOSIC
-    packaging/                    Inno Setup for Windows, Flatpak manifest for Linux
+    packaging/                    the AppImage, and the update rehearsals (Setup is WinUI's own)
 ```
 
 The workspace stays outside the root one for the reason `apps/goosic-linux` does: CI builds the
@@ -223,7 +226,7 @@ reason, and Gemini is the reality check.
 - **Linux:**
   - MPRIS, ported from `apps/goosic-linux` with its two rules: declare only what Goosic can
     honour, and keep `Position` out of `PropertiesChanged`;
-  - the Flatpak on the GNOME runtime;
+  - the AppImage, and the sign-ins a Flatpak copy leaves behind;
   - the tray, where the desktop has one;
   - single instance;
   - closing the window keeps the music playing.
