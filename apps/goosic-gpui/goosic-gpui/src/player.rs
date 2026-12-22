@@ -847,6 +847,9 @@ impl Player {
     fn stop(&mut self, problem: &'static str, cx: &mut Context<Self>) {
         self.generation = None;
         self.awaiting_start = false;
+        // No sample will come to settle a recovery, which would show as loading for good.
+        self.recovery.reset();
+        self.watch.reset();
         self.progress = None;
         self.seeking = None;
         self.problem = Some(problem.into());
@@ -1136,6 +1139,10 @@ mod tests {
             player.generation = Some(1);
             player.awaiting_start = true;
             player.reviving = true;
+            // The stall that asked for the reload.
+            let now = Instant::now();
+            player.recovery.step(true, false, 30., now);
+            assert!(player.recovery.recovering());
             player.watch_start(cx);
         });
         let wait = |cx: &mut gpui::TestAppContext, seconds| {
