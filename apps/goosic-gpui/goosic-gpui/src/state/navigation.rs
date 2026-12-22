@@ -288,6 +288,18 @@ impl ShellState {
         self.browse(route, direction)
     }
 
+    /// The same account under a new epoch, as when its picture is saved: the page shown and the one
+    /// asked for are still its own.
+    pub(super) fn keep_scope(&mut self, before: Option<u64>) {
+        let now = self.account_scope();
+        if self.page_epoch == before {
+            self.page_epoch = now;
+        }
+        if let Some(pending) = self.pending.as_mut().filter(|page| page.epoch == before) {
+            pending.epoch = now;
+        }
+    }
+
     pub(super) fn begin_page(&mut self, route: String, direction: Direction) -> u64 {
         self.revision = self
             .revision
