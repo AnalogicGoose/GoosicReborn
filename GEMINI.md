@@ -18,3 +18,7 @@ sh tools/agent-worktree.sh gemini <branch>
 and do everything from the directory it prints. [docs/PARALLEL_AGENTS.md](docs/PARALLEL_AGENTS.md)
 explains why, and what is still shared: only one assistant runs the live app or a release at a
 time.
+
+Before you merge, check the release train (AGENTS.md, section 10). When `development`'s version
+is a beta, development takes fixes only, and features wait on their branches until it ships as
+stable. Only the user may approve an override.

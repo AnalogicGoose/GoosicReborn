@@ -27,7 +27,7 @@ if [ -z "$old" ] || [ -z "$new" ] || [ "$old" = "$new" ]; then
 fi
 
 # The files bump-version.sh writes. Anything else changing, documentation aside, is real work.
-versioned="Cargo.toml Cargo.lock apps/goosic-linux/Cargo.lock apps/goosic-windows/build-installer.ps1 apps/goosic-windows/package.ps1 tools/package-macos.sh"
+versioned="Cargo.toml Cargo.lock apps/goosic-gpui/Cargo.lock apps/goosic-linux/Cargo.lock apps/goosic-windows/build-installer.ps1 apps/goosic-windows/package.ps1 tools/package-macos.sh"
 for file in $(git diff --name-only --no-renames "$before" "$after"); do
     case "$file" in
         docs/*) continue ;;

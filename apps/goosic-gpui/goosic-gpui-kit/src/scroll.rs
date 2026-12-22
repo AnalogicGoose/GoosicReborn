@@ -1,0 +1,277 @@
+//! A scroll container for pages and shelves, with edge fades.
+//!
+//! Every scroller here and in the shell is locked to its axis. Without that GPUI gives a shelf the
+//! up and down of a wheel or a trackpad as sideways movement, and it slides while the page scrolls.
+//!
+//! Content that has scrolled away from an edge fades out under a gradient from the page
+//! background, so it does not stop at a hard line. Under increased contrast the fades are
+//! dropped, as UI_DESIGN.md asks. The container is a pure presentation: it keeps no state of the
+//! shell's, only a [`ScrollHandle`] that the caller may share to read or set the position.
+
+use gpui::{
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, ElementId, Pixels,
+    Point, Role, ScrollHandle, SharedString, Window,
+};
+
+use crate::motion::page_slides;
+use crate::tokens::{Size, Space, Theme};
+
+/// Height of a vertical fade, and width of a horizontal one.
+pub const VERTICAL_FADE: Pixels = px(24.);
+pub const HORIZONTAL_FADE: Pixels = px(32.);
+
+/// Which edges have content hidden beyond them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fades {
+    pub start: bool,
+    pub end: bool,
+}
+
+/// Which edges fade for a scroll position along one axis. `offset` is GPUI's: zero at rest and
+/// negative once scrolled; `max_offset` is how far the content can scroll (positive).
+pub fn fades_for(offset: f32, max_offset: f32) -> Fades {
+    // Half a point of slack so sub-pixel rests do not flicker a fade on.
+    const EPS: f32 = 0.5;
+    let scrolled = (-offset).max(0.);
+    Fades {
+        start: scrolled > EPS,
+        end: max_offset > EPS && scrolled < max_offset - EPS,
+    }
+}
+
+/// The default room under the content for the player pill floating over it.
+pub fn default_bottom_inset() -> Pixels {
+    Size::PLAYER_HEIGHT + Size::PLAYER_BOTTOM_CLEARANCE + Space::L
+}
+
+#[derive(IntoElement)]
+pub struct ScrollView {
+    id: ElementId,
+    label: SharedString,
+    horizontal: bool,
+    track: Option<ScrollHandle>,
+    fade_edges: bool,
+    under_title_bar: bool,
+    top: Pixels,
+    bottom: Pixels,
+    children: Vec<AnyElement>,
+}
+
+impl ScrollView {
+    /// `label` names the region for a screen reader ("Home", "Search results").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            horizontal: false,
+            track: None,
+            fade_edges: true,
+            under_title_bar: false,
+            top: px(0.),
+            bottom: default_bottom_inset(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Scroll sideways instead, for a shelf. Content insets do not apply.
+    pub fn horizontal(mut self) -> Self {
+        self.horizontal = true;
+        self.bottom = px(0.);
+        self
+    }
+
+    /// Share a handle to read or set the scroll position. Without one the view keeps its own.
+    pub fn track(mut self, handle: ScrollHandle) -> Self {
+        self.track = Some(handle);
+        self
+    }
+
+    pub fn fade_edges(mut self, fade: bool) -> Self {
+        self.fade_edges = fade;
+        self
+    }
+
+    /// The page of the window: it runs up under the title bar, where whatever has scrolled there
+    /// fades out over the bar's height, and it runs off the bottom edge without a fade.
+    pub fn under_title_bar(mut self) -> Self {
+        self.under_title_bar = true;
+        self
+    }
+
+    /// Padding so the first content clears floating chrome above it (the search pill) and the
+    /// last clears the player pill below. The bottom defaults to the player's height, its
+    /// clearance and one step of space.
+    pub fn content_insets(mut self, top: Pixels, bottom: Pixels) -> Self {
+        self.top = top;
+        self.bottom = bottom;
+        self
+    }
+}
+
+impl ParentElement for ScrollView {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ScrollView {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let handle = match self.track {
+            Some(handle) => handle,
+            None => window
+                .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
+                .read(cx)
+                .clone(),
+        };
+        let background = theme.colors.background;
+        let clear = background.opacity(0.);
+        let show = self.fade_edges && !theme.increase_contrast;
+        let offset: Point<Pixels> = handle.offset();
+        let max = handle.max_offset();
+
+        let content = div()
+            .id(self.id)
+            .role(Role::ScrollView)
+            .aria_label(self.label)
+            .size_full()
+            .track_scroll(&handle)
+            .when(self.horizontal, |d| {
+                d.flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+            })
+            .when(!self.horizontal, |d| {
+                d.overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .on_scroll(|_, _, _| page_slides())
+                    .pt(self.top)
+                    .pb(self.bottom)
+            })
+            .children(self.children);
+
+        let mut root = div().relative().size_full().child(content);
+        if show {
+            if self.horizontal {
+                let f = fades_for(f32::from(offset.x), f32::from(max.x));
+                if f.start {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(HORIZONTAL_FADE)
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(background, 0.),
+                                linear_color_stop(clear, 1.),
+                            )),
+                    );
+                }
+                if f.end {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(HORIZONTAL_FADE)
+                            .bg(linear_gradient(
+                                270.,
+                                linear_color_stop(background, 0.),
+                                linear_color_stop(clear, 1.),
+                            )),
+                    );
+                }
+            } else {
+                let f = fades_for(f32::from(offset.y), f32::from(max.y));
+                let fade = if self.under_title_bar {
+                    Size::TITLE_BAR
+                } else {
+                    VERTICAL_FADE
+                };
+                if f.start {
+                    root = root.child(div().absolute().left_0().right_0().top_0().h(fade).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(background, 0.),
+                            linear_color_stop(clear, 1.),
+                        ),
+                    ));
+                }
+                if f.end && !self.under_title_bar {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(VERTICAL_FADE)
+                            .bg(linear_gradient(
+                                0.,
+                                linear_color_stop(background, 0.),
+                                linear_color_stop(clear, 1.),
+                            )),
+                    );
+                }
+            }
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_rest_only_the_end_fades() {
+        assert_eq!(
+            fades_for(0., 500.),
+            Fades {
+                start: false,
+                end: true
+            }
+        );
+    }
+
+    #[test]
+    fn in_the_middle_both_fade() {
+        assert_eq!(
+            fades_for(-200., 500.),
+            Fades {
+                start: true,
+                end: true
+            }
+        );
+    }
+
+    #[test]
+    fn at_the_end_only_the_start_fades() {
+        assert_eq!(
+            fades_for(-500., 500.),
+            Fades {
+                start: true,
+                end: false
+            }
+        );
+    }
+
+    #[test]
+    fn content_that_fits_fades_nowhere() {
+        assert_eq!(fades_for(0., 0.), Fades::default());
+    }
+
+    #[test]
+    fn subpixel_rest_does_not_fade() {
+        assert_eq!(fades_for(-0.2, 500.).start, false);
+        assert_eq!(fades_for(-499.8, 500.).end, false);
+    }
+
+    #[test]
+    fn default_bottom_inset_clears_the_player() {
+        assert_eq!(f32::from(default_bottom_inset()), 64. + 12. + 16.);
+    }
+}
