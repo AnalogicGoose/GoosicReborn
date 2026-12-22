@@ -6,7 +6,7 @@ use uuid::Uuid;
 fn only_project_a_completed_official_login() {
     let account = Uuid::new_v4();
     let profile = Uuid::new_v4();
-    let metadata = br#"{"displayName":"Alice","channel":"@example","cookie":"secret","avatarUrl":"https://invalid.example"}"#;
+    let metadata = br#"{"displayName":"Alice","channel":"@example","cookie":"secret","avatarUrl":"https://yt3.ggpht.com/a=s88"}"#;
     let complete = |origin| StagedAccount::from_completion(account, profile, metadata, origin);
     assert!(complete("https://other.example").is_none());
     let origin = "https://music.youtube.com/";
@@ -25,13 +25,16 @@ fn only_project_a_completed_official_login() {
     assert_eq!(
         wire,
         json!({"event":"login.staged","requestId":1,"account":{
-            "accountId":account.to_string(),"webkitProfileId":profile.to_string(),"displayName":"Alice"
+            "accountId":account.to_string(),"webkitProfileId":profile.to_string(),"displayName":"Alice","avatarUrl":"https://yt3.ggpht.com/a=s88"
         }})
     );
     let decoded: Event = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
     let mut bad = wire.clone();
     bad["account"]["cookie"] = json!("secret");
+    assert!(serde_json::from_value::<Event>(bad).is_err());
+    let mut bad = wire.clone();
+    bad["account"]["avatarUrl"] = json!("https://other.example/a");
     assert!(serde_json::from_value::<Event>(bad).is_err());
     for id in [
         account,

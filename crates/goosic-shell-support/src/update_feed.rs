@@ -22,13 +22,20 @@ use crate::updates::{parse_release_version, published_version, UpdateChannel};
 
 /// The Windows installer's key in a feed item's downloads.
 pub const WINDOWS_X64: &str = "windows-x64";
-/// The Linux Flatpak's key in a feed item's downloads.
+/// The Linux download's key in a feed item's downloads.
 pub const LINUX_X86_64: &str = "linux-x86_64";
 
-/// Which release file each platform installs, by the end of its name.
-const PLATFORM_FILES: [(&str, &str); 2] = [
-    (WINDOWS_X64, "-windows-x64-setup.exe"),
-    (LINUX_X86_64, "-linux-x86_64.flatpak"),
+/// Which release file each platform installs, by the end of its name, the first a release has.
+///
+/// Linux shipped as a Flatpak until the GPUI shell, which is an AppImage. Installed Flatpaks open
+/// whatever this key names in the browser, so the same key is how they are offered the AppImage. An
+/// earlier release that has only the Flatpak keeps its entry; a copy that is an AppImage refuses it.
+const PLATFORM_FILES: [(&str, &[&str]); 2] = [
+    (WINDOWS_X64, &["-windows-x64-setup.exe"]),
+    (
+        LINUX_X86_64,
+        &["-linux-x86_64.AppImage", "-linux-x86_64.flatpak"],
+    ),
 ];
 
 /// Where every offered file has to come from. The feed names the download, and this is what stops
@@ -152,8 +159,10 @@ fn feed_item(release: &GitHubRelease) -> Option<FeedItem> {
     let version = published_version(&release.tag_name, release.prerelease)?;
     let downloads: BTreeMap<String, FeedDownload> = PLATFORM_FILES
         .iter()
-        .filter_map(|(platform, ending)| {
-            let asset = release.assets.iter().find(|a| a.name.ends_with(ending))?;
+        .filter_map(|(platform, endings)| {
+            let asset = endings
+                .iter()
+                .find_map(|ending| release.assets.iter().find(|a| a.name.ends_with(ending)))?;
             let download = FeedDownload {
                 name: asset.name.clone(),
                 url: asset.browser_download_url.clone(),
@@ -394,6 +403,24 @@ mod tests {
             Err(FeedError::Empty),
             "an empty feed is an error, so the last good one stays published"
         );
+    }
+
+    #[test]
+    fn an_installed_flatpak_is_offered_the_appimage() {
+        let names = [
+            "Goosic-0.5.0-linux-x86_64.flatpak",
+            "Goosic-0.5.0-linux-x86_64.AppImage",
+        ];
+        let feed = build_feed(&json!([release("v0.5.0", false, &names)]).to_string()).unwrap();
+        let stable = UpdateChannel::Stable;
+        let offer = choose(
+            &feed,
+            Some("0.4.8-beta.7"),
+            LINUX_X86_64,
+            stable,
+            Wanted::Newer,
+        );
+        assert_eq!(offer.unwrap().unwrap().name, names[1]);
     }
 
     #[test]
