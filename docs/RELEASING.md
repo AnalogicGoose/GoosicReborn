@@ -185,6 +185,35 @@ Each carries its own copy of the service because that is how the shells find it.
 looks beside its executable when `GOOSIC_SERVICE_PATH` is unset, which is the case for anything
 opened from the Finder; the Windows shell has always looked beside its own executable first.
 
+## When GitHub has no runner
+
+A hosted job that finds no runner is dropped after about a quarter of an hour, and the release
+stops with it. It happened to 0.4.8, whose Mac build was dropped three times for want of a Mac while
+everything else had passed. First run the dropped job again with `gh run rerun <run> --failed`,
+which keeps what already succeeded. When the shortage lasts, `tools/local-release.sh` packages the
+missing system on a machine of our own:
+
+```sh
+sh tools/local-release.sh pack <version>    # on the machine for the missing system
+sh tools/local-release.sh draft <version>   # gathers every system into the draft
+```
+
+It keeps the workflow's rules, because a way around the queue must not be a way around the checks.
+It builds from the tag as GitHub has it, in a temporary worktree, and never from the checkout.
+`pack` runs that system's tests when GitHub never got to them, and refuses when GitHub ran them and
+they failed. `draft` takes local parts from `dist/release-<version>/<system>` and every other one
+from the workflow run, checks that each was built from the tag's commit and matches its checksums,
+and makes no draft while a system is missing. It also refuses while the workflow is still running,
+so two different builds of one version cannot both exist. Publishing remains a separate step.
+
+Each system is packaged where its tools are. macOS needs a Mac with `rustup`, both Apple targets and
+the Xcode the workflow pins; `GOOSIC_RELEASE_XCODE` accepts another version on purpose, and a
+release built that way needs its own look at the app, because a different SDK can change it. Windows
+needs a Windows PC with Git Bash, Rust, Inno Setup 6 and, for the tests, .NET 9; no Mac can build it.
+Linux needs Ubuntu 22.04 on x86_64, which WSL provides on a Windows PC, or a Mac with Docker, where it
+runs under emulation and is slower. A part packed on another machine is copied, folder and all, into
+`dist/release-<version>/` on the one that makes the draft.
+
 ## Why a release is fast
 
 A release used to take about forty minutes of waiting for ten minutes of work, and most of the

@@ -208,5 +208,7 @@ xattr -cr "$app"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-ditto -c -k --keepParent "$app" "$dist/$name.zip"
+# Without extended attributes: a Mac outside CI marks what it builds with com.apple.provenance, and
+# the "._" files that would become in the ZIP break the signature wherever plain unzip is used.
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$dist/$name.zip"
 echo "Packaged $dist/$name.zip"

@@ -38,6 +38,7 @@ make test-rust-live  # opt-in; hits music.youtube.com. Do not run it in a normal
 cargo test --manifest-path apps/goosic-gpui/Cargo.toml --workspace  # the GPUI shell; not in make test
 make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
+sh tools/local-release.sh pack <x.y.z>  # package it here when GitHub has no runner
 ```
 
 When a change modifies application code, `make test` must pass before you hand work back.
