@@ -440,6 +440,7 @@ fn open(
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let view = builder.build_gtk(window.default_vbox()?).ok()?;
+        profile.settle(&view);
         crate::navigation::protect(&view, bridge::allows_player_document, refused);
         view.load_url(&url).ok()?;
         Some(view)

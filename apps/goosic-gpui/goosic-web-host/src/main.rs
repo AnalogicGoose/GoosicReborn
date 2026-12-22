@@ -15,6 +15,8 @@
 //! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
 //! never needs to host a web engine itself.
 
+#[cfg(any(not(target_os = "macos"), test))]
+mod former;
 mod input;
 mod login;
 mod navigation;
@@ -943,6 +945,7 @@ fn build_web_view(
         use wry::WebViewBuilderExtUnix;
         let vbox = window.default_vbox().expect("tao's GTK container");
         let view = builder.build_gtk(vbox)?;
+        profile.settle(&view);
         navigation::protect(&view, bridge::allows_player_document, refused);
         view.load_url(&url)?;
         Ok(view)

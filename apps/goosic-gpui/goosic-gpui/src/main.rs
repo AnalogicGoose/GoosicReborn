@@ -5,6 +5,9 @@
 //! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1), and
 //! `GOOSIC_DEMO_SONG=<video id>` plays one song until the queue is connected.
 
+// An installed app has no console window behind it. A development build keeps its log there.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod appearance;
 mod artwork;
 mod backdrop;
@@ -12,6 +15,7 @@ mod bleed;
 mod covers;
 mod dialog;
 mod discord;
+mod former;
 mod frame;
 mod full_player;
 mod gallery;
@@ -37,6 +41,9 @@ mod settings;
 mod shell;
 mod shortcuts;
 mod sidebar;
+// The Mac has Sparkle.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod updater;
 
 use goosic_gpui_kit::{Size, Theme};
 use gpui::{
@@ -49,6 +56,8 @@ use shell::Shell;
 
 fn main() {
     logging::start();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    former::bring_over();
     let app = application().with_assets(goosic_gpui_kit::Assets);
     // The Dock icon of an app whose window is closed opens it again.
     #[cfg(target_os = "macos")]
@@ -59,6 +68,7 @@ fn main() {
     });
     app.run(|cx: &mut App| {
         artwork::install(cx);
+        updater::install(cx);
         goosic_gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);

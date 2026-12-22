@@ -2411,6 +2411,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
  "uuid",
 ]

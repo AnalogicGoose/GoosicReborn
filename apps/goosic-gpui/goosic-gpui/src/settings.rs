@@ -29,14 +29,33 @@ const VERSION: &str = match option_env!("GOOSIC_VERSION") {
     None => "(development build)",
 };
 
-/// A copy that updates itself offers to look now. Only a packaged Mac app does.
-fn check_for_updates() -> Option<Button> {
-    #[cfg(target_os = "macos")]
-    if crate::mac::updates_itself() {
-        let check = Button::new("check-updates", "Check for Updates…");
-        return Some(check.on_click(|_, _, _| crate::mac::check_for_updates()));
+/// A copy that updates itself offers to look now, and to install what it found. The Mac's Sparkle has
+/// a window of its own for that.
+#[cfg(target_os = "macos")]
+fn update_button(_: UpdateChannel, _: &App) -> Option<Button> {
+    if !crate::mac::updates_itself() {
+        return None;
     }
-    None
+    let check = Button::new("check-updates", "Check for Updates…");
+    Some(check.on_click(|_, _, _| crate::mac::check_for_updates()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_button(channel: UpdateChannel, cx: &App) -> Option<Button> {
+    use crate::updater::{self, Status, Updates};
+    if !updater::updates_itself() {
+        return None;
+    }
+    let updates = cx.global::<Updates>();
+    Some(match &updates.status {
+        Status::Available(offer) => {
+            Button::new("install-update", format!("Install {}", offer.title))
+                .on_click(|_, _, cx| updater::install_offered(cx))
+        }
+        _ => Button::new("check-updates", "Check for Updates…")
+            .disabled(updates.busy())
+            .on_click(move |_, _, cx| updater::check(channel, true, cx)),
+    })
 }
 
 fn group(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
@@ -76,6 +95,16 @@ fn group(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> AnyElemen
 fn row(
     title: impl Into<SharedString>,
     detail: Option<&'static str>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    row_saying(title, detail.map(Into::into), control, theme)
+}
+
+/// A row whose line changes.
+fn row_saying(
+    title: impl Into<SharedString>,
+    detail: Option<SharedString>,
     control: impl IntoElement,
     theme: &Theme,
 ) -> AnyElement {
@@ -308,13 +337,15 @@ pub fn page(
             ),
             theme,
         ),
-        row(
+        row_saying(
             format!("Goosic {VERSION}"),
-            None,
+            cx.global::<crate::updater::Updates>()
+                .words()
+                .map(Into::into),
             div()
                 .flex()
                 .gap(Space::S)
-                .children(check_for_updates())
+                .children(update_button(UpdateChannel::parse(&channel), cx))
                 .child(
                     Button::new("releases", "Download Latest…")
                         .on_click(move |_, _, cx| cx.open_url(releases)),
