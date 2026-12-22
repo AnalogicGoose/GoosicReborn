@@ -324,44 +324,80 @@ private struct NowPlayingArtworkBackground: NSViewRepresentable {
     }
 }
 
-/// The cover at full size: a larger render when YouTube has one, the list thumbnail meanwhile
-/// and whenever the larger one fails.
+/// The cover at full size, with no frame: towards its edges it loses its detail and then itself,
+/// into the artwork's colours behind it. A larger render when YouTube has one, the list thumbnail
+/// meanwhile and whenever the larger one fails.
 private struct NativeMacFullPlayerCover: View {
     let thumbnail: String?
-    /// Width over height, from the picture itself.
-    var aspect: Double = 1
-    /// The cover steps back while playback is paused and comes forward again when it resumes.
-    var paused = false
-    @Environment(\.goosicReduceMotion) private var reduceMotion
+    /// In the window's corner, where its leading side is whole; otherwise alone in the middle.
+    let cornered: Bool
 
     var body: some View {
         NativeMacCachedImage(url: NowPlayingMesh.highResolutionVariant(of: thumbnail ?? ""), maxPixels: 1200) { larger in
             if let larger {
-                larger.resizable().scaledToFill()
+                dissolved(larger)
             } else {
                 NativeMacCachedImage(url: thumbnail, maxPixels: 1200) { image in
-                    if let image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.white.opacity(0.08)
-                            .overlay(Image(systemName: "music.note").font(.system(size: 48)))
-                    }
+                    if let image { dissolved(image) } else { Color.clear }
                 }
             }
         }
-        .aspectRatio(aspect, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        // The player column clips the cover to its frame, so while it plays at full size the
-        // whole shadow falls outside the clip and is never seen, yet it was still drawn, an
-        // offscreen pass under the artwork on every frame. Only the paused, shrunken cover has
-        // room to show one, so the shadow is fully transparent, and skipped, while it plays.
-        .shadow(color: .black.opacity(paused ? 0.22 : 0), radius: paused ? 12 : 24, y: paused ? 6 : 12)
-        .scaleEffect(paused ? 0.74 : 1)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.5, extraBounce: 0.1), value: paused)
+    }
+
+    private func dissolved(_ image: Image) -> some View {
+        let picture = Color.clear.overlay { image.resizable().scaledToFill() }.clipped()
+        return picture
+            .overlay {
+                // The detail goes before the picture does.
+                picture.blur(radius: 26, opaque: true)
+                    .mask {
+                        ZStack {
+                            gone(from: trailing, to: trailing + (1 - trailing) * 0.5, .leading, .trailing)
+                            gone(from: foot, to: foot + (1 - foot) * 0.5, .top, .bottom)
+                            if !cornered {
+                                gone(from: trailing, to: trailing + (1 - trailing) * 0.5, .trailing, .leading)
+                            }
+                        }
+                    }
+            }
+            .mask {
+                stays(from: trailing, .leading, .trailing)
+                    .mask { stays(from: foot, .top, .bottom) }
+                    .mask {
+                        if cornered { Color.black } else { stays(from: trailing, .trailing, .leading) }
+                    }
+            }
+            // Drawn once for each cover: the colours that drift behind it do not draw it again.
+            .drawingGroup()
+    }
+
+    private var trailing: Double {
+        cornered ? ImmersiveLayout.dissolvesAcross : ImmersiveLayout.dissolvesAlone
+    }
+    private var foot: Double { ImmersiveLayout.dissolvesDown }
+
+    private func gone(from: Double, to: Double, _ start: UnitPoint, _ end: UnitPoint) -> LinearGradient {
+        ramp(from: from, to: to, start, end) { $0 }
+    }
+
+    private func stays(from: Double, _ start: UnitPoint, _ end: UnitPoint) -> LinearGradient {
+        ramp(from: from + (1 - from) * 0.12, to: 1, start, end) { 1 - $0 }
+    }
+
+    /// A soft ramp, so neither end of it can be seen as a line.
+    private func ramp(from: Double, to: Double, _ start: UnitPoint, _ end: UnitPoint,
+                      _ opacity: (Double) -> Double) -> LinearGradient {
+        let steps = 8
+        return LinearGradient(stops: (0...steps).map { step in
+            let part = Double(step) / Double(steps)
+            return Gradient.Stop(color: .black.opacity(opacity(part * part * (3 - 2 * part))),
+                                 location: from + (to - from) * part)
+        }, startPoint: start, endPoint: end)
     }
 }
 
-/// Cover, title, progress, and transport on the left; lyrics on the right; over the artwork backdrop.
+/// The cover running off the window's corner into its own colours, with the title, progress,
+/// transport and volume over its foot, and lyrics or Up Next beside it.
 /// Everything stays mounted beneath it, including the official player surface, so opening and
 /// closing this never interrupts playback.
 struct NativeMacFullPlayer: View {
@@ -399,41 +435,58 @@ struct NativeMacFullPlayer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // Make room for wrapping lyrics while keeping the cover fixed between
-            // the lyrics and queue panes.
-            let hasPane = visibleRightPane != .none
-            let gutter = min(max(proxy.size.width * (hasPane ? 0.035 : 0.07), 32), 128)
-            let inset = min(max(proxy.size.width * (hasPane ? 0.065 : 0.09), 40), 176)
-            let cover = min(proxy.size.height * 0.48, 576)
-            HStack(alignment: .center, spacing: gutter) {
-                playerColumn(cover: cover, width: cover)
-                    .frame(maxWidth: 608)
-                if visibleRightPane == .lyrics {
-                    // The full height of the window, as Music's lyrics are: lines pass under the
-                    // top controls and fade out toward the bottom edge instead of stopping in a
-                    // box above it. The negative padding undoes the row's own top and bottom.
-                    NativeMacLyricsView(
-                        store: store, clock: store.model.lyricsClock, immersive: true,
-                        fontSize: NativeMacLyricMotion.fullPlayerSize(height: proxy.size.height))
-                        .frame(maxWidth: 768, maxHeight: .infinity)
-                        .padding(.top, -32)
-                        .padding(.bottom, -80)
-                        .transition(.opacity)
-                } else if visibleRightPane == .queue {
-                    NativeMacQueuePanel(store: store)
-                        .frame(maxWidth: 520, maxHeight: min(proxy.size.height * 0.75, 860))
-                        .transition(.opacity)
+            NativeMacCoverAspectReader(thumbnail: model.currentTrack?.thumbnail) { aspect in
+                let at = ImmersiveLayout.layout(size: proxy.size, aspect: aspect, controls: Self.controlsHeight,
+                                                paneOpen: visibleRightPane != .none)
+                ZStack(alignment: .topLeading) {
+                    // Clicking the cover goes back, as it did in the previous Goosic.
+                    Button(action: close) {
+                        NativeMacFullPlayerCover(thumbnail: model.currentTrack?.thumbnail,
+                                                 cornered: visibleRightPane != .none)
+                            .frame(width: at.cover_width, height: at.cover_height)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Exit full-screen player")
+                    .accessibilityLabel("Exit full-screen player")
+                    .offset(x: at.cover_x)
+
+                    // What the controls stand on, whatever the cover's foot looks like.
+                    LinearGradient(stops: [.init(color: .clear, location: 0.45),
+                                           .init(color: .black.opacity(0.4), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .allowsHitTesting(false)
+
+                    Group {
+                        if visibleRightPane == .lyrics {
+                            // The full height of the window, as Music's lyrics are: lines pass
+                            // under the top controls and fade out toward the bottom edge instead
+                            // of stopping in a box above it.
+                            NativeMacLyricsView(
+                                store: store, clock: store.model.lyricsClock, immersive: true,
+                                fontSize: NativeMacLyricMotion.fullPlayerSize(height: proxy.size.height))
+                                .transition(.opacity)
+                        } else if visibleRightPane == .queue {
+                            NativeMacQueuePanel(store: store, immersive: true)
+                                .padding(.top, 56)
+                                .padding(.bottom, 72)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(width: at.pane_width, height: proxy.size.height)
+                    .offset(x: at.pane_x)
+
+                    playerColumn
+                        .frame(width: at.controls_width, height: Self.controlsHeight)
+                        .offset(x: at.controls_x, y: at.controls_y)
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: aspect)
             }
-            .padding(.horizontal, inset)
-            .padding(.top, 32)
-            .padding(.bottom, 80)
-            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background(background)
-        // Volume and Exit are window toolbar items (see `NativeMacRootView`), not overlays here:
-        // this view runs under the transparent title bar, and a slider drawn in that strip loses
-        // its drag to the title bar, which moves the window instead.
+        // Exit and Mini Player are window toolbar items (see `NativeMacRootView`), not overlays
+        // here: this view runs under the transparent title bar.
         // Lyrics and Queue share one Liquid Glass capsule at the bottom right, as in Music; the
         // one showing is drawn filled.
         .overlay(alignment: .bottomTrailing) {
@@ -533,32 +586,24 @@ struct NativeMacFullPlayer: View {
 
     // MARK: - Player column
 
-    private func playerColumn(cover: CGFloat, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // The cover keeps its picture's shape inside the square it used to fill: a song
-            // stays square, a video is as wide and shorter, and the controls move up to meet it.
-            // Clicking the cover goes back, as it did in the previous Goosic.
-            NativeMacCoverAspectReader(thumbnail: model.currentTrack?.thumbnail) { aspect in
-                let fitted = CoverShape.fit(aspect: aspect, maxWidth: cover, maxHeight: cover)
-                let artwork = NativeMacFullPlayerCover(
-                    thumbnail: model.currentTrack?.thumbnail, aspect: aspect, paused: model.isPaused
-                )
-                .frame(width: fitted.width, height: fitted.height)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Button(action: close) { artwork }
-                    .buttonStyle(NativeMacPlayerButtonStyle())
-                    .help("Exit full-screen player")
-                    .accessibilityLabel("Exit full-screen player")
-                    .frame(maxWidth: .infinity)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: aspect)
-            }
+    /// How tall the title, the timeline, the buttons and the volume are together.
+    private static let controlsHeight: CGFloat = 204
 
+    private var playerColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
                 NativeMacTrackNameMenu(model: model) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.isAdvertisement ? "Advertisement" : (model.currentTrack?.title ?? "Nothing playing"))
-                            .font(.title3.weight(.semibold))
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(model.isAdvertisement ? "Advertisement" : (model.currentTrack?.title ?? "Nothing playing"))
+                                .font(.title3.weight(.semibold))
+                                .lineLimit(1)
+                            if !model.isAdvertisement, model.currentTrack?.explicit == true {
+                                Image(systemName: "e.square.fill")
+                                    .font(.caption)
+                                    .accessibilityLabel("Explicit")
+                            }
+                        }
                         Text(busy ? "Preparing playback…" : fullSubtitle)
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -613,12 +658,14 @@ struct NativeMacFullPlayer: View {
                     }
                 }
             }
-            .padding(.top, 18)
 
+            Spacer(minLength: 0)
             progress
+            Spacer(minLength: 0)
             transport
+            Spacer(minLength: 0)
+            NativeMacFullPlayerVolume(store: store)
         }
-        .frame(width: width)
     }
 
     /// "Artist — Album", as Music writes it under the title.
@@ -749,31 +796,31 @@ struct NativeMacFullPlayer: View {
     }
 }
 
-/// The full-screen player's volume control, placed in the window toolbar while that player is
-/// open. As a toolbar item it owns its drag; the root applies the same glass and appearance
-/// as the bottom Lyrics/Queue capsule.
+/// The full-screen player's volume, under the transport: the speaker that mutes, the slider, and
+/// the loud speaker.
 struct NativeMacFullPlayerVolume: View {
     @ObservedObject var store: NativeMacModelStore
 
     private var model: GoosicAppModel { store.model }
     private var busy: Bool { model.accountOperationInProgress || model.playbackTransition != .idle }
 
-    // Music's order: the slider, then the speaker, which mutes.
     var body: some View {
         HStack(spacing: 10) {
-            slider
-                .frame(width: 130)
             Button(action: model.toggleMuted) {
-                Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .modifier(NativeMacSymbolTransition(symbol: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"))
-                    .frame(width: 20)
+                Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.fill")
+                    .modifier(NativeMacSymbolTransition(symbol: model.isMuted ? "speaker.slash.fill" : "speaker.fill"))
+                    .frame(width: 20, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(NativeMacPlayerButtonStyle())
             .help(model.isMuted ? "Unmute" : "Mute")
             .accessibilityLabel(model.isMuted ? "Unmute" : "Mute")
+            slider
+            Image(systemName: "speaker.wave.3.fill")
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .font(.caption)
+        .foregroundStyle(.secondary)
         .disabled(busy)
     }
 
@@ -917,7 +964,7 @@ struct NativeMacGlassCircle: ViewModifier {
     }
 }
 
-/// The full player's title-bar capsules (Close and Mini Player, Volume): clear Liquid Glass with
+/// The full player's title-bar capsule (Close and Mini Player): clear Liquid Glass with
 /// a light rim, as Music draws them over its full-screen background, rather than the regular
 /// glass the player bar uses, which reads as a dark plate over a bright mesh.
 struct NativeMacClearGlassCapsule: ViewModifier {

@@ -435,21 +435,23 @@ the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
 browser is light. Its backdrop is the cover's own colours at their full depth, darkened with
-black rather than veiled in grey, so a vivid cover gives a vivid field. The cover keeps
-the shape of its picture rather than being cropped to a square: a song's square art stays
-square, a music video's frame stays wide, and the controls and lyrics arrange themselves around
-whatever shape it is. The ratio is held between 9:16 and 16:9 and fitted into the space a square
-cover would take, by the rule `cover_aspect` and `fit_cover` in `goosic-shell-support`, so a wide
-cover is as wide as a square one and shorter, never taller than the room left above the
-controls. While playback is
-paused the artwork steps back to about three quarters of its size and springs forward again
-on resume, as Music's does; the metadata and transport below it do not move, and with reduced
-motion the size changes without the spring. Large artwork and track metadata occupy the leading column; Lyrics or Queue
-can occupy the trailing column. The timeline and full transport sit below the artwork. Close
-and mini-player actions are grouped at the top leading edge, volume at the top trailing edge,
-and Lyrics/Queue in a bottom trailing capsule. Top and bottom chrome share material and
+black rather than veiled in grey, so a vivid cover gives a vivid field. On December 21, 2026 the
+owner chose the layout of Music's full screen on the iPad: the cover has no frame. It starts at the
+window's top leading corner, and past its middle it loses its detail and then itself, into those same
+colours, so no edge of it can be seen. With neither Lyrics nor Up Next open it is in the middle of the
+window and dissolves on both sides. The track's name, the timeline, the transport and the volume
+stand over its foot, on a soft darkening that keeps them readable over a pale cover. A music video's
+frame stays wide and shorter, and the controls move up towards it; a picture taller than it is wide
+is cropped to the square. Where everything goes is the `immersive` module in `goosic-shell-support`,
+which both the Mac and the GPUI shell ask. The cover no longer steps back while playback is paused,
+because a picture that runs off the window has nothing to step back from. The WinUI shell keeps the
+framed cover until the GPUI shell replaces it. Lyrics or Queue occupy the trailing column; the queue
+there has a heading, a line between songs and a handle at each row's end to show it can be dragged.
+On the Mac, Close and mini-player actions are grouped at the top leading edge, and Lyrics/Queue in a
+bottom trailing capsule. Top and bottom chrome share material and
 appearance. The top capsules are clear glass, as Music's are: a light wash and rim over the
-background, never a dark plate, and the volume fill is white rather than the system accent.
+background, never a dark plate. The volume lies under the transport, filled white rather than with the system
+accent.
 Like and More are clear glass circles to match. Windows, which has no Liquid Glass, draws
 the same capsule and circles as a translucent white fill and rim. Full-player lyrics on macOS scale
 from 36 to 48 points with window height. Windows uses 48 points. The side panel stays at 25.
@@ -669,7 +671,7 @@ The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an
 mixed Windows' sizes and rows with the Mac's page read as neither. The SwiftUI shell is therefore
 the reference for every size, and where this document or the WinUI shell differs, the Mac's value
 wins. One thing is kept from Windows by the same decision, because the Mac's window never gets that
-small: how the sidebar gives way in a narrow window.
+small: that the sidebar gives way to icons in a narrow window. How those look is the Mac's.
 
 - **Type:** the Mac's styles. Page title 30 bold, shelf title 15 semibold, body and row titles 13,
   secondary row text 12, card titles 11, captions and card subtitles 10. Lines are 1.2 times the
@@ -678,9 +680,15 @@ small: how the sidebar gives way in a narrow window.
   selection fill and no marker, under 11-point headings. The account sits below a line across the
   whole panel, and its menu leads to Settings, which is not an entry. The one addition to the Mac's
   is a button level with the window's own that collapses the sidebar to the rail.
-- **Rail, from Windows:** below 1,008 points of window width the sidebar is the 64-point floating
-  rail described above, with 44-point targets, the leading marker and Settings, and it expands as
-  a temporary overlay. The overlay is the Mac's list on the rail's floating panel.
+- **Rail:** below 1,008 points of window width the sidebar gives way as Windows' does, but the owner
+  asked on December 21, 2026 for it to look like the Mac. It is a capsule of the player's glass, 52
+  wide and no taller than its icons, with round 36-point entries whose fill marks the page; there is
+  no brand letter, no leading marker and no Settings, which is in the account's menu. The account is
+  a glass circle at the foot of the window. The button that expands the rail stands beside the
+  window's own buttons on the Mac, and at the same height over the rail on Windows and Linux. It
+  expands as a temporary overlay, the Mac's list on a floating panel.
+- **Artist pages:** the picture runs under the rail to the window's edge. Only a docked sidebar, a
+  column of its own, begins it further in.
 - **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
   its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
@@ -693,9 +701,10 @@ small: how the sidebar gives way in a narrow window.
   trailing edge, with the switch between the two at its top. The page and the player make room for
   it. Below 820 points of window width it floats over the page instead and stops above the player,
   whose buttons close it.
-- **Full player:** the Mac's, dark in either appearance over the song's blurred artwork, with the
-  cover and its controls beside the lyrics or Up Next. Below 860 points of window width the lyrics
-  take the cover's place instead of standing beside it. Escape, the cover or the arrow leaves it.
+- **Full player:** the Mac's, dark in either appearance. GPUI cannot mask a picture, so the cover's
+  dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
+  the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
+  leaves it.
 - **Mini player:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
   Pointing at it swaps the song's name for its controls, and Lyrics or Up Next opens under it.
 - **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
@@ -703,7 +712,7 @@ small: how the sidebar gives way in a narrow window.
   Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could
   not be read.
 - **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
-  account's menu and on the rail.
+  account's menu.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

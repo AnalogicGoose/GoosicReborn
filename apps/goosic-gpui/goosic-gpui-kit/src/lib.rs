@@ -60,4 +60,4 @@ pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;
 pub use timeline::Timeline;
 pub use tokens::{Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme};
-pub use track_row::{Lead, TrackRow};
+pub use track_row::{explicit_badge, Lead, TrackRow};

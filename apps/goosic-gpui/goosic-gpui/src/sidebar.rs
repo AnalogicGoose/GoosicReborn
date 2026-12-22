@@ -1,13 +1,13 @@
-//! The sidebar: the Mac's list, docked or floating over the page, and the 64-point rail of the
-//! same destinations in the same order that a narrower window has, as on Windows (UI_DESIGN.md).
+//! The sidebar: the Mac's list, docked or floating over the page, and what it collapses to: a glass
+//! capsule of the same destinations in the same order, floating over the page (UI_DESIGN.md).
 
 use std::rc::Rc;
 
 use goosic_gpui::state::{Place, Section, ShellState, LIKED_MUSIC};
 use goosic_gpui_kit::motion::{Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    focus_region, glass_surface, AccountRow, Artwork, Glass, Icon, IconButton, ListRow, Radius,
-    Size, Space, TextRole, Theme,
+    focus_region, glass_surface, AccountRow, Artwork, ButtonStyle, Glass, Icon, IconButton,
+    ListRow, Radius, Size, Space, TextRole, Theme,
 };
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
@@ -127,9 +127,6 @@ pub static GROUPS: &[(Option<&str>, &[Entry])] = &[
     ),
 ];
 
-/// The rail's own last entry. Expanded, Settings is in the account's menu, as on the Mac.
-static RAIL_SETTINGS: Entry = page("Settings", Icon::Settings, Route::Settings);
-
 /// The title of a page, as its sidebar entry names it.
 pub fn title(place: &Place) -> &'static str {
     match place {
@@ -193,6 +190,19 @@ const TOP: gpui::Pixels = if cfg!(target_os = "macos") {
     Size::SIDEBAR_INSET
 };
 
+/// The account's circle under the rail.
+const ACCOUNT: gpui::Pixels = px(44.);
+
+/// Where the button that expands the rail is: after the window's own buttons on the Mac, and over
+/// the rail where they are at the other end.
+pub fn rail_button(window: &Window) -> gpui::Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        px(80.)
+    } else {
+        Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - Size::MIN_HIT_TARGET) / 2.
+    }
+}
+
 type OnOpen = Rc<dyn Fn(Destination, &mut Window, &mut App)>;
 type OnMenu = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -212,7 +222,7 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    fn row(&self, entry: &'static Entry, marks: &(Marker, Marker)) -> AnyElement {
+    fn row(&self, entry: &'static Entry, mark: &Marker) -> AnyElement {
         let open = self.on_open.clone();
         let to = entry.to.clone();
         let here = self.current.as_ref();
@@ -222,7 +232,7 @@ impl Sidebar {
         )
         .icon(entry.icon)
         .compact(self.form == Form::Rail)
-        .marked(&marks.0, &marks.1)
+        .marked(mark)
         .selected(here.is_some_and(|here| to.leads_to(here)))
         .on_click(move |_, window, cx| open(to.clone(), window, cx))
         .into_any_element()
@@ -231,17 +241,14 @@ impl Sidebar {
 
 impl Sidebar {
     /// The account's own playlists, with their covers, under All Playlists.
-    fn playlists<'a>(
-        &'a self,
-        marks: &'a (Marker, Marker),
-    ) -> impl Iterator<Item = AnyElement> + 'a {
+    fn playlists<'a>(&'a self, mark: &'a Marker) -> impl Iterator<Item = AnyElement> + 'a {
         self.who.playlists.iter().map(move |(id, title, picture)| {
             let to = Destination::Playlist(id.clone(), title.clone());
             let here = self.current.as_ref();
             let open = self.on_open.clone();
             ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
                 .icon(Icon::Playlist)
-                .marked(&marks.0, &marks.1)
+                .marked(mark)
                 .thumbnail(cover(picture.as_deref(), px(19.), self.scale))
                 .selected(here.is_some_and(|here| to.leads_to(here)))
                 .on_click(move |_, window, cx| open(to.clone(), window, cx))
@@ -252,19 +259,14 @@ impl Sidebar {
     fn destinations(&self, theme: &Theme) -> impl IntoElement {
         let rail = self.form == Form::Rail;
         let header = theme.text(TextRole::SidebarHeader);
-        let marks = (Marker::default(), Marker::default());
+        let mark = Marker::default();
         let fill = MarkerStyle {
             color: theme.colors.selection,
             radius: if rail {
-                Radius::ROW
+                Size::RAIL_ENTRY / 2.
             } else {
                 Radius::SIDEBAR_ROW
             },
-            shadow: Vec::new(),
-        };
-        let line = MarkerStyle {
-            color: theme.colors.accent,
-            radius: px(1.5),
             shadow: Vec::new(),
         };
         let mut list = div()
@@ -273,20 +275,18 @@ impl Sidebar {
             .aria_label("Destinations")
             .flex()
             .flex_col()
-            .flex_1()
             .min_h_0()
             // The padding is the list's own, or it would clip an entry's focus ring.
             .map(|list| {
                 if rail {
-                    list.mx(-Space::XS).px(Space::XS)
+                    list.p(Space::S).gap(Space::XXS)
                 } else {
-                    list.px(Space::S + Space::XXS)
+                    list.flex_1().px(Space::S + Space::XXS)
                 }
             })
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
-            .child(marks.0.track("marker", fill))
-            .child(marks.1.track("marker-line", line));
+            .child(mark.track("marker", fill));
         for (heading, entries) in GROUPS {
             if let (Some(heading), false) = (heading, rail) {
                 list = list.child(
@@ -305,68 +305,90 @@ impl Sidebar {
             list = list.children(
                 entries
                     .iter()
-                    .map(|entry| div().flex_none().child(self.row(entry, &marks))),
+                    .map(|entry| div().flex_none().child(self.row(entry, &mark))),
             );
         }
         list.when(!rail, |list| {
             list.children(
-                self.playlists(&marks)
+                self.playlists(&mark)
                     .map(|row| div().flex_none().child(row)),
             )
         })
-        .when(rail, |list| {
-            list.child(div().flex_none().child(self.row(&RAIL_SETTINGS, &marks)))
-        })
     }
 
-    /// Windows' rail: the initial, the menu button, every destination, and the account.
-    fn rail(&self, theme: &Theme) -> impl IntoElement {
-        let identity = theme.text(TextRole::PageTitle);
+    /// The rail: the destinations in a capsule no taller than they are, so the page shows around
+    /// it, the account in a circle at the foot, and the button that expands it beside the window's
+    /// own, where the Mac keeps it.
+    fn rail(self, theme: &Theme, window: &Window) -> impl IntoElement {
         let (menu, account) = (self.on_menu.clone(), self.on_account.clone());
+        let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
+        let picture = cover(self.who.picture.as_deref(), Size::AVATAR, self.scale);
+        let slide = -Space::XL * (1. - self.shown);
+        let entry = Size::MIN_HIT_TARGET;
         div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(Space::S)
+            .h_full()
             .child(
                 div()
-                    .flex_none()
-                    .h(Size::ROW_HEIGHT)
+                    .absolute()
+                    .top((Size::TITLE_BAR - entry) / 2.)
+                    .left(rail_button(window))
+                    .opacity(self.shown)
+                    .occlude()
+                    .child(
+                        IconButton::new("menu", Icon::Sidebar, "Expand sidebar")
+                            .on_click(move |_, window, cx| menu(window, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(Size::TITLE_BAR)
+                    .bottom(Size::SIDEBAR_INSET + ACCOUNT + Space::S)
+                    .left(Size::SIDEBAR_INSET + slide)
+                    .w(Size::SIDEBAR_RAIL)
+                    .opacity(self.shown)
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(20.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(identity.color)
-                    .child("G"),
+                    .flex_col()
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .rounded(Size::SIDEBAR_RAIL / 2.)
+                            .occlude()
+                            .child(glass_surface(Glass::Rail, theme))
+                            .child(self.destinations(theme)),
+                    ),
             )
-            .child(
-                div().flex_none().child(
-                    ListRow::new("menu", "Expand sidebar")
-                        .icon(Icon::Sidebar)
-                        .compact(true)
-                        .on_click(move |_, window, cx| menu(window, cx)),
-                ),
-            )
-            .child(self.destinations(theme))
             .child(
                 div()
-                    .flex_none()
-                    .my(Space::XS)
-                    .h(px(1.))
-                    .bg(theme.colors.hairline),
-            )
-            .child(
-                div().flex_none().child(
-                    ListRow::new(
-                        "account",
-                        format!("Account: {}", self.who.name.as_deref().unwrap_or("Guest")),
+                    .absolute()
+                    .bottom(Size::SIDEBAR_INSET)
+                    .left(Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - ACCOUNT) / 2. + slide)
+                    .opacity(self.shown)
+                    .rounded_full()
+                    .occlude()
+                    .child(
+                        IconButton::new("account", Icon::Account, format!("Account: {name}"))
+                            .size(ACCOUNT)
+                            .style(ButtonStyle::Glass)
+                            .on_click(move |_, window, cx| account(window, cx)),
                     )
-                    .icon(Icon::Account)
-                    .compact(true)
-                    .on_click(move |_, window, cx| account(window, cx)),
-                ),
+                    .when(matches!(picture, Artwork::Image(_)), |circle| {
+                        circle.child(
+                            div()
+                                .absolute()
+                                .top((ACCOUNT - Size::AVATAR) / 2.)
+                                .left((ACCOUNT - Size::AVATAR) / 2.)
+                                .child(goosic_gpui_kit::components::artwork(
+                                    picture,
+                                    Size::AVATAR,
+                                    true,
+                                    theme,
+                                )),
+                        )
+                    }),
             )
     }
 
@@ -435,6 +457,17 @@ impl RenderOnce for Sidebar {
             Form::Overlay => "sidebar-overlay",
             Form::Rail => "sidebar-rail",
         };
+        if self.form == Form::Rail {
+            return focus_region(div().id(id), 0)
+                .role(Role::Navigation)
+                .aria_label("Sidebar")
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .child(self.rail(&theme, window))
+                .into_any_element();
+        }
         let away = 1. - self.shown;
         focus_region(div().id(id), 0)
             .role(Role::Navigation)
@@ -453,11 +486,7 @@ impl RenderOnce for Sidebar {
                         .bottom(Size::SIDEBAR_INSET)
                         .left(Size::SIDEBAR_INSET - Space::XL * away)
                         .opacity(self.shown)
-                        .w(if self.form == Form::Rail {
-                            Size::SIDEBAR_RAIL
-                        } else {
-                            self.width
-                        })
+                        .w(self.width)
                         .rounded(Radius::SIDEBAR)
                 }
             })
@@ -471,11 +500,8 @@ impl RenderOnce for Sidebar {
                 },
                 &theme,
             ))
-            .child(if self.form == Form::Rail {
-                self.rail(&theme).into_any_element()
-            } else {
-                self.panel(&theme, window, cx).into_any_element()
-            })
+            .child(self.panel(&theme, window, cx))
+            .into_any_element()
     }
 }
 
@@ -492,7 +518,7 @@ mod tests {
                 .flat_map(|(_, entries)| *entries)
                 .filter(|entry| entry.to.leads_to(&place))
                 .count();
-            // Settings is in the account's menu, and on the rail.
+            // Settings is in the account's menu.
             assert_eq!(entries, usize::from(route != Route::Settings), "{route:?}");
             assert_ne!(title(&place), "Goosic");
         }

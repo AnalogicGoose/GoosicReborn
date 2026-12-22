@@ -312,8 +312,9 @@ impl Size {
     pub const PLAYER_SINGLE_ROW_MINIMUM: Pixels = px(540.);
     pub const PLAYER_STACKED_HEIGHT: Pixels = px(102.);
     /// The sidebar: 212 expanded, as on the Mac, with entries 32 high. Below the docking width it
-    /// is the 64 rail WinUI has, with 44 entries, inset 8 and rounded 14 while it floats.
-    pub const SIDEBAR_RAIL: Pixels = px(64.);
+    /// is a rail: a capsule 52 wide holding round 36 entries, so that their curves share a centre.
+    pub const SIDEBAR_RAIL: Pixels = px(52.);
+    pub const RAIL_ENTRY: Pixels = px(36.);
     pub const SIDEBAR_WIDTH: Pixels = px(212.);
     pub const SIDEBAR_ROW: Pixels = px(32.);
     pub const SIDEBAR_INSET: Pixels = px(8.);
@@ -373,6 +374,8 @@ pub enum Glass {
     Sidebar,
     /// The sidebar floating over content below the docking width.
     SidebarOverlay,
+    /// The collapsed sidebar's icons: a capsule over the page.
+    Rail,
     /// Up Next and lyrics.
     SidePanel,
     PlayerPill,
@@ -397,6 +400,7 @@ impl Glass {
         match self {
             Self::Sidebar => GlassPreset::Sidebar,
             Self::SidebarOverlay => GlassPreset::SidebarOverlay,
+            Self::Rail => GlassPreset::Capsule,
             Self::SidePanel => GlassPreset::SidePanel,
             Self::PlayerPill => GlassPreset::PlayerPill,
             Self::PlayerStacked => GlassPreset::PlayerStacked,
@@ -419,6 +423,7 @@ impl Glass {
             Self::PlayerStacked | Self::Card => Some(Radius::POPOVER),
             Self::Search => Some(Radius::SEARCH),
             Self::Segmented
+            | Self::Rail
             | Self::Capsule
             | Self::Control
             | Self::ClearCapsule

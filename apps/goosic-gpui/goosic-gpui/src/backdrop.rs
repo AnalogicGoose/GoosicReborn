@@ -24,7 +24,7 @@ pub fn tint(dark: bool) -> f32 {
 }
 
 /// The picture's edge once blurred. It holds no detail, so more would only be more to draw.
-const EDGE: usize = 64;
+pub const EDGE: usize = 64;
 /// The blur's reach, as a part of the picture.
 const SIGMA: f32 = 0.08;
 
@@ -42,9 +42,20 @@ pub struct Backdrop {
     changed: Option<Instant>,
     /// How far the change has come.
     part: f32,
+    /// Graded for the full player.
+    vivid: bool,
 }
 
 impl Backdrop {
+    /// The full player's: the cover's own colours at their full depth, none so bright that white
+    /// text over it cannot be read.
+    pub fn vivid() -> Self {
+        Self {
+            vivid: true,
+            ..Self::default()
+        }
+    }
+
     /// Holds the blurred cover for `url`, asking for the cover when it is not here yet. The window
     /// is drawn again once it arrives, and the last one stays until then.
     pub fn show(&mut self, url: Option<&str>, window: &mut Window, cx: &mut App) {
@@ -65,6 +76,7 @@ impl Backdrop {
                 let size = cover.size(0);
                 let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
                 self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
+                    .map(|pixels| if self.vivid { graded(pixels) } else { pixels })
                     .and_then(|pixels| image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels))
                     .map(|picture| Arc::new(RenderImage::new(vec![image::Frame::new(picture)])));
                 self.changed = Some(Instant::now());
@@ -139,8 +151,22 @@ impl Backdrop {
     }
 }
 
+/// More saturated, with lifted midtones and a limit on the brightest: the Mac's grade
+/// (`NowPlayingArtworkTexture`), for pixels in blue, green, red order.
+fn graded(mut pixels: Vec<u8>) -> Vec<u8> {
+    for pixel in pixels.chunks_exact_mut(4) {
+        let [blue, green, red] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+        let luma = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+        for channel in &mut pixel[..3] {
+            let strong = (luma + (f32::from(*channel) - luma) * 1.9).clamp(0., 255.);
+            *channel = ((strong / 255.).powf(0.85) * 204.).round() as u8;
+        }
+    }
+    pixels
+}
+
 /// A square, opaque, blurred copy of a picture of four-byte pixels, whatever their order.
-fn blurred(pixels: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+pub fn blurred(pixels: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || pixels.len() < width * height * 4 {
         return None;
     }
@@ -217,6 +243,13 @@ mod tests {
         let row = &soft[..EDGE * 4];
         assert!(row[0] < 10 && row[(EDGE - 1) * 4] > 190);
         assert!((80..120).contains(&row[EDGE / 2 * 4]));
+    }
+
+    #[test]
+    fn a_grade_keeps_white_text_readable_and_greys_grey() {
+        assert_eq!(graded(vec![255, 255, 255, 255]), [204, 204, 204, 255]);
+        let red = graded(vec![60, 60, 180, 255]);
+        assert!(red[2] > 180 && red[0] < 60, "stronger than it was: {red:?}");
     }
 
     #[test]

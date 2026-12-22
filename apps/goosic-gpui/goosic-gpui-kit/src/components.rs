@@ -1390,7 +1390,7 @@ impl RenderOnce for Tile {
 
 /// Puts an 18-point icon in the middle of a 48-point row, so icons stay on one axis when the
 /// sidebar collapses to its rail.
-const RAIL_ROW_PADDING: Pixels = px(15.);
+const RAIL_ROW_PADDING: Pixels = px(9.);
 /// An expanded entry's icon is centred 16.5 in and its text starts at 36, as in the Mac's sidebar.
 const ENTRY_PADDING: Pixels = px(7.);
 const ENTRY_ICON: Pixels = px(19.);
@@ -1410,9 +1410,10 @@ pub struct ListRow {
     compact: bool,
     trailing: Option<SharedString>,
     trailing_icon: Option<Icon>,
+    explicit: bool,
     thumbnail: Option<Artwork>,
     selected: bool,
-    marked: Option<(Marker, Marker)>,
+    marked: Option<Marker>,
     position: Option<(usize, usize)>,
     on_click: Option<OnClick>,
 }
@@ -1431,6 +1432,7 @@ impl ListRow {
             compact: false,
             trailing: None,
             trailing_icon: None,
+            explicit: false,
             thumbnail: None,
             selected: false,
             marked: None,
@@ -1444,10 +1446,10 @@ impl ListRow {
         self
     }
 
-    /// The list draws what marks the selected entry, so that it slides from one to the next: its
-    /// fill, and the rail's line on the leading edge.
-    pub fn marked(mut self, fill: &Marker, line: &Marker) -> Self {
-        self.marked = Some((fill.clone(), line.clone()));
+    /// The list draws the fill that marks the selected entry, so that it slides from one to the
+    /// next.
+    pub fn marked(mut self, fill: &Marker) -> Self {
+        self.marked = Some(fill.clone());
         self
     }
 
@@ -1467,6 +1469,11 @@ impl ListRow {
     /// A row of Up Next, set smaller than a page's.
     pub fn small(mut self) -> Self {
         (self.title_role, self.subtitle_role) = (TextRole::CardTitle, TextRole::CardSubtitle);
+        self
+    }
+
+    pub fn explicit(mut self, explicit: bool) -> Self {
+        self.explicit = explicit;
         self
     }
 
@@ -1528,10 +1535,11 @@ impl RenderOnce for ListRow {
         let on_click = self.on_click;
         let interactive = on_click.is_some();
         let (focus, ring) = focus_state(&self.id, window, cx);
-        // An expanded sidebar entry takes the Mac's metrics; the rail keeps Windows'.
         let entry = self.icon.is_some() && !self.compact;
         let (height, radius) = if entry {
             (Size::SIDEBAR_ROW, Radius::SIDEBAR_ROW)
+        } else if self.compact {
+            (Size::RAIL_ENTRY, Size::RAIL_ENTRY / 2.)
         } else {
             (Size::ROW_HEIGHT, Radius::ROW)
         };
@@ -1570,26 +1578,11 @@ impl RenderOnce for ListRow {
             })
             .rounded(radius)
             .when(self.selected, |row| match &self.marked {
-                Some((fill, _)) => row.child(fill.here()),
+                Some(fill) => row.child(fill.here()),
                 None => row,
             })
             .when(chosen > 0., |row| {
                 row.bg(theme.colors.selection.opacity(chosen))
-            })
-            .when(self.selected && self.compact, |row| {
-                // The current destination's marker, on the leading edge.
-                row.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top((Size::ROW_HEIGHT - px(16.)) / 2.)
-                        .w(px(3.))
-                        .h(px(16.))
-                        .map(|line| match &self.marked {
-                            Some((_, marker)) => line.child(marker.here()),
-                            None => line.rounded_full().bg(theme.colors.accent),
-                        }),
-                )
             })
             .when(self.compact, |row| row.tooltip(tooltip(self.title.clone())))
             .when(on_click.is_some(), |row| {
@@ -1623,12 +1616,26 @@ impl RenderOnce for ListRow {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            text(self.title_role, &theme)
-                                .when(self.selected, |title| {
-                                    title.font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .truncate()
-                                .child(self.title),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(
+                                    text(self.title_role, &theme)
+                                        .min_w_0()
+                                        .when(self.selected, |title| {
+                                            title.font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .truncate()
+                                        .child(self.title),
+                                )
+                                .when(self.explicit, |line| {
+                                    let colors = &theme.colors;
+                                    line.child(crate::track_row::explicit_badge(
+                                        colors.text_secondary,
+                                        colors.background,
+                                    ))
+                                }),
                         )
                         .when_some(self.subtitle, |column, subtitle| {
                             column

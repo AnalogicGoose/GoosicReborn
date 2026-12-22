@@ -42,6 +42,8 @@ impl Render for Dragged {
 pub struct QueuePanel {
     state: Entity<ShellState>,
     choose: OnChoose,
+    /// In the full player: larger, with a line between songs and a handle to drag each by.
+    immersive: bool,
     scroll: UniformListScrollHandle,
     /// The clock Clear and Undo are timed by.
     started: Instant,
@@ -52,9 +54,15 @@ impl QueuePanel {
         Self {
             state,
             choose,
+            immersive: false,
             scroll: UniformListScrollHandle::new(),
             started: Instant::now(),
         }
+    }
+
+    pub fn immersive(mut self) -> Self {
+        self.immersive = true;
+        self
     }
 
     /// Brings the playing song into view, for when the panel opens.
@@ -122,14 +130,19 @@ impl QueuePanel {
                 cover(track.thumbnail.as_deref(), Size::ROW_ARTWORK, scale),
                 false,
             )
-            .small()
+            .explicit(track.explicit)
             .selected(current)
             .position(index + 1, queue.entries.len())
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.ask(cx, |state| state.jump_to(entry));
             }));
+        if !self.immersive {
+            row = row.small();
+        }
         row = if current {
             row.trailing_icon(Icon::VolumeHigh)
+        } else if self.immersive {
+            row.trailing_icon(Icon::Reorder)
         } else {
             row.trailing(track.duration.clone())
         };
@@ -140,9 +153,21 @@ impl QueuePanel {
         let over = cx.global::<Theme>().colors.fill_strong;
         div()
             .id(("queue-item", entry))
+            .relative()
             .w_full()
             .px(px(10.))
-            .py(px(6.))
+            .py(if self.immersive { px(2.) } else { px(6.) })
+            .when(self.immersive && index + 1 < queue.entries.len(), |item| {
+                item.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(10.) + Space::S * 2. + Size::ROW_ARTWORK)
+                        .right(px(18.))
+                        .h(px(1.))
+                        .bg(cx.global::<Theme>().colors.hairline),
+                )
+            })
             .on_drag(dragged, |dragged, _, _, cx| {
                 let dragged = dragged.clone();
                 cx.new(|_| dragged)
@@ -181,7 +206,10 @@ impl Render for QueuePanel {
         let theme = cx.global::<Theme>().clone();
         let queue = self.state.read(cx).queue();
         let small = theme.text(TextRole::Secondary);
-        let title = theme.text(TextRole::ShelfTitle);
+        let mut title = theme.text(TextRole::ShelfTitle);
+        if self.immersive {
+            (title.size, title.line_height) = (px(17.), px(22.));
+        }
         let undo = queue
             .undo_deadline
             .is_some_and(|deadline| self.now() < deadline);

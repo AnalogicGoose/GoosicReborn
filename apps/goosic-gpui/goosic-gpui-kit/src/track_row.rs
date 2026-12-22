@@ -34,6 +34,23 @@ pub struct TrackRow {
     on_play: OnClick,
 }
 
+/// The mark of an explicit song, in the colour of the text beside it.
+pub fn explicit_badge(color: gpui::Hsla, letter: gpui::Hsla) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.5))
+        .bg(color)
+        .text_size(px(9.))
+        .line_height(px(12.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(letter)
+        .child("E")
+}
+
 impl TrackRow {
     pub fn new(
         id: impl Into<ElementId>,
@@ -221,21 +238,7 @@ impl RenderOnce for TrackRow {
                             .child(self.title.clone()),
                     )
                     .when(self.explicit, |line| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .size(px(12.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(2.5))
-                                .bg(colors.text_secondary)
-                                .text_size(px(9.))
-                                .line_height(px(12.))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(colors.background)
-                                .child("E"),
-                        )
+                        line.child(explicit_badge(colors.text_secondary, colors.background))
                     }),
             )
             .child(quiet(self.detail.clone()));

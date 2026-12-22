@@ -9,7 +9,6 @@ pub const ROW_DELAY_MS: u64 = 50;
 pub const MAX_DELAYED_ROWS: usize = 10;
 pub const ROW_SPRING_PERIOD: f64 = 0.4;
 pub const ANCHOR: f64 = 0.36;
-pub const PAUSED_COVER_SCALE: f64 = 0.74;
 pub const REST_MIN_MS: i64 = 1_000;
 pub const INTERLUDE_MIN_MS: i64 = 4_000;
 /// How far the presentation may run ahead of the last confirmed playback position, in seconds.

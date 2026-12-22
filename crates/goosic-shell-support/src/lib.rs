@@ -29,6 +29,7 @@
 //! | [`lyrics_motion`] | `LyricsTiming.swift`, C# lyrics rules | drawing spans, rests, interludes and row motion |
 //! | [`artwork`] | `ArtworkCache.swift`, `CoverShape.swift`, C# `CoverShape` | which hosts artwork may come from, its cache key, the playing cover's shape |
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
+//! | [`immersive`] | `ImmersiveLayout.swift` | where the full player puts its cover, controls and side pane |
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
@@ -42,6 +43,7 @@ pub mod catalog;
 pub mod client;
 pub mod framing;
 pub mod hero;
+pub mod immersive;
 pub mod login;
 pub mod lyrics;
 pub mod lyrics_motion;

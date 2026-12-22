@@ -851,6 +851,10 @@ impl Render for Shell {
         };
         // What the sidebar and the panel leave of the page.
         let visible = width - reserved - panel;
+        // An artist's picture runs on beneath the rail, to the window's edge. Only a docked
+        // sidebar, which is a column of its own, begins it further in.
+        let hero_left = Size::SIDEBAR_WIDTH * docked;
+        let hero_width = width - hero_left - panel;
 
         let shell = cx.entity().downgrade();
         let choose: page::OnChoose = {
@@ -957,7 +961,7 @@ impl Render for Shell {
         } else {
             theme.clone()
         };
-        let hero_height = px(hero::height(f32::from(visible).into()) as f32);
+        let hero_height = px(hero::height(f32::from(hero_width).into()) as f32);
         let scrolled = -self.scroll.offset().y;
 
         self.sight.show(&key, window.viewport_size().height);
@@ -1020,7 +1024,7 @@ impl Render for Shell {
         if is_artist {
             sections.push(
                 div()
-                    .pl(reserved)
+                    .pl(hero_left)
                     .pr(panel)
                     .child(page::artist(
                         &title,
@@ -1141,7 +1145,7 @@ impl Render for Shell {
             .map(|page| {
                 // Under its button: the row is 72 high, 30 above the hero's foot, and About is
                 // the first of three.
-                let button = reserved + visible / 2. - px(85.);
+                let button = hero_left + hero_width / 2. - px(85.);
                 let foot = hero_height - scrolled - px(30. + 36. - 23. - 8.);
                 let shell = shell.clone();
                 Popover::new("about-popover", format!("About {title}"))
@@ -1196,12 +1200,12 @@ impl Render for Shell {
                 )
                 .child(
                     div()
-                        .pl(reserved)
+                        .pl(hero_left)
                         .opacity(hero_shown)
                         .child(decor::hero_backdrop(
                             art,
                             artist_hero.is_some_and(|hero| hero.portrait),
-                            (visible, hero_height),
+                            (hero_width, hero_height),
                             visibility(scrolled, hero_height),
                             tint,
                             &page_theme,
@@ -1271,12 +1275,15 @@ impl Render for Shell {
                 ),
             ));
 
+        // Back stands after the button that expands the rail.
+        let beside_menu =
+            (sidebar::rail_button(window) + Size::MIN_HIT_TARGET + Space::S) * (1. - docked);
         let title_bar = frame::drag_band("title-band", window, cx).when(can_go_back, |bar| {
             bar.child(
                 div()
                     .absolute()
                     .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
-                    .left(insets.left)
+                    .left(insets.left.max(beside_menu))
                     .child(themed(
                         page_theme,
                         IconButton::new("back", Icon::Back, "Back")
@@ -1411,6 +1418,9 @@ impl Render for Shell {
                         .child(div().flex_1().min_h_0().child(content)),
                 )
         });
+        if full_shown == 0. && !self.full_open {
+            self.full.update(cx, |full, cx| full.rest(window, cx));
+        }
         // Up from the window's foot and back down, as one piece.
         let full = (full_shown > 0.).then(|| {
             div()
