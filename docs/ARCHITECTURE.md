@@ -74,7 +74,7 @@ Screens use each operating system’s native toolkit. macOS material remains a p
 | Platform | Backend |
 | --- | --- |
 | macOS 26+ | `NSGlassEffectView` (Liquid Glass) |
-| macOS 14–25 | `NSVisualEffectView` |
+| macOS 14–15 | `NSVisualEffectView` |
 | Windows | reserved for a WinUI backdrop |
 | Linux | plain background; GTK 4 has no equivalent vibrancy primitive |
 | anything else, or an unknown version | plain background |
