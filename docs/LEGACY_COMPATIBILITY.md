@@ -29,7 +29,7 @@ Migration reads legacy state without deleting it, writes the new representation 
 
 ## Contract summary
 
-- Online playback is the official YouTube Music web player (a WKWebView host on macOS and a WebKitGTK host on Linux; WebView2 on Windows once that shell exists), including ordinary advertisements and restrictions.
+- Online playback is the official YouTube Music web player (a WKWebView host on macOS, a WebView2 host on Windows and a WebKitGTK host on Linux), including ordinary advertisements and restrictions.
 - Playback has exactly one owner at a time; owner transitions are generation-scoped.
 - Samples are strictly increasing within each generation; stale generations cannot control playback.
 - Advertisement markers are normal metadata and never errors or teardown.

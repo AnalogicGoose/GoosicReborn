@@ -1,5 +1,11 @@
 # The shell contract
 
+> **How to read this.** It is the audit that opened the native-shell migration, and its counts, file
+> sizes and "today" are from then. The four categories, the fixtures and the rule for moving code
+> are still in force. The migration it prepared is over: `goosic-shell-support` is the one home for
+> rules, the GPUI shell links it and keeps no copies, and the SwiftUI and WinUI shells reach it
+> through `goosic-shell-support-ffi`. *Where this stands now*, at the end, has the present state.
+
 This document is step one of [NATIVE_SHELL_MIGRATION.md](NATIVE_SHELL_MIGRATION.md): it
 classifies what the Swift shell's `Core` directory actually contains, so that the parts three
 shells must agree on can be frozen before any of them is rewritten.
@@ -264,7 +270,7 @@ decision somebody should be able to find later.
 The Swift model coalesces preference saves made within a second of each other through a `merge`
 that copies six of the eight fields. Toggling shuffle or cycling repeat within a second of a volume
 drag is therefore never saved. The Rust version carries every field and has a test named for the
-case. The bug is still present in the Swift shell, on `development` and on the macOS branch alike.
+case. The Swift shell had the bug until its `merge` was completed to carry every field too.
 
 `isValidVideoID` used Unicode `isLetter` and `isNumber`, so eleven accented letters passed. A video
 id is URL-safe base64, and a guard in front of a URL the host builds should not be more generous
@@ -288,28 +294,22 @@ returning podcasts would have taken playback down in any Rust shell over a singl
 `CatalogItemKind` now has an `Unknown` variant that the service never produces, and the tolerance
 fixtures carry the case, so every future shell is held to it.
 
-Three of the ported pieces have newer versions on the macOS branch. They were ported from
-`development` because that is what ships and what the Swift tests describe: the sign-in completion
-timeout, which that branch raises to three minutes; the completion script, which it rewrites around
-the page's own signed-in flag; and the observer's choice of media element. The same branch adds
-rules that do not exist on `development` at all — volume synchronisation, navigation policy,
-catalog freshness and request ledgering. When it lands, each of those is a change to this crate as
-well. Until the Swift shell consumes the crate instead of its own copies, every change to one of
-these rules has to be made in both places, because the shared test cases are the only thing keeping
-the two in step.
+## Where this stands now
 
-## What comes next
+The crate's own documentation, at the top of `crates/goosic-shell-support/src/lib.rs`, has the
+current table of modules and where each came from. The listening queue, the saved queue, lyric
+motion, the full player's layout and moving colours, the updater's choices and what Discord is told
+have all joined the rules this audit listed.
+
+Who uses it has changed as well. The GPUI shell links the crate directly, transport included, and
+has no copy of any rule. The SwiftUI shell links `goosic-shell-support-ffi` as a static library and
+the WinUI shell loads it as a DLL. Those two still hold copies of some rules, and each copy is kept
+to the same test cases as the Rust original. A change to one of those is a change to the Rust rule
+and to every copy, in the same commit. Neither shell receives new features, so what is not moved by
+now goes away with the shell rather than being ported.
 
 Which protocol version each shell speaks, and what happens when it meets a service that speaks
-another, is declared in [COMPATIBILITY.md](COMPATIBILITY.md). It records one thing this document
-implies without saying: the Swift shell keeps its own hand-copied copy of the version constant,
-and nothing verifies it against `goosic-protocol`.
-
-The first consumer of `goosic-shell-support` will be the Linux GTK shell, which links it
-directly because both are Rust; [LINUX_SHELL.md](LINUX_SHELL.md) is its design. The Swift
-shell keeps its own copies until a real use proves an FFI boundary worth having. Meanwhile it
-becomes the first client to run against the fixtures, which turns it from the specification
-into the first conformance reference.
+another, is declared in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 The discipline this document applied still holds for anything that moves later: a rule moves
 only once it has tests where it currently sits. Moving an untested rule and testing it

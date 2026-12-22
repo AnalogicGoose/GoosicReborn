@@ -1,4 +1,11 @@
-# The Linux shell
+# The GTK Linux shell
+
+> **Superseded.** Linux runs the GPUI shell since 0.5.0 beta 1, shipped as an AppImage; see
+> [GPUI_SHELL_PLAN.md](GPUI_SHELL_PLAN.md). This document describes the GTK 4 shell it replaced.
+> That code is kept on `platform/linux`. It last shipped as a Flatpak in the 0.4.8 betas, and
+> no release builds it. It is kept because its reasons still matter: MPRIS, the desktop portals,
+> WebKitGTK's sign-in and user agent, and seeking are problems the GPUI shell meets on the same
+> desktops. "Now" and "what is left" below mean the GTK shell's last state.
 
 `apps/goosic-linux` is the Linux application: a GTK 4 program written in Rust that replaces the
 SwiftCrossUI build on Linux. It is step four of [the native-shell migration](NATIVE_SHELL_MIGRATION.md).

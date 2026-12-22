@@ -2,19 +2,21 @@
 
 ## Data flow
 
-`shell -> client (GoosicServiceClient in Swift, goosic-shell-support in Rust) -> goosic-service (NDJSON) -> goosic-core | goosic-catalog | goosic-lyrics | goosic-settings | goosic-accounts -> goosic-protocol`
+`shell -> client (goosic-shell-support in the GPUI shell, GoosicServiceClient in Swift and C#) -> goosic-service (NDJSON) -> goosic-core | goosic-catalog | goosic-lyrics | goosic-settings | goosic-accounts -> goosic-protocol`
 
-Each operating system has a native shell: SwiftUI/AppKit on macOS, GTK 4 in Rust on Linux, and WinUI 3 on Windows. SwiftCrossUI has been removed. The [native-shell migration](NATIVE_SHELL_MIGRATION.md) preserves the shared service and its playback authority.
+One shell, `apps/goosic-gpui`, is written in Rust on GPUI and ships on macOS, Windows and Linux in every beta since 0.5.0 beta 1. It replaces the three native shells that came out of the [native-shell migration](NATIVE_SHELL_MIGRATION.md): SwiftUI/AppKit on macOS and WinUI 3 on Windows, which stable releases still ship and which receive fixes only, and GTK 4 on Linux, which is superseded and kept on `platform/linux`. All of them are clients of the same private service, so nothing below about authority, the wire or credentials depends on which one is running. Where a passage names the SwiftUI, WinUI or GTK shell, it describes that shell.
+
+The GPUI shell differs from the others in one structural way: it holds no web engine. It starts a second private child, `goosic-web-host`, which owns the official player, the sign-in window and the personal-catalog reader, and it carries messages between that child and the service, which never speak to each other. [WEB_HOST_PROTOCOL.md](WEB_HOST_PROTOCOL.md) is the contract for that pipe. [GPUI_SHELL_PLAN.md](GPUI_SHELL_PLAN.md) records the decision and what is left.
 
 The shell requests transitions; it never decides whether a playback transition is valid. `goosic-core` is the single authority and has no UI, WebView, network, cookie, or audio dependencies. The service owns one authority instance for its process lifetime.
 
-`goosic-catalog` is a separate, read-only concern: it answers *what exists* and never *who may play*. Catalog commands are dispatched before the authority and cannot alter ownership, generation, or sequence. It is the only crate that performs network I/O, and it is split into a pure parsing layer (unit-tested against fixtures) and a thin HTTP client (covered by `#[ignore]`d live tests).
+`goosic-catalog` is a separate, read-only concern: it answers *what exists* and never *who may play*. Catalog commands are dispatched before the authority and cannot alter ownership, generation, or sequence. With `goosic-lyrics` it is one of the two crates in the service that perform network I/O, and it is split into a pure parsing layer (unit-tested against fixtures) and a thin HTTP client (covered by `#[ignore]`d live tests).
 
 `goosic-lyrics` is a third read-only lookup, against [LRCLIB](https://lrclib.net) — an open database needing no account or key. The previous Goosic also carried Genius and Musixmatch; neither is migrated, because Genius requires scraping rendered HTML and Musixmatch requires a user token, and a token is a credential this migration does not carry over. Which line is highlighted is *not* computed here: that belongs to the shell, which is the side that knows the playback position moment to moment, and one copy cannot drift from another.
 
 `goosic-settings` owns durable preferences for the same reason: the shell is a renderer, and persistence should not be reimplemented per platform. `goosic-accounts` stores account metadata only — it has no WebKit, cookie, or credential integration, because the platform UI owns the actual profile data. Both are dispatched before the authority and cannot change who owns playback.
 
-`goosic-shell-support` sits on the other side of that pipe, and it is the only crate a shell links rather than talks to. It holds the part of being a client that has no platform in it: finding one NDJSON frame in a byte stream that arrives in whatever sizes the pipe felt like, how long each command may take, and the distinction between the service disagreeing with you and the channel no longer being trustworthy. Answers are routed to their requests by id, because the service does not promise to answer in order and a client that insisted on it would hold a pause behind a slow catalog read. A remote error is the authority answering — refusing a stale generation is a correct response and the connection survives it — and a timeout fails only the request that ran out of time, whereas an unparseable frame or one in a foreign protocol version means there is no longer any way to know where the next frame begins. Three shells writing that separately would produce three subtly different clients of one authority, so it is written once and each shell keeps only its window, its renderer, and its secure storage. The crate takes no UI, WebView, cookie, audio, or secure-storage dependency, and it does not link `goosic-core`: it is a client of the service like any shell, not a second route into the authority. It also holds the shell rules that have no platform in them — where a sign-in window may navigate, whether a web player's report is believable, what the system media controls may offer, which catalog row may play — so that a rule about where credentials may be typed, or about what may sound, has one answer rather than one per shell.
+`goosic-shell-support` sits on the other side of that pipe, and it is the only crate with rules in it that a shell links rather than talks to. It holds the part of being a client that has no platform in it: finding one NDJSON frame in a byte stream that arrives in whatever sizes the pipe felt like, how long each command may take, and the distinction between the service disagreeing with you and the channel no longer being trustworthy. Answers are routed to their requests by id, because the service does not promise to answer in order and a client that insisted on it would hold a pause behind a slow catalog read. A remote error is the authority answering — refusing a stale generation is a correct response and the connection survives it — and a timeout fails only the request that ran out of time, whereas an unparseable frame or one in a foreign protocol version means there is no longer any way to know where the next frame begins. Shells writing that separately would produce subtly different clients of one authority, so it is written once and a shell keeps only its window, its renderer, and its secure storage. The SwiftUI and WinUI shells predate that for the transport and still carry clients of their own, held to the same behaviour. The crate takes no UI, WebView, cookie, audio, or secure-storage dependency, and it does not link `goosic-core`: it is a client of the service like any shell, not a second route into the authority. It also holds the shell rules that have no platform in them — where a sign-in window may navigate, whether a web player's report is believable, what the system media controls may offer, which catalog row may play — so that a rule about where credentials may be typed, or about what may sound, has one answer rather than one per shell.
 
 `goosic-service` is private to one app process and one client: each shell launches its own as a child and communicates over inherited stdin/stdout. It is not a daemon or socket endpoint, and those streams must never be shared or multiplexed. Generation provides freshness authorization within this single-client boundary. If a future design multiplexes clients, it must first add an unforgeable per-client capability and require active-owner authorization before allowing account resets.
 
@@ -34,13 +36,15 @@ The client side matches. Several requests may be outstanding, each completes on 
 
 Playback commands are `hello`/`handshake`, `state.get`, `account.change`, `playback.claim`, `playback.release`, and `playback.sample`. Owners are exactly `none` and `officialWebView`. Goosic plays online only: the `localDownloadedFile` owner and the `downloads.*` commands that fed it were removed in 0.5.0, together with the legacy downloads import, so the official web player is the one renderer on every platform. The lease, generation and sequence rules are unchanged, and a second claim is still refused while the lease is held.
 
-Catalog commands are `catalog.search` (`query`, `filter`), `catalog.browse` (`catalogId` is a route name), `catalog.album`, `catalog.playlist`, `catalog.artist`, and `catalog.radio` (`catalogId` is the upstream identifier; for radio, the seed video id). Each answers with a `catalog` payload: a page of shelves and/or an ordered track list of flat, normalized rows. Only rows carrying a `videoId` are playable. An artist page also carries `artist`, what its own header says: the wide `banner`, a square `portrait`, the `audience` line, the `description`, and the `subscribers` count. Each is optional and read from that header alone; the page's `thumbnail` comes from the same header or is absent, because a picture picked from anywhere in the response was usually a song's cover or a video still. An album or playlist page takes its `thumbnail` the same way, from its own header (a playlist's or Liked Music's cover, an album's art), picked as its largest size up to 600 pixels so the header's square stays sharp. Every shell shows a page's cover in one order: that `thumbnail`, then the first song that has art, then the first card's, with an empty address counting as none (`PageView::cover` in `goosic-shell-support`). Windows tries each in turn, so one that fails to download or decode falls through to the next.
+Catalog commands are `catalog.search` (`query`, `filter`), `catalog.browse` (`catalogId` is a route name), `catalog.category` (`catalogId` is the id of a mood or genre), `catalog.album`, `catalog.playlist`, `catalog.artist`, and `catalog.radio` (`catalogId` is the upstream identifier; for radio, the seed video id). Each answers with a `catalog` payload: a page of shelves and/or an ordered track list of flat, normalized rows. Only rows carrying a `videoId` are playable. An artist page also carries `artist`, what its own header says: the wide `banner`, a square `portrait`, the `audience` line, the `description`, and the `subscribers` count. Each is optional and read from that header alone; the page's `thumbnail` comes from the same header or is absent, because a picture picked from anywhere in the response was usually a song's cover or a video still. An album or playlist page takes its `thumbnail` the same way, from its own header (a playlist's or Liked Music's cover, an album's art), picked as its largest size up to 600 pixels so the header's square stays sharp. Every shell shows a page's cover in one order: that `thumbnail`, then the first song that has art, then the first card's, with an empty address counting as none (`PageView::cover` in `goosic-shell-support`). Windows tries each in turn, so one that fails to download or decode falls through to the next.
 
 A page that does not end where upstream's list ends carries a `nextCursor`, and `catalog.continue` (`continuation`) answers with the page after it. The cursor is opaque to the shell, which only hands it back, and the service does not remember it: what it needs to answer is inside the cursor. That matters for search, which upstream continues through its `search` endpoint rather than `browse`, with rows that carry no heading because they belong to the shelf already shown. The Songs and Videos tabs are therefore continued with a cursor of the service's own that names the shelf being extended, and the continued rows come back under that shelf's id and title, so a shell extends the list rather than drawing a second *Songs* below the first. The other tabs are not continued. All is a summary with a tab for each kind, and Albums, Artists and Playlists are a row of cards that is always short enough to show its end, so continuing them would fetch page after page on its own.
 
 Lyrics commands are `lyrics.get`, which takes a `lyrics` query of title, artist, album, and length and answers with a `lyrics` payload of timed or untimed lines.
 
 Settings commands are `settings.get`, `settings.set` (a partial `preferences` patch; absent fields are left alone), and `settings.importLegacy`. Each answers with a `settings` payload.
+
+Account commands are `accounts.get`, `accounts.upsert`, `accounts.activate` and `accounts.remove`. They read and change account metadata only: a name, a picture's address and the profile identifier that tells the shell which web profile to open. No cookie or credential has a field to travel in.
 
 ### Frame budget
 
@@ -57,7 +61,7 @@ Requests are capped at 64 KB. A catalog page is clamped by the service to 192 KB
 
 ## Artwork
 
-Catalog rows carry a thumbnail URL, and the shell fetches those itself rather than routing them through Rust. Two reasons: the service protocol is strictly serial, so a dense screen would serialize twenty downloads behind one another; and images are presentation, not authority.
+Catalog rows carry a thumbnail URL, and the shell fetches those itself rather than routing them through Rust. Two reasons: the pipe carries small JSON lines and answers catalog reads from a small pool of workers, so a dense screen's twenty downloads would crowd out the reads behind them; and images are presentation, not authority.
 
 On macOS, every native artwork surface uses `ArtworkCache`: downloads and atomic cache writes run in the background through an anonymous, bounded session. Native views decode local files into bounded thumbnails off the main actor, and backdrop blur also runs in a background task. Track changes cancel publication of stale image results. Image views observe artwork completion directly, without requiring a whole-application update for every batch. Decoded thumbnails share a 32 MB cache and concurrent requests for the same size share one decode. Visible rows move ahead of older queued downloads. Only changes to the playing cover refresh the window backdrop and palette. A half-written file cannot be picked up mid-download because each is written beside its destination and renamed.
 
@@ -69,25 +73,25 @@ The fetch is deliberately narrow:
 
 ## Platform material
 
-Screens use each operating system’s native toolkit. macOS material remains a presentation concern. `MaterialSurfacePlatformResolver` is a pure function from platform and OS major version to a backend, so selection is testable without a window:
+Material is a presentation concern, and never decides behaviour. In the GPUI shell the floating surfaces are AppKit's own Liquid Glass on macOS 26 and later, and SparkGlass on Windows, Linux and earlier Macs; under reduced transparency they are solid. The rest of this section is the SwiftUI shell's, where `MaterialSurfacePlatformResolver` is a pure function from platform and OS major version to a backend, so selection is testable without a window:
 
 | Platform | Backend |
 | --- | --- |
 | macOS 26+ | `NSGlassEffectView` (Liquid Glass) |
 | macOS 14–15 | `NSVisualEffectView` |
-| Windows | reserved for a WinUI backdrop |
-| Linux | plain background; GTK 4 has no equivalent vibrancy primitive |
 | anything else, or an unknown version | plain background |
 
 Two rules keep this from leaking into behaviour. The material is applied with `.background(…)`, so it is a leaf *behind* the content and never wraps it — controls and their accessibility stay native. And its host view returns `nil` from `hitTest`, so it cannot swallow a click meant for a button above it.
 
-Unsupported versions fall back rather than failing: there is no private feature toggle and no reimplemented blur.
+macOS went from version 15 to 26, so there is nothing between the two rows. Unsupported versions fall back rather than failing: there is no private feature toggle and, in this shell, no reimplemented blur.
 
 ## Shell backends
 
+`apps/goosic-gpui` is its own Cargo workspace with three crates: `goosic-gpui`, the application; `goosic-gpui-kit`, its components and design tokens; and `goosic-web-host`, the only process that holds a web engine. It links `goosic-shell-support` and `goosic-protocol` and nothing else from `crates/`. The vendored, patched GPUI is under `vendor/`.
+
 `apps/goosic-swift` is exclusively the native macOS app. Its `Core/` directory retains model state, protocol DTOs and tested rules; `Platform/macOS/` contains SwiftUI/AppKit, WebKit, AVFoundation and media-control integration. The old portable screens, Swift Linux hosts, Windows stubs and C shims have been deleted. Preview-only macOS hosts refuse playback when WebKit is intentionally disabled.
 
-The model uses Combine publication directly. SwiftUI observes it through `NativeMacModelStore`, without a toolkit publisher or an extra dispatch hop. The separate GTK and WinUI apps use their native state and controls and talk to the same private service. Useful protocol and rule tests remain; the obsolete Swift MPRIS implementation and its implementation-specific tests were retired with that host.
+The model uses Combine publication directly. SwiftUI observes it through `NativeMacModelStore`, without a toolkit publisher or an extra dispatch hop. The GTK and WinUI apps use their native state and controls and talk to the same private service. Useful protocol and rule tests remain; the obsolete Swift MPRIS implementation and its implementation-specific tests were retired with that host.
 
 The account catalog WKWebView closes after 90 idle seconds with no outstanding reads, mutations or page waiters. A subsequent request recreates it with the same account data store. This reduces retained page memory without destroying the playback host, sharing credentials with Rust or trying to force WebKit into one process.
 
@@ -95,12 +99,12 @@ Catalog requests begin once the committed document exposes its account context, 
 
 ## The official bridge, and what is not platform-specific about it
 
-`OfficialBridge` holds the half of the bridge that does not belong to any WebKit
+`goosic_shell_support::bridge`, and `OfficialBridge` in Swift, hold the half of the bridge that does not belong to any WebKit
 implementation: the wire shape of a message, the page observer that produces them, the media
 session guard, and `rejectionReason` — the function that decides whether an event is
 trustworthy at all.
 
-It is separate for one reason. macOS drives a `WKWebView` and Linux drives a WebKitGTK
+It is separate for one reason. macOS drives a `WKWebView`, Windows a WebView2 and Linux a WebKitGTK
 `WebKitWebView`, and if each host carried its own copy of that logic there would be two
 answers to "may this play" that are free to drift apart. Version checks, token matching,
 generation matching, and the strictly increasing sequence are the enforcement of the
@@ -118,8 +122,9 @@ a lyrics line used to run ahead of a frozen page and then jump back, most visibl
 seek. `sampledAt` is the page's `Date.now()` at the instant `currentTime` was read: delivery
 takes time, and a shell that wants the position now must know when it was true rather than assume
 it was sampled on arrival. Both are validated like the other numbers (a non-finite or negative
-`sampledAt` is refused) and both are absent from an older observer. Shells do not yet consume
-them. The observer also listens for `waiting`, `playing`, `seeking`, `stalled` and `canplay`, so
+`sampledAt` is refused) and both are absent from an older observer. The Mac and Windows shells use
+both to keep the lyrics in step: buffering holds the line still, and the sample's age corrects the
+position. The observer also listens for `waiting`, `playing`, `seeking`, `stalled` and `canplay`, so
 a change in `buffering` is reported promptly instead of at the next half-second tick.
 
 The observer reports a change of state the moment it happens and the position alone twice a
@@ -145,7 +150,7 @@ the handler to post to it in the first place.
 
 ## Official playback host
 
-One web view renders the official player, in a data store of its own, and is the only place online audio is produced: a `WKWebView` with a `WKWebsiteDataStore` on macOS, a `WebKitWebView` with a `WebKitNetworkSession` on Linux. The session is construct-only on Linux, so switching accounts there means building a new renderer inside a container that stays put rather than swapping a store into the existing one.
+One web view renders the official player, in a data store of its own, and is the only place online audio is produced: a `WKWebView` with a `WKWebsiteDataStore` on macOS, a WebView2 with a user-data folder of its own on Windows, a `WebKitWebView` with a `WebKitNetworkSession` on Linux. In the GPUI shell that view lives in `goosic-web-host`. The session is construct-only on Linux, so switching accounts there means building a new renderer inside a container that stays put rather than swapping a store into the existing one.
 
 Four things about that host are load-bearing and easy to break:
 
@@ -186,7 +191,8 @@ recommendations on the other. A shell now tells the engine what happened — a s
 Next or Previous was pressed, the track ended, a page of recommendations arrived — and the engine
 answers with effects (play this entry, seek to the start, fetch recommendations, stop for the
 sleep timer, save shuffle and repeat, say this sentence) and a snapshot the shell draws. The
-macOS shell links `goosic-shell-support-ffi` statically and the Windows shell loads it as a DLL;
+GPUI shell links the crate and calls the engine directly. The SwiftUI shell links
+`goosic-shell-support-ffi` statically and the WinUI shell loads it as a DLL;
 commands and outcomes cross as JSON, with the serde shapes in the crate as the one definition.
 
 The engine holds no audio, web view, network or clock. It asks for recommendations rather than
@@ -229,7 +235,8 @@ The rules it holds, which every shell now shares:
 
 ## System media controls
 
-The desktop's own transport — Now Playing on macOS, MPRIS over D-Bus on Linux — is an adapter
+The desktop's own transport — Now Playing on macOS, the System Media Transport Controls on
+Windows, MPRIS over D-Bus on Linux — is an adapter
 and never a second authority. What it displays comes from one shared projection of the
 confirmed snapshot, and every command it receives is checked against the availability computed
 from the model's *current* snapshot before it reaches the model, not against whatever was true
@@ -248,9 +255,13 @@ shows and does. The page's own writes to the session are made inert before its s
 Goosic writes from an isolated script world the page cannot see, relays Play, Pause and Stop
 from the moment the document exists so WebKit never acts on the element itself, and offers Next,
 Previous and seeking only while the availability allows them. The handlers post to a message
-handler registered only in that world, and each command is rechecked as above. Windows needs
-none of this: WebView2 starts with Chromium's media session switched off, so the System Media
-Transport Controls are the only player there.
+handler registered only in that world, and each command is rechecked as above. The WinUI
+shell needs none of this: its WebView2 starts with Chromium's media session switched off, so the
+System Media Transport Controls are the only player there.
+
+The GPUI shell does the same on macOS, through `playback.present` in the web host. On Windows and
+Linux it has no adapter of its own yet, so the system shows only what the web engine publishes
+itself. The MPRIS rules below hold for the GTK shell and for the adapter that replaces it.
 
 MPRIS makes this concrete because it is a bus interface rather than a system API: any process
 on the session bus can call it. Two rules follow. A method appears in the introspection XML
