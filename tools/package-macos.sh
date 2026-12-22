@@ -7,12 +7,24 @@
 # target's resource bundle in Contents/Resources, which is where GoosicResources looks first. Both
 # halves are built for Apple silicon and Intel and joined, so one download runs on either Mac.
 #
+# GOOSIC_MAC_SHELL chooses the shell inside: `gpui`, the default and what is released, or `swift`,
+# the one it replaced (docs/GPUI_SHELL_PLAN.md). Both make the same app to macOS: one name, one
+# identifier, one update feed and one place for settings and sign-ins, so the first arrives as an
+# update to the second. GOOSIC_MAC_ARCHS builds for fewer processors, for a quick local check.
+#
 # It is signed ad hoc, with no Developer ID, because this is a build for people we hand it to
 # directly rather than something distributed through the store. macOS will refuse to open it until
 # the person allows it once; docs/RELEASING.md says how.
 set -eu
 
 test "$(uname -s)" = Darwin || { echo "macOS app bundles are built on macOS" >&2; exit 2; }
+
+shell=${GOOSIC_MAC_SHELL:-gpui}
+case $shell in
+    swift | gpui) ;;
+    *) echo "GOOSIC_MAC_SHELL is swift or gpui" >&2; exit 2 ;;
+esac
+archs=${GOOSIC_MAC_ARCHS:-arm64 x86_64}
 
 version=${1:-0.4.8-beta.7}
 version=${version#v}
@@ -73,38 +85,81 @@ dist="$root/dist"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/goosic-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Goosic.app"
-name="Goosic-$version-macos-universal"
+case $archs in
+    "arm64 x86_64") kind=universal ;;
+    arm64 | x86_64) kind=$archs ;;
+    *) echo "GOOSIC_MAC_ARCHS is arm64, x86_64, or both as 'arm64 x86_64'" >&2; exit 2 ;;
+esac
+name="Goosic-$version-macos-$kind"
+# A build of the old shell is never mistaken for the release beside it.
+test "$shell" = gpui || name="Goosic-$version-macos-$shell-$kind"
+
+targets=""
+for arch in $archs; do
+    case $arch in
+        arm64) targets="$targets aarch64-apple-darwin" ;;
+        x86_64) targets="$targets x86_64-apple-darwin" ;;
+    esac
+done
+flags=""
+for target in $targets; do flags="$flags --target $target"; done
+
+# Joins one built file, `$2`, from each architecture's folder under `$1` into `$3`.
+join() {
+    parts=""
+    for target in $targets; do parts="$parts $1/$target/release/$2"; done
+    # shellcheck disable=SC2086 # The list is meant to split; a target folder has no spaces.
+    (cd "$root" && lipo -create -output "$3" $parts)
+}
 
 mkdir -p "$dist"
 rm -f "$dist/$name.zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp LICENSE LICENSE-GPL-3.0 "$app/Contents/Resources/"
 
-cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin -p goosic-service
+# shellcheck disable=SC2086
+cargo build --release $flags -p goosic-service
 rust_target=${CARGO_TARGET_DIR:-target}
-lipo -create -output "$app/Contents/MacOS/goosic-service" \
-    "$rust_target/aarch64-apple-darwin/release/goosic-service" \
-    "$rust_target/x86_64-apple-darwin/release/goosic-service"
+join "$rust_target" goosic-service "$app/Contents/MacOS/goosic-service"
+
+if [ "$shell" = gpui ]; then
+    gpui_target=${CARGO_TARGET_DIR:-apps/goosic-gpui/target}
+    # shellcheck disable=SC2086
+    GOOSIC_VERSION="$version" cargo build --release $flags \
+        --manifest-path apps/goosic-gpui/Cargo.toml -p goosic-gpui -p goosic-web-host
+    join "$gpui_target" goosic-gpui "$app/Contents/MacOS/Goosic"
+    # Beside the app's own program, so that WebKit files its sign-ins under this bundle's
+    # identifier, which is where the SwiftUI app's already are.
+    join "$gpui_target" goosic-web-host "$app/Contents/MacOS/goosic-web-host"
+    # The release profile keeps line numbers for profiling, which a download does not need.
+    strip -S "$app/Contents/MacOS/Goosic" "$app/Contents/MacOS/goosic-web-host"
+    # The updater comes from the Swift package's pinned, checksummed copy. The app finds it in the
+    # bundle when it runs (mac.rs), so nothing links it.
+    swift package --package-path apps/goosic-swift --scratch-path "$scratch" resolve
+    sparkle="$scratch/artifacts/sparkle/Sparkle/Sparkle.xcframework"
+    ditto "$sparkle/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+else
 
 # The shared shell rules, linked into the app statically: one universal archive, so the
 # executable carries both architectures' copies and the bundle ships no extra library.
-cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin \
-    -p goosic-shell-support-ffi
+# shellcheck disable=SC2086
+cargo build --release $flags -p goosic-shell-support-ffi
 ffi_library="$stage/libgoosic_shell_support_ffi.a"
-lipo -create -output "$ffi_library" \
-    "$rust_target/aarch64-apple-darwin/release/libgoosic_shell_support_ffi.a" \
-    "$rust_target/x86_64-apple-darwin/release/libgoosic_shell_support_ffi.a"
+join "$rust_target" libgoosic_shell_support_ffi.a "$ffi_library"
 export GOOSIC_FFI_LIBRARY="$ffi_library"
 
+swift_archs=""
+for arch in $archs; do swift_archs="$swift_archs --arch $arch"; done
 GOOSIC_MACOS_SDK="$(xcrun --sdk macosx --show-sdk-version)" swift build -c release \
     --package-path apps/goosic-swift --scratch-path "$scratch" \
-    --arch arm64 --arch x86_64
+    $swift_archs
 built=$(GOOSIC_MACOS_SDK="$(xcrun --sdk macosx --show-sdk-version)" swift build -c release \
     --package-path apps/goosic-swift --scratch-path "$scratch" \
-    --arch arm64 --arch x86_64 --show-bin-path)
+    $swift_archs --show-bin-path)
 cp "$built/goosic-swift" "$app/Contents/MacOS/Goosic"
 ditto "$built/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp -R "$built/goosic-swift_GoosicSwift.bundle" "$app/Contents/Resources/"
+fi
 
 # The Finder and Dock icon. `Goosic.icon` is the Icon Composer document, with its layers, and
 # `actool` compiles it into Assets.car, from which macOS 26 and later render the Default, Dark,
