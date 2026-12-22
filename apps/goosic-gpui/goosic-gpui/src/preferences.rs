@@ -56,11 +56,11 @@ impl Preferences {
         serde_json::from_slice(&bytes).unwrap_or_default()
     }
 
-    /// Before this shell has kept anything: on a Mac, what the SwiftUI app it replaces kept.
+    /// Before this shell has kept anything: what the native app it replaces kept.
     fn first() -> Self {
-        #[cfg(all(target_os = "macos", not(test)))]
-        return crate::mac::swift_preferences();
-        #[cfg(not(all(target_os = "macos", not(test))))]
+        #[cfg(not(test))]
+        return crate::former::preferences();
+        #[cfg(test)]
         Self::default()
     }
 

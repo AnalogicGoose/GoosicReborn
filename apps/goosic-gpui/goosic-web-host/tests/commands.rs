@@ -21,6 +21,7 @@ fn commands_round_trip_with_exact_wire_fields() {
         json!({"command":"personal.change", "requestId":1, "change":{"operation":"rateTrack", "videoId":"abcdefghijk", "status":"LIKE"}}),
         json!({"command":"personal.change", "requestId":1, "change":{"operation":"createPlaylist", "title":"Mine", "privacy":"PRIVATE", "videoIds":["abcdefghijk"]}}),
         json!({"command":"personal.change", "requestId":1, "change":{"operation":"listUserPlaylists"}}),
+        json!({"command":"personal.picture", "requestId":1}),
         json!({"command":"profile.erase", "webkitProfileId":"123e4567-e89b-12d3-a456-426614174000"}),
         json!({"command":"quit"}),
     ];

@@ -17,6 +17,12 @@ pub fn start() {
         log.target(Target::Pipe(Box::new(file)));
     }
     log.init();
+    // A program with no terminal dies without a word, and a tester has only this file to send.
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        log::error!("{panic}");
+        default(panic);
+    }));
     log::info!("Goosic {}", option_env!("GOOSIC_VERSION").unwrap_or("dev"));
 }
 

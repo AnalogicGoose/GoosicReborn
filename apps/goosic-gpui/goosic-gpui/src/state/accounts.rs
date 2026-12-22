@@ -66,6 +66,66 @@ fn upsert(account: &AccountSummary) -> AccountUpsert {
     }
 }
 
+/// The account with this picture, or nothing when it is the one it has.
+fn with_picture(account: &AccountSummary, picture: String) -> Option<AccountSummary> {
+    let known = account.avatar_url.as_deref();
+    if known.is_some_and(|known| login::is_same_picture(known, &picture)) {
+        return None;
+    }
+    Some(AccountSummary {
+        avatar_url: Some(picture),
+        ..account.clone()
+    })
+}
+
+/// What a sign-in saves. The host tells the shell no email or channel, so an account that is
+/// renewed under the same name keeps those it had, and its picture when the page showed none.
+fn stored(
+    id: String,
+    (webkit_profile_id, display_name, picture): (String, String, Option<String>),
+    renewing: Option<&AccountSummary>,
+) -> AccountUpsert {
+    let known = renewing.filter(|old| old.display_name == display_name);
+    AccountUpsert {
+        id: Some(id),
+        webkit_profile_id,
+        email: known.and_then(|old| old.email.clone()),
+        channel: known.and_then(|old| old.channel.clone()),
+        avatar_url: picture.or_else(|| known.and_then(|old| old.avatar_url.clone())),
+        display_name,
+    }
+}
+
+#[test]
+fn a_renewed_account_keeps_what_the_host_does_not_say() {
+    let old = AccountSummary {
+        id: "a".into(),
+        webkit_profile_id: "p".into(),
+        display_name: "Ada".into(),
+        email: None,
+        channel: Some("@ada".into()),
+        avatar_url: Some("https://yt3.ggpht.com/old=s88".into()),
+    };
+    let seen = |name: &str, picture: Option<&str>| {
+        let seen = ("q".to_owned(), name.to_owned(), picture.map(str::to_owned));
+        stored("a".into(), seen, Some(&old))
+    };
+    let kept = seen("Ada", None);
+    assert_eq!(
+        (&kept.channel, &kept.avatar_url),
+        (&old.channel, &old.avatar_url)
+    );
+    let new = Some("https://yt3.ggpht.com/new=s88");
+    assert_eq!(seen("Ada", new).avatar_url.as_deref(), new);
+    // Someone else signed in instead.
+    let other = seen("Grace", None);
+    assert_eq!((other.channel, other.avatar_url), (None, None));
+
+    assert!(with_picture(&old, "https://yt3.ggpht.com/old=s576".into()).is_none());
+    let changed = with_picture(&old, "https://yt3.ggpht.com/new=s88".into()).unwrap();
+    assert_eq!(changed.channel, old.channel);
+}
+
 impl ShellState {
     pub fn account(&self) -> Option<&AccountSummary> {
         self.accounts.as_ref().and_then(login::active_account)
@@ -335,6 +395,26 @@ impl ShellState {
         let _ = self.refresh_accounts();
     }
 
+    /// Keeps a picture the account did not have, or has changed. It is saved by the way: a change of
+    /// account goes first, and the next launch asks again.
+    pub(super) fn keep_picture(&mut self, picture: String) {
+        let Some(account) = self.account().filter(|_| self.work.is_none()) else {
+            return;
+        };
+        let Some(account) = with_picture(account, picture) else {
+            return;
+        };
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let payload = RequestPayload {
+            account: Some(upsert(&account)),
+            ..Default::default()
+        };
+        connection.client.send("accounts.upsert", payload, |_| {});
+        let _ = self.refresh_accounts();
+    }
+
     fn erase(&mut self, webkit_profile_id: String) {
         self.tell_host(Command::Erase { webkit_profile_id });
     }
@@ -352,23 +432,21 @@ impl ShellState {
                 })
             }
         };
-        let (new_id, webkit_profile_id, name) = account.into_parts();
+        let (new_id, webkit_profile_id, name, picture) = account.into_parts();
         let id = renewing.as_ref().map_or(new_id, |old| old.id.clone());
+        let account = stored(
+            id.clone(),
+            (webkit_profile_id, name.clone(), picture),
+            renewing.as_ref(),
+        );
         self.work = Some(Work::Storing(SignedIn {
             request,
-            id: id.clone(),
-            name: name.clone(),
+            id,
+            name,
             previous: renewing,
         }));
         let payload = RequestPayload {
-            account: Some(AccountUpsert {
-                id: Some(id),
-                webkit_profile_id,
-                display_name: name,
-                email: None,
-                channel: None,
-                avatar_url: None,
-            }),
+            account: Some(account),
             ..Default::default()
         };
         if !self.ask_accounts("accounts.upsert", payload) {
@@ -430,6 +508,10 @@ impl ShellState {
                 entries,
                 cursor,
             } => self.personal_page(request_id, *page, entries, cursor),
+            Event::Picture {
+                request_id,
+                avatar_url,
+            } => self.personal_picture(request_id, avatar_url),
             Event::Changed {
                 request_id,
                 playlist_id,
@@ -546,8 +628,12 @@ impl ShellState {
             self.orders
                 .retain(|order| matches!(order, Order::Host(_) | Order::Quiet));
         }
+        let scope = self.account_scope();
         self.accounts = Some(snapshot);
         self.accounts_failed = false;
+        if !changed {
+            self.keep_scope(scope);
+        }
         self.bind_profile();
         if changed {
             self.dispatch(

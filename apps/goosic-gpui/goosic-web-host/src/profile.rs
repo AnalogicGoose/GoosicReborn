@@ -6,28 +6,69 @@ use wry::{WebContext, WebViewBuilder};
 pub struct Profile {
     pub id: Uuid,
     context: WebContext,
+    /// The name of an account that is still in WinUI's own folder.
+    #[cfg(windows)]
+    named: Option<String>,
+    /// The cookie file of an account that came from the GTK Flatpak.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    cookies: Option<std::path::PathBuf>,
 }
 
+/// Every page in one WebView2 folder has to be opened with the same arguments, or the second is
+/// refused. These are `wry`'s own for a page that may play.
+#[cfg(windows)]
+const ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                         --autoplay-policy=no-user-gesture-required";
+
 impl Profile {
+    #[cfg(target_os = "macos")]
     pub fn open(id: Uuid) -> Option<Self> {
-        #[cfg(target_os = "macos")]
-        let context = {
-            // Older WKWebView silently falls back to the default store.
-            if !objc2::available!(macos = 14.0) {
-                return None;
-            }
-            WebContext::default()
+        // Older WKWebView silently falls back to the default store.
+        if !objc2::available!(macos = 14.0) {
+            return None;
+        }
+        Some(Self {
+            id,
+            context: WebContext::default(),
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn open(id: Uuid) -> Option<Self> {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+            return None;
+        }
+        let base = dirs::data_local_dir()?;
+        let theirs =
+            crate::former::shared(&base, id).filter(|_| !crate::storage::exists(&base, id));
+        let (path, named) = match theirs {
+            Some(theirs) => (theirs.folder, Some(theirs.name)),
+            None => (crate::storage::directory(&base, id).ok()?, None),
         };
-        #[cfg(not(target_os = "macos"))]
-        let context = {
-            #[cfg(windows)]
-            if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
-                return None;
+        Some(Self {
+            id,
+            context: WebContext::new(Some(path)),
+            named,
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn open(id: Uuid) -> Option<Self> {
+        let base = dirs::data_local_dir()?;
+        let new = !crate::storage::exists(&base, id);
+        let path = crate::storage::directory(&base, id).ok()?;
+        if new && id != goosic_shell_support::bridge::GUEST_PROFILE_ID {
+            let folders = crate::former::gtk_folders();
+            if crate::former::adopt(&folders, id, &path).is_err() {
+                eprintln!("goosic-web-host: an earlier sign-in could not be carried over");
             }
-            let path = crate::storage::directory(&dirs::data_local_dir()?, id).ok()?;
-            WebContext::new(Some(path))
-        };
-        Some(Self { id, context })
+        }
+        let cookies = path.join(crate::former::COOKIES);
+        Some(Self {
+            id,
+            context: WebContext::new(Some(path)),
+            cookies: cookies.is_file().then_some(cookies),
+        })
     }
 
     pub fn staged(stage: &crate::storage::Stage) -> Option<Self> {
@@ -38,6 +79,10 @@ impl Profile {
         Some(Self {
             id: stage.id(),
             context: WebContext::new(Some(stage.path())),
+            #[cfg(windows)]
+            named: None,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            cookies: None,
         })
     }
 
@@ -54,7 +99,33 @@ impl Profile {
             use wry::WebViewBuilderExtDarwin;
             builder.with_data_store_identifier(*self.id.as_bytes())
         };
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            let builder = builder.with_additional_browser_args(ARGUMENTS);
+            match &self.named {
+                Some(name) => builder.with_profile_name(name),
+                None => builder,
+            }
+        };
         builder
+    }
+
+    /// Before a page loads anything: puts an adopted account's cookies in the place of `wry`'s jar.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn settle(&self, view: &wry::WebView) {
+        use webkit2gtk::{
+            CookieManagerExt, CookiePersistentStorage, WebViewExt, WebsiteDataManagerExt,
+        };
+        use wry::WebViewExtUnix;
+        let Some(cookies) = &self.cookies else { return };
+        let manager = view.webview().website_data_manager();
+        if let Some(manager) = manager.and_then(|data| data.cookie_manager()) {
+            manager.set_persistent_storage(
+                &cookies.to_string_lossy(),
+                CookiePersistentStorage::Sqlite,
+            );
+        }
     }
 }
 
