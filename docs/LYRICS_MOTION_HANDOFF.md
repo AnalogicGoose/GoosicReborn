@@ -1,5 +1,9 @@
 # Lyrics motion handoff
 
+> **Historical.** A handoff from the 0.4.1 work, last touched on December 14, 2026. The pull
+> requests it names are merged and `platform/macos` is retired. The GPUI shell calls
+> `lyrics_motion` directly. [LYRICS_TIMING.md](LYRICS_TIMING.md) is the current contract.
+
 The optional shared line end landed in #154 on development. The macOS presentation landed
 in #155 on platform/macos. The Windows native port is #158, with GTK fixture compatibility
 in #157. Release preparation targets 0.4.1; publication and the signed Sparkle feed remain

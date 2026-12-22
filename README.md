@@ -160,9 +160,6 @@ The children never communicate directly.
   </picture>
 </p>
 
-The diagram shows the [GPUI interface in development](https://github.com/AnalogicGoose/GoosicReborn/tree/development/apps/goosic-gpui).
-The downloads above use platform-specific interfaces. In GPUI, the shell talks to two private child processes over standard input and output. The service decides which track may play. The web host runs the official player and sends playback events back through the shell.
-
 | Crate | Role |
 | :--- | :--- |
 | [`goosic-gpui`](apps/goosic-gpui/goosic-gpui) | Coordinates windows, user input, playback requests and player events. |
@@ -186,7 +183,7 @@ The downloads above use platform-specific interfaces. In GPUI, the shell talks t
 - **Anonymous catalog reads:** `goosic-catalog` answers *what exists*, never *who may play*. Authenticated library reads stay inside the OS web profile.
 - **Ads are reported, never bypassed:** Advertisement markers are informational metadata passed through the authority without tearing down playback.
 - **A clamped page says so:** Oversized catalog pages are paged or explicitly marked partial rather than presented as complete.
-- **Deep dives:** [Architecture](docs/ARCHITECTURE.md) &middot; [UI Design Contract](docs/UI_DESIGN.md) &middot; [Shell Contract](docs/SHELL_CONTRACT.md) &middot; [Linux Shell Notes](docs/LINUX_SHELL.md) &middot; [Legacy Compatibility](docs/LEGACY_COMPATIBILITY.md) &middot; [Branching Model](docs/BRANCHING.md)
+- **Deep dives:** [Architecture](docs/ARCHITECTURE.md) &middot; [UI Design Contract](docs/UI_DESIGN.md) &middot; [GPUI Shell Plan](docs/GPUI_SHELL_PLAN.md) &middot; [Web Host Protocol](docs/WEB_HOST_PROTOCOL.md) &middot; [Shell Contract](docs/SHELL_CONTRACT.md) &middot; [Linux Shell Notes](docs/LINUX_SHELL.md) &middot; [Legacy Compatibility](docs/LEGACY_COMPATIBILITY.md) &middot; [Branching Model](docs/BRANCHING.md)
 
 </details>
 
@@ -200,32 +197,35 @@ The downloads above use platform-specific interfaces. In GPUI, the shell talks t
 
 ## Building and Testing
 
-Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md) for reporting bugs, sending your first PR, and how work branches flow through `development`, `main`, and `platform/linux`.
+Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md) for reporting bugs, sending your first PR, and how work branches flow through `development` and `main`.
 
-### GPUI development build
+### The GPUI app
 
-Use current stable Rust. The [GPUI workspace](apps/goosic-gpui/Cargo.toml) builds
+This is the app for all three systems, and where new work goes. Use current stable Rust. The [GPUI workspace](apps/goosic-gpui/Cargo.toml) builds
 the interface and web host separately from the root workspace. From the repository
-root, build both helpers before launching the app.
+root, build both helpers before launching the app. A development build looks for the
+service's release build, unless `GOOSIC_SERVICE_PATH` names another.
 
 ```sh
-cargo build --locked -p goosic-service
+cargo build --locked --release -p goosic-service
 cargo build --locked --manifest-path apps/goosic-gpui/Cargo.toml --workspace
 cargo run --locked --manifest-path apps/goosic-gpui/Cargo.toml -p goosic-gpui
+cargo test --locked --manifest-path apps/goosic-gpui/Cargo.toml --workspace
 ```
 
 See the [migration plan](docs/GPUI_SHELL_PLAN.md) and [macOS platform notes](apps/goosic-gpui/MAC_PARITY.md).
 
-### Platform-specific builds
+### The earlier native apps
 
-The GTK commands below require the [Linux branch](https://github.com/AnalogicGoose/GoosicReborn/tree/platform/linux), which contains `apps/goosic-linux`.
+SwiftUI on macOS and WinUI on Windows are what stable 0.4.x releases ship, and receive fixes only.
+The GTK app on Linux is superseded. Its commands below require the [Linux branch](https://github.com/AnalogicGoose/GoosicReborn/tree/platform/linux), which contains `apps/goosic-linux`.
 
 | Environment | Requirements |
 | :--- | :--- |
 | **Rust workspace** | Rust `1.88+` with `rust-src`, `rustfmt`, and `clippy` (`1.92+` for `apps/goosic-linux`) |
 | **macOS** | Xcode with Swift 6 (macOS 14+ target) |
 | **Windows** | .NET 9 &amp; Windows App SDK (see [Windows build notes](apps/goosic-windows/HANDOFF.md)) |
-| **Linux** | GTK 4.20+, WebKitGTK 6, and GStreamer (or GNOME Flatpak SDK; see [Linux shell notes](docs/LINUX_SHELL.md)) |
+| **Linux (GTK)** | GTK 4.20+ and WebKitGTK 6 (or GNOME Flatpak SDK; see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
 ```sh
 make test           # Run Rust tests everywhere + native Swift tests on macOS
@@ -261,4 +261,4 @@ make test-ui-macos     # Run macOS UI tests via XcodeGen + xcodebuild
 
 ## Licensing
 
-GoosicReborn is distributed under the **GNU General Public License v3.0** ([LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Original GoosicReborn code and the root Rust workspace are licensed under the **MIT License** ([LICENSE](LICENSE)), while components ported from the legacy Goosic codebase retain their GPL-3.0 headers and original authors' copyright &#x2014; making the combined program GPL-3.0. See [docs/LEGACY_COMPATIBILITY.md](docs/LEGACY_COMPATIBILITY.md) for the exact migration boundary and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party MIT notices (including Kaset and SparkGlass).
+GoosicReborn is distributed under the **GNU General Public License v3.0** ([LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Original GoosicReborn code and the root Rust workspace are licensed under the **MIT License** ([LICENSE](LICENSE)), while components ported from the legacy Goosic codebase retain their GPL-3.0 headers and original authors' copyright &#x2014; making the combined program GPL-3.0. See [docs/LEGACY_COMPATIBILITY.md](docs/LEGACY_COMPATIBILITY.md) for the exact migration boundary and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices, including SparkGlass (MIT) and GPUI (Apache-2.0).

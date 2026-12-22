@@ -2,9 +2,10 @@
 
 ## SparkGlass
 
-The Linux shell's Liquid Glass material, in `apps/goosic-linux/src/spark_glass/`, is vendored from
-the MIT-licensed [SparkGlass](https://github.com/AnalogicGoose/SparkGlass). Its license is also
-kept beside the files.
+The Liquid Glass material Goosic draws on Windows, Linux and Macs before macOS 26 is the
+MIT-licensed [SparkGlass](https://github.com/AnalogicGoose/SparkGlass). The GPUI shell links it as a
+crate and carries its shaders in `apps/goosic-gpui/vendor/gpui_renderer_wgpu-0.3.0/`. The superseded
+GTK shell uses it too.
 
 Copyright (c) 2026 Analogic Goose
 
@@ -22,3 +23,10 @@ NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPO
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## GPUI
+
+The GPUI shell is built on [GPUI](https://crates.io/crates/gpui) 0.3.0, licensed under the Apache
+License, Version 2.0. Six of its crates are kept in `apps/goosic-gpui/vendor/` with Goosic's changes,
+which `apps/goosic-gpui/vendor/README.md` lists and the source marks. Each crate keeps its
+`LICENSE-APACHE` file beside it.
