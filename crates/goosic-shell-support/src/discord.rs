@@ -23,6 +23,9 @@ pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// Discord listens on the first free one of these.
 pub const SOCKETS: std::ops::Range<u32> = 0..10;
+/// How far the song's start may move before Discord's clock is told again. Less than this is the
+/// player's own estimate wavering; more is a seek, a stall, or the song starting over.
+const DRIFT_MS: i64 = 2_000;
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -38,6 +41,8 @@ pub struct Playing<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     key: (String, i64),
+    /// When the song would have started, had it played straight through, in milliseconds since 1970.
+    started: i64,
     body: Value,
 }
 
@@ -70,13 +75,17 @@ impl Activity {
         }
         Self {
             key: (track.video_id.clone(), duration as i64),
+            started,
             body,
         }
     }
 
-    /// The same song at the same length: only its clock has moved, which Discord counts itself.
-    pub fn same_song(&self, other: &Self) -> bool {
-        self.key == other.key
+    /// Whether Discord already shows this: the same song at the same length, at the same place.
+    /// A song that plays on moves its position and the wall clock together, which Discord counts
+    /// itself. A seek, or the song starting over, moves only the position, and its bar would be
+    /// wrong until the next song.
+    pub fn shows_the_same(&self, other: &Self) -> bool {
+        self.key == other.key && (self.started - other.started).abs() < DRIFT_MS
     }
 }
 
@@ -196,14 +205,28 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_song_is_news() {
+    fn a_new_song_or_a_new_place_in_it_is_news() {
         let one = track("Afterglow");
-        assert!(activity(&one, 1.).same_song(&activity(&one, 50.)));
+        let at = |position: f64, now: u64| {
+            let playing = Playing {
+                track: &one,
+                position,
+                duration: 200.,
+            };
+            Activity::new(&playing, Duration::from_secs(now))
+        };
+        // Playing on: forty-nine seconds later, forty-nine seconds further in.
+        assert!(at(1., 1000).shows_the_same(&at(50., 1049)));
+        // The player's estimate wavers by less than a second.
+        assert!(at(10., 1000).shows_the_same(&at(10.5, 1000)));
+        // A seek, and the song starting over on Repeat One.
+        assert!(!at(1., 1000).shows_the_same(&at(50., 1000)));
+        assert!(!at(199., 1000).shows_the_same(&at(0., 1001)));
         let other = Track {
             video_id: "zyxwvutsrqp".into(),
             ..one.clone()
         };
-        assert!(!activity(&one, 1.).same_song(&activity(&other, 1.)));
+        assert!(!activity(&one, 1.).shows_the_same(&activity(&other, 1.)));
     }
 
     #[test]
