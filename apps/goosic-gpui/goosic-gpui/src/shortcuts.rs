@@ -29,6 +29,18 @@ pub enum Shortcut {
     Back,
 }
 
+#[cfg(target_os = "macos")]
+impl Shortcut {
+    /// Whether what it does is seen in the main window, which may be put away.
+    pub fn shows_the_window(self) -> bool {
+        use Shortcut::*;
+        matches!(
+            self,
+            Search | Find | Lyrics | UpNext | FullPlayer | FullScreen | Sidebar | Settings
+        )
+    }
+}
+
 /// How a menu writes the shortcut `key` makes with the main modifier.
 pub fn hint(key: &str) -> String {
     if cfg!(target_os = "macos") {

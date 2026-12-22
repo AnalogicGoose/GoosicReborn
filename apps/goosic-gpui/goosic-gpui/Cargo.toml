@@ -1,6 +1,6 @@
 [package]
 name = "goosic-gpui"
-description = "Goosic's shell for Windows and Linux, on GPUI with SparkGlass"
+description = "Goosic's shell for macOS, Windows and Linux, on GPUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,3 +25,19 @@ image = { version = "0.25", default-features = false }
 # agent has no jar to share. http_client is the crate GPUI's own HttpClient trait comes from.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 http_client = { package = "gpui_http_client", version = "=0.3.0" }
+
+# AppKit for what GPUI does not wrap (mac.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication", "NSResponder", "NSView", "NSWindow", "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray", "NSBundle", "NSNotification", "NSOperation", "NSSet", "NSString",
+    "NSUserDefaults", "block2",
+] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

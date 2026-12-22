@@ -650,13 +650,16 @@ Play/Pause in the same role. Never reintroduce SwiftCrossUI or a view runtime sh
 Mac to obtain parity. Shared rules belong in Rust/protocol contracts, and each native shell
 renders them.
 
-### The GPUI shell on Windows and Linux
+### The GPUI shell
 
 On 2026-12-20 the owner chose one shell for Windows and Linux: `apps/goosic-gpui`, in Rust on
 GPUI, with its glass drawn by SparkGlass ([GPUI_SHELL_PLAN.md](GPUI_SHELL_PLAN.md)). It replaces
-the WinUI shell at full parity, and the GTK shell. The Mac keeps SwiftUI and Apple's glass, so
-the rule above still holds where it matters: no view runtime is shared with the Mac. For the
-GPUI shell, the Windows and Linux columns of the table above read:
+the WinUI shell at full parity, and the GTK shell. On 2026-12-21 the owner made it the Mac's next
+app too, which ends the rule above against a view runtime shared with the Mac: what the Mac keeps
+is its own system behaviour, not its own screens. There it has AppKit's glass on macOS 26, a menu
+bar, the Mac's keys and window buttons, Now Playing, and a window that closes without stopping the
+music. The SwiftUI app stays the reference and the shipping app until then. For the GPUI shell, the
+Windows and Linux columns of the table above read:
 
 - **Shell and window:** a GPUI window with no title bar of the system's. The page and the sidebar
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,

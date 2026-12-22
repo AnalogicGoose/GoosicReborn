@@ -109,6 +109,9 @@ The two halves are built by scripts that also work locally, which is how they ar
   on GitHub's runners `actool` from 26.4 through 26.6 throws on it ("Could not open Goosic.icon")
   while 26.0 to 26.3 and Xcode 27 succeed, so the release workflow pins Xcode 26.3 rather than
   taking the latest stable one. Try a newer Xcode against the icon before moving the pin.
+  `GOOSIC_MAC_SHELL=gpui` packages the GPUI shell instead, which is the Mac's next app and is not
+  released yet: the same identifier, icon, feed and key, in a zip whose name ends in `-gpui`.
+  `GOOSIC_MAC_ARCHS=arm64` builds one half, for a Mac without the other Rust target.
 - `.\apps\goosic-windows\package.ps1 [-Version …]` — publishes the WinUI shell with .NET and the
   Windows App SDK inside the folder, puts the release service and the rules library beside the
   executable, and zips it. The folder needs nothing installed: WebView2 is part of Windows.

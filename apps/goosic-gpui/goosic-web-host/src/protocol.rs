@@ -53,6 +53,13 @@ pub enum Command {
         #[serde(deserialize_with = "gain")]
         volume: f64,
     },
+    /// What the system's Now Playing shows of the song, and which of its buttons work; nothing to
+    /// clear it. Only WKWebView's host has one to show it in.
+    #[serde(rename = "playback.present")]
+    Present {
+        generation: u64,
+        shown: Option<Shown>,
+    },
     #[serde(rename = "login.begin")]
     Begin { request_id: NonZeroU64 },
     #[serde(rename = "login.commit")]
@@ -73,6 +80,53 @@ pub enum Command {
     },
     #[serde(rename = "quit")]
     Quit {},
+}
+
+/// Confirmed playback, already projected by the shell from Rust's state (`media.rs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Shown {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// An https address, or nothing.
+    #[serde(deserialize_with = "picture")]
+    pub artwork: Option<String>,
+    pub state: Showing,
+    #[serde(deserialize_with = "seconds")]
+    pub position: f64,
+    #[serde(deserialize_with = "seconds")]
+    pub duration: f64,
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Showing {
+    Playing,
+    Paused,
+}
+
+/// A button of the system's media controls, a media key or a headset. It is a request; the shell
+/// decides.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MediaCommand {
+    Play {},
+    Pause {},
+    Stop {},
+    Next {},
+    Previous {},
+    SeekTo {
+        #[serde(deserialize_with = "seconds")]
+        position: f64,
+    },
+    SeekBy {
+        #[serde(deserialize_with = "offset")]
+        offset: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,6 +304,10 @@ pub enum Event {
         generation: u64,
         outcome: Moved,
     },
+    Media {
+        generation: u64,
+        press: MediaCommand,
+    },
     Rejected {
         reason: Rejection,
     },
@@ -409,4 +467,9 @@ checked!(seconds, f64, |v: &f64| v.is_finite() && *v >= 0.0);
 checked!(gain, f64, |v: &f64| (0.0..=1.0).contains(v));
 checked!(name, String, |s: &String| {
     !s.trim().is_empty() && s.len() <= 600 && !s.chars().any(char::is_control)
+});
+checked!(offset, f64, |v: &f64| *v != 0.0 && v.abs() <= 3600.0);
+checked!(picture, Option<String>, |s: &Option<String>| {
+    s.as_ref()
+        .is_none_or(|s| s.starts_with("https://") && s.len() <= 4096)
 });

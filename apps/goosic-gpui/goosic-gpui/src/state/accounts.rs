@@ -399,6 +399,11 @@ impl ShellState {
         self.orders.push(Order::Host(command));
     }
 
+    /// Whether the playback host is up and has said so.
+    pub fn host_is_ready(&self) -> bool {
+        self.host == Host::Ready
+    }
+
     pub(super) fn next_request(&mut self) -> NonZeroU64 {
         self.last_request += 1;
         NonZeroU64::new(self.last_request).expect("counted from one")

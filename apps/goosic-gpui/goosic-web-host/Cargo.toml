@@ -19,6 +19,13 @@ dirs = "6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSError", "NSString"] }
+# The engine wry already links, for the calls it does not wrap (now_playing.rs).
+objc2-web-kit = { version = "0.3", features = [
+    "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler",
+    "WKSecurityOrigin", "WKUserContentController", "WKUserScript", "WKWebView", "block2",
+] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 webkit2gtk = { version = "3.1", features = ["v2_40"] }
