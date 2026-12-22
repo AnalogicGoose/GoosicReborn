@@ -19,8 +19,12 @@ fi
 
 # What this system does not have, from what came along (build-appimage.sh).
 rm -rf "$cache/libraries"
-for name in $(ldd "$usr/libexec/goosic-web-host" "$libs/gstreamer-1.0/libgstalsa.so" 2>/dev/null |
-    awk '/not found/ { print $1 }' | sort -u); do
+missing=$(ldd "$usr/libexec/goosic-web-host" "$libs/gstreamer-1.0/libgstalsa.so" 2>/dev/null |
+    awk '/not found/ { print $1 }' | sort -u)
+# WebKit opens this one by name, so nothing lists it.
+PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null | grep -q 'libGLESv2\.so\.2 ' ||
+    missing="$missing libGLESv2.so.2"
+for name in $missing; do
     [ -e "$usr/lib/fallback/$name" ] || continue
     mkdir -p "$cache/libraries"
     ln -s "$usr/lib/fallback/$name" "$cache/libraries/$name"

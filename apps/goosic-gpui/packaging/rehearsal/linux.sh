@@ -52,7 +52,7 @@ check 'its page was reached, and left cookies in the same jar' '[ "$(sqlite3 "$o
 check 'the Flatpak still has its own' '[ -f "$jar/cookies.sqlite" ] && [ -f "$flatpak/config/goosic/accounts.json" ]'
 timeout 20 "$HOME/Goosic.AppImage" > /dev/null 2>&1
 ps -eo pid,stat,etime,args | grep -E '[u]sr/bin/goosic|[G]oosic.AppImage'
-check 'opening it again does not start a second one' '[ "$(pgrep -cx goosic)" = 1 ]'
+check 'opening it again does not start a second one' '[ "$(alive "usr/bin/goosic$" | wc -l)" -eq 1 ]'
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 pkill -x goosic; sleep 5
 alive "goosic-web-host|goosic-service|WebKit.*Process"
