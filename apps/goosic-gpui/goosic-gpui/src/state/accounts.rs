@@ -3,7 +3,8 @@
 //!
 //! One change runs at a time, and always in the same order: playback is quiet and its lease given
 //! back before Rust is asked to change the account, and the host changes profile only after Rust
-//! has. A change that fails leaves the account that was there.
+//! has. A sign-in is finished only once the host has kept its profile, and nothing of the session
+//! it renews is deleted before that. A change that fails leaves the account that was there.
 use super::playing::Order;
 use super::{ShellState, Unavailable};
 use crate::web_host::protocol::{Command, Event, LoginState, StagedAccount};
@@ -31,6 +32,8 @@ pub(super) enum Work {
     Storing(SignedIn),
     /// Playback is stopping, or Rust is changing the account.
     Changing(Change),
+    /// Rust has made the account active, as this snapshot says, and the host is keeping its profile.
+    Keeping(SignedIn, AccountsSnapshot),
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +48,8 @@ pub(super) struct SignedIn {
 #[derive(Debug, Clone)]
 pub(super) enum Change {
     SignIn(SignedIn),
+    /// Back to the account that was active before a new one whose profile was not kept.
+    Undo(SignedIn),
     /// To an account, or to the guest.
     Switch(Option<String>),
     Remove(AccountSummary),
@@ -82,7 +87,10 @@ impl ShellState {
 
     /// Playback has been told to stop for a change of account.
     pub(super) fn changing_account(&self) -> bool {
-        matches!(self.work, Some(Work::Storing(_) | Work::Changing(_)))
+        matches!(
+            self.work,
+            Some(Work::Storing(_) | Work::Changing(_) | Work::Keeping(..))
+        )
     }
 
     fn may_change_account(&mut self) -> Result<(), Unavailable> {
@@ -166,6 +174,7 @@ impl ShellState {
         };
         let account_id = match change {
             Change::SignIn(signed_in) => Some(signed_in.id.clone()),
+            Change::Undo(_) => self.account().map(|account| account.id.clone()),
             Change::Switch(target) => target.clone(),
             Change::Remove(account) => Some(account.id.clone()),
         };
@@ -215,28 +224,21 @@ impl ShellState {
             (Some(Work::Storing(signed_in) | Work::Changing(Change::SignIn(signed_in))), None) => {
                 self.abandon(signed_in);
             }
+            (Some(Work::Changing(Change::SignIn(signed_in))), Some(snapshot)) => {
+                let request_id = signed_in.request;
+                self.work = Some(Work::Keeping(signed_in, snapshot));
+                if self.host == Host::Ready {
+                    self.tell_host(Command::Commit { request_id });
+                } else {
+                    self.not_kept();
+                }
+            }
+            // Whether or not Rust went back, the new account has no sign-in to keep.
+            (Some(Work::Changing(Change::Undo(signed_in))), _) => self.forget(signed_in),
             (Some(Work::Changing(change)), Some(snapshot)) => {
-                // What the host holds changes hands before the snapshot moves anything to it.
-                if let Change::SignIn(signed_in) = &change {
-                    self.tell_host(Command::Commit {
-                        request_id: signed_in.request,
-                    });
-                }
-                self.session_expired = false;
-                let same = self.account().map(|a| a.webkit_profile_id.clone())
-                    == login::active_account(&snapshot).map(|a| a.webkit_profile_id.clone());
-                self.take_snapshot(snapshot);
-                if same {
-                    // The lease went back, so the queue has nothing playing.
-                    self.go_home();
-                }
+                self.move_to(snapshot);
                 match change {
-                    Change::SignIn(signed_in) => {
-                        if let Some(old) = signed_in.previous {
-                            self.erase(old.webkit_profile_id);
-                        }
-                        self.say(format!("Signed in as {}.", signed_in.name));
-                    }
+                    Change::SignIn(_) | Change::Undo(_) => {}
                     Change::Switch(None) => self.say("Browsing as a guest."),
                     Change::Switch(Some(_)) => {
                         let name = self.account().map(|account| account.display_name.clone());
@@ -259,11 +261,57 @@ impl ShellState {
         }
     }
 
+    /// Moves to the account Rust has made active.
+    fn move_to(&mut self, snapshot: AccountsSnapshot) {
+        self.session_expired = false;
+        let same = self.account().map(|a| a.webkit_profile_id.clone())
+            == login::active_account(&snapshot).map(|a| a.webkit_profile_id.clone());
+        self.take_snapshot(snapshot);
+        if same {
+            // The lease went back, so the queue has nothing playing.
+            self.go_home();
+        }
+    }
+
+    /// The host has kept the new profile, so the sign-in is done and an old one can go.
+    fn kept(&mut self) {
+        let Some(Work::Keeping(signed_in, snapshot)) = self.work.take() else {
+            return;
+        };
+        self.move_to(snapshot);
+        if let Some(old) = signed_in.previous {
+            self.erase(old.webkit_profile_id);
+        }
+        self.say(format!("Signed in as {}.", signed_in.name));
+    }
+
+    /// The host could not keep the new profile, which is gone. Rust has it active already.
+    fn not_kept(&mut self) {
+        match self.work.take() {
+            // The same account, so its earlier profile is all there is to put back.
+            Some(Work::Keeping(signed_in, _)) if signed_in.previous.is_some() => {
+                self.forget(signed_in)
+            }
+            Some(Work::Keeping(signed_in, _)) => self.quiet(Change::Undo(signed_in)),
+            work => self.work = work,
+        }
+    }
+
+    /// Whether the host is keeping the profile of this request.
+    fn keeping(&self, request_id: NonZeroU64) -> bool {
+        matches!(&self.work, Some(Work::Keeping(signed_in, _)) if signed_in.request == request_id)
+    }
+
     /// A sign-in that could not be stored or activated keeps nothing.
     fn abandon(&mut self, signed_in: SignedIn) {
         self.tell_host(Command::Cancel {
             request_id: signed_in.request,
         });
+        self.forget(signed_in);
+    }
+
+    /// Takes back what was stored of a sign-in that did not finish.
+    fn forget(&mut self, signed_in: SignedIn) {
         self.say("Goosic couldn't finish signing in. Try again.");
         if let Some(connection) = &self.connection {
             let (command, payload) = match &signed_in.previous {
@@ -328,6 +376,23 @@ impl ShellState {
         }
     }
 
+    /// The host staged this sign-in, and Rust was asked to store it.
+    #[cfg(test)]
+    pub(super) fn stored_for_test(
+        &mut self,
+        request: NonZeroU64,
+        id: &str,
+        name: &str,
+        previous: Option<AccountSummary>,
+    ) {
+        self.work = Some(Work::Storing(SignedIn {
+            request,
+            id: id.into(),
+            name: name.into(),
+            previous,
+        }));
+    }
+
     /// Everything the web host says that is not about the song playing.
     pub fn hear(&mut self, event: Event) {
         match event {
@@ -340,6 +405,13 @@ impl ShellState {
                 request_id,
                 account,
             } => self.staged(request_id, account),
+            Event::Login { request_id, state } if self.keeping(request_id) => {
+                if state == LoginState::SignedIn {
+                    self.kept();
+                } else {
+                    self.not_kept();
+                }
+            }
             Event::Login { request_id, state } => {
                 let ours = matches!(&self.work,
                     Some(Work::SigningIn { request, .. }) if *request == request_id);
@@ -373,6 +445,9 @@ impl ShellState {
                     self.work = None;
                     self.say("Goosic can't open the sign-in window right now.");
                 }
+                if self.keeping(request_id) {
+                    self.not_kept();
+                }
                 self.personal_failed(request_id, code);
             }
             _ => {}
@@ -387,6 +462,7 @@ impl ShellState {
         if matches!(self.work, Some(Work::SigningIn { .. })) {
             self.work = None;
         }
+        self.not_kept();
         self.fail_personal();
     }
 
