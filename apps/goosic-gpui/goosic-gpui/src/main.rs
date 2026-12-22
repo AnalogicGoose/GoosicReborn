@@ -45,6 +45,7 @@ mod sidebar;
 // The Mac opens the copy that is running.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod single;
+mod typeface;
 // The Mac has Sparkle.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;

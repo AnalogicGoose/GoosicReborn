@@ -2415,6 +2415,7 @@ dependencies = [
  "ureq",
  "uuid",
  "winresource",
+ "zed-font-kit",
 ]
 
 [[package]]
