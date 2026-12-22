@@ -60,7 +60,7 @@
 
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
-- **Latest stable:** **0.4.7** (macOS and Windows)
+- **Latest stable:** **0.4.8** (macOS and Windows) &#x2014; a mini player that floats above your other windows, recovery for songs that stall, a queue that survives a restart, and steadier lyrics.
 - **Latest experimental:** **0.5.0 beta 1** (macOS, Windows, and Linux) &#x2014; one new app on all three, with a new full player, a floating sidebar, and an AppImage for Linux.
 
 | Platform | Status | What to download |
@@ -103,7 +103,7 @@ chmod +x Goosic-0.5.0-beta.1-linux-x86_64.AppImage
   <tr>
     <td width="50%" valign="top">
       <h3>Desktop controls</h3>
-      <p>Since 0.5.0 beta 1, one GPUI interface brings the same player, search and queue controls to all three desktops. Stable 0.4.7 still uses SwiftUI and AppKit on macOS and WinUI 3 on Windows.</p>
+      <p>Since 0.5.0 beta 1, one GPUI interface brings the same player, search and queue controls to all three desktops. Stable 0.4.8 still uses SwiftUI and AppKit on macOS and WinUI 3 on Windows.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Live Catalog &amp; Instant Search</h3>
@@ -143,7 +143,7 @@ chmod +x Goosic-0.5.0-beta.1-linux-x86_64.AppImage
 ## Architecture
 
 The [GPUI desktop app](apps/goosic-gpui) shares one Rust interface across macOS,
-Windows and Linux, and ships since 0.5.0 beta 1. Stable 0.4.7 still uses the
+Windows and Linux, and ships since 0.5.0 beta 1. Stable 0.4.8 still uses the
 platform-specific interfaces.
 
 The shell starts two private child processes. It asks `goosic-service` for
