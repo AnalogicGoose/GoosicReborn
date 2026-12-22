@@ -9,7 +9,12 @@ pub const ROW_DELAY_MS: u64 = 50;
 pub const MAX_DELAYED_ROWS: usize = 10;
 pub const ROW_SPRING_PERIOD: f64 = 0.4;
 pub const ANCHOR: f64 = 0.36;
-pub const PAUSED_COVER_SCALE: f64 = 0.74;
+/// The brightness of what has not been sung yet in the line that is being sung.
+pub const UNSUNG_OPACITY: f64 = 0.4;
+/// The soft leading edge of the sweep, in multiples of the font size.
+pub const FEATHER_EM: f64 = 0.5;
+/// How far a word rises as it is sung, in multiples of the font size.
+pub const LIFT_EM: f64 = 0.05;
 pub const REST_MIN_MS: i64 = 1_000;
 pub const INTERLUDE_MIN_MS: i64 = 4_000;
 /// How far the presentation may run ahead of the last confirmed playback position, in seconds.
@@ -36,6 +41,101 @@ impl Sweep {
         }
         ((position_ms - self.start_ms) / (self.end_ms - self.start_ms)).clamp(0.0, 1.0)
     }
+
+    pub fn duration_ms(self) -> f64 {
+        self.end_ms - self.start_ms
+    }
+
+    /// The word's rise, eased out over at least a second, and kept once reached.
+    pub fn lift(self, position_ms: f64) -> f64 {
+        if !position_ms.is_finite() {
+            return 0.0;
+        }
+        let x = ((position_ms - self.start_ms) / self.duration_ms().max(1_000.0)).clamp(0.0, 1.0);
+        1.0 - (1.0 - x) * (1.0 - x)
+    }
+
+    /// Whether the word is held long enough to be emphasised, and how strongly. One shorter than a
+    /// second, or that is a single letter or a long phrase, is only swept.
+    pub fn held(self, characters: usize) -> Option<Held> {
+        if self.duration_ms() < 1_000.0 || !(2..=7).contains(&characters) {
+            return None;
+        }
+        let shaped = |value: f64| {
+            if value <= 1.0 {
+                value.powi(3)
+            } else {
+                value.sqrt()
+            }
+        };
+        Some(Held {
+            amount: (shaped(self.duration_ms() / 2_000.0) * 0.6).min(1.2),
+            glow: (shaped(self.duration_ms() / 3_000.0) * 0.5).min(0.8),
+        })
+    }
+}
+
+/// How a held word's letters swell and glow, one after another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    /// How strongly the letters swell, from 0 to 1.2.
+    pub amount: f64,
+    /// The glow at its strongest, from 0 to 0.8.
+    pub glow: f64,
+}
+
+/// One held letter at a moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Letter {
+    pub scale: f64,
+    /// Its rise beyond the word's, in multiples of the font size.
+    pub rise_em: f64,
+    /// The opacity of its glow.
+    pub glow: f64,
+}
+
+impl Held {
+    pub fn letter(self, index: usize, count: usize, sweep: Sweep, position_ms: f64) -> Letter {
+        let duration = sweep.duration_ms();
+        if !position_ms.is_finite() || duration <= 0.0 {
+            return Letter {
+                scale: 1.0,
+                rise_em: 0.0,
+                glow: 0.0,
+            };
+        }
+        let delay = duration / 2.5 / count.max(1) as f64 * index as f64;
+        let x = ((position_ms - sweep.start_ms - delay) / duration).clamp(0.0, 1.0);
+        let bell = (x * std::f64::consts::PI).sin();
+        Letter {
+            scale: 1.0 + 0.1 * self.amount * bell,
+            rise_em: LIFT_EM * bell * (self.amount * 2.0).min(1.0),
+            glow: self.glow * bell,
+        }
+    }
+}
+
+/// How much of a followed column is seen at `part` of the way down it: lines come out of nothing
+/// at the top and thin out towards the bottom, slowly in the full player.
+pub fn edge_opacity(part: f64, immersive: bool) -> f64 {
+    let stops: &[(f64, f64)] = if immersive {
+        &[
+            (0.0, 0.0),
+            (0.16, 1.0),
+            (0.58, 1.0),
+            (0.82, 0.35),
+            (1.0, 0.0),
+        ]
+    } else {
+        &[(0.0, 0.0), (0.1, 1.0), (0.86, 1.0), (1.0, 0.0)]
+    };
+    stops
+        .windows(2)
+        .find(|pair| (pair[0].0..=pair[1].0).contains(&part))
+        .map_or(0.0, |pair| {
+            let along = (part - pair[0].0) / (pair[1].0 - pair[0].0);
+            pair[0].1 + (pair[1].1 - pair[0].1) * along
+        })
 }
 
 /// Start-only words use the next supplied start, capped at 2.5 seconds. The last uses the
@@ -331,6 +431,53 @@ mod tests {
         assert_eq!(spans[0].progress(f64::NAN), 0.0);
         line.end_ms = None;
         assert_eq!(sweeps(&line)[3].end_ms, 5_450.0);
+    }
+
+    #[test]
+    fn a_word_rises_once_and_stays_up() {
+        let sweep = Sweep {
+            start_ms: 1_000.0,
+            end_ms: 1_200.0,
+            supplied: false,
+        };
+        let lifts = [900.0, 1_500.0, 2_000.0, 60_000.0].map(|at| sweep.lift(at));
+        assert_eq!(lifts, [0.0, 0.75, 1.0, 1.0]);
+        assert_eq!(sweep.lift(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn only_a_short_word_held_for_a_second_is_emphasised() {
+        let sweep = |end_ms: f64| Sweep {
+            start_ms: 0.0,
+            end_ms,
+            supplied: true,
+        };
+        assert!(sweep(999.0).held(4).is_none());
+        assert!(sweep(2_000.0).held(1).is_none());
+        assert!(sweep(2_000.0).held(8).is_none());
+        let held = sweep(2_000.0).held(4).unwrap();
+        assert!((held.amount - 0.6).abs() < 1e-9);
+        assert!(sweep(1_000.0).held(4).unwrap().amount < held.amount);
+        let long = sweep(60_000.0).held(4).unwrap();
+        assert!(long.amount <= 1.2 && long.glow <= 0.8);
+        // A letter is at rest before its turn and after it, and swells in between.
+        let before = held.letter(3, 4, sweep(2_000.0), 0.0);
+        assert_eq!((before.scale, before.glow), (1.0, 0.0));
+        let peak = held.letter(0, 4, sweep(2_000.0), 1_000.0);
+        assert!((peak.scale - 1.06).abs() < 1e-9 && (peak.glow - held.glow).abs() < 1e-9);
+        let after = held.letter(0, 4, sweep(2_000.0), 9_000.0);
+        assert!((after.scale - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_column_fades_at_both_ends() {
+        for immersive in [true, false] {
+            assert_eq!(edge_opacity(0.0, immersive), 0.0);
+            assert_eq!(edge_opacity(ANCHOR, immersive), 1.0);
+            assert!(edge_opacity(1.0, immersive).abs() < 1e-9);
+            assert_eq!(edge_opacity(1.4, immersive), 0.0);
+        }
+        assert!((edge_opacity(0.82, true) - 0.35).abs() < 1e-9);
     }
 
     #[test]

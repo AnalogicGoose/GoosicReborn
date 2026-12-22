@@ -1,0 +1,754 @@
+//! The account's own side of YouTube Music: what it read and what it changed, through the web
+//! host. Nothing is shown as changed before the account says it is, because YouTube Music answers
+//! a change it refuses much like one it makes.
+use super::accounts::Host;
+use super::navigation::Direction;
+use super::place::{bare_playlist, Section};
+use super::playing::queued;
+use super::{Place, ShellState, Unavailable};
+use crate::web_host::protocol::{
+    Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
+};
+use goosic_protocol::CatalogPage;
+use goosic_shell_support::catalog::{PageView, Track};
+use goosic_shell_support::navigation::{EntityReference, Route};
+use goosic_shell_support::queue_engine;
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+
+/// The account's list of what it liked.
+pub const LIKED_MUSIC: &str = "LM";
+
+/// What a request to the host was for.
+#[derive(Debug, Clone)]
+pub(super) enum Asked {
+    Page {
+        ticket: u64,
+        place: Place,
+    },
+    /// The next part of the page on screen.
+    More(u64),
+    Radio(u64),
+    /// The first part of Liked Music, for the hearts it lights.
+    Likes,
+    Playlists,
+    Change(Change, String),
+    /// The account's own picture.
+    Picture,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Playlists {
+    #[default]
+    Unknown,
+    Loading,
+    Known,
+    Failed,
+}
+
+/// What this session knows of the account's library.
+#[derive(Default)]
+pub struct Library {
+    pub playlists: Vec<OwnPlaylist>,
+    pub playlists_are: Playlists,
+    ratings: HashMap<String, Rating>,
+    saved: HashMap<String, bool>,
+    subscriptions: HashMap<String, bool>,
+}
+
+impl ShellState {
+    pub(super) fn forget_library(&mut self) {
+        self.library = Library::default();
+        self.copies.clear();
+        // What was asked for one account must never reach the next one's profile.
+        self.waiting.clear();
+        self.fail_personal();
+    }
+
+    /// Reads what every screen may need of a newly active account.
+    pub(super) fn read_library(&mut self) {
+        if self.personal() {
+            self.load_user_playlists();
+            self.read(liked_music(), None, Asked::Likes);
+            self.ask_host(Asked::Picture, |request_id| Command::Picture { request_id });
+        }
+    }
+
+    /// Asks the active account's reader. False, with nothing sent, when there is none.
+    pub(super) fn read(&mut self, reader: Reader, cursor: Option<NonZeroU64>, for_: Asked) -> bool {
+        self.ask_host(for_, |request_id| Command::Read {
+            request_id,
+            reader,
+            cursor,
+        })
+    }
+
+    fn ask_host(&mut self, asked: Asked, command: impl FnOnce(NonZeroU64) -> Command) -> bool {
+        if !self.personal() || self.host == Host::Gone {
+            return false;
+        }
+        let request = self.next_request();
+        self.asked.insert(request, asked);
+        let command = command(request);
+        if self.open_profile.is_some() {
+            self.tell_host(command);
+        } else {
+            self.waiting.push(command);
+        }
+        true
+    }
+
+    /// Nothing asked so far will be answered.
+    pub(super) fn fail_personal(&mut self) {
+        let asked = std::mem::take(&mut self.asked);
+        for (_, asked) in asked {
+            self.not_answered(asked);
+        }
+    }
+
+    pub(super) fn personal_failed(&mut self, request: NonZeroU64, code: Code) {
+        let Some(asked) = self.asked.remove(&request) else {
+            return;
+        };
+        if code == Code::SignedOut && !self.session_expired {
+            self.session_expired = true;
+            self.library = Library::default();
+            self.copies.clear();
+            self.say("Your YouTube Music session ended. Sign in again from the account menu.");
+        }
+        let more = matches!(asked, Asked::More(ticket) if self.current_page_request(ticket));
+        self.not_answered(asked);
+        // The host let the cursor go. Asking with it again would be refused every time.
+        if more && code == Code::InvalidCommand && self.lose_way_on() {
+            self.refresh_page();
+        }
+    }
+
+    fn not_answered(&mut self, asked: Asked) {
+        match asked {
+            Asked::Page { ticket, place } => {
+                // What the public catalog also has, it can still answer.
+                if self.current_page_request(ticket) && !self.read_catalog(ticket, &place) {
+                    self.finish_page(ticket, None);
+                }
+            }
+            Asked::More(ticket) => {
+                self.finish_page(ticket, None);
+            }
+            Asked::Radio(request) => {
+                self.dispatch(queue_engine::Command::RadioFailed { request }, Vec::new())
+            }
+            Asked::Playlists => self.library.playlists_are = Playlists::Failed,
+            Asked::Change(change, _) => {
+                self.changing.retain(|one| *one != change);
+                if !self.session_expired {
+                    self.say("YouTube Music didn't make that change. Try again.");
+                }
+            }
+            Asked::Likes | Asked::Picture => {}
+        }
+    }
+
+    pub(super) fn personal_page(
+        &mut self,
+        request: NonZeroU64,
+        page: CatalogPage,
+        entries: Vec<Option<String>>,
+        cursor: Option<NonZeroU64>,
+    ) {
+        match self.asked.remove(&request) {
+            Some(Asked::Page { ticket, place }) => {
+                let empty = page.tracks.is_empty() && page.shelves.is_empty();
+                // An entity the account will not serve comes back valid and empty. The public
+                // catalog may still have it.
+                if empty
+                    && matches!(place, Place::Entity { .. })
+                    && self.current_page_request(ticket)
+                    && self.read_catalog(ticket, &place)
+                {
+                    return;
+                }
+                if place.is_liked_music() {
+                    self.learn_likes(&page);
+                }
+                self.finish_personal(ticket, page, entries, cursor);
+            }
+            Some(Asked::More(ticket)) => {
+                self.finish_personal(ticket, page, entries, cursor);
+            }
+            Some(Asked::Radio(request)) => {
+                let mut page = page;
+                page.next_cursor = cursor.map(|handle| handle.to_string());
+                self.radio_answered(request, Some(page));
+            }
+            Some(Asked::Likes) => self.learn_likes(&page),
+            _ => {}
+        }
+    }
+
+    /// The account's picture as its own page shows it. One that is new is kept with the account.
+    pub(super) fn personal_picture(&mut self, request: NonZeroU64, picture: Option<String>) {
+        let asked = self.asked.remove(&request);
+        if let (Some(Asked::Picture), Some(picture)) = (asked, picture) {
+            self.keep_picture(picture);
+        }
+    }
+
+    fn learn_likes(&mut self, page: &CatalogPage) {
+        for id in page
+            .tracks
+            .iter()
+            .filter_map(|track| track.video_id.clone())
+        {
+            // A choice made since is newer than the page.
+            self.library.ratings.entry(id).or_insert(Rating::Like);
+        }
+    }
+
+    pub(super) fn fetch_personal_radio(
+        &mut self,
+        request: u64,
+        video_id: String,
+        cursor: Option<String>,
+    ) -> bool {
+        let cursor = match cursor.map(|text| text.parse()) {
+            None => None,
+            Some(Ok(handle)) => Some(handle),
+            Some(Err(_)) => return false,
+        };
+        self.read(Reader::Radio { video_id }, cursor, Asked::Radio(request))
+    }
+
+    // ---- Changes ----------------------------------------------------------------------------
+
+    /// Asks for one change, and says `done` once the account has made it.
+    fn change(&mut self, change: Change, done: String) -> Result<(), Unavailable> {
+        if self.changing.contains(&change) {
+            return Ok(());
+        }
+        let sent = {
+            let change = change.clone();
+            self.ask_host(Asked::Change(change.clone(), done), |request_id| {
+                Command::Change { request_id, change }
+            })
+        };
+        if !sent {
+            self.say(if self.session_expired {
+                "Your YouTube Music session ended. Sign in again to change your library."
+            } else {
+                "Sign in to change your library."
+            });
+            return Err(Unavailable("account"));
+        }
+        self.changing.push(change);
+        Ok(())
+    }
+
+    /// Whether this playlist's or artist's own change is on its way, so its button waits.
+    pub fn is_changing(&self, id: &str) -> bool {
+        self.changing.iter().any(|change| match change {
+            Change::RatePlaylist { playlist_id, .. } => playlist_id == bare_playlist(id),
+            Change::SetSubscription { channel_id, .. } => channel_id == id,
+            _ => false,
+        })
+    }
+
+    pub(super) fn personal_changed(
+        &mut self,
+        request: NonZeroU64,
+        playlist_id: Option<String>,
+        playlists: Vec<OwnPlaylist>,
+    ) {
+        let (change, done) = match self.asked.remove(&request) {
+            Some(Asked::Playlists) => {
+                self.library.playlists = playlists;
+                self.library.playlists_are = Playlists::Known;
+                return;
+            }
+            Some(Asked::Change(change, done)) => (change, done),
+            _ => return,
+        };
+        self.changing.retain(|one| *one != change);
+        self.say(done);
+        let page = self.page_playlist().map(str::to_owned);
+        let on_page = |id: &str| page.as_deref() == Some(id);
+        match change {
+            Change::RateTrack { video_id, status } => {
+                if on_page(LIKED_MUSIC) && status != Rating::Like {
+                    self.drop_rows(&video_id);
+                }
+                self.library.ratings.insert(video_id, status);
+                self.copies.remove(&liked_music_place().key());
+            }
+            Change::RatePlaylist { playlist_id, saved } => {
+                self.library.saved.insert(playlist_id, saved);
+                self.library_changed();
+            }
+            Change::SetSubscription {
+                channel_id,
+                subscribed,
+            } => {
+                self.library.subscriptions.insert(channel_id, subscribed);
+                self.library_changed();
+            }
+            Change::AddToPlaylist { playlist_id, .. } => {
+                self.copies.retain(|key, _| !is_playlist(key, &playlist_id));
+                if on_page(&playlist_id) {
+                    self.refresh_page();
+                }
+            }
+            Change::RemoveFromPlaylist {
+                playlist_id,
+                set_video_id,
+                ..
+            } => {
+                self.copies.retain(|key, _| !is_playlist(key, &playlist_id));
+                if on_page(&playlist_id) {
+                    if let (Some(row), Some(page)) =
+                        (self.entry_row(&set_video_id), self.page.as_mut())
+                    {
+                        page.tracks.remove(row);
+                        self.row_entries.remove(row);
+                    }
+                }
+            }
+            Change::MovePlaylistItem {
+                playlist_id,
+                set_video_id,
+                successor_set_video_id,
+            } => {
+                self.copies.retain(|key, _| !is_playlist(key, &playlist_id));
+                if on_page(&playlist_id) {
+                    self.move_row(&set_video_id, successor_set_video_id.as_deref());
+                }
+            }
+            Change::CreatePlaylist { title, .. } => {
+                self.load_user_playlists();
+                self.library_changed();
+                if let Some(id) = playlist_id {
+                    self.created = Some((id, title));
+                }
+            }
+            Change::RenamePlaylist { playlist_id, title } => {
+                if on_page(&playlist_id) {
+                    if let Some(page) = &mut self.page {
+                        page.title = title;
+                    }
+                }
+                self.load_user_playlists();
+                self.library_changed();
+            }
+            Change::DeletePlaylist { playlist_id } => {
+                self.library.playlists.retain(|one| one.id != playlist_id);
+                self.load_user_playlists();
+                self.library_changed();
+                self.history.retain(|key| !is_playlist(key, &playlist_id));
+                if on_page(&playlist_id) {
+                    let _ =
+                        self.browse(Place::Library(Section::Playlists).key(), Direction::Replace);
+                }
+            }
+            Change::SetPlaylistPrivacy { .. } | Change::ListUserPlaylists {} => {}
+        }
+    }
+
+    /// The library's lists are out of date. The one on screen is read again behind the listener.
+    fn library_changed(&mut self) {
+        self.copies
+            .retain(|key, _| !matches!(Place::parse(key), Some(Place::Library(_))));
+        if matches!(Place::parse(&self.route), Some(Place::Library(_))) {
+            self.refresh_page();
+        }
+    }
+
+    fn drop_rows(&mut self, video_id: &str) {
+        let Some(page) = &mut self.page else { return };
+        while let Some(row) = page.tracks.iter().position(|one| one.video_id == video_id) {
+            page.tracks.remove(row);
+            self.row_entries.remove(row);
+        }
+    }
+
+    fn entry_row(&self, set_video_id: &str) -> Option<usize> {
+        self.row_entries
+            .iter()
+            .position(|entry| entry.as_deref() == Some(set_video_id))
+    }
+
+    fn move_row(&mut self, set_video_id: &str, before: Option<&str>) {
+        let Some(from) = self.entry_row(set_video_id) else {
+            return;
+        };
+        let Some(page) = &mut self.page else { return };
+        let (track, entry) = (page.tracks.remove(from), self.row_entries.remove(from));
+        let to = before
+            .and_then(|id| {
+                self.row_entries
+                    .iter()
+                    .position(|entry| entry.as_deref() == Some(id))
+            })
+            .unwrap_or(self.row_entries.len());
+        page.tracks.insert(to, track);
+        self.row_entries.insert(to, entry);
+    }
+
+    /// ShellViewModel.Account.cs:830 LoadUserPlaylistsAsync
+    pub fn load_user_playlists(&mut self) {
+        if self.library.playlists_are == Playlists::Loading {
+            return;
+        }
+        let sent = self.ask_host(Asked::Playlists, |request_id| Command::Change {
+            request_id,
+            change: Change::ListUserPlaylists {},
+        });
+        if sent {
+            self.library.playlists_are = Playlists::Loading;
+        }
+    }
+
+    /// ShellViewModel.Account.cs:886 RateAsync
+    pub fn rate(&mut self, track: &Track, status: Rating) -> Result<(), Unavailable> {
+        let title = &track.title;
+        let done = match status {
+            Rating::Like => format!("Added “{title}” to your liked music."),
+            Rating::Dislike => format!("You won't be recommended “{title}” as often."),
+            Rating::Indifferent => format!("Removed your rating from “{title}”."),
+        };
+        let video_id = track.video_id.clone();
+        self.change(Change::RateTrack { video_id, status }, done)
+    }
+
+    /// Chooses a rating, or takes it back when it is already the one chosen.
+    /// ShellViewModel.Account.cs:912 ToggleNowPlayingRatingAsync
+    pub fn toggle_rating(&mut self, track: &Track, status: Rating) -> Result<(), Unavailable> {
+        let chosen = self.rating_of(&track.video_id) == status;
+        self.rate(track, if chosen { Rating::Indifferent } else { status })
+    }
+
+    /// ShellViewModel.Account.cs:908 RatingOf. What this session has learned; a song it has not
+    /// is not known to be liked.
+    pub fn rating_of(&self, video_id: &str) -> Rating {
+        self.library
+            .ratings
+            .get(video_id)
+            .copied()
+            .unwrap_or(Rating::Indifferent)
+    }
+
+    /// ShellViewModel.Account.cs:923 AddToPlaylistAsync
+    pub fn add_to_playlist(
+        &mut self,
+        playlist: &OwnPlaylist,
+        track: &Track,
+    ) -> Result<(), Unavailable> {
+        self.change(
+            Change::AddToPlaylist {
+                playlist_id: bare_playlist(&playlist.id).to_owned(),
+                video_id: track.video_id.clone(),
+            },
+            format!("Saved “{}” to {}.", track.title, playlist.title),
+        )
+    }
+
+    /// The playlist on screen, by its bare id.
+    pub fn page_playlist(&self) -> Option<&str> {
+        self.shown_playlist.as_deref()
+    }
+
+    /// The playlist on screen is one this account may edit, and holds entries it can name.
+    pub fn can_edit_page(&self) -> bool {
+        self.page_playlist()
+            .is_some_and(|id| self.owns_playlist(id))
+            && self.row_entries.iter().any(Option::is_some)
+    }
+
+    /// Removes the song at this row, and only this occurrence of it.
+    /// ShellViewModel.Account.cs:930 RemoveFromPagePlaylistAsync
+    /// ShellViewModel.PlaylistEditing.cs:123 RemoveSelectedAsync
+    pub fn remove_from_page_playlist(&mut self, row: usize) -> Result<(), Unavailable> {
+        let (playlist_id, track, set_video_id) = self.page_entry(row)?;
+        let done = format!("Removed “{}” from this playlist.", track.title);
+        self.change(
+            Change::RemoveFromPlaylist {
+                playlist_id,
+                video_id: track.video_id,
+                set_video_id,
+            },
+            done,
+        )
+    }
+
+    fn page_entry(&self, row: usize) -> Result<(String, Track, String), Unavailable> {
+        let found = (|| {
+            Some((
+                self.page_playlist()
+                    .filter(|id| self.owns_playlist(id))?
+                    .to_owned(),
+                self.page.as_ref()?.tracks.get(row)?.clone(),
+                self.row_entries.get(row)?.clone()?,
+            ))
+        })();
+        found.ok_or(Unavailable("playlist entry"))
+    }
+
+    /// ShellViewModel.PlaylistEditing.cs:169 MoveSelectedAsync
+    pub fn move_in_page_playlist(&mut self, row: usize, up: bool) -> Result<(), Unavailable> {
+        let (playlist_id, track, set_video_id) = self.page_entry(row)?;
+        // Before the row above, or before the one after the row below.
+        let before = if up {
+            row.checked_sub(1)
+        } else {
+            Some(row + 2)
+        };
+        let before = before.ok_or(Unavailable("first row"))?;
+        let successor = self.row_entries.get(before).cloned().flatten();
+        if !up && successor.is_none() && self.next_cursor.is_some() {
+            // "The end" is not the end of what is loaded.
+            return Err(Unavailable("rows not loaded"));
+        }
+        let done = format!("Moved “{}”.", track.title);
+        self.change(
+            Change::MovePlaylistItem {
+                playlist_id,
+                set_video_id,
+                successor_set_video_id: successor,
+            },
+            done,
+        )
+    }
+
+    /// ShellViewModel.Account.cs:951 CreatePlaylistAsync
+    pub fn create_playlist(
+        &mut self,
+        title: &str,
+        privacy: Privacy,
+        first: Option<&Track>,
+    ) -> Result<(), Unavailable> {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return Err(Unavailable("name"));
+        }
+        let done = match first {
+            Some(track) => format!("Saved “{}” to the new playlist {title}.", track.title),
+            None => format!("Created “{title}”."),
+        };
+        self.change(
+            Change::CreatePlaylist {
+                title,
+                privacy,
+                video_ids: first.iter().map(|track| track.video_id.clone()).collect(),
+            },
+            done,
+        )
+    }
+
+    /// The playlist just created, once.
+    pub fn take_created(&mut self) -> Option<(String, String)> {
+        self.created.take()
+    }
+
+    /// ShellViewModel.Account.cs:964 RenamePagePlaylistAsync
+    pub fn rename_playlist(&mut self, id: &str, title: &str) -> Result<(), Unavailable> {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return Err(Unavailable("name"));
+        }
+        let done = format!("Renamed to “{title}”.");
+        let playlist_id = bare_playlist(id).to_owned();
+        self.change(Change::RenamePlaylist { playlist_id, title }, done)
+    }
+
+    /// ShellViewModel.Account.cs:979 SetPagePlaylistPrivacyAsync
+    pub fn set_playlist_privacy(&mut self, id: &str, privacy: Privacy) -> Result<(), Unavailable> {
+        let word = match privacy {
+            Privacy::Private => "private",
+            Privacy::Unlisted => "unlisted",
+            Privacy::Public => "public",
+        };
+        let playlist_id = bare_playlist(id).to_owned();
+        self.change(
+            Change::SetPlaylistPrivacy {
+                playlist_id,
+                privacy,
+            },
+            format!("This playlist is now {word}."),
+        )
+    }
+
+    /// There is no way back upstream; the screen confirms first.
+    /// ShellViewModel.Account.cs:986 DeletePlaylistAsync
+    pub fn delete_playlist(&mut self, id: &str, title: &str) -> Result<(), Unavailable> {
+        let playlist_id = bare_playlist(id).to_owned();
+        self.change(
+            Change::DeletePlaylist { playlist_id },
+            format!("Deleted “{title}”."),
+        )
+    }
+
+    /// Saves a playlist someone else made to the library, or removes it.
+    /// ShellViewModel.Account.cs:1003 SavePlaylistAsync
+    pub fn save_playlist(&mut self, id: &str, title: &str, saved: bool) -> Result<(), Unavailable> {
+        let done = if saved {
+            format!("Saved “{title}” to your library.")
+        } else {
+            format!("Removed “{title}” from your library.")
+        };
+        let playlist_id = bare_playlist(id).to_owned();
+        self.change(Change::RatePlaylist { playlist_id, saved }, done)
+    }
+
+    pub fn is_saved(&self, playlist: &str) -> bool {
+        let known = self.library.saved.get(bare_playlist(playlist));
+        known.copied().unwrap_or(false)
+    }
+
+    /// ShellViewModel.Account.cs:1025 FollowArtistAsync
+    pub fn follow_artist(
+        &mut self,
+        channel_id: &str,
+        name: &str,
+        subscribed: bool,
+    ) -> Result<(), Unavailable> {
+        let done = if subscribed {
+            format!("Subscribed to {name}.")
+        } else {
+            format!("Unsubscribed from {name}.")
+        };
+        let channel_id = channel_id.to_owned();
+        self.change(
+            Change::SetSubscription {
+                channel_id,
+                subscribed,
+            },
+            done,
+        )
+    }
+
+    pub fn is_subscribed(&self, channel_id: &str) -> bool {
+        let known = self.library.subscriptions.get(channel_id);
+        known.copied().unwrap_or(false)
+    }
+
+    /// Liked Music is the account's own list, and is neither saved nor removed.
+    pub fn is_liked_playlist(&self, id: &str) -> bool {
+        bare_playlist(id) == LIKED_MUSIC
+    }
+
+    /// ShellViewModel.Account.cs:1062 OwnsPlaylist
+    pub fn owns_playlist(&self, id: &str) -> bool {
+        self.own_playlist(id).is_some()
+    }
+
+    pub fn own_playlist(&self, id: &str) -> Option<&OwnPlaylist> {
+        let bare = bare_playlist(id);
+        self.library
+            .playlists
+            .iter()
+            .find(|one| bare_playlist(&one.id) == bare)
+    }
+
+    /// ShellViewModel.Account.cs:564 ShowLibrarySectionAsync
+    /// ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync
+    pub fn show_library_section(&mut self, section: Section) -> Result<(), Unavailable> {
+        let here = matches!(
+            Place::parse(self.loading().unwrap_or(&self.route)),
+            Some(Place::Library(_))
+        );
+        // The library's lists are one page: Back leaves it.
+        let direction = if here {
+            Direction::Replace
+        } else {
+            Direction::Push
+        };
+        self.browse(Place::Library(section).key(), direction)
+    }
+}
+
+fn is_playlist(key: &str, id: &str) -> bool {
+    matches!(Place::parse(key), Some(Place::Entity { entity: EntityReference::Playlist(one), .. })
+        if bare_playlist(&one) == id)
+}
+
+pub(super) fn liked_music_place() -> Place {
+    Place::Entity {
+        entity: EntityReference::Playlist(LIKED_MUSIC.into()),
+        title: "Liked Music".into(),
+    }
+}
+
+fn liked_music() -> Reader {
+    Reader::Browse {
+        browse_id: format!("VL{LIKED_MUSIC}"),
+        shape: Shape::Tracks,
+    }
+}
+
+impl Place {
+    /// The account's own reader for this place, when it has the better answer.
+    pub(super) fn personal_reader(&self) -> Option<Reader> {
+        let (browse_id, shape) = match self {
+            Place::Route(Route::Home) => ("FEmusic_home".to_owned(), Shape::Shelves),
+            Place::History => ("FEmusic_history".to_owned(), Shape::Auto),
+            Place::Library(section) => (section.browse_id().to_owned(), Shape::Shelves),
+            Place::Entity { entity, .. } => match entity {
+                EntityReference::Playlist(id) => {
+                    (format!("VL{}", bare_playlist(id)), Shape::Tracks)
+                }
+                EntityReference::Album(id) => (id.clone(), Shape::Tracks),
+                // Public, and the catalog already reads them in the shape the page draws.
+                EntityReference::Artist(_) | EntityReference::Category(_) => return None,
+            },
+            _ => return None,
+        };
+        Some(Reader::Browse { browse_id, shape })
+    }
+
+    pub fn is_liked_music(&self) -> bool {
+        matches!(self, Place::Entity { entity: EntityReference::Playlist(id), .. }
+            if bare_playlist(id) == LIKED_MUSIC)
+    }
+
+    /// Only an account has it.
+    pub fn needs_account(&self) -> bool {
+        matches!(self, Place::History | Place::Library(_)) || self.is_liked_music()
+    }
+}
+
+/// A library section arrives as one grid, however many shelves and parts it comes in.
+pub(super) fn one_grid(mut page: PageView) -> PageView {
+    let mut shelves = std::mem::take(&mut page.shelves).into_iter();
+    if let Some(mut first) = shelves.next() {
+        for shelf in shelves {
+            first.cards.extend(shelf.cards);
+        }
+        first.cards = goosic_shell_support::catalog::Shelf::uniqued(first.cards);
+        page.shelves = vec![first];
+    }
+    page
+}
+
+impl ShellState {
+    /// ShellViewModel.Queue.cs:829 PlayEntityAsync. An album or a playlist played from its card:
+    /// it opens, and plays once it has arrived.
+    pub fn play_entity(&mut self, entity: EntityReference, title: String, shuffle: bool) {
+        if !self.may_change_track() {
+            return;
+        }
+        let key = Place::Entity { entity, title }.key();
+        if self.route == key && self.page.is_some() {
+            return self.play_page(shuffle);
+        }
+        self.play_when_shown = Some((key.clone(), shuffle));
+        let _ = self.browse(key, Direction::Push);
+    }
+
+    /// ShellViewModel.Queue.cs:621 IsQueueEntry
+    pub fn is_queued(&self, track: &Track) -> bool {
+        let song = queued(track);
+        self.queue()
+            .entries
+            .iter()
+            .filter_map(|entry| self.queue_track(*entry))
+            .any(|one| one.video_id == song.video_id)
+    }
+}

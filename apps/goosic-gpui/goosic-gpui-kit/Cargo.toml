@@ -1,0 +1,15 @@
+[package]
+name = "goosic-gpui-kit"
+description = "Goosic's components and design tokens for GPUI: no Goosic state, no service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+spark_glass.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

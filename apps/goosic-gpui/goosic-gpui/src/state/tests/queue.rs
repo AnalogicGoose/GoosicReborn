@@ -1,0 +1,189 @@
+use super::super::{navigation::Direction, snapshots::Reply, Order, Place, ShellState};
+use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage};
+use goosic_shell_support::catalog::Track;
+use goosic_shell_support::navigation::{EntityReference, RepeatMode};
+
+fn song(name: &str) -> CatalogItem {
+    CatalogItem {
+        kind: CatalogItemKind::Song,
+        id: name.into(),
+        title: name.to_uppercase(),
+        subtitle: String::new(),
+        artist: None,
+        artist_id: None,
+        album: None,
+        album_id: None,
+        duration: None,
+        thumbnail: None,
+        video_id: Some(name.into()),
+        explicit: false,
+        color: None,
+    }
+}
+
+fn showing(entity: EntityReference, songs: &[&str]) -> ShellState {
+    let mut state = ShellState::default();
+    let title = "The list".to_owned();
+    let key = Place::Entity {
+        entity,
+        title: title.clone(),
+    }
+    .key();
+    let ticket = state.begin_page(key, Direction::Push);
+    let page = CatalogPage {
+        title,
+        tracks: songs.iter().map(|name| song(name)).collect(),
+        ..Default::default()
+    };
+    assert!(state.finish_page(ticket, Some(page)));
+    state
+}
+
+fn album(songs: &[&str]) -> ShellState {
+    showing(EntityReference::Album("MPREb".into()), songs)
+}
+
+/// The songs asked for since the last call.
+fn played(state: &mut ShellState) -> Vec<String> {
+    state
+        .take_orders()
+        .into_iter()
+        .filter_map(|order| match order {
+            Order::Play(track) => Some(track.video_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn upcoming(state: &ShellState) -> Vec<String> {
+    let queue = state.queue();
+    queue.entries[queue.current.unwrap() + 1..]
+        .iter()
+        .map(|entry| state.queue_track(*entry).unwrap().video_id.clone())
+        .collect()
+}
+
+#[test]
+fn an_album_plays_on_from_the_row_that_was_chosen() {
+    let mut state = album(&["a", "b", "c", "d"]);
+    assert!(!state.page_is_queued());
+    state.play_from_page(1);
+    assert_eq!(played(&mut state), ["b"]);
+    assert_eq!(upcoming(&state), ["c", "d"]);
+    assert!(state.page_is_queued());
+    assert_eq!(state.current_track().unwrap().title, "B");
+    state.move_track(true, false, 0.);
+    assert_eq!(played(&mut state), ["c"]);
+    state.move_track(true, true, 0.);
+    assert_eq!(played(&mut state), ["d"]);
+    // Past the first seconds Previous starts the song again; before them it goes back.
+    state.move_track(false, false, 30.);
+    assert_eq!(state.take_orders(), [Order::SeekToStart]);
+    state.move_track(false, false, 1.);
+    assert_eq!(played(&mut state), ["c"]);
+}
+
+#[test]
+fn an_albums_songs_are_played_with_its_cover() {
+    let mut state = album(&["a"]);
+    let cover = Some("https://lh3.googleusercontent.com/cover".to_owned());
+    state.page.as_mut().unwrap().thumbnail = cover.clone();
+    state.play_page(false);
+    assert_eq!(state.current_track().unwrap().thumbnail, cover);
+}
+
+#[test]
+fn a_shelf_card_starts_a_station_that_fills_from_the_catalog() {
+    let mut state = showing(EntityReference::Category("mood".into()), &["a", "b"]);
+    let seed = state.page.as_ref().unwrap().tracks[0].clone();
+    state.play_from_shelf(seed);
+    assert_eq!(played(&mut state), ["a"]);
+    // The neighbours on the shelf are not the queue, and with no service nothing is invented.
+    assert!(upcoming(&state).is_empty());
+    assert!(!state.queue().radio_loading);
+
+    // A late answer to a request the engine has given up on changes nothing.
+    let page = CatalogPage {
+        tracks: vec![song("z")],
+        ..Default::default()
+    };
+    state.apply_reply(Reply::Radio(1, Some(page)));
+    assert!(upcoming(&state).is_empty());
+}
+
+#[test]
+fn an_advertisement_holds_the_song_the_listener_cannot_skip() {
+    let mut state = album(&["a", "b", "c"]);
+    state.play_from_page(0);
+    state.take_orders();
+    state.advertisement = true;
+    let queue = state.queue();
+    state.move_track(true, false, 0.);
+    state.move_track(false, false, 0.);
+    state.jump_to(queue.entries[2]);
+    state.play_from_page(2);
+    state.play_page(true);
+    let seed: Track = state.page.as_ref().unwrap().tracks[2].clone();
+    state.start_station(seed);
+    let orders = state.take_orders();
+    assert_eq!(orders.len(), 6);
+    assert!(orders.iter().all(|order| matches!(order, Order::Say(_))));
+    assert_eq!(state.queue(), queue);
+}
+
+#[test]
+fn a_refused_song_is_named_and_passed_over() {
+    let mut state = album(&["a", "b"]);
+    state.play_from_page(0);
+    state.take_orders();
+    let refused = state.current_track().unwrap().clone();
+    state.report_refused(&refused);
+    state.move_track(true, true, 0.);
+    let orders = state.take_orders();
+    assert!(matches!(&orders[0], Order::Say(text) if text.contains("“A”")));
+    assert!(matches!(&orders[1], Order::Play(track) if track.video_id == "b"));
+}
+
+#[test]
+fn cleared_songs_come_back_whole_while_undo_is_offered() {
+    let mut state = album(&["a", "b", "c"]);
+    state.play_from_page(0);
+    state.clear_upcoming(10.);
+    assert!(upcoming(&state).is_empty());
+    state.undo_clear(11.);
+    assert_eq!(upcoming(&state), ["b", "c"]);
+    let last = *state.queue().entries.last().unwrap();
+    state.remove_from_queue(last);
+    assert!(state.queue_track(last).is_none());
+}
+
+#[test]
+fn shuffle_and_repeat_never_ask_for_a_song() {
+    let mut state = album(&["a", "b", "c"]);
+    state.play_from_page(0);
+    state.take_orders();
+    state.toggle_shuffle();
+    assert!(state.queue().shuffle);
+    state.cycle_repeat();
+    assert_ne!(state.queue().repeat, RepeatMode::Off);
+    state.set_sleep_at_end_of_song(true);
+    assert!(played(&mut state).is_empty());
+    state.move_track(true, true, 0.);
+    assert!(state.take_orders().contains(&Order::StopForSleep));
+}
+
+#[test]
+fn a_moved_song_keeps_the_playing_one_and_stops_at_the_ends() {
+    let mut state = album(&["a", "b", "c", "d"]);
+    state.play_from_page(1);
+    let last = *state.queue().entries.last().unwrap();
+    let playing = state.current_track().unwrap().video_id.clone();
+    state.move_in_queue(last, 0);
+    assert_eq!(state.queue().entries[0], last);
+    assert_eq!(state.current_track().unwrap().video_id, playing);
+    state.move_in_queue(last, 99);
+    assert_eq!(state.queue().entries.last(), Some(&last));
+    let before = state.queue().entries;
+    state.move_in_queue(u64::MAX, 0);
+    assert_eq!(state.queue().entries, before);
+}
