@@ -20,6 +20,20 @@
       "version": "0.5.0-beta.1"
     },
     {
+      "build": 40899,
+      "channel": "stable",
+      "downloads": {
+        "windows-x64": {
+          "name": "Goosic-0.4.8-windows-x64-setup.exe",
+          "sha256": "42c3a0ec4b598d06d88f0141c4f9eecf6b15f09eeba6dae991cc2577ed1e9325",
+          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8/Goosic-0.4.8-windows-x64-setup.exe"
+        }
+      },
+      "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8",
+      "title": "0.4.8",
+      "version": "0.4.8"
+    },
+    {
       "build": 40807,
       "channel": "experimental",
       "downloads": {
@@ -300,20 +314,6 @@
       "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.3.2",
       "title": "0.3.2",
       "version": "0.3.2"
-    },
-    {
-      "build": 30199,
-      "channel": "stable",
-      "downloads": {
-        "windows-x64": {
-          "name": "Goosic-0.3.1-windows-x64-setup.exe",
-          "sha256": "47128651f12d0db4c2fa9f788b1fbd6df0e64d1af9b15033b62b10dc822759a0",
-          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.3.1/Goosic-0.3.1-windows-x64-setup.exe"
-        }
-      },
-      "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.3.1",
-      "title": "0.3.1",
-      "version": "0.3.1"
     }
   ],
   "schema": 1
