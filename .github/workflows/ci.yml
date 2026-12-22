@@ -4,7 +4,7 @@ name: CI
 # deployed and integrated trees, including direct syncs into the Linux track.
 on:
     push:
-        branches: [main, development, platform/linux]
+        branches: [main, development, platform/linux, feature/gpui-shell]
     pull_request:
     # Only the default branch writes the build caches, and the default branch is `main`,
     # which builds solely at a deployment. A cache nobody refreshes is a cache nobody has, so
@@ -42,6 +42,7 @@ jobs:
             swift: ${{ steps.paths.outputs.swift }}
             linux: ${{ steps.paths.outputs.linux }}
             windows: ${{ steps.paths.outputs.windows }}
+            gpui: ${{ steps.paths.outputs.gpui }}
         steps:
             -   uses: actions/checkout@v7
                 with:
@@ -77,18 +78,20 @@ jobs:
                     fi
 
             # Documentation cannot break a build. The Rust crates feed the Rust workspace, the
-            # GTK shell, which links two of them and runs the service, and the WinUI shell, which
-            # builds the rules library from them; each shell's own directory builds only that
-            # shell. The WinUI shell also ships the Swift shell's catalog reader, so that one file
-            # builds both. Anything unclassifiable builds everything.
+            # GTK shell, which links two of them and runs the service, the GPUI shell, which
+            # also links them and runs the service, and the WinUI shell, which builds the rules
+            # library from them; each shell's own directory builds only that shell. The WinUI
+            # shell also ships the Swift shell's catalog reader, so that one file builds both.
+            # Anything unclassifiable builds everything.
             -   name: See which parts of the tree changed
                 id: paths
                 env:
                     PUSH_BEFORE: ${{ github.event.before }}
                     PR_BASE: ${{ github.event.pull_request.base.sha }}
+                    TARGET: ${{ github.base_ref || github.ref_name }}
                 run: |
                     set -euo pipefail
-                    RUST=false; SWIFT=false; LINUX=false; WINDOWS=false
+                    RUST=false; SWIFT=false; LINUX=false; WINDOWS=false; GPUI=false
                     BEFORE="$PUSH_BEFORE"
                     if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
                         # CI checks GitHub's PR merge commit. Diff that tree against its
@@ -99,7 +102,7 @@ jobs:
                         fi
                     fi
                     if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-                        RUST=true; SWIFT=true; LINUX=true; WINDOWS=true
+                        RUST=true; SWIFT=true; LINUX=true; WINDOWS=true; GPUI=true
                     else
                         CHANGED=$(mktemp)
                         trap 'rm -f "$CHANGED"' EXIT
@@ -115,28 +118,35 @@ jobs:
                             fi
                             case "$FILE" in
                                 crates/goosic-shell-support*|crates/goosic-protocol/*)
-                                                                RUST=true; SWIFT=true; LINUX=true; WINDOWS=true ;;
-                                crates/*|Cargo.toml|Cargo.lock) RUST=true; LINUX=true; WINDOWS=true ;;
+                                                                RUST=true; SWIFT=true; LINUX=true; WINDOWS=true; GPUI=true ;;
+                                crates/*|Cargo.toml|Cargo.lock) RUST=true; LINUX=true; WINDOWS=true; GPUI=true ;;
                                 apps/goosic-linux/*)            LINUX=true ;;
                                 apps/goosic-windows/*)          WINDOWS=true ;;
+                                apps/goosic-gpui/*)             GPUI=true ;;
                                 apps/goosic-swift/Sources/GoosicSwift/Resources/PersonalCatalog.js)
                                                                 SWIFT=true; WINDOWS=true ;;
                                 apps/goosic-swift/*)            SWIFT=true ;;
-                                *)                              RUST=true; SWIFT=true; LINUX=true; WINDOWS=true ;;
+                                *)                              RUST=true; SWIFT=true; LINUX=true; WINDOWS=true; GPUI=true ;;
                             esac
                         done < "$CHANGED"
                     fi
-                    # The GTK shell lives on platform/linux and its feature branches. Where it does
-                    # not exist there is nothing to build, and a job failing on a missing directory
-                    # would be a red run about nothing.
-                    if [ ! -f apps/goosic-linux/Cargo.toml ]; then
+                    # The GTK shell is superseded and is kept, with the shared crates it was built
+                    # against, on platform/linux. main still carries the copy earlier releases left
+                    # there; no release builds it, and it does not follow the crates any more.
+                    if [ "$TARGET" != platform/linux ] || [ ! -f apps/goosic-linux/Cargo.toml ]; then
                         LINUX=false
                     fi
-                    echo "rust=$RUST"   >> "$GITHUB_OUTPUT"
-                    echo "swift=$SWIFT" >> "$GITHUB_OUTPUT"
-                    echo "linux=$LINUX" >> "$GITHUB_OUTPUT"
+                    # The GPUI shell lives on feature/gpui-shell and its work branches. Where it does
+                    # not exist there is nothing to build.
+                    if [ ! -f apps/goosic-gpui/Cargo.toml ]; then
+                        GPUI=false
+                    fi
+                    echo "rust=$RUST"       >> "$GITHUB_OUTPUT"
+                    echo "swift=$SWIFT"     >> "$GITHUB_OUTPUT"
+                    echo "linux=$LINUX"     >> "$GITHUB_OUTPUT"
                     echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
-                    echo "before=$BEFORE" >> "$GITHUB_OUTPUT"
+                    echo "gpui=$GPUI"       >> "$GITHUB_OUTPUT"
+                    echo "before=$BEFORE"   >> "$GITHUB_OUTPUT"
 
             # A version freeze moves a version string over a tree that already passed, and that
             # cannot break a build; rebuilding it cost a release over ten minutes, most of it
@@ -357,11 +367,67 @@ jobs:
             -   name: Build the app
                 run: dotnet build apps/goosic-windows/Goosic.Windows -c Debug -p:Platform=x64
 
+    # The GPUI shell workspace in `apps/goosic-gpui` (including the shared `goosic-web-host`
+    # playback helper). Unlike `apps/goosic-linux`, `wry` 0.58 and `tao` 0.38 use GTK 3 and
+    # WebKit2GTK 4.1, which Ubuntu 24.04 ships directly, so no Fedora container is needed. The
+    # service is built first because the shell's integration tests can spawn it. Every leg is
+    # required: Gate 0 demands green builds on Linux, macOS, and Windows.
+    shell-gpui:
+        name: Shell (GPUI, ${{ matrix.os }})
+        needs: guard
+        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.gpui == 'true'
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, macos-latest, windows-latest]
+        steps:
+            -   uses: actions/checkout@v7
+
+            -   name: Install Linux build dependencies (GPUI + wry/WebKit2GTK 4.1)
+                if: matrix.os == 'ubuntu-latest'
+                run: |
+                    sudo apt-get update
+                    sudo apt-get install -y --no-install-recommends \
+                        build-essential pkg-config \
+                        libfontconfig-dev libfreetype-dev \
+                        libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+                        libxcb1-dev libx11-dev \
+                        libvulkan1 mesa-vulkan-drivers \
+                        libgtk-3-dev libwebkit2gtk-4.1-dev \
+                        libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+                        libdbus-1-dev
+
+            -   uses: maxim-lobanov/setup-xcode@v1
+                if: matrix.os == 'macos-latest'
+                with:
+                    xcode-version: latest-stable
+
+            -   uses: dtolnay/rust-toolchain@stable
+
+            -   uses: Swatinem/rust-cache@v2
+                with:
+                    workspaces: |
+                        . -> target
+                        apps/goosic-gpui -> target
+                    save-if: ${{ env.IS_CACHE_WRITER == 'true' }}
+
+            -   name: Build goosic-service
+                run: cargo build -p goosic-service
+
+            -   name: Build the GPUI workspace
+                working-directory: apps/goosic-gpui
+                run: cargo build --workspace --all-targets
+
+            -   name: Test the GPUI workspace
+                working-directory: apps/goosic-gpui
+                run: cargo test --workspace
+
     # The stamp, and it only goes on a tree the heavy jobs actually compiled. A tree skipped
     # because just documentation moved is never claimed to have been built.
     seal:
         name: Stamp this tree as passing
-        needs: [guard, rust, performance, coverage, shell-gtk, shell-flatpak, shell-macos, shell-windows]
+        needs: [guard, rust, performance, coverage, shell-gtk, shell-flatpak, shell-macos, shell-windows, shell-gpui]
         if: >-
             always()
             && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

@@ -1,0 +1,150 @@
+name: GPUI test build
+# Packages the GPUI shell and rehearses the update from the released apps on Windows and Linux, on
+# machines that are thrown away afterwards. It publishes nothing: no release, no tag and no feed, so
+# no installed copy is offered what it builds. The packages are the run's artifacts.
+#
+#   git push origin HEAD:test-build/<anything>
+#
+# A name ending in -linux, -windows or -macos builds that one alone.
+on:
+    push:
+        branches: ['test-build/**']
+permissions:
+    contents: read
+concurrency:
+    group: gpui-test-build-${{ github.ref }}
+    cancel-in-progress: true
+env:
+    # The version after the last release, so that an updater would take it for an update.
+    VERSION: 0.5.0-beta.1
+    RELEASED: 0.4.8-beta.7
+    # Lets the rehearsals hand the app's own updater a file. Never set for a release.
+    GOOSIC_REHEARSAL: 1
+jobs:
+    macos:
+        name: Goosic.app (macOS)
+        if: ${{ !endsWith(github.ref, '-linux') && !endsWith(github.ref, '-windows') }}
+        runs-on: macos-latest
+        # The app a tester gets is the release's, without the rehearsals' door.
+        env:
+            GOOSIC_REHEARSAL:
+        steps:
+            - uses: actions/checkout@v7
+            - uses: maxim-lobanov/setup-xcode@v1
+              with:
+                  xcode-version: '26.3'
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: aarch64-apple-darwin,x86_64-apple-darwin
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+                  workspaces: |
+                      . -> target
+                      apps/goosic-gpui -> target
+            - run: sh tools/package-macos.sh "$VERSION"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: macos
+                  path: dist/*.zip
+    windows:
+        name: Setup (Windows)
+        if: ${{ !endsWith(github.ref, '-linux') && !endsWith(github.ref, '-macos') }}
+        runs-on: windows-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+                  workspaces: |
+                      . -> target
+                      apps/goosic-gpui -> target
+            - name: Inno Setup
+              shell: pwsh
+              run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+            - shell: pwsh
+              run: apps/goosic-windows/build-installer.ps1 -Version $env:VERSION -Shell gpui
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: windows
+                  path: |
+                      dist/*-setup.exe
+                      dist/*-windows-x64.zip
+                      dist/SHA256SUMS.txt
+    windows-update:
+        name: Released app to new app (Windows)
+        needs: windows
+        runs-on: windows-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/download-artifact@v5
+              with: { name: windows, path: new }
+            - name: Update it
+              shell: pwsh
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release download "v$env:RELEASED" --pattern '*-setup.exe' --dir old
+                  apps/goosic-gpui/packaging/rehearsal/windows.ps1 -OldSetup (Resolve-Path old\*-setup.exe) -NewSetup (Resolve-Path new\*-setup.exe) -Shots shots
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with: { name: windows-shots, path: shots }
+    linux:
+        name: AppImage (Linux)
+        if: ${{ !endsWith(github.ref, '-windows') && !endsWith(github.ref, '-macos') }}
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@v7
+            - run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends \
+                      build-essential pkg-config file patchelf desktop-file-utils \
+                      libfontconfig-dev libfreetype-dev \
+                      libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
+                      libgtk-3-dev libwebkit2gtk-4.1-dev libgles2 libopengl0 libegl1 libgl1 libdbus-1-dev librsvg2-common \
+                      glib-networking gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+                      gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-gl gstreamer1.0-pulseaudio gstreamer1.0-alsa
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+                  workspaces: |
+                      . -> target
+                      apps/goosic-gpui -> target
+            - run: bash apps/goosic-gpui/packaging/linux/build-appimage.sh "$VERSION"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: linux
+                  path: |
+                      dist/*.AppImage
+                      dist/SHA256SUMS-linux.txt
+    linux-update:
+        name: Flatpak to AppImage (${{ matrix.system }})
+        needs: linux
+        runs-on: ubuntu-latest
+        container: ${{ matrix.system }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # None of these has WebKitGTK, and each keeps its certificates and libraries its own way.
+                include:
+                    - system: ubuntu:24.04
+                      setup: apt-get update && apt-get install -y --no-install-recommends xvfb imagemagick sqlite3 procps ca-certificates fontconfig fonts-dejavu-core libgl1 libegl1 libvulkan1 mesa-vulkan-drivers
+                    - system: fedora:latest
+                      setup: dnf install -y xorg-x11-server-Xvfb ImageMagick sqlite procps-ng which findutils tar fontconfig dejavu-sans-fonts mesa-libGL mesa-libEGL vulkan-loader mesa-vulkan-drivers
+                    - system: archlinux:latest
+                      setup: pacman -Syu --noconfirm xorg-server-xvfb imagemagick sqlite procps-ng which fontconfig ttf-dejavu mesa vulkan-icd-loader vulkan-swrast libglvnd
+        steps:
+            - run: ${{ matrix.setup }}
+            - uses: actions/checkout@v7
+            - uses: actions/download-artifact@v5
+              with: { name: linux, path: new }
+            - run: bash apps/goosic-gpui/packaging/rehearsal/linux.sh new/*.AppImage shots
+            - id: name
+              if: always()
+              run: echo "name=$(echo '${{ matrix.system }}' | tr -d ':.')" >> "$GITHUB_OUTPUT"
+              shell: bash
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with: { name: 'linux-shots-${{ steps.name.outputs.name }}', path: shots }

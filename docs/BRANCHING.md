@@ -4,17 +4,15 @@
 | --- | --- |
 | `development` | Integrates shared code, documentation, macOS and Windows. |
 | `main` | Holds deployed versions and remains the default branch. |
-| `platform/linux` | Integrates the Linux alpha while it develops separately. |
+| `platform/linux` | Keeps the GTK shell, which the GPUI shell on `development` replaced in 0.5.0. |
 
 Start a short-lived `feature/<slug>` or `fix/<slug>` from `development` and open a pull
 request back to it. A change that touches shared playback rules and both native shells can
 land in one pull request. Cut Linux-only work from `platform/linux` and merge it back there.
 Changes to shared contracts go through `development` first.
 
-Update a work branch when its pull request needs new dependencies or has a conflict. Linux
-maintainers merge `development` into `platform/linux` when they need upstream changes, and every
-release is merged into it by `tools/release.sh`, because the release workflow builds the Linux
-Flatpak from `platform/linux` into the same release as the Mac and Windows downloads. Keep
+Update a work branch when its pull request needs new dependencies or has a conflict. Releases build
+every platform from `development`, so `platform/linux` no longer takes part in one. Keep
 long-lived branch history intact.
 
 ## CI
