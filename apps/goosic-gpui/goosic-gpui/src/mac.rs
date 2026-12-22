@@ -107,6 +107,40 @@ pub fn watch_sleep() -> UnboundedReceiver<bool> {
     told
 }
 
+// ---- Accessibility --------------------------------------------------------------------------------
+
+/// What System Settings, Accessibility, Display asks for.
+pub fn accessibility() -> crate::accessibility::System {
+    let workspace = NSWorkspace::sharedWorkspace();
+    // SAFETY: three properties of NSWorkspace, each a BOOL.
+    unsafe {
+        crate::accessibility::System {
+            reduce_motion: msg_send![&workspace, accessibilityDisplayShouldReduceMotion],
+            reduce_transparency: msg_send![
+                &workspace,
+                accessibilityDisplayShouldReduceTransparency
+            ],
+            increase_contrast: msg_send![&workspace, accessibilityDisplayShouldIncreaseContrast],
+        }
+    }
+}
+
+/// Says when any of it changes.
+pub fn watch_accessibility() -> UnboundedReceiver<()> {
+    let (tell, told) = mpsc::unbounded();
+    let heard = block2::RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = tell.unbounded_send(());
+    });
+    let name = ns_string!("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification");
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: the block takes what the call documents. The app listens for as long as it runs.
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &heard)
+    };
+    std::mem::forget(observer);
+    told
+}
+
 // ---- Updates --------------------------------------------------------------------------------------
 
 struct Channel(Cell<UpdateChannel>);

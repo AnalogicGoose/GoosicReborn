@@ -5,6 +5,7 @@ use goosic_gpui_kit::Theme;
 use goosic_protocol::SettingsSnapshot;
 use gpui::{App, Window, WindowAppearance};
 
+use crate::accessibility::System;
 use crate::preferences::Preferences;
 
 /// Whether the system shows this window dark.
@@ -25,8 +26,12 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
     );
     let preferences = Preferences::get(cx);
     let mut theme = Theme::new(dark).with_glass_tint(glass_tint(cx));
-    theme.reduce_motion = settings.is_some_and(|settings| settings.reduce_motion);
-    theme.reduce_transparency = preferences.reduce_transparency;
+    // The system and the listener's own switches each only ask for more.
+    let system = System::get(cx);
+    theme.reduce_motion =
+        system.reduce_motion || settings.is_some_and(|settings| settings.reduce_motion);
+    theme.reduce_transparency = system.reduce_transparency || preferences.reduce_transparency;
+    theme.increase_contrast = system.increase_contrast;
     theme
 }
 
@@ -44,7 +49,9 @@ pub fn changed(cx: &mut App) {
     let old = cx.global::<Theme>();
     let mut theme = Theme::new(old.dark).with_glass_tint(glass_tint(cx));
     theme.reduce_motion = old.reduce_motion;
-    theme.reduce_transparency = Preferences::get(cx).reduce_transparency;
+    theme.increase_contrast = old.increase_contrast;
+    theme.reduce_transparency =
+        System::get(cx).reduce_transparency || Preferences::get(cx).reduce_transparency;
     cx.set_global(theme);
     cx.refresh_windows();
 }
@@ -98,6 +105,27 @@ mod tests {
         assert_eq!(parse_tint("-1"), Some(0.));
         assert_eq!(parse_tint("NaN"), None);
         assert_eq!(parse_tint("junk"), None);
+    }
+
+    #[gpui::test]
+    fn the_system_can_only_ask_for_more(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            let plain = theme(true, None, cx);
+            assert!(!plain.reduce_motion && !plain.reduce_transparency);
+            cx.set_global(System {
+                reduce_motion: true,
+                reduce_transparency: true,
+                increase_contrast: true,
+            });
+            let asked = theme(true, None, cx);
+            assert!(asked.reduce_motion && asked.reduce_transparency && asked.increase_contrast);
+            // Moving the glass slider makes the theme again, and loses none of it.
+            cx.set_global(asked);
+            changed(cx);
+            let again = cx.global::<Theme>();
+            assert!(again.reduce_motion && again.reduce_transparency && again.increase_contrast);
+        });
     }
 
     #[test]
