@@ -6,6 +6,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(not(target_os = "macos"))]
+pub fn exists(base: &Path, id: Uuid) -> bool {
+    root(base).is_ok_and(|root| fs::symlink_metadata(root.join(id.to_string())).is_ok())
+}
+
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn directory(base: &Path, id: Uuid) -> io::Result<PathBuf> {
     let root = root(base)?;
@@ -186,6 +191,15 @@ fn finish_erasing(root: &Path, id: Uuid) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // An account that came from WinUI is still in WinUI's folder.
+    #[cfg(any(windows, test))]
+    if let Some(theirs) = root
+        .ancestors()
+        .nth(2)
+        .and_then(|base| crate::former::shared(base, id))
+    {
+        fs::remove_dir_all(theirs.files)?;
+    }
     fs::remove_file(eraser(root, id))
 }
 
@@ -261,7 +275,12 @@ fn an_erased_store_is_gone_and_an_interrupted_one_is_finished_later() {
     for id in [kept, gone, late] {
         fs::write(directory(&base, id).unwrap().join("fixture"), b"test").unwrap();
     }
+    // This one came from WinUI, whose folder has the sign-in.
+    let theirs = base.join("Goosic/WebView2/profiles/EBWebView");
+    let theirs = theirs.join(format!("WV2Profile_account-{}", gone.simple()));
+    fs::create_dir_all(&theirs).unwrap();
     erase(&base, gone).unwrap();
+    assert!(!theirs.exists());
     let root = root(&base).unwrap();
     assert!(!root.join(gone.to_string()).exists());
     fs::write(eraser(&root, late), b"").unwrap();

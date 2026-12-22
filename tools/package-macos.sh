@@ -7,10 +7,10 @@
 # target's resource bundle in Contents/Resources, which is where GoosicResources looks first. Both
 # halves are built for Apple silicon and Intel and joined, so one download runs on either Mac.
 #
-# GOOSIC_MAC_SHELL chooses the shell inside: `swift`, the default and what is released, or `gpui`,
-# the one that replaces it (docs/GPUI_SHELL_PLAN.md). Both make the same app to macOS: one name, one
-# identifier, one update feed and one place for settings and sign-ins, so the second can arrive as
-# an update to the first. GOOSIC_MAC_ARCHS builds for fewer processors, for a quick local check.
+# GOOSIC_MAC_SHELL chooses the shell inside: `gpui`, the default and what is released, or `swift`,
+# the one it replaced (docs/GPUI_SHELL_PLAN.md). Both make the same app to macOS: one name, one
+# identifier, one update feed and one place for settings and sign-ins, so the first arrives as an
+# update to the second. GOOSIC_MAC_ARCHS builds for fewer processors, for a quick local check.
 #
 # It is signed ad hoc, with no Developer ID, because this is a build for people we hand it to
 # directly rather than something distributed through the store. macOS will refuse to open it until
@@ -19,7 +19,7 @@ set -eu
 
 test "$(uname -s)" = Darwin || { echo "macOS app bundles are built on macOS" >&2; exit 2; }
 
-shell=${GOOSIC_MAC_SHELL:-swift}
+shell=${GOOSIC_MAC_SHELL:-gpui}
 case $shell in
     swift | gpui) ;;
     *) echo "GOOSIC_MAC_SHELL is swift or gpui" >&2; exit 2 ;;
@@ -91,8 +91,8 @@ case $archs in
     *) echo "GOOSIC_MAC_ARCHS is arm64, x86_64, or both as 'arm64 x86_64'" >&2; exit 2 ;;
 esac
 name="Goosic-$version-macos-$kind"
-# A build of the new shell is never mistaken for the release beside it.
-test "$shell" = swift || name="Goosic-$version-macos-$shell-$kind"
+# A build of the old shell is never mistaken for the release beside it.
+test "$shell" = gpui || name="Goosic-$version-macos-$shell-$kind"
 
 targets=""
 for arch in $archs; do

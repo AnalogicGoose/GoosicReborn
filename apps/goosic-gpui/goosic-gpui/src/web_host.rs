@@ -30,7 +30,10 @@ pub struct WebHost {
 
 impl WebHost {
     pub fn spawn(program: &OsStr, heard: UnboundedSender<Heard>) -> std::io::Result<Self> {
-        let mut child = Process::new(program)
+        let mut process = Process::new(program);
+        #[cfg(windows)]
+        goosic_shell_support::client::without_a_console(&mut process);
+        let mut child = process
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

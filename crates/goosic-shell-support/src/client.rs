@@ -34,6 +34,14 @@ use crate::{decode_response, into_result, timeout_for, FrameReader, TransportErr
 type Completion = Box<dyn FnOnce(Result<ResponseEnvelope, TransportError>) + Send + 'static>;
 type TimeoutPolicy = Arc<dyn Fn(&str) -> Duration + Send + Sync + 'static>;
 
+/// Keeps Windows from opening a console window for a helper that has nothing to show in one.
+#[cfg(windows)]
+pub fn without_a_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 /// How a [`ServiceClient`] is launched.
 pub struct ServiceClientBuilder {
     program: OsString,
@@ -77,7 +85,10 @@ impl ServiceClientBuilder {
     /// Stderr is inherited: it is the service's diagnostic channel and belongs in the shell's own
     /// log. Stdout is the protocol and nothing else reads it.
     pub fn spawn(self) -> Result<ServiceClient, TransportError> {
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        #[cfg(windows)]
+        without_a_console(&mut command);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

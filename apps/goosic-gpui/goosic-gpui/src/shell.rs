@@ -188,6 +188,12 @@ impl Shell {
             }),
             // The Discord switch counts for the song that is already playing.
             cx.observe_global::<crate::preferences::Kept>(|shell, cx| shell.tell_discord(cx)),
+            cx.observe_global::<crate::updater::Updates>(|shell, cx| {
+                if let Some(news) = crate::updater::Updates::take_news(cx) {
+                    shell.say(news, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
             cx.subscribe_in(&find, window, |shell, field, event, window, cx| {
                 let typed = match event {
@@ -409,7 +415,6 @@ impl Shell {
         if chosen.is_some_and(|chosen| chosen != self.themed_by) {
             self.retheme(cx);
         }
-        #[cfg(target_os = "macos")]
         {
             // Settings that cannot be read must not leave this copy without the update that may
             // mend them.
@@ -419,8 +424,15 @@ impl Shell {
                 .as_ref()
                 .map(|kept| kept.update_channel.as_str());
             if let Some(channel) = channel.or(state.settings_failed.then_some("stable")) {
+                #[cfg(target_os = "macos")]
                 crate::mac::follow_updates(channel);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let channel = goosic_shell_support::updates::UpdateChannel::parse(channel);
+                    crate::updater::follow(channel, cx);
+                }
             }
+            #[cfg(target_os = "macos")]
             self.refresh_menu_bar(cx);
         }
         let version = self.state.read(cx).queue_version();
