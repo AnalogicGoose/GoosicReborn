@@ -42,7 +42,6 @@ rm -rf "$app"
 install -Dm755 apps/goosic-gpui/target/release/goosic-gpui "$app/usr/bin/goosic"
 install -Dm755 target/release/goosic-service "$app/usr/bin/goosic-service"
 install -Dm755 apps/goosic-gpui/target/release/goosic-web-host "$app/usr/libexec/goosic-web-host"
-install -Dm755 "$here/web-host.sh" "$app/usr/bin/goosic-web-host"
 install -Dm644 "$here/$id.metainfo.xml" "$app/usr/share/metainfo/$id.metainfo.xml"
 install -Dm644 -t "$app/usr/share/licenses/goosic" LICENSE LICENSE-GPL-3.0 THIRD_PARTY_NOTICES.md
 strip "$app/usr/bin/goosic" "$app/usr/bin/goosic-service" "$app/usr/libexec/goosic-web-host"
@@ -52,10 +51,15 @@ libs=$app/usr/lib/x86_64-linux-gnu
 mkdir -p "$libs/gstreamer-1.0" "$libs/gio/modules"
 cp -a "$system/$webkit" "$libs/"
 cp "$system/gio/modules/libgiognutls.so" "$libs/gio/modules/"
-cp "$system"/gstreamer-1.0/libgst*.so "$libs/gstreamer-1.0/"
-# Capture, network and visual plugins Goosic never uses, some of which pull in half a desktop.
-( cd "$libs/gstreamer-1.0"
-  rm -f libgst{gtk,qmlgl,jack,dv1394,shout2,video4linux2,ximagesrc,aasink,cacasink,twolame,lame,oss4,ossaudio}.so )
+# What WebKit plays a page's audio and video with. All of the plugins would bring barcode readers,
+# cameras and half a desktop.
+for plugin in alsa app audioconvert audiofx audiomixer audioparsers audiorate audioresample \
+    audiotestsrc autodetect coreelements debugutilsbad gio icydemux id3demux interleave isomp4 \
+    libav matroska mpegtsdemux mpg123 ogg opengl opus opusparse playback pulseaudio subparse \
+    typefindfunctions videoconvert videofilter videoparsersbad videorate videoscale volume vorbis \
+    vpx wavparse; do
+    cp "$system/gstreamer-1.0/libgst$plugin.so" "$libs/gstreamer-1.0/" || echo "No GStreamer plugin: $plugin" >&2
+done
 cp "$system/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner" "$app/usr/libexec/"
 cp -a "$system/gdk-pixbuf-2.0" "$libs/"
 install -Dm644 -t "$app/usr/share/glib-2.0/schemas" /usr/share/glib-2.0/schemas/org.gtk.Settings.*.xml
@@ -65,13 +69,19 @@ export NO_STRIP=1
 "$tools/linuxdeploy" --appdir "$app" \
     --desktop-file "$here/$id.desktop" --icon-file "$here/$id.svg" \
     --executable "$app/usr/bin/goosic" --executable "$app/usr/bin/goosic-service" \
-    --executable "$app/usr/libexec/goosic-web-host" \
-    --executable "$app/usr/libexec/gst-plugin-scanner" \
+    --deploy-deps-only "$app/usr/libexec" \
     --deploy-deps-only "$libs/$webkit" \
     --deploy-deps-only "$libs/$webkit/injected-bundle" \
     --deploy-deps-only "$libs/gstreamer-1.0" \
     --deploy-deps-only "$libs/gio/modules" \
     --deploy-deps-only "$(dirname "$(find "$libs/gdk-pixbuf-2.0" -name 'libpixbufloader-*.so' | head -1)")"
+
+# linuxdeploy says where the libraries are to what it copied, but not to what was already in place.
+find "$app/usr/libexec" "$libs" -type f | while read -r file; do
+    head -c4 "$file" | grep -q ELF || continue
+    patchelf --set-rpath "\$ORIGIN/$(realpath --relative-to="$(dirname "$file")" "$app/usr/lib")" "$file"
+done
+install -Dm755 "$here/web-host.sh" "$app/usr/bin/goosic-web-host"
 
 # WebKit finds its own helpers by an absolute path from when it was built. `././` is as long as
 # `/usr`, and web-host.sh starts it from the folder that makes it right.
@@ -90,4 +100,6 @@ out=dist/Goosic-$version-linux-x86_64.AppImage
 rm -f "$out"
 ARCH=x86_64 VERSION=$version "$tools/appimagetool" --no-appstream "$app" "$out"
 (cd dist && sha256sum "$(basename "$out")" > SHA256SUMS-linux.txt && cat SHA256SUMS-linux.txt)
+# Anything still taken from this machine should be only what every desktop has.
+find "$app" -type f -size +20M -exec ls -lh {} + | awk '{print $5, $9}'
 ls -lh "$out"
