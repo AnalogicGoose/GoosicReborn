@@ -338,8 +338,27 @@ feed() {
         echo "The feed already offers $label."
     else
         newest=$(sed -n 's:.*<sparkle\:version>\([0-9]*\)</sparkle\:version>.*:\1:p' "$feedfile" | sort -n | tail -1)
-        [ "$build" -gt "${newest:-0}" ] \
-            || { echo "Build $build is not above the feed's newest, $newest; Sparkle would offer nothing." >&2; exit 1; }
+        # A release normally has the highest build. A stable release may follow a beta of a later
+        # version, as 0.4.8 followed 0.5.0 beta 1: Sparkle picks the highest build a copy's
+        # channels allow, wherever it sits, so the item goes below the newer betas and is offered
+        # to copies on Stable only. That needs every item at or above its build to be on a
+        # channel, which copies on Stable never read, and its build above every stable item.
+        if [ "$build" -le "${newest:-0}" ]; then
+            [ -z "$channel_line" ] \
+                || { echo "Build $build is not above the feed's newest, $newest; Sparkle would offer nothing." >&2; exit 1; }
+            awk -v build="$build" '
+                /<item>/ { inside = 1; v = ""; ch = ""; next }
+                inside && /<sparkle:version>/ { v = $0; gsub(/[^0-9]/, "", v) }
+                inside && /<sparkle:channel>/ { ch = "yes" }
+                /<\/item>/ {
+                    inside = 0
+                    if (v + 0 == build + 0) { print "Build " build " is already in the feed."; bad = 1 }
+                    else if (v + 0 > build + 0 && ch == "") { print "Stable build " v " is above " build "; copies on Stable would never be offered it."; bad = 1 }
+                }
+                END { exit bad }' "$feedfile" >&2 \
+                || { echo "The feed is unchanged." >&2; exit 1; }
+            echo "Build $build is below the newest beta, $newest; it goes under the betas and reaches copies on Stable."
+        fi
         url="https://github.com/AnalogicGoose/GoosicReborn/releases"
         item=$(mktemp)
         cat > "$item" <<EOF
@@ -354,9 +373,29 @@ $channel_line
             <enclosure url="$url/download/$tag/$zip" $signature type="application/octet-stream" />
         </item>
 EOF
-        # The newest item goes first, straight after the channel's title.
-        awk -v item="$item" '{ print } /<title>Goosic<\/title>/ && !done { while ((getline line < item) > 0) print line; done = 1 }' \
-            "$feedfile" > "$feedfile.new"
+        # Items stay in falling build order: the new one goes before the first item whose build is
+        # below it, which is the top unless newer betas are already there, or last when none is.
+        awk -v item="$item" -v build="$build" '
+            function put() { while ((getline line < item) > 0) print line; done = 1 }
+            /<item>/ && !done { held = $0; holding = 1; next }
+            holding {
+                held = held "\n" $0
+                if (/<sparkle:version>/) {
+                    v = $0; gsub(/[^0-9]/, "", v)
+                    if (v + 0 < build + 0) put()
+                    print held; holding = 0
+                }
+                next
+            }
+            /<\/channel>/ && !done { put() }
+            { print }' "$feedfile" > "$feedfile.new"
+        # Never edit an item that is already published: the new feed is the old one with lines added.
+        if diff "$feedfile" "$feedfile.new" | grep -q '^<'; then
+            echo "Adding $label would change an item already in the feed; the feed is unchanged." >&2
+            exit 1
+        fi
+        sh "$root/tools/check-mac-feed.sh" "$feedfile.new" \
+            || { echo "The feed is unchanged." >&2; exit 1; }
         mv "$feedfile.new" "$feedfile"
         rm -f "$item"
         (
