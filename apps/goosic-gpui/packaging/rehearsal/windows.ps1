@@ -45,7 +45,9 @@ $theirs = Join-Path $web ('WV2Profile_account-' + $profile.Replace('-', ''))
 Check 'the account''s profile is where the new app looks for it' (Test-Path $theirs)
 
 '== The update, as the released app starts it'
-Start-Process $NewSetup '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG=setup.log' -Wait
+# Not -Wait, which also waits for the app Setup opens.
+$setup = Start-Process $NewSetup "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG=`"$PWD\setup.log`"" -PassThru
+Check 'Setup finished' ($setup.WaitForExit(180000))
 Select-String -Path setup.log -Pattern 'Still in use' -ErrorAction SilentlyContinue | Select-Object -Last 5 | ForEach-Object Line
 Start-Sleep 25
 Shot '2-updated'
