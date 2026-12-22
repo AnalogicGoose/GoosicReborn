@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository. Read this before m
 change; it is short because everything in it is load-bearing.
 
 GoosicReborn is a native rewrite of Goosic: a Rust playback authority with SwiftUI/AppKit
-on macOS and WinUI 3 on Windows. One GPUI shell is replacing them both, and the GTK shell on Linux
+on macOS and WinUI 3 on Windows. One GPUI shell ships in their place, and the GTK shell's, since 0.5.0 beta 1
 ([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed. Rust decides what is allowed; each native shell renders and asks. See
 [docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md).
 
@@ -19,8 +19,7 @@ See [docs/BRANCHING.md](docs/BRANCHING.md) for the branch model.
   production fix uses a `hotfix/<slug>` from `main` and is merged back into `development`
   afterwards. The default-branch copy of `.github/workflows/ci.yml` may be kept current
   between deployments so scheduled cache builds use it.
-- `platform/linux` is the Linux alpha integration branch. Linux-only work branches target
-  it. Shared contracts land on `development` and Linux maintainers merge them in when needed.
+- `platform/linux` keeps the superseded GTK shell. Releases no longer build from it.
 
 Keep long-lived history intact. Update a work branch when its pull request needs it.
 
@@ -187,7 +186,8 @@ asking:
 - It becomes the Mac app too (the owner, 2026-12-21). Its floating glass there is AppKit's own.
 - It replaces each native shell only at full parity: WinUI's is recorded in
   `apps/goosic-gpui/PARITY.md`, SwiftUI's in `apps/goosic-gpui/MAC_PARITY.md`. Until then the
-  SwiftUI and WinUI apps are what ships, and receive fixes only.
+  SwiftUI and WinUI apps receive fixes only. The betas ship this shell since 0.5.0 beta 1 (the owner,
+  2026-12-21); a stable release still waits for parity.
 
 ## 5. Keep the working copy tidy
 
