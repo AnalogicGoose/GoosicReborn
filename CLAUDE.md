@@ -26,7 +26,8 @@ touch anything:
 4. **No job is done on one platform.** A change a person can see or hear is finished only
    when both macOS and Windows have it: the shared rule on `development`, then each one's part
    on its own `platform/<os>` branch. The only exemption is a change that exists solely for one
-   operating system's API. Linux comes with the GPUI shell (`apps/goosic-gpui`), which covers
+   operating system's API. Linux comes with the GPUI shell (`apps/goosic-gpui`), which is
+   becoming the Mac app too and covers
    Windows and Linux in one codebase. Section 8 of `AGENTS.md` has the steps.
 5. **Work in your own checkout.** Run `sh tools/agent-worktree.sh claude <branch>` and work
    from the directory it prints. The main checkout is the user's, and other assistants have

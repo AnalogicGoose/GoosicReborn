@@ -23,6 +23,22 @@ const START_PAGES: [(&str, &str); 4] = [
 const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
 const CHANNELS: [(&str, &str); 2] = [("stable", "Stable"), ("experimental", "Experimental")];
 
+/// The release this was packaged as, or a development build's.
+const VERSION: &str = match option_env!("GOOSIC_VERSION") {
+    Some(version) => version,
+    None => "(development build)",
+};
+
+/// A copy that updates itself offers to look now. Only a packaged Mac app does.
+fn check_for_updates() -> Option<Button> {
+    #[cfg(target_os = "macos")]
+    if crate::mac::updates_itself() {
+        let check = Button::new("check-updates", "Check for Updates…");
+        return Some(check.on_click(|_, _, _| crate::mac::check_for_updates()));
+    }
+    None
+}
+
 fn group(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
     let heading = theme.text(TextRole::CardTitle);
     let last = rows.len().saturating_sub(1);
@@ -185,120 +201,128 @@ pub fn page(
 
     let tint = appearance::glass_tint(cx);
     let releases = releases_page(UpdateChannel::parse(&channel));
-    groups.push(group(
-        "General",
-        vec![
-            row(
+    let mut general = vec![
+        row(
+            "Open Goosic to",
+            None,
+            picker(
+                "start-page",
                 "Open Goosic to",
-                None,
-                picker(
-                    "start-page",
-                    "Open Goosic to",
-                    &START_PAGES,
-                    &text(|settings| &settings.start_page, "home"),
-                    entity,
-                    ShellState::set_start_page,
-                ),
-                theme,
+                &START_PAGES,
+                &text(|settings| &settings.start_page, "home"),
+                entity,
+                ShellState::set_start_page,
             ),
-            row(
+            theme,
+        ),
+        row(
+            "Appearance",
+            None,
+            picker(
+                "theme",
                 "Appearance",
-                None,
-                picker(
-                    "theme",
-                    "Appearance",
-                    &THEMES,
-                    &text(|settings| &settings.theme, "system"),
-                    entity,
-                    ShellState::set_theme,
-                ),
-                theme,
+                &THEMES,
+                &text(|settings| &settings.theme, "system"),
+                entity,
+                ShellState::set_theme,
             ),
-            row(
-                "Liquid Glass",
-                Some("From clear to tinted."),
-                div().w(px(180.)).child(
-                    Slider::new("glass-tint", "Liquid Glass", tint)
-                        .value_text(format!("{:.0}% tinted", tint * 100.))
-                        .on_change(|tint, _, cx| keep(cx, |kept| kept.glass_tint = Some(tint))),
-                ),
-                theme,
+            theme,
+        ),
+    ];
+    // Where the system draws the glass, its own setting says how clear it is.
+    if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed) {
+        general.push(row(
+            "Liquid Glass",
+            Some("From clear to tinted."),
+            div().w(px(180.)).child(
+                Slider::new("glass-tint", "Liquid Glass", tint)
+                    .value_text(format!("{:.0}% tinted", tint * 100.))
+                    .on_change(|tint, _, cx| keep(cx, |kept| kept.glass_tint = Some(tint))),
             ),
-            row(
+            theme,
+        ));
+    }
+    general.extend([
+        row(
+            "Reduce transparency",
+            Some("Draw glass solid."),
+            Switch::new(
+                "reduce-transparency",
                 "Reduce transparency",
-                Some("Draw glass solid."),
-                Switch::new(
-                    "reduce-transparency",
-                    "Reduce transparency",
-                    preferences.reduce_transparency,
-                )
-                .bare()
-                .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
-                theme,
-            ),
-            row(
+                preferences.reduce_transparency,
+            )
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
+            theme,
+        ),
+        row(
+            "Album art background",
+            Some("Blur the playing song's artwork behind the window."),
+            switch(
+                "artwork-background",
                 "Album art background",
-                Some("Blur the playing song's artwork behind the window."),
-                switch(
-                    "artwork-background",
-                    "Album art background",
-                    settings.is_none_or(|settings| settings.artwork_background),
-                    entity,
-                    ShellState::set_artwork_background,
-                ),
-                theme,
+                settings.is_none_or(|settings| settings.artwork_background),
+                entity,
+                ShellState::set_artwork_background,
             ),
-            row(
+            theme,
+        ),
+        row(
+            "Hide explicit songs",
+            Some("Leave songs marked explicit out of lists and shelves."),
+            switch(
+                "hide-explicit",
                 "Hide explicit songs",
-                Some("Leave songs marked explicit out of lists and shelves."),
-                switch(
-                    "hide-explicit",
-                    "Hide explicit songs",
-                    settings.is_some_and(|settings| settings.hide_explicit),
-                    entity,
-                    ShellState::set_hide_explicit,
-                ),
-                theme,
+                settings.is_some_and(|settings| settings.hide_explicit),
+                entity,
+                ShellState::set_hide_explicit,
             ),
-            row(
+            theme,
+        ),
+        row(
+            "Reduce motion",
+            Some("Skip decorative animation, on top of the system setting."),
+            switch(
+                "reduce-motion",
                 "Reduce motion",
-                Some("Skip decorative animation, on top of the system setting."),
-                switch(
-                    "reduce-motion",
-                    "Reduce motion",
-                    settings.is_some_and(|settings| settings.reduce_motion),
-                    entity,
-                    ShellState::set_reduce_motion,
-                ),
-                theme,
+                settings.is_some_and(|settings| settings.reduce_motion),
+                entity,
+                ShellState::set_reduce_motion,
             ),
-            row(
+            theme,
+        ),
+        row(
+            "Updates",
+            Some(if channel == "experimental" {
+                "Get pre-release builds with new features first. They may have rough edges."
+            } else {
+                "Get tested releases only."
+            }),
+            picker(
+                "update-channel",
                 "Updates",
-                Some(if channel == "experimental" {
-                    "Get pre-release builds with new features first. They may have rough edges."
-                } else {
-                    "Get tested releases only."
-                }),
-                picker(
-                    "update-channel",
-                    "Updates",
-                    &CHANNELS,
-                    &channel,
-                    entity,
-                    ShellState::set_update_channel,
+                &CHANNELS,
+                &channel,
+                entity,
+                ShellState::set_update_channel,
+            ),
+            theme,
+        ),
+        row(
+            format!("Goosic {VERSION}"),
+            None,
+            div()
+                .flex()
+                .gap(Space::S)
+                .children(check_for_updates())
+                .child(
+                    Button::new("releases", "Download Latest…")
+                        .on_click(move |_, _, cx| cx.open_url(releases)),
                 ),
-                theme,
-            ),
-            row(
-                format!("Goosic {}", env!("CARGO_PKG_VERSION")),
-                None,
-                Button::new("releases", "Download Latest…")
-                    .on_click(move |_, _, cx| cx.open_url(releases)),
-                theme,
-            ),
-        ],
-        theme,
-    ));
+            theme,
+        ),
+    ]);
+    groups.push(group("General", general, theme));
 
     groups.push(group(
         "Playback",
@@ -328,6 +352,19 @@ pub fn page(
                 theme,
             ),
         ],
+        theme,
+    ));
+
+    groups.push(group(
+        "Sharing",
+        vec![row(
+            "Discord status",
+            Some("Show the song playing on your Discord profile while Discord is open."),
+            Switch::new("discord", "Discord status", preferences.discord_status)
+                .bare()
+                .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
+            theme,
+        )],
         theme,
     ));
 
@@ -437,6 +474,17 @@ pub fn page(
             Button::new("open-folder", "Open Folder").on_click(move |_, _, cx| {
                 if let Some(folder) = &folder {
                     cx.open_with_system(folder);
+                }
+            }),
+            theme,
+        ));
+        let logs = crate::paths::log_folder();
+        advanced.push(row(
+            "Log",
+            Some("What Goosic did, with nothing private in it."),
+            Button::new("open-logs", "Open Log Folder").on_click(move |_, _, cx| {
+                if let Some(logs) = &logs {
+                    cx.open_with_system(logs);
                 }
             }),
             theme,

@@ -60,3 +60,11 @@ pub fn settings_folder() -> Option<PathBuf> {
     };
     Some(base.join("goosic"))
 }
+
+/// Where the log is written: the system's own place for one, or beside the settings.
+pub fn log_folder() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Goosic"));
+    }
+    Some(settings_folder()?.join("logs"))
+}

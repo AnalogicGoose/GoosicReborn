@@ -62,6 +62,16 @@ most twice, and the shell hears nothing of it. Anything else is `movedOn` with o
 title. After each load the host also turns off the page's Automix, which fades out of a
 song before it ends, and prefers the song where the page offers its music video.
 
+`playback.present` says what the system's media controls show for a generation: `shown` is the
+title, artist, album, artwork address, state, position, duration and which of next, previous and
+seek are offered, or null for nothing. It exists because WebKit announces any page that plays and
+cannot be told not to, so a second announcement by the shell would show the song twice. The host
+therefore writes to the page's own media session, from an isolated world the page cannot reach,
+and ignores what the page writes. Only `WKWebView` takes it; the other engines answer
+`unavailable`, and their shells use the system's interface directly. A press on those controls
+comes back as `media` with the generation and a `press`: play, pause, stop, next, previous, seekTo
+or seekBy. It is a request. The shell checks it against `CommandAvailability` like any other.
+
 ## Accounts and private reads
 
 Use a fresh positive u64 requestId for each login.begin and personal.read. A login

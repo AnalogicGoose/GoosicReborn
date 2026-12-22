@@ -8,6 +8,8 @@ fn events_round_trip_with_exact_wire_fields() {
         json!({"event":"sample", "generation":1, "sequence":1, "state":"playing", "position":0.0, "duration":1.0, "advertisement":true, "buffering":false, "volume":0.5, "muted":false}),
         json!({"event":"playOutcome", "generation":1, "outcome":"started"}),
         json!({"event":"movedOn", "generation":1, "outcome":"ended"}),
+        json!({"event":"media", "generation":1, "press":{"command":"next"}}),
+        json!({"event":"media", "generation":1, "press":{"command":"seekBy", "offset":-10.0}}),
         json!({"event":"rejected", "reason":"invalidSample"}),
         json!({"event":"login.state", "requestId":1, "state":"cancelled"}),
         json!({"event":"personal.page", "requestId":1, "page":{"id":"p", "title":"Mine", "subtitle":""}, "entries":["a", null], "cursor":3}),

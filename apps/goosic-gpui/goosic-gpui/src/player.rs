@@ -16,6 +16,8 @@ use futures::StreamExt;
 use goosic_gpui::state::ShellState;
 use goosic_protocol::{Owner, PlaybackState, RequestPayload};
 use goosic_shell_support::catalog::Track;
+use goosic_shell_support::media::{CommandAvailability, MediaSnapshot, NowPlaying};
+use goosic_shell_support::navigation::PlaybackTransition;
 use goosic_shell_support::playback::{
     EndGuard, PendingSeek, PlaybackInterruption, PlaybackWatch, SleepHold, StallRecovery,
     StallStep, StartWatchAction, WatchChange, WatchSample,
@@ -23,7 +25,9 @@ use goosic_shell_support::playback::{
 use goosic_shell_support::{playback, player_text, ServiceClient};
 use gpui::{Context, Entity, SharedString};
 
-use goosic_gpui::web_host::protocol::{Code, Command, Event, Moved, Outcome, State};
+use goosic_gpui::web_host::protocol::{
+    Code, Command, Engine, Event, MediaCommand, Moved, Outcome, Showing, Shown, State,
+};
 use goosic_gpui::web_host::{Heard, WebHost};
 
 /// How long after the last change of volume it is stored: a drag is one change.
@@ -31,9 +35,14 @@ const VOLUME_SETTLES: Duration = Duration::from_millis(400);
 /// How many times in a row a lost host is replaced before the shell gives up on it.
 const RESTARTS: u8 = 3;
 const RESTART_AFTER: Duration = Duration::from_secs(1);
+/// How far the song may be from where the system's media controls count it to be before they are
+/// told again. They count by themselves, so telling them each sample would only keep them busy.
+const DRIFT: f64 = 2.;
 /// How often the shell looks at the clock, and the gap that means the computer slept: neither
-/// Windows nor Linux tells a window about it in one way both share.
+/// Windows nor Linux tells a window about it in one way both share. The Mac does (`mac.rs`).
+#[cfg(not(target_os = "macos"))]
 const HEARTBEAT: Duration = Duration::from_secs(5);
+#[cfg(not(target_os = "macos"))]
 const SLEPT: Duration = Duration::from_secs(20);
 
 /// What the page last reported, once Rust has accepted it.
@@ -107,10 +116,30 @@ pub struct Player {
     /// When the sleep timer pauses the music.
     sleep_at: Option<Instant>,
     sleep_timers: u64,
+    /// The host's engine has the system's media controls to show the song in.
+    presents: bool,
+    /// What they were last told, for which lease, and when.
+    presented: Option<(u64, Option<Shown>, Instant)>,
     pub song: Option<Track>,
     pub progress: Option<Progress>,
     /// Why nothing is playing, for the player bar to say.
     pub problem: Option<SharedString>,
+}
+
+/// Whether the media controls, which count the seconds themselves, still show the truth.
+fn still_shown(last: Option<&Shown>, now: Option<&Shown>, since: Duration) -> bool {
+    let (Some(last), Some(now)) = (last, now) else {
+        return last.is_none() && now.is_none();
+    };
+    let counted = match last.state {
+        Showing::Playing => last.position + since.as_secs_f64(),
+        Showing::Paused => last.position,
+    };
+    let same = Shown {
+        position: now.position,
+        ..last.clone()
+    };
+    same == *now && (now.position - counted).abs() < DRIFT
 }
 
 impl Player {
@@ -131,6 +160,10 @@ impl Player {
             }
         })
         .detach();
+        // Every change the screens hear of, the system hears of.
+        cx.observe_self(|player, cx| player.present(cx)).detach();
+        cx.observe(&state, |player, _, cx| player.present(cx))
+            .detach();
         let (heard, mut heard_rx) = mpsc::unbounded();
         cx.spawn(async move |this, cx| {
             while let Some(heard) = heard_rx.next().await {
@@ -147,6 +180,7 @@ impl Player {
         if host.is_none() {
             state.update(cx, |state, _| state.host_gone());
         }
+        #[cfg(not(target_os = "macos"))]
         Self::watch_the_clock(cx);
         Self {
             problem: host
@@ -177,6 +211,8 @@ impl Player {
             started: Instant::now(),
             sleep_at: None,
             sleep_timers: 0,
+            presents: false,
+            presented: None,
             song: None,
             progress: None,
         }
@@ -343,6 +379,7 @@ impl Player {
     }
 
     /// Music that would start by itself as the computer wakes is paused again.
+    #[cfg(not(target_os = "macos"))]
     fn watch_the_clock(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut last = std::time::SystemTime::now();
@@ -364,6 +401,113 @@ impl Player {
             }
         })
         .detach();
+    }
+
+    /// The computer is going to sleep. A song the listener had already paused is held too, so that
+    /// nothing starts it on waking.
+    #[cfg(target_os = "macos")]
+    pub fn sleeping(&mut self, cx: &mut Context<Self>) {
+        self.hold.sleeping(self.generation.is_some());
+        self.pause(cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn woke(&mut self) {
+        self.hold.woke(self.now());
+    }
+
+    // ---- The system's media controls ------------------------------------------------------------
+
+    fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
+        let state = self.state.read(cx);
+        MediaSnapshot {
+            track: self.song.clone(),
+            current_time: self.position(),
+            duration: self.duration(),
+            is_paused: !self.is_playing(),
+            owner: match self.generation {
+                Some(_) => Owner::OfficialWebView,
+                None => Owner::None,
+            },
+            is_advertisement: self.progress.is_some_and(|progress| progress.advertisement),
+            has_queue: !state.queue().entries.is_empty(),
+            transition: if self.leasing {
+                PlaybackTransition::Claiming
+            } else {
+                PlaybackTransition::Idle
+            },
+            volume: self.gain,
+            is_muted: self.muted,
+            is_ready: self.progress.is_some(),
+        }
+    }
+
+    /// Tells the system's media controls what plays, when that has changed.
+    fn present(&mut self, cx: &gpui::App) {
+        let (Some(generation), true) = (self.generation, self.presents) else {
+            return;
+        };
+        let snapshot = self.snapshot(cx);
+        let (now, can) = (
+            NowPlaying::from_snapshot(&snapshot),
+            CommandAvailability::from_snapshot(&snapshot),
+        );
+        let playing = !snapshot.is_paused;
+        let shown = now.is_active.then(|| Shown {
+            title: now.title.unwrap_or_default(),
+            artist: now.artist.unwrap_or_default(),
+            album: now.album.unwrap_or_default(),
+            artwork: now.artwork_url.filter(|url| url.starts_with("https://")),
+            state: if playing {
+                Showing::Playing
+            } else {
+                Showing::Paused
+            },
+            position: now.elapsed_time,
+            duration: now.duration,
+            next: can.next,
+            previous: can.previous,
+            seek: can.change_position,
+        });
+        if let Some((lease, last, at)) = &self.presented {
+            if *lease == generation && still_shown(last.as_ref(), shown.as_ref(), at.elapsed()) {
+                return;
+            }
+        }
+        self.presented = Some((generation, shown.clone(), Instant::now()));
+        self.send(Command::Present { generation, shown });
+    }
+
+    /// A media key, a headset, or a button of the system's own. It asks; what the app itself would
+    /// refuse is refused here.
+    fn pressed(&mut self, press: MediaCommand, cx: &mut Context<Self>) {
+        let can = CommandAvailability::from_snapshot(&self.snapshot(cx));
+        let playing = self.is_playing();
+        match press {
+            MediaCommand::Play {} => {
+                let now = self.now();
+                if !playing && can.play && self.hold.allows_system_play(now) {
+                    self.toggle(cx);
+                }
+            }
+            MediaCommand::Pause {} if playing && can.pause => self.toggle(cx),
+            MediaCommand::Stop {} if playing && can.stop => self.toggle(cx),
+            MediaCommand::Next {} if can.next => self.skip(true, cx),
+            MediaCommand::Previous {} if can.previous => self.skip(false, cx),
+            MediaCommand::SeekTo { position } if can.change_position => self.seek(position, cx),
+            MediaCommand::SeekBy { offset } if can.change_position => {
+                self.seek((self.position() + offset).max(0.), cx)
+            }
+            _ => {}
+        }
+    }
+
+    fn skip(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let position = self.position();
+        self.state.update(cx, |state, cx| {
+            state.move_track(forward, false, position);
+            cx.notify();
+        });
     }
 
     fn now(&self) -> f64 {
@@ -659,6 +803,7 @@ impl Player {
         let (Some(song), Some(generation)) = (&self.song, self.generation) else {
             return;
         };
+        self.presented = None;
         let load = Command::Load {
             generation,
             video_id: song.video_id.clone(),
@@ -829,7 +974,14 @@ impl Player {
                 return;
             }
         };
+        if let Event::Ready { engine } = &event {
+            // The state waits for this one as well, to open the profile.
+            self.presents = matches!(engine, Engine::WKWebView);
+        }
         match event {
+            Event::Media { generation, press } if Some(generation) == self.generation => {
+                self.pressed(press, cx)
+            }
             Event::Sample {
                 generation,
                 sequence,
@@ -921,4 +1073,52 @@ impl Player {
 /// The state in an answer Rust gave its consent to.
 fn lease(answer: Option<goosic_protocol::ResponseEnvelope>) -> Option<PlaybackState> {
     answer.filter(|answer| answer.ok)?.payload?.state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// The player reads `ready` for itself, and the state opens no profile until it hears it too.
+    #[gpui::test]
+    fn the_state_hears_that_the_host_is_ready(cx: &mut gpui::TestAppContext) {
+        // No program is there, so this player has no host of its own.
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        for (engine, presents) in [(Engine::WKWebView, true), (Engine::WebView2, false)] {
+            state.update(cx, |state, _| state.host_gone());
+            player.update(cx, |player, cx| {
+                player.hear(Heard::Event(Event::Ready { engine }), cx);
+                assert_eq!(player.presents, presents);
+            });
+            assert!(state.read_with(cx, |state, _| state.host_is_ready()));
+        }
+    }
+
+    #[test]
+    fn the_media_controls_are_told_only_what_they_cannot_count() {
+        let shown = |state, position| Shown {
+            title: "Afterglow".into(),
+            artist: String::new(),
+            album: String::new(),
+            artwork: None,
+            state,
+            position,
+            duration: 200.,
+            next: true,
+            previous: true,
+            seek: true,
+        };
+        let start = shown(Showing::Playing, 10.);
+        let after = Duration::from_secs(5);
+        let same = |now: &Shown| still_shown(Some(&start), Some(now), after);
+        assert!(same(&shown(Showing::Playing, 15.4)));
+        assert!(!same(&shown(Showing::Playing, 40.)), "a seek");
+        assert!(!same(&shown(Showing::Playing, 10.)), "it stalled");
+        assert!(!same(&shown(Showing::Paused, 15.)));
+        assert!(!still_shown(Some(&start), None, after));
+        assert!(still_shown(None, None, after));
+    }
 }
