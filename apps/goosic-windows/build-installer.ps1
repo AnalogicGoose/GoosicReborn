@@ -1,6 +1,7 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.4.8-beta.7',
-    [switch]$SkipPublish
+    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.5.0-beta.1',
+    [switch]$SkipPublish,
+    [ValidateSet('winui', 'gpui')][string]$Shell = 'gpui'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -10,7 +11,7 @@ $compiler = @(
     "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
 ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $compiler) { throw 'Install Inno Setup 6: winget install --id JRSoftware.InnoSetup --exact' }
-if (-not $SkipPublish) { & "$PSScriptRoot\package.ps1" -Version $Version -Platform x64 }
+if (-not $SkipPublish) { & "$PSScriptRoot\package.ps1" -Version $Version -Platform x64 -Shell $Shell }
 $ErrorActionPreference = 'Stop'
 $dependencyDir = Join-Path $repo 'dist\installer-tools'
 New-Item -ItemType Directory -Path $dependencyDir -Force | Out-Null
@@ -37,7 +38,13 @@ $licence = @(
     [IO.File]::ReadAllText((Join-Path $repo 'LICENSE-GPL-3.0'))
 ) -join "`r`n"
 [IO.File]::WriteAllText((Join-Path $repo 'dist\installer-license.txt'), $licence)
-& $compiler "/DAppVersion=$Version" "$PSScriptRoot\installer.iss"
+if ($Shell -eq 'gpui') {
+    # Setup removes whatever its BelongsHere does not name, so a new file has to be named there.
+    $names = Get-Content "$PSScriptRoot\installer.iss" -Raw
+    Get-ChildItem "dist\Goosic-$Version-windows-x64" | Where-Object { -not $names.Contains("'$($_.Name.ToLowerInvariant())'") } |
+        ForEach-Object { throw "$($_.Name) is packaged but BelongsHere in installer.iss does not name it" }
+}
+& $compiler "/DAppVersion=$Version" "/DShell=$Shell" "$PSScriptRoot\installer.iss"
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 # The in-app updater installs a release's Setup only if its hash matches this file, so it is
 # written here rather than by hand. Upload it with the Setup and the portable ZIP.

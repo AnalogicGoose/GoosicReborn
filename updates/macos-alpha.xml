@@ -3,6 +3,16 @@
     <channel>
         <title>Goosic</title>
         <item>
+            <title>0.4.8 beta 7 macOS experimental</title>
+            <pubDate>Sun, 20 Dec 2026 22:31:33 +0000</pubDate>
+            <sparkle:version>40807</sparkle:version>
+            <sparkle:shortVersionString>0.4.8 beta 7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7</sparkle:releaseNotesLink>
+            <sparkle:channel>experimental</sparkle:channel>
+            <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.7/Goosic-0.4.8-beta.7-macos-universal.zip" sparkle:edSignature="NalTgWPFWXKR+HpNXpnk62YLAeuursRna+lQR0iNA65HyekFgolv9JYQ2IxAUq1mNwa7R0/rrwkN6CEIZbJcBA==" length="23701980" type="application/octet-stream" />
+        </item>
+        <item>
             <title>0.4.8 beta 6 macOS experimental</title>
             <pubDate>Sat, 19 Dec 2026 01:09:11 +0000</pubDate>
             <sparkle:version>40806</sparkle:version>

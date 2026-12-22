@@ -323,6 +323,23 @@ return JSON.stringify({
 });
 "#;
 
+/// An account's picture, when it is one a shell would fetch: bounded, https, without credentials and
+/// on the hosts artwork may come from.
+pub fn account_picture(value: Option<&str>) -> Option<String> {
+    clean(value, MAX_AVATAR_URL_BYTES)
+        .filter(|url| is_https_without_credentials(url) && crate::artwork::is_allowed(url))
+}
+
+/// Whether two addresses are of the same picture. Google's image host takes the size after `=`.
+pub fn is_same_picture(left: &str, right: &str) -> bool {
+    let picture = |url: &str| {
+        url.rsplit_once('=')
+            .map_or(url, |(picture, _)| picture)
+            .to_owned()
+    };
+    picture(left) == picture(right)
+}
+
 fn clean(value: Option<&str>, max_bytes: usize) -> Option<String> {
     let trimmed = trim_whitespace(value?);
     let acceptable = !trimmed.is_empty()
@@ -606,5 +623,24 @@ mod tests {
             ..snapshot
         };
         assert_eq!(active_account(&dangling), None);
+    }
+
+    #[test]
+    fn a_picture_is_one_a_shell_would_fetch() {
+        let photo = "https://yt3.ggpht.com/abc=s88-c-k";
+        assert_eq!(account_picture(Some(photo)).as_deref(), Some(photo));
+        for refused in [
+            "http://yt3.ggpht.com/abc",
+            "https://user:pw@yt3.ggpht.com/abc",
+            "https://yt3.ggpht.com.example.test/abc",
+            "",
+        ] {
+            assert_eq!(account_picture(Some(refused)), None, "{refused}");
+        }
+        assert!(is_same_picture(photo, "https://yt3.ggpht.com/abc=s576"));
+        assert!(!is_same_picture(
+            photo,
+            "https://yt3.ggpht.com/other=s88-c-k"
+        ));
     }
 }

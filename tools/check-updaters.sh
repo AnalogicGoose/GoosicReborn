@@ -83,7 +83,7 @@ fn offers(current: &str, new: &str, channel: UpdateChannel) -> Vec<(String, bool
 #[cfg(feature = "feed")]
 fn offers(current: &str, new: &str, channel: UpdateChannel) -> Vec<(String, bool)> {
     let base = "https://github.com/AnalogicGoose/GoosicReborn/releases";
-    let assets: Vec<_> = ["windows-x64-setup.exe", "linux-x86_64.flatpak"]
+    let assets: Vec<_> = ["windows-x64-setup.exe", "linux-x86_64.AppImage"]
         .iter()
         .map(|file| {
             let file = format!("Goosic-{new}-{file}");
@@ -106,6 +106,12 @@ fn offers(current: &str, new: &str, channel: UpdateChannel) -> Vec<(String, bool
         for (source, feed) in [("the published feed", &published), ("its own feed", &own)] {
             let wanted = update_feed::Wanted::Newer;
             let offer = update_feed::choose(feed, Some(current), platform, channel, wanted);
+            // A Flatpak's own rules list only Flatpaks, and Linux ships an AppImage since 0.5.0. They
+            // are used only while the published feed cannot be read, and that one names the AppImage.
+            if platform == update_feed::LINUX_X86_64 && source == "its own feed" && !own.contains("AppImage") {
+                println!("  not asked: {source} on {platform} knows no AppImage; the published feed has to offer it");
+                continue;
+            }
             answers.push((format!("{source} on {platform}"), matches!(offer, Ok(Some(_)))));
         }
     }

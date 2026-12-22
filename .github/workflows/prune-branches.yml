@@ -34,6 +34,7 @@ jobs:
                     git for-each-ref --format='%(objectname) %(refname:lstrip=3)' refs/remotes/origin |
                     while read -r SHA BRANCH; do
                         case "$BRANCH" in
+                            feature/gpui-shell) continue ;;
                             feature/*|fix/*|docs/*|refactor/*|release/*|hotfix/*|propagate-*) ;;
                             *) continue ;;
                         esac
@@ -47,7 +48,7 @@ jobs:
                             continue
                         fi
 
-                        for PARENT in development main platform/linux; do
+                        for PARENT in development main platform/linux feature/gpui-shell; do
                             if git merge-base --is-ancestor "$SHA" "origin/$PARENT" 2>/dev/null; then
                                 if [ "$DRY_RUN" = true ]; then
                                     echo "would delete $BRANCH ($SHA), contained in $PARENT"
