@@ -5,9 +5,9 @@
 # published as an experimental release.
 #
 #   sh tools/release.sh <x.y.z>        the whole release up to its draft: freeze the version,
-#                                      bring it to platform/linux, open the deploy pull request,
-#                                      wait for Codex, and ship when Codex finds nothing. A
-#                                      finding stops it before shipping, with the review's link.
+#                                      open the deploy pull request, wait for Codex, and ship
+#                                      when Codex finds nothing. A finding stops it before
+#                                      shipping, with the review's link.
 #   sh tools/release.sh prepare <x.y.z>
 #                                      the same, but stop once the deploy pull request is open
 #   sh tools/release.sh ship <x.y.z>   merge the deploy pull request once CI is green; the
@@ -131,52 +131,6 @@ work_on() {
     fi
 }
 
-# The Linux shell lives on platform/linux, and the release workflow builds its Flatpak from there
-# into the same release as the Mac and Windows downloads. So the frozen release is merged into
-# platform/linux before the deployment, through a pull request whose CI builds that Flatpak, and
-# the shell's lock is moved to the new version, which the shell reports as its own.
-#
-# It only opens that pull request, and sets linux_pr to it: its CI, the Flatpak build above all,
-# is the longest wait in a release, so it runs while the deploy pull request is opened and
-# reviewed, and finish_linux merges it after.
-linux_pr=""
-start_linux() {
-    if [ "$(workspace_version origin/platform/linux)" = "$version" ]; then
-        echo "platform/linux is already at $version."
-        return 0
-    fi
-    branch="release/linux-$version"
-    work_on "$branch" platform/linux
-    (
-        cd "$worktree"
-        if ! git merge --quiet --no-edit -m "Merge $version into platform/linux" origin/development; then
-            git merge --abort || true
-            echo "development does not merge cleanly into platform/linux. Merge it by hand on a" >&2
-            echo "branch named $branch cut from platform/linux, push it, and run this again." >&2
-            exit 1
-        fi
-        sh "$root/tools/align-linux-version.sh" "$version"
-        git add -A
-        git diff --cached --quiet || git commit --quiet -m "Move the Linux shell's lock to $version
-
-The shell links the shared crates at the root workspace's version, and the Flatpak builds
-offline from its lock."
-        git push --quiet -u origin "$branch"
-    )
-    cleanup
-    worktree=""
-    linux_pr=$(ensure_pr "$branch" platform/linux "Bring $version to Linux" \
-        "Merges the frozen $version into \`platform/linux\`, so the release workflow builds the Linux Flatpak into the same release as the Mac and Windows downloads. Opened by \`tools/release.sh\`.")
-    say "Linux pull request #$linux_pr is building; the deployment is prepared meanwhile."
-}
-
-finish_linux() {
-    [ -z "$linux_pr" ] || merge_when_green "$linux_pr"
-    git fetch --quiet origin
-    [ "$(workspace_version origin/platform/linux)" = "$version" ] \
-        || { echo "platform/linux is not at $version after the merge." >&2; exit 1; }
-}
-
 # A published release that never reached the Mac feed looks like nothing at all: every Mac just
 # reports itself up to date. Say so before another release is started on top of it.
 warn_about_mac_feed() {
@@ -243,15 +197,13 @@ deploy pull request opens, so the deployment carries the final number."
 
     [ "$(workspace_version origin/development)" = "$version" ] \
         || { echo "development is not at $version yet." >&2; exit 1; }
-    start_linux
 
     # The deploy pull request is reviewed once by Codex. Its diff covers everything since
-    # the last release. Asked now, the review runs while Linux builds.
+    # the last release.
     deploy=$(ensure_pr development main "Deploy $version" \
         "Deploys $version. Notes: \`docs/RELEASE_$version.md\`. Opened by \`tools/release.sh\`, which ships it once CI is green and Codex finds nothing.")
     ask_codex "$deploy"
     say "Deploy pull request: $(gh pr view "$deploy" --json url --jq .url)"
-    finish_linux
 }
 
 # Codex keeps a machine-readable summary in a comment on the pull request: the commit it
@@ -323,10 +275,6 @@ ship() {
     [ -n "$deploy" ] || { echo "No open deploy pull request from development into main." >&2; exit 1; }
     [ "$(workspace_version origin/development)" = "$version" ] \
         || { echo "development is not at $version." >&2; exit 1; }
-    # The release workflow builds Linux from platform/linux and refuses a branch at another
-    # version, so check now rather than after the deployment has merged.
-    [ "$(workspace_version origin/platform/linux)" = "$version" ] \
-        || { echo "platform/linux is not at $version: run sh tools/release.sh $version first." >&2; exit 1; }
     merge_when_green "$deploy"
     say "Deployed. The release workflow tags $tag and builds the draft."
     echo "Follow it with: gh run list --workflow Release --limit 1"

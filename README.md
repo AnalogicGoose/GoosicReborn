@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  A native, open-source YouTube Music player powered by one Rust playback authority &#x2014; SwiftUI on macOS, WinUI 3 on Windows, and an experimental GTK 4 shell on Linux.
+  An open-source YouTube Music player for macOS, Windows and Linux. One Rust service manages playback across all three platforms.
 </p>
 
 <p align="center">
@@ -103,8 +103,8 @@ flatpak run io.github.analogicgoose.Goosic
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Native Desktop Craft</h3>
-      <p>Built with each OS's own toolkit: SwiftUI and AppKit on macOS (Liquid Glass on macOS 26+, vibrancy on macOS 14&#x2013;25), WinUI 3 on Windows, and an experimental GTK 4 shell using SparkGlass on Linux.</p>
+      <h3>Desktop controls</h3>
+      <p>The released apps use SwiftUI and AppKit on macOS, WinUI 3 on Windows and GTK 4 on Linux. The new GPUI interface brings the same player, search and queue controls to all three desktops.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Live Catalog &amp; Instant Search</h3>
@@ -143,16 +143,29 @@ flatpak run io.github.analogicgoose.Goosic
 
 ## Architecture
 
+The [GPUI desktop app](apps/goosic-gpui) is in development. It shares one Rust
+interface across macOS, Windows and Linux. The downloads above still use the
+platform-specific interfaces.
+
+The shell starts two private child processes. It asks `goosic-service` for
+permission to start a track, sends the resulting playback generation to
+`goosic-web-host`, then reports player events back to the service. Each child
+exchanges newline-delimited JSON with the shell over standard input and output.
+The children never communicate directly.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/readme/architecture-light.svg" />
-    <img alt="GoosicReborn architecture diagram showing macOS, Windows, and Linux shells communicating with goosic-service over NDJSON stdio to goosic-core, goosic-catalog, goosic-lyrics, and goosic-settings/accounts" src="assets/readme/architecture-light.svg" width="100%" />
+    <img alt="The GPUI shell communicates separately with goosic-service for playback decisions and goosic-web-host for the official player." src="assets/readme/architecture-light.svg" width="100%" />
   </picture>
 </p>
 
 | Crate | Role |
 | :--- | :--- |
+| [`goosic-gpui`](apps/goosic-gpui/goosic-gpui) | Coordinates windows, user input, playback requests and player events. |
+| [`goosic-gpui-kit`](apps/goosic-gpui/goosic-gpui-kit) | Shared controls and glass materials. Windows and Linux use SparkGlass through wgpu. macOS 26 and later use system glass. |
+| [`goosic-web-host`](apps/goosic-gpui/goosic-web-host) | Hosts the official YouTube Music player, sign-in and personal library in the platform web view. See the [web host protocol](docs/WEB_HOST_PROTOCOL.md). |
 | `goosic-core` | Single playback authority: one active owner at a time, lease generations, strictly increasing sample sequences. No UI, WebView, network, cookie, or audio dependencies. |
 | `goosic-service` | Private, single-client NDJSON stdio child process. One request in, one response out; diagnostics stay on stderr. |
 | `goosic-protocol` | Versioned wire contract (protocol `0.5.0`) shared by the service and every shell. |
@@ -186,6 +199,24 @@ flatpak run io.github.analogicgoose.Goosic
 ## Building and Testing
 
 Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md) for reporting bugs, sending your first PR, and how work branches flow through `development`, `main`, and `platform/linux`.
+
+### GPUI development build
+
+Use current stable Rust. The [GPUI workspace](apps/goosic-gpui/Cargo.toml) builds
+the interface and web host separately from the root workspace. From the repository
+root, build both helpers before launching the app.
+
+```sh
+cargo build --locked -p goosic-service
+cargo build --locked --manifest-path apps/goosic-gpui/Cargo.toml --workspace
+cargo run --locked --manifest-path apps/goosic-gpui/Cargo.toml -p goosic-gpui
+```
+
+See the [migration plan](docs/GPUI_SHELL_PLAN.md) and [macOS platform notes](apps/goosic-gpui/MAC_PARITY.md).
+
+### Platform-specific builds
+
+The GTK commands below require the [Linux branch](https://github.com/AnalogicGoose/GoosicReborn/tree/platform/linux), which contains `apps/goosic-linux`.
 
 | Environment | Requirements |
 | :--- | :--- |
