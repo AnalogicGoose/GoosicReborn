@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+fn default_close_to_tray() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
@@ -23,6 +27,26 @@ pub struct Preferences {
     pub debug_mode: bool,
     /// The playing song is shown on the listener's Discord profile.
     pub discord_status: bool,
+    /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+    /// The last packaged version whose What's New dialog the listener has seen.
+    pub last_seen_version: Option<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            recent_searches: Vec::new(),
+            glass_tint: None,
+            reduce_transparency: false,
+            performance_mode: false,
+            debug_mode: false,
+            discord_status: false,
+            close_to_tray: default_close_to_tray(),
+            last_seen_version: None,
+        }
+    }
 }
 
 /// The one copy every screen reads, and the file it is kept in.
@@ -108,11 +132,17 @@ mod tests {
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
             glass_tint: Some(0.25),
+            close_to_tray: false,
+            last_seen_version: Some("0.5.0-beta.2".into()),
             ..Default::default()
         };
+        assert!(Preferences::default().close_to_tray);
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         kept.save(Some(&path));
         assert_eq!(Preferences::load(Some(&path)), kept);
+        std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
+        let legacy = Preferences::load(Some(&path));
+        assert!(legacy.debug_mode && legacy.close_to_tray);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();

@@ -29,7 +29,6 @@ pub enum Shortcut {
     Back,
 }
 
-#[cfg(target_os = "macos")]
 impl Shortcut {
     /// Whether what it does is seen in the main window, which may be put away.
     pub fn shows_the_window(self) -> bool {

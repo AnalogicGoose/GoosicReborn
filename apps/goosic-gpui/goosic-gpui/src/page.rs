@@ -59,6 +59,8 @@ pub enum Choice {
     ShowMain,
     Settings,
     ImportLyrics,
+    #[cfg(not(target_os = "macos"))]
+    Quit,
     Shortcut(Shortcut),
 }
 

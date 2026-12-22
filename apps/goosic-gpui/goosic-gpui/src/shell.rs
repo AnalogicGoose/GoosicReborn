@@ -3,46 +3,38 @@
 //! page has scrolled), reads everything else from `ShellState`, and carries out its orders.
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
-use goosic_gpui::state::{Order, Place, ShellState};
+use goosic_gpui::state::{Place, ShellState};
 use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
     decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
     ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
     Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
-use goosic_shell_support::catalog::Track;
-use goosic_shell_support::discord::Playing;
 use goosic_shell_support::hero;
-use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
-use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
+use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Bounds, Context, Entity,
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Context, Entity,
     FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString, StyleRefinement,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions,
+    Subscription, WeakEntity, Window,
 };
 
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
 use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
-use crate::discord::Presence;
 use crate::frame;
 use crate::full_player::FullPlayer;
 use crate::hero::{page_theme, visibility, Hero};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
-use crate::mini_player::MiniPlayer;
 use crate::page::{self, Choice, Insets, Showing};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
-use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
-use crate::saved_queue;
 use crate::search::{self, Search};
+use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
 use crate::sidebar::{self, Destination, Form, Sidebar, Who};
@@ -51,8 +43,6 @@ use crate::sidebar::{self, Destination, Form, Sidebar, Who};
 const NOTICE: Duration = Duration::from_secs(4);
 /// How far from the end of the page the next part is asked for.
 const LOAD_AHEAD: Pixels = px(600.);
-/// How long after a change the queue is written down.
-const QUEUE_SETTLES: Duration = Duration::from_secs(3);
 /// How far one press of a key moves the song.
 const SKIP: f64 = 10.;
 /// The largest lyrics file that is read.
@@ -66,6 +56,7 @@ pub enum Panel {
 }
 
 pub struct Shell {
+    session: Entity<Session>,
     state: Entity<ShellState>,
     player: Entity<Player>,
     /// The page the scroll position belongs to.
@@ -85,20 +76,12 @@ pub struct Shell {
     full_open: bool,
     /// What the side panel last showed, drawn while it closes.
     last_panel: Panel,
-    mini: Option<WindowHandle<MiniPlayer>>,
-    mini_opening: bool,
     backdrop: Backdrop,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// What the theme was last made from: the system's own appearance and the settings.
     system_dark: bool,
     themed_by: (String, bool),
-    queue_saved: (u64, Option<u64>),
-    saving: Option<Task<()>>,
-    discord: Presence,
-    /// What the menu bar was last built from.
-    #[cfg(target_os = "macos")]
-    menu_bar: Option<crate::menu_bar::Shown>,
     scroll: ScrollHandle,
     sight: Sight,
     placement: Placement,
@@ -185,44 +168,13 @@ fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool)
     )
 }
 
-/// Development only: a sidebar page by name, `album:`, `playlist:`, `artist:` and `category:` with
-/// an id, or `search:` with a query.
-fn start_place(raw: &str) -> Option<Place> {
-    let Some((kind, id)) = raw.split_once(':') else {
-        return Route::from_raw(raw).map(Place::Route);
-    };
-    let id = id.to_owned();
-    let entity = match kind {
-        "album" => EntityReference::Album(id),
-        "playlist" => EntityReference::Playlist(id),
-        "artist" => EntityReference::Artist(id),
-        "category" => EntityReference::Category(id),
-        "search" => {
-            return Some(Place::Search {
-                query: id,
-                filter: SearchFilter::All,
-            })
-        }
-        _ => return None,
-    };
-    Some(Place::Entity {
-        entity,
-        title: String::new(),
-    })
-}
-
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let client: Option<Arc<ServiceClient>> = ServiceClientBuilder::new(crate::paths::service())
-            .request_id_prefix("gpui")
-            .spawn()
-            .ok()
-            .map(Arc::new);
-        let state = cx.new(|cx| match client.clone() {
-            Some(client) => ShellState::connected(client, cx),
-            None => ShellState::default(),
-        });
-        let player = cx.new(|cx| Player::new(client, state.clone(), cx));
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (state, player) = {
+            let running = session.read(cx);
+            (running.state.clone(), running.player.clone())
+        };
+        let shown = state.read(cx).route.clone();
         let volume_open = cx.new(|_| false);
         let search = cx.new(|cx| Search::new(state.clone(), cx));
         let choose: page::OnChoose = {
@@ -238,23 +190,18 @@ impl Shell {
         let find = cx.new(|cx| TextField::new(cx, "Find in playlist", "Find in playlist"));
 
         let system_dark = appearance::system_dark(window);
-        let theme = appearance::theme(system_dark, None, cx);
+        let initial_settings = state.read(cx).settings.clone();
+        let theme = appearance::theme(system_dark, initial_settings.as_ref(), cx);
+        let themed_by = initial_settings.map_or_else(
+            || ("system".into(), false),
+            |settings| (settings.theme, settings.reduce_motion),
+        );
         cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
-            cx.observe(&player, |shell, _, cx| {
-                shell.tell_discord(cx);
-                #[cfg(target_os = "macos")]
-                shell.refresh_menu_bar(cx);
-                cx.notify();
-            }),
-            // The Discord switch counts for the song that is already playing.
-            cx.observe_global::<crate::preferences::Kept>(|shell, cx| shell.tell_discord(cx)),
-            cx.observe_global::<crate::updater::Updates>(|shell, cx| {
-                if let Some(news) = crate::updater::Updates::take_news(cx) {
-                    shell.say(news, cx);
-                }
-                cx.notify();
+            cx.observe(&player, |_, _, cx| cx.notify()),
+            cx.subscribe(&session, |shell, _, notice: &Notice, cx| {
+                shell.say(notice.0.clone(), cx);
             }),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
             cx.subscribe_in(&find, window, |shell, field, event, window, cx| {
@@ -278,6 +225,8 @@ impl Shell {
                 });
             }),
             cx.observe(&search, |_, _, cx| cx.notify()),
+            #[cfg(not(target_os = "macos"))]
+            cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
@@ -288,18 +237,21 @@ impl Shell {
                 shell.system_dark = appearance::system_dark(window);
                 shell.retheme(cx);
             }),
-            cx.on_app_quit(|shell, cx| {
-                shell.save_queue(cx);
-                async {}
+            cx.observe_window_bounds(window, |shell, window, cx| {
+                let bounds = window.window_bounds();
+                shell
+                    .session
+                    .update(cx, |session, _| session.remember_bounds(bounds));
             }),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut shell = Self {
+            session: session.clone(),
             state,
             player,
-            shown: String::new(),
+            shown,
             hero: None,
             about_open: false,
             docked,
@@ -314,17 +266,10 @@ impl Shell {
             full,
             full_open: false,
             last_panel: Panel::Lyrics,
-            mini: None,
-            mini_opening: false,
             backdrop: Backdrop::default(),
             find,
             system_dark,
-            themed_by: ("system".into(), false),
-            queue_saved: (0, None),
-            saving: None,
-            discord: Presence::default(),
-            #[cfg(target_os = "macos")]
-            menu_bar: None,
+            themed_by,
             scroll: ScrollHandle::new(),
             sight: Sight::default(),
             placement: Placement {
@@ -344,23 +289,17 @@ impl Shell {
             focus,
             _subscriptions: subscriptions,
         };
-        let first = std::env::var("GOOSIC_START_ROUTE")
-            .ok()
-            .and_then(|raw| start_place(&raw));
-        shell.state.update(cx, |state, cx| {
-            state.start(first, saved_queue::load());
-            cx.notify();
-        });
-        // The other windows belong to this one, and the music stops with it.
         #[cfg(target_os = "macos")]
-        shell.join_the_mac(window, cx);
-        let main = window.window_handle().window_id();
-        cx.on_window_closed(move |cx, closed| {
-            if closed == main {
-                cx.quit();
-            }
-        })
-        .detach();
+        window.on_window_should_close(cx, |window, _| {
+            crate::mac::put_away(window);
+            false
+        });
+        #[cfg(not(target_os = "macos"))]
+        window.on_window_should_close(cx, move |window, cx| {
+            let bounds = window.window_bounds();
+            session.update(cx, |session, _| session.remember_bounds(bounds));
+            true
+        });
         // Development only: open what a press would, so a capture needs no pointer or focus.
         match std::env::var("GOOSIC_SHOW").as_deref() {
             Ok("account") => {
@@ -375,7 +314,7 @@ impl Shell {
             Ok("volume") => shell.volume_open.update(cx, |open, _| *open = true),
             Ok(
                 what @ ("scrolled" | "play" | "ending" | "about" | "full" | "mini" | "more"
-                | "new-playlist" | "sign-in"),
+                | "new-playlist" | "sign-in" | "whats-new" | "changelog"),
             ) => {
                 let what = what.to_owned();
                 cx.spawn_in(window, async move |this, cx| {
@@ -397,6 +336,8 @@ impl Shell {
                         "new-playlist" => {
                             shell.choose(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
                         }
+                        "whats-new" => shell.choose(Choice::Ask(Ask::WhatsNew), window, cx),
+                        "changelog" => shell.choose(Choice::Ask(Ask::Changelog), window, cx),
                         _ => {
                             shell.scroll.set_offset(gpui::point(px(0.), px(-140.)));
                             cx.notify();
@@ -407,25 +348,39 @@ impl Shell {
             }
             _ => {}
         }
-        // Development only: a station from one song, to exercise the player end to end.
-        if let Ok(video_id) = std::env::var("GOOSIC_DEMO_SONG") {
-            let song = Track {
-                id: video_id.clone(),
-                video_id,
-                title: "Demo song".into(),
-                subtitle: "Development playback check".into(),
-                artist: String::new(),
-                artist_id: None,
-                album: String::new(),
-                album_id: None,
-                duration: String::new(),
-                explicit: false,
-                is_video: false,
-                thumbnail: None,
-            };
-            shell.choose(Choice::Station(Box::new(song)), window, cx);
+        if crate::whats_new::should_auto_show(
+            option_env!("GOOSIC_VERSION"),
+            crate::preferences::Preferences::get(cx)
+                .last_seen_version
+                .as_deref(),
+        ) {
+            cx.defer_in(window, |shell, window, cx| {
+                if shell.dialog.is_none()
+                    && crate::whats_new::should_auto_show(
+                        option_env!("GOOSIC_VERSION"),
+                        crate::preferences::Preferences::get(cx)
+                            .last_seen_version
+                            .as_deref(),
+                    )
+                {
+                    crate::preferences::Preferences::change(cx, |kept| {
+                        kept.last_seen_version = option_env!("GOOSIC_VERSION").map(str::to_owned);
+                    });
+                    shell.open_dialog(Ask::WhatsNew, window, cx);
+                }
+            });
         }
         shell
+    }
+
+    #[cfg(test)]
+    pub fn state_entity(&self) -> &Entity<ShellState> {
+        &self.state
+    }
+
+    #[cfg(test)]
+    pub fn player_entity(&self) -> &Entity<Player> {
+        &self.player
     }
 
     /// Development only: plays the page, then moves near the end of the first song, so what
@@ -469,73 +424,12 @@ impl Shell {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.find.update(cx, |field, cx| field.set_text("", cx));
         }
-        let state = self.state.read(cx);
-        let volume = state.settings.as_ref().map(|s| (s.volume, s.muted));
-        if let Some((gain, muted)) = volume {
-            self.player
-                .update(cx, |player, cx| player.adopt_volume(gain, muted, cx));
-        }
-        for order in self.state.update(cx, |state, _| state.take_orders()) {
-            match order {
-                Order::Play(track) => self.player.update(cx, |player, cx| player.play(track, cx)),
-                Order::SeekToStart => self.player.update(cx, |player, cx| player.restart(cx)),
-                Order::StopForSleep => self.player.update(cx, |player, cx| player.pause(cx)),
-                Order::Quiet => self.player.update(cx, |player, cx| player.quiet(cx)),
-                Order::Host(command) => self.player.update(cx, |player, _| player.tell(command)),
-                Order::Say(text) => self.say(text, cx),
-            }
-        }
-        // A queue put back at launch shows its song before anything plays.
-        let current = self.state.read(cx).current_track().cloned();
-        self.player
-            .update(cx, |player, cx| player.show(current.as_ref(), cx));
         let chosen = self.state.read(cx).settings.as_ref();
         let chosen = chosen.map(|settings| (settings.theme.clone(), settings.reduce_motion));
         if chosen.is_some_and(|chosen| chosen != self.themed_by) {
             self.retheme(cx);
         }
-        {
-            // Settings that cannot be read must not leave this copy without the update that may
-            // mend them.
-            let state = self.state.read(cx);
-            let channel = state
-                .settings
-                .as_ref()
-                .map(|kept| kept.update_channel.as_str());
-            if let Some(channel) = channel.or(state.settings_failed.then_some("stable")) {
-                #[cfg(target_os = "macos")]
-                crate::mac::follow_updates(channel);
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let channel = goosic_shell_support::updates::UpdateChannel::parse(channel);
-                    crate::updater::follow(channel, cx);
-                }
-            }
-            #[cfg(target_os = "macos")]
-            self.refresh_menu_bar(cx);
-        }
-        let version = self.state.read(cx).queue_version();
-        if version != self.queue_saved {
-            self.queue_saved = version;
-            self.saving = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(QUEUE_SETTLES).await;
-                let _ = this.update(cx, |shell, cx| shell.save_queue(cx));
-            }));
-        }
         cx.notify();
-    }
-
-    /// Says what plays on the listener's Discord profile, while they have that turned on.
-    pub fn tell_discord(&mut self, cx: &mut Context<Self>) {
-        let player = self.player.read(cx);
-        let heard = player.progress.is_some_and(|now| !now.advertisement);
-        let on = Preferences::get(cx).discord_status && heard && player.is_playing();
-        let playing = player.song.as_ref().filter(|_| on).map(|track| Playing {
-            track,
-            position: player.position(),
-            duration: player.duration(),
-        });
-        self.discord.show(playing);
     }
 
     /// Draws the windows as the system and the listener ask.
@@ -547,80 +441,6 @@ impl Shell {
         let theme = appearance::theme(self.system_dark, settings.as_ref(), cx);
         cx.set_global(theme);
         cx.refresh_windows();
-    }
-
-    /// What only the Mac asks of a window and an app.
-    #[cfg(target_os = "macos")]
-    fn join_the_mac(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::mac;
-        // Closing the window leaves the music playing, and the Dock brings it back.
-        window.on_window_should_close(cx, |window, _| {
-            mac::put_away(window);
-            false
-        });
-        let (main, shell) = (window.window_handle(), cx.entity().downgrade());
-        // The app's, not the window's: the mini player and the menu bar press these too.
-        let app: &mut gpui::App = cx;
-        app.on_action(move |press: &crate::menu_bar::Press, cx: &mut gpui::App| {
-            let pressed = press.0;
-            let shell = shell.clone();
-            // The window that heard the key is busy with it until this returns.
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |_, window, cx| {
-                    if pressed.shows_the_window() {
-                        mac::bring_back(window, cx);
-                    }
-                    let _ = shell.update(cx, |shell, cx| shell.press(pressed, window, cx));
-                });
-            });
-        });
-        let mut slept = mac::watch_sleep();
-        let player = self.player.downgrade();
-        cx.spawn(async move |_, cx| {
-            use futures::StreamExt;
-            while let Some(sleeping) = slept.next().await {
-                let told = player.update(cx, |player, cx| match sleeping {
-                    true => player.sleeping(cx),
-                    false => player.woke(),
-                });
-                if told.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        self.refresh_menu_bar(cx);
-    }
-
-    /// Rebuilds the menu bar when a title or a tick in it has changed.
-    #[cfg(target_os = "macos")]
-    fn refresh_menu_bar(&mut self, cx: &mut Context<Self>) {
-        let player = self.player.read(cx);
-        let state = self.state.read(cx);
-        let queue = state.queue();
-        let song = player.song.as_ref();
-        let shown = crate::menu_bar::Shown {
-            playing: player.is_playing() || player.is_loading(),
-            can_toggle: player.can_toggle(),
-            can_skip: !queue.entries.is_empty() && state.can_change_track(),
-            has_song: song.is_some(),
-            can_like: song.is_some() && state.signed_in(),
-            liked: song.is_some_and(|song| {
-                state.rating_of(&song.video_id) == goosic_gpui::web_host::protocol::Rating::Like
-            }),
-            shuffle: queue.shuffle,
-            repeat: queue.repeat,
-        };
-        if self.menu_bar.as_ref() != Some(&shown) {
-            crate::menu_bar::show(&shown, cx);
-            self.menu_bar = Some(shown);
-        }
-    }
-
-    fn save_queue(&self, cx: &gpui::App) {
-        if let Some(queue) = self.state.read(cx).queue_to_save() {
-            saved_queue::save(queue.as_deref());
-        }
     }
 
     /// The page the window is about: the one asked for, or the one showing.
@@ -674,7 +494,7 @@ impl Shell {
         });
     }
 
-    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
             Choice::Open(entity, title) => {
                 self.leave_full(window, cx);
@@ -703,13 +523,20 @@ impl Shell {
             Choice::UpNext => self.toggle_panel(Panel::UpNext, cx),
             Choice::FullPlayer if self.full_open => self.leave_full(window, cx),
             Choice::FullPlayer => self.enter_full(window, cx),
-            Choice::MiniPlayer => self.open_mini(window, cx),
+            Choice::MiniPlayer => {
+                self.leave_full(window, cx);
+                let anchor = window.bounds();
+                self.session
+                    .update(cx, |session, cx| session.open_mini(Some(anchor), cx));
+            }
             Choice::ShowMain => {}
             Choice::Settings => {
                 self.leave_full(window, cx);
                 self.go(Destination::Page(Route::Settings), window, cx)
             }
             Choice::ImportLyrics => self.import_lyrics(cx),
+            #[cfg(not(target_os = "macos"))]
+            Choice::Quit => self.session.update(cx, |session, cx| session.quit(cx)),
             Choice::Shortcut(pressed) => self.press(pressed, window, cx),
         }
     }
@@ -790,67 +617,6 @@ impl Shell {
         }
     }
 
-    fn open_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_full(window, cx);
-        if let Some(mini) = &self.mini {
-            let shown = mini.update(cx, |_, window, _| window.activate_window());
-            if shown.is_ok() {
-                return;
-            }
-        }
-        let (main, shell) = (window.window_handle(), cx.entity().downgrade());
-        let choose: page::OnChoose = Rc::new(move |choice, _, cx| {
-            let shell = shell.clone();
-            let _ = main.update(cx, |_, window, cx| {
-                // What only the main window can show brings it to the front.
-                if !matches!(choice, Choice::Shortcut(_)) {
-                    window.activate_window();
-                }
-                let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
-            });
-        });
-        let size = gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT);
-        let area = window.bounds();
-        let at = gpui::point(
-            area.right() - size.width - Space::XL,
-            area.top() + Space::XL * 2.,
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Goosic Mini Player".into()),
-                appears_transparent: true,
-                // Out of sight: it has a Close of its own among its controls.
-                traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
-            }),
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
-            kind: WindowKind::Floating,
-            ..Default::default()
-        };
-        let (state, player) = (self.state.clone(), self.player.clone());
-        if std::mem::replace(&mut self.mini_opening, true) {
-            return;
-        }
-        let opening = cx.open_window(options, |window, cx| {
-            cx.new(|cx| MiniPlayer::new(state, player, choose, window, cx))
-        });
-        cx.spawn(async move |this, cx| {
-            let opened = opening.await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.mini_opening = false;
-                match opened {
-                    Ok(mini) => shell.mini = Some(mini),
-                    Err(error) => {
-                        log::warn!("the mini player did not open: {error}");
-                        shell.say("The mini player didn't open.".into(), cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Lyrics with times from a file, for the song that is playing now.
     fn import_lyrics(&mut self, cx: &mut Context<Self>) {
         let Some(song) = self.state.read(cx).current_track().cloned() else {
@@ -896,7 +662,7 @@ impl Shell {
         .detach();
     }
 
-    fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -941,7 +707,11 @@ impl Shell {
             }
             Shortcut::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
             Shortcut::UpNext => self.toggle_panel(Panel::UpNext, cx),
-            Shortcut::MiniPlayer => self.open_mini(window, cx),
+            Shortcut::MiniPlayer => {
+                let anchor = window.bounds();
+                self.session
+                    .update(cx, |session, cx| session.open_mini(Some(anchor), cx));
+            }
             Shortcut::FullPlayer => self.choose(Choice::FullPlayer, window, cx),
             Shortcut::FullScreen => window.toggle_fullscreen(),
             Shortcut::Sidebar => {
@@ -1593,6 +1363,16 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_os = "macos"))]
+        if self.dialog.is_none() && cx.global::<crate::updater::Updates>().has_prompt() {
+            cx.defer_in(window, |shell, window, cx| {
+                if shell.dialog.is_none() {
+                    if let Some(offer) = crate::updater::Updates::take_prompt(cx) {
+                        shell.open_dialog(Ask::Update(offer), window, cx);
+                    }
+                }
+            });
+        }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
         (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);

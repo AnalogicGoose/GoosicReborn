@@ -10,6 +10,7 @@ use goosic_shell_support::updates::UpdateChannel;
 use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
 
 use crate::appearance;
+use crate::dialog::Ask;
 use crate::menus::Kind;
 use crate::page::{cover, Choice, Insets, OnChoose};
 use crate::preferences::Preferences;
@@ -44,14 +45,19 @@ fn update_button(_: UpdateChannel, _: &App) -> Option<Button> {
 #[cfg(not(target_os = "macos"))]
 fn update_button(channel: UpdateChannel, cx: &App) -> Option<Button> {
     use crate::updater::{self, Status};
-    if !updater::updates_itself() {
+    if option_env!("GOOSIC_VERSION").is_none() && !updater::updates_itself() {
         return None;
     }
     let updates = cx.global::<Updates>();
     Some(match &updates.status {
-        Status::Available(offer) => {
+        Status::Available(offer) if updater::updates_itself() => {
             Button::new("install-update", format!("Install {}", offer.title))
                 .on_click(|_, _, cx| updater::install_offered(cx))
+        }
+        Status::Available(offer) => {
+            let offer = offer.clone();
+            Button::new("view-update", "View Update…")
+                .on_click(move |_, _, cx| Updates::open_prompt(offer.clone(), cx))
         }
         _ => Button::new("check-updates", "Check for Updates…")
             .disabled(updates.busy())
@@ -366,25 +372,48 @@ pub fn page(
             ),
             theme,
         ),
-        row(
-            "Updates",
-            Some(if channel == "experimental" {
-                "Get pre-release builds with new features first. They may have rough edges."
-            } else {
-                "Get tested releases only."
-            }),
-            picker(
-                "update-channel",
-                "Updates",
-                &CHANNELS,
-                &channel,
-                entity,
-                ShellState::set_update_channel,
-            ),
-            theme,
-        ),
     ]);
+    #[cfg(not(target_os = "macos"))]
+    general.push(row(
+        "Keep playing in the background",
+        Some("Closing the window keeps the music playing. Reopen Goosic from the tray icon or app launcher."),
+        Switch::new(
+            "close-to-tray",
+            "Keep playing in the background",
+            preferences.close_to_tray,
+        )
+        .bare()
+        .on_change(|on, _, cx| keep(cx, |kept| kept.close_to_tray = on)),
+        theme,
+    ));
+    general.extend([row(
+        "Updates",
+        Some(if channel == "experimental" {
+            "Get pre-release builds with new features first. They may have rough edges."
+        } else {
+            "Get tested releases only."
+        }),
+        picker(
+            "update-channel",
+            "Updates",
+            &CHANNELS,
+            &channel,
+            entity,
+            ShellState::set_update_channel,
+        ),
+        theme,
+    )]);
     general.extend(version_rows(UpdateChannel::parse(&channel), theme, cx));
+    {
+        let open = choose.clone();
+        general.push(row(
+            "Changelog",
+            Some("Read release notes across Goosic versions."),
+            Button::new("changelog", "View Changelog")
+                .on_click(move |_, window, cx| open(Choice::Ask(Ask::Changelog), window, cx)),
+            theme,
+        ));
+    }
     groups.push(group("General", general, theme));
 
     groups.push(group(

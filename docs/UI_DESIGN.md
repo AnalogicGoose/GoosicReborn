@@ -750,6 +750,11 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   not be read.
 - **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
   account's menu.
+- **What's New and Changelog:** packaged builds open What's New once per version when the main
+  window is ready, recording it as seen only after the dialog opens. Both What's New and the full
+  Changelog (opened from Settings → General → Changelog) follow the active update channel, show a
+  monochrome Stable or Experimental pill at the top of each release, and give every version its own
+  glass card alongside a quick-access version list and an All / Stable / Experimental filter.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

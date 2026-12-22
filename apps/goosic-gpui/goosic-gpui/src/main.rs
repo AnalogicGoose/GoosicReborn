@@ -38,6 +38,7 @@ mod preferences;
 mod queue_panel;
 mod saved_queue;
 mod search;
+mod session;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -45,18 +46,18 @@ mod sidebar;
 // The Mac opens the copy that is running.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod single;
+#[cfg(not(target_os = "macos"))]
+mod tray;
 // The Mac has Sparkle.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
+mod whats_new;
 
-use goosic_gpui_kit::{Size, Theme};
-use gpui::{
-    point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions,
-};
+use goosic_gpui_kit::Theme;
+use gpui::App;
 use gpui_platform::application;
 
-use shell::Shell;
+use session::Session;
 
 fn main() {
     #[cfg(not(target_os = "macos"))]
@@ -66,12 +67,14 @@ fn main() {
     logging::start();
     #[cfg(not(any(windows, target_os = "macos")))]
     former::bring_over();
-    let app = application().with_assets(goosic_gpui_kit::Assets);
+    let app = application()
+        .with_assets(goosic_gpui_kit::Assets)
+        .with_quit_mode(gpui::QuitMode::Explicit);
     // The Dock icon of an app whose window is closed opens it again.
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
-        if let Some(main) = cx.windows().first() {
-            let _ = main.update(cx, |_, window, cx| mac::bring_back(window, cx));
+        if let Some(session) = Session::running(cx) {
+            let _ = session.update(cx, |session, cx| session.open_or_focus_main(cx));
         }
     });
     app.run(move |cx: &mut App| {
@@ -88,47 +91,19 @@ fn main() {
         }
         // Replaced by the window's own appearance as soon as there is a window.
         cx.set_global(Theme::new(false));
-        let (width, height) = std::env::var("GOOSIC_WINDOW")
-            .ok()
-            .and_then(|text| {
-                let (width, height) = text.split_once('x')?;
-                Some((width.parse().ok()?, height.parse().ok()?))
-            })
-            .unwrap_or((1280., 800.));
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // No title bar of the system's: `frame` has what replaces it. The point is
-                // where the Mac's own window keeps its three buttons.
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Goosic".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(19.), px(19.))),
-                }),
-                // The desktop file's name, which is how a Linux desktop finds the icon.
-                app_id: Some("io.github.analogicgoose.Goosic".into()),
-                window_decorations: Some(WindowDecorations::Client),
-                window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        );
-        cx.spawn(async move |cx| match opened.await {
-            #[cfg(not(target_os = "macos"))]
-            Ok(window) => cx.update(|cx| {
-                if let Some(held) = held {
-                    single::answer(held, window.into(), cx);
-                }
-            }),
-            #[cfg(target_os = "macos")]
-            Ok(_) => {}
-            Err(error) => {
-                log::error!("the window did not open: {error}");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
+        let session = Session::start(cx);
+        #[cfg(not(target_os = "macos"))]
+        if let Some(held) = held {
+            let show = session.downgrade();
+            single::answer(
+                held,
+                move |cx| {
+                    let _ = show.update(cx, |session, cx| session.open_or_focus_main(cx));
+                },
+                cx,
+            );
+        }
+        session.update(cx, |session, cx| session.open_or_focus_main(cx));
         cx.activate(true);
     });
 }
