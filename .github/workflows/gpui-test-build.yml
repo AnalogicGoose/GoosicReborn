@@ -4,6 +4,8 @@ name: GPUI test build
 # no installed copy is offered what it builds. The packages are the run's artifacts.
 #
 #   git push origin HEAD:test-build/<anything>
+#
+# A name ending in -linux or -windows builds that one alone.
 on:
     push:
         branches: ['test-build/**']
@@ -19,12 +21,14 @@ env:
 jobs:
     windows:
         name: Setup (Windows)
+        if: ${{ !endsWith(github.ref, '-linux') }}
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
             - uses: Swatinem/rust-cache@v2
               with:
+                  cache-on-failure: true
                   workspaces: |
                       . -> target
                       apps/goosic-gpui -> target
@@ -60,6 +64,7 @@ jobs:
               with: { name: windows-shots, path: shots }
     linux:
         name: AppImage (Linux)
+        if: ${{ !endsWith(github.ref, '-windows') }}
         runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@v7
@@ -75,6 +80,7 @@ jobs:
             - uses: dtolnay/rust-toolchain@stable
             - uses: Swatinem/rust-cache@v2
               with:
+                  cache-on-failure: true
                   workspaces: |
                       . -> target
                       apps/goosic-gpui -> target
