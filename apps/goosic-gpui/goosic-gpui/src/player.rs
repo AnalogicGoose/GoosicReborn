@@ -22,7 +22,7 @@ use goosic_shell_support::playback::{
     EndGuard, PendingSeek, PlaybackInterruption, PlaybackWatch, SleepHold, StallRecovery,
     StallStep, StartWatchAction, WatchChange, WatchSample,
 };
-use goosic_shell_support::{playback, player_text, ServiceClient};
+use goosic_shell_support::{media, playback, player_text, ServiceClient};
 use gpui::{Context, Entity, SharedString};
 
 use goosic_gpui::web_host::protocol::{
@@ -35,9 +35,6 @@ const VOLUME_SETTLES: Duration = Duration::from_millis(400);
 /// How many times in a row a lost host is replaced before the shell gives up on it.
 const RESTARTS: u8 = 3;
 const RESTART_AFTER: Duration = Duration::from_secs(1);
-/// How far the song may be from where the system's media controls count it to be before they are
-/// told again. They count by themselves, so telling them each sample would only keep them busy.
-const DRIFT: f64 = 2.;
 /// How often the shell looks at the clock, and the gap that means the computer slept: neither
 /// Windows nor Linux tells a window about it in one way both share. The Mac does (`mac.rs`).
 #[cfg(not(target_os = "macos"))]
@@ -131,15 +128,12 @@ fn still_shown(last: Option<&Shown>, now: Option<&Shown>, since: Duration) -> bo
     let (Some(last), Some(now)) = (last, now) else {
         return last.is_none() && now.is_none();
     };
-    let counted = match last.state {
-        Showing::Playing => last.position + since.as_secs_f64(),
-        Showing::Paused => last.position,
-    };
     let same = Shown {
         position: now.position,
         ..last.clone()
     };
-    same == *now && (now.position - counted).abs() < DRIFT
+    let playing = last.state == Showing::Playing;
+    same == *now && media::position_still_shown(last.position, playing, since, now.position)
 }
 
 impl Player {
