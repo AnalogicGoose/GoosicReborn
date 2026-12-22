@@ -736,25 +736,7 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
             });
         });
-        let size = gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT);
-        let area = window.bounds();
-        let at = gpui::point(
-            area.right() - size.width - Space::XL,
-            area.top() + Space::XL * 2.,
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Goosic Mini Player".into()),
-                appears_transparent: true,
-                // Out of sight: it has a Close of its own among its controls.
-                traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
-            }),
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
-            kind: WindowKind::Floating,
-            ..Default::default()
-        };
+        let options = mini_window(window.bounds());
         let (state, player) = (self.state.clone(), self.player.clone());
         if std::mem::replace(&mut self.mini_opening, true) {
             return;
@@ -1655,6 +1637,31 @@ fn fades(id: &'static str, content: impl IntoElement) -> gpui::AnyElement {
     arrive(id, px(0.), content).fills().into_any_element()
 }
 
+/// Where the mini player opens, at the main window's top trailing corner, and how.
+fn mini_window(area: Bounds<gpui::Pixels>) -> WindowOptions {
+    let size = gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT);
+    let at = gpui::point(
+        area.right() - size.width - Space::XL,
+        area.top() + Space::XL * 2.,
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Goosic Mini Player".into()),
+            appears_transparent: true,
+            // Out of sight: it has a Close of its own among its controls.
+            traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
+        }),
+        // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
+        // and on Wayland pressing the mini player's button again cannot bring it to the front.
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
+        kind: WindowKind::Floating,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1667,5 +1674,20 @@ mod tests {
         // On one side of it, a collapse and an open overlay are both kept.
         assert_eq!(after_resize(px(1300.), true, false), (true, false));
         assert_eq!(after_resize(px(700.), false, true), (false, true));
+    }
+
+    #[test]
+    fn the_mini_player_is_one_of_goosics_windows() {
+        let main = Bounds::new(
+            gpui::point(px(100.), px(50.)),
+            gpui::size(px(1280.), px(800.)),
+        );
+        let options = mini_window(main);
+        assert_eq!(options.app_id.as_deref(), Some(crate::APP_ID));
+        let Some(WindowBounds::Windowed(at)) = options.window_bounds else {
+            panic!("the mini player opens in a window of its own size");
+        };
+        assert_eq!(at.right(), main.right() - Space::XL);
+        assert_eq!(at.top(), main.top() + Space::XL * 2.);
     }
 }

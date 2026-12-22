@@ -58,6 +58,10 @@ use gpui_platform::application;
 
 use shell::Shell;
 
+/// The desktop file's name, which is how a Linux desktop finds the icon, groups the windows under
+/// one app, and lets one of them be brought to the front. Every window of Goosic carries it.
+pub const APP_ID: &str = "io.github.analogicgoose.Goosic";
+
 fn main() {
     #[cfg(not(target_os = "macos"))]
     let Some(held) = single::hold() else {
@@ -106,8 +110,7 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(19.), px(19.))),
                 }),
-                // The desktop file's name, which is how a Linux desktop finds the icon.
-                app_id: Some("io.github.analogicgoose.Goosic".into()),
+                app_id: Some(APP_ID.into()),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
