@@ -190,6 +190,7 @@ fn track_from_json(value: &Value) -> Option<Track> {
         album_id: text("albumId"),
         duration: text("duration").unwrap_or_default(),
         video_id,
+        is_video: false,
         explicit: value
             .get("explicit")
             .and_then(Value::as_bool)
@@ -220,6 +221,7 @@ mod tests {
             duration: String::new(),
             video_id: vid(id),
             explicit: false,
+            is_video: false,
             thumbnail: None,
         }
     }
