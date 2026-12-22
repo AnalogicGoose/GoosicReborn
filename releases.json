@@ -1,6 +1,25 @@
 {
   "items": [
     {
+      "build": 50001,
+      "channel": "experimental",
+      "downloads": {
+        "linux-x86_64": {
+          "name": "Goosic-0.5.0-beta.1-linux-x86_64.AppImage",
+          "sha256": "9eac88b1f04e52ee7307a75e22b9be20e1cc33303991dd4ae0c1cd55516dc351",
+          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.1/Goosic-0.5.0-beta.1-linux-x86_64.AppImage"
+        },
+        "windows-x64": {
+          "name": "Goosic-0.5.0-beta.1-windows-x64-setup.exe",
+          "sha256": "9ffd37bac06379e0de45d05b47e63ed4a744df7b53c2d97ad820cb661878d95b",
+          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.1/Goosic-0.5.0-beta.1-windows-x64-setup.exe"
+        }
+      },
+      "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.1",
+      "title": "0.5.0 beta 1",
+      "version": "0.5.0-beta.1"
+    },
+    {
       "build": 40807,
       "channel": "experimental",
       "downloads": {
