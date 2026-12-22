@@ -47,7 +47,7 @@ check 'the Flatpak still has its own' '[ -f "$jar/cookies.sqlite" ] && [ -f "$fl
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 kill "$(pgrep -x goosic)"; sleep 5
 check 'closing it ends all of it' '! pgrep -f "goosic-web-host|goosic-service" > /dev/null'
-pkill -f goosic; sleep 1
+pkill -f 'usr/bin/goosic|libexec/goosic'; sleep 1
 
 rm "$HOME/.config/goosic/accounts.json" && rm -r "$flatpak"
 export GOOSIC_DEMO_SONG=dQw4w9WgXcQ
