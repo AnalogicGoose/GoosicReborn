@@ -68,7 +68,10 @@ glib-compile-schemas "$app/usr/share/glib-2.0/schemas"
 # Every desktop has these, and its own fit its fonts and sound better. web-host.sh turns to them only
 # where one is missing.
 mkdir -p "$app/usr/lib/fallback"
-cp -L "$system"/{libfribidi.so.0,libharfbuzz.so.0,libasound.so.2,libGLESv2.so.2} "$app/usr/lib/fallback/"
+cp -L "$system"/{libfribidi.so.0,libharfbuzz.so.0,libasound.so.2} "$app/usr/lib/fallback/"
+# These hand calls to the graphics driver, and only among libraries of their own version.
+cp -L "$system"/{libGLESv2.so.2,libGLdispatch.so.0,libEGL.so.1,libGL.so.1,libGLX.so.0,libOpenGL.so.0} \
+    "$app/usr/lib/fallback/"
 
 export NO_STRIP=1
 "$tools/linuxdeploy" --appdir "$app" \
