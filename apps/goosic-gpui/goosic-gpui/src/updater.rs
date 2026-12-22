@@ -138,7 +138,7 @@ pub fn updates_itself() -> bool {
 /// A test build installs this file as if it had just downloaded it (packaging/rehearsal). A release
 /// is not built with the switch, and has no such door.
 fn rehearsed() -> Option<PathBuf> {
-    option_env!("GOOSIC_REHEARSAL")?;
+    option_env!("GOOSIC_REHEARSAL").filter(|set| !set.is_empty())?;
     std::env::var_os("GOOSIC_UPDATE_FILE").map(PathBuf::from)
 }
 

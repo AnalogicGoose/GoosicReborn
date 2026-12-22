@@ -9,10 +9,77 @@ A **test build** is a pre-release download for platform acceptance, such as a Li
 `-linux-alpha.N` build published from `platform/linux`.
 
 Every release carries all three platforms under one tag: the macOS app, the Windows installer
-and portable ZIP, and the Linux Flatpak. The macOS and Windows shells are integrated on
-development. The Linux shell still lives on `platform/linux`, so the release is merged into that
-branch before it deploys, and the release workflow builds the Flatpak from there. A beta is
+and portable ZIP, and the Linux AppImage. All of them are the GPUI shell, built from the tag. A beta is
 experimental on all three, and its notes say what each platform's acceptance evidence is.
+
+## The release cycle
+
+A release is a train that leaves on a schedule. The shape is borrowed from Apple, which is reported
+to build its systems in milestones of four weeks of coding followed by four of convergence, when the
+features are integrated and stabilised. Goosic keeps the shape but not the length, because its own
+history says the work moves in hours, not weeks. Of the 152 feature and fix pull requests merged
+into `development` up to 0.4.8 beta 7, half merged within 12 minutes of being opened and three
+quarters within an hour. Work arrives in bursts: a busy day merges five to twenty-four pull
+requests, and quiet days sit between them. So a train is measured in days.
+
+What the history also shows is where the time was missing. Twenty stable releases came out between
+21 September and 26 November, one every three to four days, and several needed a correction straight
+away: 0.2.6 came 23 minutes after 0.2.5, 0.4.0 five hours after 0.3.2, and 0.4.5 eighteen hours
+after 0.4.4. The one release that settled was 0.4.7. Its last beta came out on 26 November, only a
+handful of small changes followed over ten days, and it shipped as stable on 6 December. 0.4.8 went
+the other way. A feature merged eleven minutes after beta 1 froze, and seven betas followed in six
+days, each one both fixing the last and adding something new, beta 7 a whole new mini player. A beta
+that adds features cannot become the stable release, because nobody has used its new parts yet. The
+building was never slow; the settling was skipped.
+
+**Days one and two are for building.** Features merge into `development` as usual, each with both
+macOS and Windows parts, as AGENTS.md requires. The building ends with the feature freeze on day
+three: `sh tools/release.sh <x.y.z>-beta.1` freezes the version and publishes the first beta on
+the experimental channel.
+
+**From the freeze until the stable release, `development` takes fixes only.** A fix makes the
+release do what its notes already say. Any change a person would notice that the notes do not
+mention is a feature, however small. A feature that finishes during the freeze stays on its own
+branch and merges the day the release ships. The automatic merges down the branch tree keep its
+branch up to date in the meantime. This needs no extra long-lived branch: `release/<version>`
+still lives only as long as the freeze pull request.
+
+**The fix days are for hands-on use.** Install the packaged beta on a Mac and a Windows machine
+and listen to it, because CI cannot see a release the way a listener does. Each bug found gets a
+fix, and the fixes go out as at most one beta a day, so every beta has had some listening before
+the next replaces it. Each beta's notes say what was checked by hand and what was not.
+
+**The stable release follows three quiet days.** It ships when the last beta has been in daily
+use for three days with no new bug against macOS or Windows, so the earliest a train can reach
+stable is about a week after it started. The stable version is the same tree as that beta with
+only the version changed, which is the version-only freeze described in *Why a release is fast*,
+so what reaches stable listeners is exactly what was tested. A new bug restarts the three days
+after its fix lands. If the quiet days do not come, the train is late, and the next train's
+features keep waiting. A late release is allowed to slip. What it may never do is grow.
+
+**Planning happens during the fix days.** Each train has a GitHub milestone named after its
+version. While the current train is in its fix days, choose the next one's features into its
+milestone, and do the research and design they need, including changes to
+[UI_DESIGN.md](UI_DESIGN.md). Building for the next train can start on feature branches too, as
+long as nothing merges before the release ships. At the freeze, anything in the milestone that has
+not merged moves to the next one. Work too large for one train stays on its feature branch across
+several trains and merges only when it is complete on both platforms. Goosic has no runtime switch
+to hide a half-built feature inside a release. Until one is built, unfinished work never merges
+into `development`.
+
+**None of this is optional, and it is checked by machine.** `tools/release.sh` asks
+`tools/release-train.sh` before every freeze. The check refuses a new version's beta while the
+previous version is still in its betas, a beta less than a day after the one before it, and a
+stable release less than three days after its last beta or with anything but documentation
+changed since that beta. The Release train workflow runs the same script on every pull request
+into `development` or a platform branch. While `development`'s version is a beta, it fails a
+`feature/` branch that changes `crates/`, `apps/` or the Cargo files. A change to documentation,
+tools or workflows can still merge, because no listener runs it. An emergency the owner approves
+can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the `train-override`
+label on a pull request. Section 10 of AGENTS.md says no assistant sets either on its own.
+
+0.4.8 is the first train run this way: its features stop at beta 7, and the betas after it carry
+fixes only.
 
 ## Making one
 
@@ -30,29 +97,20 @@ check or a closed laptop is resumed by running it again.
    (see *Asking installed copies first*) and warns if the last release never reached the Mac feed.
    It cuts `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes,
    and merges the freeze pull request when CI passes, which takes seconds when nothing but the
-   version and documentation changed (see *Why a release is fast* below). It then opens a
-   `release/linux-<version>` pull request merging the frozen development into `platform/linux`,
-   with the Linux shell's lock moved by `tools/align-linux-version.sh`, and while its Linux and
-   Flatpak checks run, opens the deploy pull request from development into main and asks Codex to
-   review it. It merges the Linux pull request when its checks pass, waits for Codex's verdict, and
-   ships when Codex found nothing: it merges the deploy pull request once its CI is green. A Codex
-   finding stops it before shipping, with the review's link; fix what blocks the release, as
-   *Codex reviews the release* says, and run the command again. If development does not merge
-   cleanly into `platform/linux`, the script stops and says so; merge it by hand on that branch
-   and run the command again. `sh tools/release.sh prepare <version>` stops once the deploy pull
-   request is open, and `sh tools/release.sh ship <version>` ships it after a person has read the
-   review. macOS and Windows changes arrive directly on development through their regular pull
-   requests.
+   version and documentation changed (see *Why a release is fast* below). It then opens the
+   deploy pull request from development into main, asks Codex to review it, waits for the verdict,
+   and ships when Codex found nothing: it merges the deploy pull request once its CI is green. A
+   Codex finding stops it before shipping, with the review's link; fix what blocks the release, as
+   *Codex reviews the release* says, and run the command again. `sh tools/release.sh prepare
+   <version>` stops once the deploy pull request is open, and `sh tools/release.sh ship <version>`
+   ships it after a person has read the review.
 3. **The release workflow builds the draft.** It sees a version on main that has no tag, tags the
    merge `v<version>` itself, and then works on everything at once: it tests the tagged tree on
    macOS and Windows, builds the Windows installer and portable ZIP and the universal macOS app,
-   verifies the Mac bundle's signature and architectures, builds and tests the Linux Flatpak from
-   `platform/linux`, and asks the published updaters again. The draft, with the three checksum
-   files, is made only when every one of those passed. `ship` refuses to merge while
-   `platform/linux` is at another version, and the Linux job refuses too, because a Flatpak from
-   that branch would name a different release. The Linux job tags the commit it built
-   `linux/v<version>`, so a retried run builds the same source. A release missing one platform
-   would still read as the release for all three, so there is no draft without all of them.
+   verifies the Mac bundle's signature and architectures, builds the Linux AppImage, and asks the
+   published updaters again. The draft, with the three checksum files, is made only when every one
+   of those passed. A release missing one platform would still read as the release for all three,
+   so there is no draft without all of them.
 4. **Inspect the draft and publish it.** This stays a person's click on purpose: publication starts
    the `Update feed` workflow, which makes the Windows and Linux updaters offer the version, and
    nothing undoes that quietly. Describe each
@@ -109,12 +167,12 @@ The two halves are built by scripts that also work locally, which is how they ar
   on GitHub's runners `actool` from 26.4 through 26.6 throws on it ("Could not open Goosic.icon")
   while 26.0 to 26.3 and Xcode 27 succeed, so the release workflow pins Xcode 26.3 rather than
   taking the latest stable one. Try a newer Xcode against the icon before moving the pin.
-  `GOOSIC_MAC_SHELL=gpui` packages the GPUI shell instead, which is the Mac's next app and is not
-  released yet: the same identifier, icon, feed and key, in a zip whose name ends in `-gpui`.
+  `GOOSIC_MAC_SHELL=swift` packages the SwiftUI shell it replaced, in a zip whose name says so.
   `GOOSIC_MAC_ARCHS=arm64` builds one half, for a Mac without the other Rust target.
-- `.\apps\goosic-windows\package.ps1 [-Version …]` — publishes the WinUI shell with .NET and the
-  Windows App SDK inside the folder, puts the release service and the rules library beside the
-  executable, and zips it. The folder needs nothing installed: WebView2 is part of Windows.
+- `.\apps\goosic-windows\package.ps1 [-Version …]` — builds the GPUI shell, puts the
+  release service and the web host beside it, and zips the folder; `-Shell winui` builds the shell it
+  replaced. `bash apps/goosic-gpui/packaging/linux/build-appimage.sh <version>` makes the AppImage, on
+  Ubuntu 22.04. The folder needs nothing installed: WebView2 is part of Windows.
 
 Each carries its own copy of the service because that is how the shells find it. The macOS shell
 looks beside its executable when `GOOSIC_SERVICE_PATH` is unset, which is the case for anything
@@ -124,8 +182,8 @@ opened from the Finder; the Windows shell has always looked beside its own execu
 
 A release used to take about forty minutes of waiting for ten minutes of work, and most of the
 wait was not tests. Measured on 0.4.8 beta 3, the freeze pull request spent ten of its thirteen
-minutes queued for a Mac runner before a two-minute job; the Linux pull request waited for the
-freeze before it began; the release workflow tested the tree for three minutes before it started
+minutes queued for a Mac runner before a two-minute job; the Linux pull request, which releases had
+until 0.5.0, waited for the freeze before it began; the release workflow tested the tree for three minutes before it started
 building it; and the Mac feed's one-line XML change ran the whole suite. Each of those is now
 gone, without any check that decides whether a release is sound being skipped.
 
@@ -139,12 +197,10 @@ workflow runs `make test` on macOS and the Rust and presentation tests on Window
 own beside packaging, and the draft waits for them. Files under `updates/`, the Mac feed, never
 start a build.
 
-The Linux pull request's checks, the Flatpak build above all, are the longest wait left, so the
-script opens it first and prepares the deployment while it builds. Codex usually answers within
-four minutes, inside that wait. The script reads Codex's verdict from the summary comment it keeps
-on the pull request, whose hidden state names the reviewed commit, whether the review is complete,
-and whether a finding is unresolved; a clean review leaves only that comment and a receipt, so a
-wait for a pull request review would never end. The release workflow's packaging jobs restore Rust
+Codex usually answers within four minutes. The script reads its verdict from the summary comment it
+keeps on the pull request, whose hidden state names the reviewed commit, whether the review is
+complete, and whether a finding is unresolved; a clean review leaves only that comment and a receipt,
+so a wait for a pull request review would never end. The release workflow's packaging jobs restore Rust
 and Swift build caches that each deployment, a push to main, refreshes.
 
 ## The Mac update key
@@ -198,7 +254,7 @@ suffix, such as `-linux-alpha.1`, still names a platform test build that the Mac
 updaters never install.
 
 The Linux app reads the same feed as Windows and is offered a release or a beta only when that
-release carries a `.flatpak`. It reports the root workspace's version, so a Linux copy built for
+release carries an AppImage or, before 0.5.0, a `.flatpak`. It reports the root workspace's version, so a Linux copy built for
 0.4.8 beta 2 calls itself that. A copy of a Linux alpha has no build number to compare, so it reads
 GitHub's release list instead and is offered later alphas whatever its channel; once it installs a
 beta or a release, it follows its channel like any other copy.
@@ -248,7 +304,7 @@ it means, because copies that learned the old meaning are out of reach.
 
 Settings also offers a way out that does not depend on any comparison being right. Windows has
 Reinstall latest, which installs the newest release of the chosen channel even when the copy already
-reports it, and Linux opens that release's Flatpak. The Mac has Download Latest, which opens the
+reports it. The Mac has Download Latest, which opens the
 release page, because Sparkle will not install a build that is not above the running one. None of
 them offers an older release.
 
@@ -265,13 +321,12 @@ further back, where versions up to 0.4.7 beta 1 are known to miss every beta.
 
 ## Replacing the native apps with the GPUI shell
 
-The GPUI shell reaches people as an ordinary update to the app they have, so each package keeps what
-that app's updater looks for. Until the shell ships, `release.yml` and `tools/release.sh` still build
-the native apps, and nothing below runs in a release.
+Since 0.5.0 beta 1 every release is the GPUI shell. It reaches people as an ordinary update to the app
+they have, so each package keeps what that app's updater looks for.
 
-On the Mac, `GOOSIC_MAC_SHELL=gpui` keeps the bundle identifier, the feed and the signing key, and
+On the Mac, the package keeps the bundle identifier, the feed and the signing key, and
 WebKit files sign-ins by bundle identifier, so they stay where they are. On Windows,
-`build-installer.ps1 -Shell gpui` keeps Setup's identity, its folder and the name
+`build-installer.ps1` keeps Setup's identity, its folder and the name
 `Goosic.Windows.exe`, which shortcuts and taskbar pins open. Setup only ever adds files, so this one
 removes WinUI's from its own folder, once the new app is in place and never before: a Setup that
 fails halfway must leave a Goosic that opens. The shell goes on using the WebView2 profiles WinUI made.
@@ -282,8 +337,8 @@ the browser; the person opens it, and it copies the Flatpak's accounts, cookies 
 The Flatpak stays until they uninstall it. The release notes have to say so. From then on the
 AppImage replaces itself.
 
-A push to `test-build/<anything>` runs `.github/workflows/gpui-test-build.yml`, which builds both
-packages and rehearses the update on throwaway machines: the last released Setup is installed and
+A push to `test-build/<anything>` runs `.github/workflows/gpui-test-build.yml`, which builds every
+package and rehearses the update on throwaway machines: the last released Setup is installed and
 opened, the new one is started with the arguments the released app would use, and the scripts in
 `apps/goosic-gpui/packaging/rehearsal` check what is left. It publishes nothing. The Mac's is done by
 hand, with a copy of the released app under a test identifier, key and local feed.
@@ -374,7 +429,7 @@ rules hold, and every gate below is something CI cannot see.
 **Every platform the release names has passed acceptance.** For macOS that means the acceptance
 matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build. Linux is either accepted, which means the open rows in
 [LINUX_SHELL.md](LINUX_SHELL.md) that belong to "a person" are closed and the release workflow
-builds the Flatpak, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
+builds its download, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
 Linux left out is honest; implying it is included is not. The rule is the one a deployment
 already follows: a release claims only the platforms it has evidence for.
 

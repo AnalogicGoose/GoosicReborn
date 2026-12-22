@@ -1,7 +1,7 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.4.8-beta.7',
     [switch]$SkipPublish,
-    [ValidateSet('winui', 'gpui')][string]$Shell = 'winui'
+    [ValidateSet('winui', 'gpui')][string]$Shell = 'gpui'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
