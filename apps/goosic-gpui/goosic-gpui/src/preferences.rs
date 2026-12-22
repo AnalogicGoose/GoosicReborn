@@ -1,0 +1,118 @@
+//! What this shell remembers on this computer that the service has no setting for, as the Mac keeps
+//! it in its defaults and WinUI in `ShellPreferences`. It sits beside the service's settings file.
+//!
+//! A file that cannot be read starts over, and one that cannot be written is only forgotten when
+//! Goosic quits: nothing here is worth stopping a listener for.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preferences {
+    pub recent_searches: Vec<String>,
+    /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
+    pub glass_tint: Option<f32>,
+    /// Glass is drawn solid.
+    pub reduce_transparency: bool,
+    /// Technical detail in Settings and in the player.
+    pub debug_mode: bool,
+    /// The playing song is shown on the listener's Discord profile.
+    pub discord_status: bool,
+}
+
+/// The one copy every screen reads, and the file it is kept in.
+pub struct Kept {
+    preferences: Preferences,
+    path: Option<PathBuf>,
+}
+
+impl Global for Kept {}
+
+impl Preferences {
+    pub fn install(cx: &mut App) {
+        let path = path();
+        let preferences = Self::load(path.as_deref());
+        cx.set_global(Kept { preferences, path });
+    }
+
+    /// The first ones, kept nowhere.
+    #[cfg(test)]
+    pub fn hold(cx: &mut App) {
+        cx.set_global(Kept {
+            preferences: Self::default(),
+            path: None,
+        });
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        &cx.global::<Kept>().preferences
+    }
+
+    /// Changes them, and writes them down.
+    pub fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
+        let kept = cx.global_mut::<Kept>();
+        change(&mut kept.preferences);
+        kept.preferences.save(kept.path.as_deref());
+    }
+
+    fn load(path: Option<&Path>) -> Self {
+        let Some(bytes) = path.and_then(|path| std::fs::read(path).ok()) else {
+            return Self::first();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    /// Before this shell has kept anything: what the native app it replaces kept.
+    fn first() -> Self {
+        #[cfg(not(test))]
+        return crate::former::preferences();
+        #[cfg(test)]
+        Self::default()
+    }
+
+    fn save(&self, path: Option<&Path>) {
+        let Some(path) = path else { return };
+        if let Err(error) = self.write(path) {
+            log::warn!("shell preferences were not saved: {error}");
+        }
+    }
+
+    /// Whole or not at all: a crash in the middle leaves the last file.
+    fn write(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let partial = path.with_extension("partial");
+        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(partial, path)
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    Some(crate::paths::settings_folder()?.join("gpui-shell.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_saved_is_read_back_and_a_broken_file_starts_over() {
+        let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
+        let path = folder.join("shell.json");
+        let kept = Preferences {
+            recent_searches: vec!["one".into(), "two".into()],
+            glass_tint: Some(0.25),
+            ..Default::default()
+        };
+        assert_eq!(Preferences::load(Some(&path)), Preferences::default());
+        kept.save(Some(&path));
+        assert_eq!(Preferences::load(Some(&path)), kept);
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(Preferences::load(Some(&path)), Preferences::default());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

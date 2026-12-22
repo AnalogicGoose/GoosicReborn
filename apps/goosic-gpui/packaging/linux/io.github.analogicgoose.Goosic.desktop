@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Goosic
+Comment=Listen to YouTube Music
+Exec=goosic
+Icon=io.github.analogicgoose.Goosic
+Categories=AudioVideo;Audio;Player;
+Keywords=Music;Player;YouTube Music;
+StartupNotify=true
+StartupWMClass=io.github.analogicgoose.Goosic

@@ -1,0 +1,43 @@
+# The GPUI fork
+
+These are six crates from GPUI 0.3.0 as published on crates.io (Apache-2.0; each keeps its
+`LICENSE-APACHE`), patched for Goosic and wired in through `[patch.crates-io]` in the
+workspace's `Cargo.toml`. Every change is marked `GOOSIC-SPIKE` in the source. Only the
+rendering owner (Claude, per docs/GPUI_SHELL_PLAN.md) changes this directory; anyone else asks
+in a pull request. When GPUI publishes a new release, the changes below are replayed on it, on
+purpose and in one pull request, never piecemeal.
+
+| Crate | Change | Why |
+|---|---|---|
+| all six | `[workspace]` appended to `Cargo.toml` | so Cargo does not mistake them for members of the repository's root workspace |
+| `gpui` | `scene.rs`: a `Glass` primitive (`PaintGlass`, `GlassParams`, `GLASS_MARGIN`), ordered and batched like the others | GPUI's fixed primitives cannot sample what is behind them |
+| `gpui` | `window.rs`: `Window::paint_glass(bounds, radius, params)` | how an element asks for glass |
+| `gpui_renderer_wgpu` | `glass.rs` (new) and `spark_glass/` (SparkGlass's MIT shaders): translates SparkGlass's GLSL to Vulkan-style GLSL 450 at startup and runs its passes | SparkGlass's look, unported by hand |
+| `gpui`, `gpui_renderer_wgpu` | `GlassParams::detail` and `glass.frag`'s `u_detail`: scales the sharp share of the backdrop under the frost and how much a busy backdrop dims the glass; the only change to SparkGlass's shaders | macOS's Liquid Glass slider changes it, and SparkGlass has no parameter for it; it belongs upstream |
+| `gpui`, `gpui_renderer_wgpu` | `GlassParams::sidebar_page` and `sidebar.frag` (new): the sidebar's own material, fitted to macOS 27.3's | the Mac's sidebar is not Regular glass: it has no lens or rim, and takes in the colour of the covers beside it |
+| `gpui`, `gpui_renderer_wgpu` | `GlassParams::opacity`, set by `paint_glass` from the element's own opacity, and `u_opacity` in `glass.frag` and `sidebar.frag` | a panel that fades in or out takes its glass with it |
+| `gpui_renderer_wgpu` | `glass.rs`: each glass captures and blurs only the part of the window it can see (`Region`), and one that is clipped away is skipped | blurring the whole window for every small button held scrolling to 36 to 79 frames a second on a 120 Hz screen; it now keeps up |
+| `gpui`, `gpui_renderer_wgpu` | `glass.rs`: glasses that share a place in the drawing order go through each blur pass together, the mask is kept only where another glass can see it, and a frame's uniforms are sent in one piece; `SMALL_GLASS`: a button's shadow does not count towards its place in the order, so all of a page's arrows share one | every glass took about eight passes over the window, most of what a scrolling page cost |
+| `gpui` | `window.rs`: `MAX_INACTIVE_IMAGE_ATLAS_BYTES` is 16 MB, not 64 | pictures that have scrolled away are uploaded again from memory in less than a frame |
+| `gpui` | `window.rs`: `Window::paint_transformed_glyph`, which `paint_glyph` now calls | the lyrics raise and swell single letters, by less than a pixel at a time |
+| `gpui_renderer_wgpu` | `shaders.wgsl`: a monochrome sprite samples no further than its own tile | such a letter otherwise took in a hairline of the glyph beside it in the atlas |
+| `gpui_platform_macos` | `touch.rs` (new) and `window.rs`: an `NSGestureRecognizer` that hands the screen's touches to GPUI, and drops the mouse events macOS sends for the same touch | macOS 27 gives direct touches to gesture recognizers only, and GPUI had none |
+| `gpui_renderer_wgpu` | `wgpu_renderer.rs`: the main pass ends before a group of glasses, whose backdrop is then blurred, and resumes with the glasses themselves; the depth buffer starts again each time, so it needs no memory of its own; surface may be copied from; `new_from_core_animation_layer` on macOS | the glass pass needs the frame drawn so far |
+| `gpui_renderer_wgpu` | `shaders.wgsl`: opaque quads draw in paint order when a frame has glass | glass must see what was painted before it |
+| `gpui_renderer_wgpu` | `wgpu_context.rs`: Metal and DX12 backends allowed, not only Vulkan and GL; `Cargo.toml`: wgpu's `glsl` feature | one renderer on every system |
+| `gpui_platform_macos` | `wgpu_mac_renderer.rs` (new), used instead of the Metal renderer | macOS draws with the same renderer as Linux, for development |
+| `gpui`, `gpui_renderer_wgpu`, `gpui_platform_macos` | `window/native_glass.rs` (new), `NATIVE_GLASS`, `PaintGlass::native`, `Scene::glass_layers`, `WgpuRenderer::add_glass_layer`: on macOS 26 and later glass is AppKit's `NSGlassEffectView`, between two layers of the frame; `GOOSIC_NATIVE_GLASS=0` draws SparkGlass instead. With it on SparkGlass is never started: small buttons in the page are a translucent fill | GPUI's own native views lie beneath its whole content, where glass has nothing to bend |
+| `gpui_platform_macos` | `platform.rs`: a disabled menu item stays disabled, and `validateMenuItem:` lets its lock go when a tag has no action | AppKit asks again as a menu opens and enabled every item; the lock, held, hung the app |
+| `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
+| `gpui` | `elements/div.rs`: `aria_disabled`, which sets AccessKit's disabled flag | a control that is present but unavailable must say so to screen readers |
+| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. `platform.rs`: a window needs either renderer, not Direct3D 11 alone, or every start ends in a panic. A push to `test-build/**` opens it on Windows |
+
+Known gaps in the fork, owned by the rendering lead:
+
+- The touchscreen code is tested up to GPUI's own input. No one has yet put a finger on it.
+- The spike saw the accessibility tree published only on the frame after the first request
+  (prototypes/gpui-shell/FINDINGS.md, question 3). On 2026-12-20 an idle window answered its
+  first query with the whole tree (47 lines), so the gap did not reproduce on macOS. It stays
+  on the Narrator and Orca audit list until those confirm it.
+- Windows windows are opaque under wgpu. A transparent window needs wgpu to present through
+  DirectComposition, which the adapter does not do yet.

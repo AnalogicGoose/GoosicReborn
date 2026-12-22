@@ -363,15 +363,44 @@ pub const OBSERVER_PROGRESS_GAP_MS: u32 = 400;
 /// and drops query items it does not recognise. The video id is still read live, so that a
 /// client-side navigation to a different track is reported honestly and rejected.
 pub fn observer_script(token: &str, generation: u64, video_id: &str) -> String {
+    observer_script_for(token, generation, video_id, ObserverTarget::WebKit)
+}
+
+/// WebKit accepts an object. Wry exposes a string channel on all three engines.
+#[derive(Clone, Copy)]
+pub enum ObserverTarget {
+    WebKit,
+    Wry,
+}
+
+/// Only the delivery mechanism varies. Neither target can inject arbitrary source.
+pub fn observer_script_for(
+    token: &str,
+    generation: u64,
+    video_id: &str,
+    target: ObserverTarget,
+) -> String {
+    let (guard, post, close) = match target {
+        ObserverTarget::WebKit => (
+            "!window.webkit?.messageHandlers?.goosicBridge",
+            "window.webkit.messageHandlers.goosicBridge.postMessage(",
+            ");",
+        ),
+        ObserverTarget::Wry => (
+            "!window.ipc?.postMessage",
+            "window.ipc.postMessage(JSON.stringify(",
+            "));",
+        ),
+    };
     let events = serde_json::to_string(&OBSERVER_STATE_EVENTS).unwrap_or_else(|_| "[]".into());
     format!(
-        "(() => {{\n  const token = {};\n  const generation = {generation};\n  const requestedVideoId = {};\n  const stateEvents = {events};\n  const reportInterval = {OBSERVER_REPORT_INTERVAL_MS};\n  const progressGap = {OBSERVER_PROGRESS_GAP_MS};\n{OBSERVER_BODY}",
+        "(() => {{\n  const token = {};\n  const generation = {generation};\n  const requestedVideoId = {};\n  const stateEvents = {events};\n  const reportInterval = {OBSERVER_REPORT_INTERVAL_MS};\n  const progressGap = {OBSERVER_PROGRESS_GAP_MS};\n{OBSERVER_START}{guard}{OBSERVER_SAMPLE}{post}{OBSERVER_FIELDS}{close}{OBSERVER_END}",
         js_string_literal(token),
         js_string_literal(video_id),
     )
 }
 
-const OBSERVER_BODY: &str = concat!(
+const OBSERVER_START: &str = concat!(
     r#"  let sequence = 0;
   let lastReport = -Infinity;
   const activeMedia = () => {
@@ -398,7 +427,10 @@ const OBSERVER_BODY: &str = concat!(
   const isAd = () => Boolean(adShowing[0] || adInterrupting[0]);
   const send = () => {
     const media = activeMedia();
-    if (!media || !window.webkit?.messageHandlers?.goosicBridge) return;
+    if (!media || "#
+);
+
+const OBSERVER_SAMPLE: &str = r#") return;
     lastReport = performance.now();
     const actualVideoId = currentVideoId();
     const advertisement = isAd();
@@ -418,7 +450,9 @@ const OBSERVER_BODY: &str = concat!(
     const volume = Number.isFinite(media.volume) ? Math.min(Math.max(media.volume, 0), 1) : 1;
     // Not paused and not ended, yet unable to advance: a seek in flight or too little data.
     const buffering = !media.paused && !media.ended && (media.seeking || media.readyState < 3);
-    window.webkit.messageHandlers.goosicBridge.postMessage({
+    "#;
+
+const OBSERVER_FIELDS: &str = r#"{
       version: 2, token, generation,
       // Ads belong to the active official load even if the page has already changed its
       // content route. Defer exposing a mismatched id until non-ad content appears.
@@ -426,7 +460,9 @@ const OBSERVER_BODY: &str = concat!(
       sequence: ++sequence, state, currentTime, duration,
       isAdvertisement: advertisement, volume, muted: Boolean(media.muted),
       buffering, sampledAt
-    });
+    }"#;
+
+const OBSERVER_END: &str = r#"
   };
   // A change of state goes out at once, from whichever media element it happened to. The
   // capture phase on the document hears every one of them, so no element has to be found first.
@@ -441,8 +477,47 @@ const OBSERVER_BODY: &str = concat!(
   window.setInterval(progress, reportInterval);
   send();
 })();
-"#
-);
+"#;
+
+/// The official main document and its empty staging page. Embedded frames
+/// are outside this decision. A blank document is never a bridge origin.
+pub fn allows_player_document(url: &str) -> bool {
+    url == "about:blank" || crate::login::is_exact_completion_origin(url)
+}
+
+#[test]
+fn player_documents_are_restricted_to_the_official_origin() {
+    assert!(allows_player_document("about:blank"));
+    assert!(allows_player_document(
+        "https://music.youtube.com:443/watch?v=abcdefghijk"
+    ));
+    for value in [
+        "http://music.youtube.com",
+        "https://music.youtube.com:444/",
+        "https://music.youtube.com.example/",
+        "https://other@music.youtube.com/",
+        "data:text/html,example",
+        "file:///test",
+        "about:blank?x",
+    ] {
+        assert!(!allows_player_document(value));
+    }
+}
+
+/// Same document-start preference as OfficialVolumeBootstrap.swift and WinUI's
+/// PrimeVolumeAsync. Apply it to every element, including advertisements.
+pub fn volume_bootstrap(gain: f64, muted: bool) -> String {
+    let gain = crate::playback::clamp_volume(gain).unwrap_or(0.0);
+    let script = include_str!("volume_bootstrap.js");
+    format!("({script})({gain}, {muted});")
+}
+
+#[test]
+fn volume_bootstrap_never_injects_invalid_gain() {
+    for (input, expected) in [(f64::NAN, 0.0), (-1.0, 0.0), (1.5, 1.0), (0.45, 0.45)] {
+        assert!(volume_bootstrap(input, true).ends_with(&format!(")({expected}, true);")));
+    }
+}
 
 /// Clears the page's Media Session metadata and action handlers so the operating system has one
 /// owner of its media controls: the shell's adapter. The script carries no Goosic state, URLs, or

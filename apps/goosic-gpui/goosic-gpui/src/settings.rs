@@ -1,0 +1,551 @@
+//! Settings, as a page of its own: Windows and Linux have no Settings window (UI_DESIGN.md). The
+//! groups and their words are the Mac's.
+
+use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::{
+    AccountRow, Button, Icon, IconButton, Radius, Segmented, Slider, Space, Switch, TextRole, Theme,
+};
+use goosic_shell_support::update_feed::releases_page;
+use goosic_shell_support::updates::UpdateChannel;
+use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
+
+use crate::appearance;
+use crate::menus::Kind;
+use crate::page::{cover, Choice, Insets, OnChoose};
+use crate::preferences::Preferences;
+
+const START_PAGES: [(&str, &str); 4] = [
+    ("last", "Where I left off"),
+    ("home", "Home"),
+    ("library", "Library"),
+    ("liked", "Liked Music"),
+];
+const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+const CHANNELS: [(&str, &str); 2] = [("stable", "Stable"), ("experimental", "Experimental")];
+
+/// The release this was packaged as, or a development build's.
+const VERSION: &str = match option_env!("GOOSIC_VERSION") {
+    Some(version) => version,
+    None => "(development build)",
+};
+
+/// A copy that updates itself offers to look now, and to install what it found. The Mac's Sparkle has
+/// a window of its own for that.
+#[cfg(target_os = "macos")]
+fn update_button(_: UpdateChannel, _: &App) -> Option<Button> {
+    if !crate::mac::updates_itself() {
+        return None;
+    }
+    let check = Button::new("check-updates", "Check for Updates…");
+    Some(check.on_click(|_, _, _| crate::mac::check_for_updates()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_button(channel: UpdateChannel, cx: &App) -> Option<Button> {
+    use crate::updater::{self, Status, Updates};
+    if !updater::updates_itself() {
+        return None;
+    }
+    let updates = cx.global::<Updates>();
+    Some(match &updates.status {
+        Status::Available(offer) => {
+            Button::new("install-update", format!("Install {}", offer.title))
+                .on_click(|_, _, cx| updater::install_offered(cx))
+        }
+        _ => Button::new("check-updates", "Check for Updates…")
+            .disabled(updates.busy())
+            .on_click(move |_, _, cx| updater::check(channel, true, cx)),
+    })
+}
+
+fn group(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
+    let heading = theme.text(TextRole::CardTitle);
+    let last = rows.len().saturating_sub(1);
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::S)
+        .child(
+            div()
+                .id(title)
+                .role(gpui::Role::Heading)
+                .aria_level(2)
+                .aria_label(title)
+                .px(Space::M)
+                .text_size(heading.size)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded(Radius::POPOVER)
+                .bg(theme.colors.fill)
+                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                    div().child(row).when(index != last, |row| {
+                        row.child(div().mx(Space::L).h(px(1.)).bg(theme.colors.hairline))
+                    })
+                })),
+        )
+        .into_any_element()
+}
+
+/// A setting: what it is, a line about it, and its control at the end.
+fn row(
+    title: impl Into<SharedString>,
+    detail: Option<&'static str>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    row_saying(title, detail.map(Into::into), control, theme)
+}
+
+/// A row whose line changes.
+fn row_saying(
+    title: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    let small = theme.text(TextRole::Secondary);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(Space::M)
+        .min_h(px(48.))
+        .px(Space::L)
+        .py(Space::S)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(180.))
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(theme.text(TextRole::Body).size)
+                        .child(title.into()),
+                )
+                .children(detail.map(|detail| {
+                    div()
+                        .text_size(small.size)
+                        .line_height(small.line_height)
+                        .text_color(small.color)
+                        .child(detail)
+                })),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+/// Asks something of the state.
+fn ask(state: &Entity<ShellState>, cx: &mut App, ask: impl FnOnce(&mut ShellState)) {
+    state.update(cx, |state, cx| {
+        ask(state);
+        cx.notify();
+    });
+}
+
+fn picker(
+    id: &'static str,
+    label: &'static str,
+    options: &'static [(&'static str, &'static str)],
+    chosen: &str,
+    state: &Entity<ShellState>,
+    set: fn(&mut ShellState, &str),
+) -> Segmented {
+    let selected = options.iter().position(|(value, _)| *value == chosen);
+    let state = state.clone();
+    Segmented::new(
+        id,
+        label,
+        options.iter().map(|(_, name)| (*name).into()).collect(),
+        selected.unwrap_or(0),
+    )
+    .on_select(move |index, _, cx| ask(&state, cx, |state| set(state, options[index].0)))
+}
+
+fn switch(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    state: &Entity<ShellState>,
+    set: fn(&mut ShellState, bool),
+) -> Switch {
+    let state = state.clone();
+    Switch::new(id, label, on)
+        .bare()
+        .on_change(move |on, _, cx| ask(&state, cx, |state| set(state, on)))
+}
+
+/// Changes what this shell keeps for itself, and draws every window with it.
+fn keep(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
+    Preferences::change(cx, change);
+    appearance::changed(cx);
+}
+
+pub fn page(
+    entity: &Entity<ShellState>,
+    insets: Insets,
+    choose: &OnChoose,
+    theme: &Theme,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let state = entity.read(cx);
+    let settings = state.settings.as_ref();
+    let queue = state.queue();
+    let preferences = Preferences::get(cx);
+    let text = |read: fn(&goosic_protocol::SettingsSnapshot) -> &String, default: &str| {
+        settings.map_or(default.to_owned(), |settings| read(settings).clone())
+    };
+    let channel = text(|settings| &settings.update_channel, "stable");
+    let mut groups = Vec::new();
+
+    if settings.is_none() {
+        let retry = entity.clone();
+        groups.push(group(
+            "Preferences",
+            vec![row(
+                if state.settings_failed {
+                    "Your preferences didn't load"
+                } else {
+                    "Loading your preferences…"
+                },
+                Some("Changes made now may not be kept."),
+                Button::new("retry-settings", "Try Again").on_click(move |_, _, cx| {
+                    ask(&retry, cx, |state| {
+                        let _ = state.load_settings();
+                    })
+                }),
+                theme,
+            )],
+            theme,
+        ));
+    }
+
+    let tint = appearance::glass_tint(cx);
+    let releases = releases_page(UpdateChannel::parse(&channel));
+    let mut general = vec![
+        row(
+            "Open Goosic to",
+            None,
+            picker(
+                "start-page",
+                "Open Goosic to",
+                &START_PAGES,
+                &text(|settings| &settings.start_page, "home"),
+                entity,
+                ShellState::set_start_page,
+            ),
+            theme,
+        ),
+        row(
+            "Appearance",
+            None,
+            picker(
+                "theme",
+                "Appearance",
+                &THEMES,
+                &text(|settings| &settings.theme, "system"),
+                entity,
+                ShellState::set_theme,
+            ),
+            theme,
+        ),
+    ];
+    // Where the system draws the glass, its own setting says how clear it is.
+    if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed) {
+        general.push(row(
+            "Liquid Glass",
+            Some("From clear to tinted."),
+            div().w(px(180.)).child(
+                Slider::new("glass-tint", "Liquid Glass", tint)
+                    .value_text(format!("{:.0}% tinted", tint * 100.))
+                    .on_change(|tint, _, cx| keep(cx, |kept| kept.glass_tint = Some(tint))),
+            ),
+            theme,
+        ));
+    }
+    general.extend([
+        row(
+            "Reduce transparency",
+            Some("Draw glass solid."),
+            Switch::new(
+                "reduce-transparency",
+                "Reduce transparency",
+                preferences.reduce_transparency,
+            )
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
+            theme,
+        ),
+        row(
+            "Album art background",
+            Some("Blur the playing song's artwork behind the window."),
+            switch(
+                "artwork-background",
+                "Album art background",
+                settings.is_none_or(|settings| settings.artwork_background),
+                entity,
+                ShellState::set_artwork_background,
+            ),
+            theme,
+        ),
+        row(
+            "Hide explicit songs",
+            Some("Leave songs marked explicit out of lists and shelves."),
+            switch(
+                "hide-explicit",
+                "Hide explicit songs",
+                settings.is_some_and(|settings| settings.hide_explicit),
+                entity,
+                ShellState::set_hide_explicit,
+            ),
+            theme,
+        ),
+        row(
+            "Reduce motion",
+            Some("Skip decorative animation, on top of the system setting."),
+            switch(
+                "reduce-motion",
+                "Reduce motion",
+                settings.is_some_and(|settings| settings.reduce_motion),
+                entity,
+                ShellState::set_reduce_motion,
+            ),
+            theme,
+        ),
+        row(
+            "Updates",
+            Some(if channel == "experimental" {
+                "Get pre-release builds with new features first. They may have rough edges."
+            } else {
+                "Get tested releases only."
+            }),
+            picker(
+                "update-channel",
+                "Updates",
+                &CHANNELS,
+                &channel,
+                entity,
+                ShellState::set_update_channel,
+            ),
+            theme,
+        ),
+        row_saying(
+            format!("Goosic {VERSION}"),
+            cx.global::<crate::updater::Updates>()
+                .words()
+                .map(Into::into),
+            div()
+                .flex()
+                .gap(Space::S)
+                .children(update_button(UpdateChannel::parse(&channel), cx))
+                .child(
+                    Button::new("releases", "Download Latest…")
+                        .on_click(move |_, _, cx| cx.open_url(releases)),
+                ),
+            theme,
+        ),
+    ]);
+    groups.push(group("General", general, theme));
+
+    groups.push(group(
+        "Playback",
+        vec![
+            row(
+                "Autoplay",
+                Some("Keep the music going with related recommendations."),
+                switch(
+                    "autoplay",
+                    "Autoplay",
+                    queue.autoplay,
+                    entity,
+                    ShellState::set_autoplay,
+                ),
+                theme,
+            ),
+            row(
+                "Shuffle",
+                Some("Play the current queue in a randomized order."),
+                switch(
+                    "settings-shuffle",
+                    "Shuffle",
+                    queue.shuffle,
+                    entity,
+                    |state, _| state.toggle_shuffle(),
+                ),
+                theme,
+            ),
+        ],
+        theme,
+    ));
+
+    groups.push(group(
+        "Sharing",
+        vec![row(
+            "Discord status",
+            Some("Show the song playing on your Discord profile while Discord is open."),
+            Switch::new("discord", "Discord status", preferences.discord_status)
+                .bare()
+                .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
+            theme,
+        )],
+        theme,
+    ));
+
+    let active = state.account().map(|account| account.id.clone());
+    let busy = state.account_busy();
+    let mut accounts: Vec<AnyElement> = state
+        .accounts
+        .iter()
+        .flat_map(|all| &all.accounts)
+        .map(|account| {
+            let on = active.as_ref() == Some(&account.id);
+            let ended = on && state.session_expired;
+            let detail = match (on, ended) {
+                (_, true) => "Session ended",
+                (true, _) => "In use",
+                _ => "Signed in",
+            };
+            let mut who = AccountRow::new(
+                SharedString::from(format!("settings-{}", account.id)),
+                account.display_name.clone(),
+                detail,
+            );
+            if account.avatar_url.is_some() {
+                let picture = cover(
+                    account.avatar_url.as_deref(),
+                    px(32.),
+                    window.scale_factor(),
+                );
+                who = who.picture(picture);
+            }
+            let (id, manage) = (account.id.clone(), account.id.clone());
+            let (to, open) = (entity.clone(), choose.clone());
+            let name = account.display_name.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::S)
+                .px(Space::S)
+                .py(Space::XS)
+                .child(div().flex_1().min_w_0().child(who))
+                .when(ended || !on, |row| {
+                    let label = if ended { "Sign In Again…" } else { "Use" };
+                    row.child(
+                        Button::new(SharedString::from(format!("use-{id}")), label)
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                ask(&to, cx, |state| {
+                                    let _ = if ended {
+                                        state.sign_in_again()
+                                    } else {
+                                        state.switch_account(Some(id.clone()))
+                                    };
+                                })
+                            }),
+                    )
+                })
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("manage-{manage}")),
+                        Icon::More,
+                        format!("More for {name}"),
+                    )
+                    .disabled(busy)
+                    .on_click(move |event, window, cx| {
+                        let menu = Kind::Manage(manage.clone());
+                        open(Choice::Menu(menu, event.position(), false), window, cx)
+                    }),
+                )
+                .into_any_element()
+        })
+        .collect();
+    let add = entity.clone();
+    accounts.push(row(
+        if active.is_some() {
+            "Another account"
+        } else {
+            "You're browsing as a guest"
+        },
+        Some(
+            "Sign-in data stays inside each account's isolated web profile and never enters the \
+             playback service.",
+        ),
+        Button::new("add-account", "Add Account…")
+            .disabled(busy)
+            .on_click(move |_, _, cx| {
+                ask(&add, cx, |state| {
+                    let _ = state.sign_in();
+                })
+            }),
+        theme,
+    ));
+    groups.push(group("Accounts", accounts, theme));
+
+    let mut advanced = vec![row(
+        "Debug mode",
+        Some("Show technical details, status messages, and full error text."),
+        Switch::new("debug-mode", "Debug mode", preferences.debug_mode)
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.debug_mode = on)),
+        theme,
+    )];
+    if preferences.debug_mode {
+        let folder = crate::paths::settings_folder();
+        advanced.push(row(
+            "Settings folder",
+            Some("Preferences and the saved queue. Never a sign-in."),
+            Button::new("open-folder", "Open Folder").on_click(move |_, _, cx| {
+                if let Some(folder) = &folder {
+                    cx.open_with_system(folder);
+                }
+            }),
+            theme,
+        ));
+        let logs = crate::paths::log_folder();
+        advanced.push(row(
+            "Log",
+            Some("What Goosic did, with nothing private in it."),
+            Button::new("open-logs", "Open Log Folder").on_click(move |_, _, cx| {
+                if let Some(logs) = &logs {
+                    cx.open_with_system(logs);
+                }
+            }),
+            theme,
+        ));
+        let player = state.player.as_ref();
+        let status = player.map_or("Nothing holds the player.".to_owned(), |player| {
+            format!("{player:?}")
+        });
+        advanced.push(
+            div()
+                .px(Space::L)
+                .py(Space::M)
+                .text_size(px(11.))
+                .text_color(theme.colors.text_secondary)
+                .child(status)
+                .into_any_element(),
+        );
+    }
+    groups.push(group("Advanced", advanced, theme));
+
+    vec![div()
+        .pl(insets.left)
+        .pr(insets.right)
+        .child(
+            div()
+                .max_w(px(720.))
+                .flex()
+                .flex_col()
+                .gap(Space::XL)
+                .children(groups),
+        )
+        .into_any_element()]
+}
