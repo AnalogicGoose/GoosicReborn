@@ -268,12 +268,12 @@ impl Menus {
                         item(
                             "move-up",
                             "Move Up",
-                            Icon::ChevronUpDown,
+                            Icon::ChevronUp,
                             asks(&self.state, move |state| {
                                 state.move_in_queue(entry, place.saturating_sub(1))
                             }),
                         )
-                        .shortcut("Alt+Up")
+                        .shortcut(crate::shortcuts::alt_hint(true))
                         .disabled(place == 0),
                     )
                     .item(
@@ -285,7 +285,7 @@ impl Menus {
                                 state.move_in_queue(entry, place + 1)
                             }),
                         )
-                        .shortcut("Alt+Down")
+                        .shortcut(crate::shortcuts::alt_hint(false))
                         .disabled(last),
                     )
                     .item(
@@ -343,7 +343,7 @@ impl Menus {
                         };
                         menu = menu
                             .item(
-                                item("row-up", "Move Up", Icon::ChevronUpDown, shift(true))
+                                item("row-up", "Move Up", Icon::ChevronUp, shift(true))
                                     .disabled(place == 0),
                             )
                             .item(
