@@ -7,7 +7,9 @@
 //! (`goosic-web-host/src/former.rs`). On a Mac and on Windows the service kept its files where it
 //! still does, so only Linux, whose Flatpak had a home of its own, has those to bring over.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", test))]
 const FLATPAK: &str = ".var/app/io.github.analogicgoose.Goosic";

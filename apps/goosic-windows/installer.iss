@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #define AppVersion "0.2.3"
 #endif
+#ifndef Shell
+  #define Shell "winui"
+#endif
 
 [Setup]
 AppId={{B676925B-C362-48FD-8486-1A0735400D53}
@@ -47,6 +50,44 @@ function RelaunchAfterUpdate: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
+
+#if Shell == "gpui"
+// The WinUI app was hundreds of files, .NET among them, and Setup only ever adds and replaces. They
+// go only where WinUI is known to have been installed, in a folder that is Goosic's own; the
+// uninstaller's files stay, because this is an update and not a new installation.
+procedure ClearWinUI;
+var
+  Found: TFindRec;
+  Folder, Name: String;
+begin
+  Folder := ExpandConstant('{app}');
+  if not FileExists(Folder + '\Goosic.Windows.dll') then
+    exit;
+  if CompareText(ExtractFileName(Folder), 'Goosic') <> 0 then
+    exit;
+  if FindFirst(Folder + '\*', Found) then begin
+    try
+      repeat
+        Name := Found.Name;
+        if (Name <> '.') and (Name <> '..') and (Pos('unins', Lowercase(Name)) <> 1) then begin
+          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+            DelTree(Folder + '\' + Name, True, True, True)
+          else
+            DeleteFile(Folder + '\' + Name);
+        end;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    ClearWinUI;
+end;
+#endif
 
 function HasWebView2: Boolean;
 var Version: String;

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts the shell. It uses the desktop's own graphics and fonts; what the web engine needs is set
+# for that program alone, in usr/bin/goosic-web-host.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/usr/bin/goosic" "$@"

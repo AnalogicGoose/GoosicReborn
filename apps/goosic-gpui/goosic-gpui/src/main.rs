@@ -97,6 +97,8 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(19.), px(19.))),
                 }),
+                // The desktop file's name, which is how a Linux desktop finds the icon.
+                app_id: Some("io.github.analogicgoose.Goosic".into()),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
