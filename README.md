@@ -147,9 +147,12 @@ flatpak run io.github.analogicgoose.Goosic
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/readme/architecture-light.svg" />
-    <img alt="GoosicReborn architecture diagram showing macOS, Windows, and Linux shells communicating with goosic-service over NDJSON stdio to goosic-core, goosic-catalog, goosic-lyrics, and goosic-settings/accounts" src="assets/readme/architecture-light.svg" width="100%" />
+    <img alt="The GPUI shell communicates separately with goosic-service for playback decisions and goosic-web-host for the official player." src="assets/readme/architecture-light.svg" width="100%" />
   </picture>
 </p>
+
+The diagram shows the [GPUI interface in development](https://github.com/AnalogicGoose/GoosicReborn/tree/development/apps/goosic-gpui).
+The downloads above use platform-specific interfaces. In GPUI, the shell talks to two private child processes over standard input and output. The service decides which track may play. The web host runs the official player and sends playback events back through the shell.
 
 | Crate | Role |
 | :--- | :--- |
