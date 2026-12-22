@@ -1,5 +1,8 @@
 //! A scroll container for pages and shelves, with edge fades.
 //!
+//! Every scroller here and in the shell is locked to its axis. Without that GPUI gives a shelf the
+//! up and down of a wheel or a trackpad as sideways movement, and it slides while the page scrolls.
+//!
 //! Content that has scrolled away from an edge fades out under a gradient from the page
 //! background, so it does not stop at a hard line. Under increased contrast the fades are
 //! dropped, as UI_DESIGN.md asks. The container is a pure presentation: it keeps no state of the
@@ -10,6 +13,7 @@ use gpui::{
     Point, Role, ScrollHandle, SharedString, Window,
 };
 
+use crate::motion::page_slides;
 use crate::tokens::{Size, Space, Theme};
 
 /// Height of a vertical fade, and width of a horizontal one.
@@ -47,6 +51,7 @@ pub struct ScrollView {
     horizontal: bool,
     track: Option<ScrollHandle>,
     fade_edges: bool,
+    under_title_bar: bool,
     top: Pixels,
     bottom: Pixels,
     children: Vec<AnyElement>,
@@ -61,6 +66,7 @@ impl ScrollView {
             horizontal: false,
             track: None,
             fade_edges: true,
+            under_title_bar: false,
             top: px(0.),
             bottom: default_bottom_inset(),
             children: Vec::new(),
@@ -82,6 +88,13 @@ impl ScrollView {
 
     pub fn fade_edges(mut self, fade: bool) -> Self {
         self.fade_edges = fade;
+        self
+    }
+
+    /// The page of the window: it runs up under the title bar, where whatever has scrolled there
+    /// fades out over the bar's height, and it runs off the bottom edge without a fade.
+    pub fn under_title_bar(mut self) -> Self {
+        self.under_title_bar = true;
         self
     }
 
@@ -123,9 +136,18 @@ impl RenderOnce for ScrollView {
             .aria_label(self.label)
             .size_full()
             .track_scroll(&handle)
-            .when(self.horizontal, |d| d.flex().flex_row().overflow_x_scroll())
+            .when(self.horizontal, |d| {
+                d.flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+            })
             .when(!self.horizontal, |d| {
-                d.overflow_y_scroll().pt(self.top).pb(self.bottom)
+                d.overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .on_scroll(|_, _, _| page_slides())
+                    .pt(self.top)
+                    .pb(self.bottom)
             })
             .children(self.children);
 
@@ -165,22 +187,21 @@ impl RenderOnce for ScrollView {
                 }
             } else {
                 let f = fades_for(f32::from(offset.y), f32::from(max.y));
+                let fade = if self.under_title_bar {
+                    Size::TITLE_BAR
+                } else {
+                    VERTICAL_FADE
+                };
                 if f.start {
-                    root = root.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top_0()
-                            .h(VERTICAL_FADE)
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(background, 0.),
-                                linear_color_stop(clear, 1.),
-                            )),
-                    );
+                    root = root.child(div().absolute().left_0().right_0().top_0().h(fade).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(background, 0.),
+                            linear_color_stop(clear, 1.),
+                        ),
+                    ));
                 }
-                if f.end {
+                if f.end && !self.under_title_bar {
                     root = root.child(
                         div()
                             .absolute()

@@ -11,7 +11,8 @@
 //!
 //! Nothing here logs a URL: a failure logs a fixed code, because a URL can carry an identifier.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::collections::VecDeque;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -26,9 +27,9 @@ const USER_AGENT: &str = "Goosic";
 const MAX_REDIRECTS: u32 = 3;
 
 /// Edge sizes (pixels) the image host is asked for. A request is rounded up to the next one so
-/// the same picture is shared by neighbouring layouts and never drawn blurry.
-#[allow(dead_code)] // used by the screens that ask for sized covers
-const BUCKETS: [u32; 7] = [120, 226, 288, 544, 720, 1080, 1440];
+/// the same picture is shared by neighbouring layouts and never drawn blurry. 320 is a card on a
+/// display of twice the density, which is most of what a page holds.
+const BUCKETS: [u32; 8] = [120, 226, 288, 320, 544, 720, 1080, 1440];
 
 /// Whether `raw` may be requested at all: https, no credentials in the URL, the default port,
 /// and a host the shared artwork rule allows (matched on a label boundary).
@@ -44,7 +45,6 @@ pub fn is_fetchable(raw: &str) -> bool {
 }
 
 /// The pixel edge to ask for: logical size times the display scale, rounded up.
-#[allow(dead_code)] // the screens that draw covers call it
 pub fn pixels_for(logical: f32, scale_factor: f32) -> u32 {
     let wanted = (logical * scale_factor).ceil();
     if wanted.is_finite() && wanted > 0.0 {
@@ -61,7 +61,6 @@ pub fn pixels_for(logical: f32, scale_factor: f32) -> u32 {
 /// `=s226-...`; only that leading token changes, so crop and format options after it are kept.
 /// A URL with neither token (a `i.ytimg.com` frame, say) is returned unchanged. This is the rule
 /// `goosic-catalog` applies when it parses a response, kept in step with it.
-#[allow(dead_code)] // the screens that draw covers call it
 pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     if !is_fetchable(url) {
         return None;
@@ -74,7 +73,6 @@ pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     Some(with_size(url, edge))
 }
 
-#[allow(dead_code)] // the screens that draw covers call it
 fn with_size(url: &str, edge: u32) -> String {
     let Some((base, options)) = url.rsplit_once('=') else {
         return url.to_owned();
@@ -108,32 +106,70 @@ pub fn request_headers() -> [(&'static str, &'static str); 2] {
     [("User-Agent", USER_AGENT), ("Accept", "image/*")]
 }
 
-/// A counting gate so a dense screen cannot open hundreds of connections at once.
-struct Slots {
-    free: Mutex<usize>,
-    wake: Condvar,
+/// The files last fetched, so a cover scrolled back to is not fetched again. They are in memory
+/// only, and a few hundred covers fit.
+#[derive(Default)]
+struct Recent {
+    files: VecDeque<(String, Vec<u8>)>,
+    bytes: usize,
 }
 
-impl Slots {
-    fn take(&self) {
-        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        while *free == 0 {
-            free = self.wake.wait(free).unwrap_or_else(|e| e.into_inner());
-        }
-        *free -= 1;
+const RECENT_BYTES: usize = 8 * 1024 * 1024;
+
+impl Recent {
+    fn take(&mut self, url: &str) -> Option<Vec<u8>> {
+        let at = self.files.iter().position(|(held, _)| held == url)?;
+        let file = self.files.remove(at)?;
+        let bytes = file.1.clone();
+        self.files.push_back(file);
+        Some(bytes)
     }
 
-    fn give(&self) {
-        *self.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        self.wake.notify_one();
+    fn keep(&mut self, url: String, file: &[u8], most: usize) {
+        if file.len() > most / 8 || self.files.iter().any(|(held, _)| *held == url) {
+            return;
+        }
+        self.bytes += file.len();
+        self.files.push_back((url, file.to_vec()));
+        while self.bytes > most {
+            let Some((_, old)) = self.files.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len();
+        }
     }
+}
+
+type Answer = futures::channel::oneshot::Sender<Result<(u16, Vec<u8>)>>;
+
+/// A fixed set of workers, so a dense page costs neither hundreds of connections nor hundreds of
+/// threads. They end when the client, which holds the only sender, is dropped.
+fn spawn_workers(agent: &ureq::Agent) -> mpsc::Sender<(String, Answer)> {
+    let (jobs, queue) = mpsc::channel::<(String, Answer)>();
+    let queue = Arc::new(Mutex::new(queue));
+    for _ in 0..MAX_CONCURRENT_FETCHES {
+        let agent = agent.clone();
+        let queue = queue.clone();
+        // A machine that cannot start a thread has fewer workers; with none, `send` refuses.
+        let _ = std::thread::Builder::new()
+            .name("goosic-artwork".into())
+            .spawn(move || loop {
+                let job = queue.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((target, answer)) = job else { return };
+                // The picture may have scrolled away while it waited.
+                if !answer.is_canceled() {
+                    let _ = answer.send(fetch(&agent, target));
+                }
+            });
+    }
+    jobs
 }
 
 /// The `HttpClient` GPUI fetches artwork through.
 pub struct AnonymousImageClient {
-    agent: ureq::Agent,
     user_agent: http::HeaderValue,
-    slots: Arc<Slots>,
+    jobs: mpsc::Sender<(String, Answer)>,
+    recent: Arc<Mutex<Recent>>,
 }
 
 impl AnonymousImageClient {
@@ -147,12 +183,9 @@ impl AnonymousImageClient {
             .user_agent(USER_AGENT)
             .build();
         Self {
-            agent: config.new_agent(),
             user_agent: http::HeaderValue::from_static(USER_AGENT),
-            slots: Arc::new(Slots {
-                free: Mutex::new(MAX_CONCURRENT_FETCHES),
-                wake: Condvar::new(),
-            }),
+            jobs: spawn_workers(&config.new_agent()),
+            recent: Default::default(),
         }
     }
 }
@@ -216,23 +249,28 @@ impl HttpClient for AnonymousImageClient {
             log::warn!("artwork: refused host");
             return Box::pin(async { Err(anyhow!("artwork: refused host")) });
         }
+        let recent = self.recent.clone();
+        let held = recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(&target);
+        if let Some(bytes) = held {
+            return Box::pin(async { Ok(Response::new(AsyncBody::from(bytes))) });
+        }
         let (sender, receiver) = futures::channel::oneshot::channel();
-        let agent = self.agent.clone();
-        let slots = self.slots.clone();
-        let spawned = std::thread::Builder::new()
-            .name("goosic-artwork".into())
-            .spawn(move || {
-                slots.take();
-                let result = fetch(&agent, target);
-                slots.give();
-                let _ = sender.send(result);
-            });
+        let queued = self.jobs.send((target.clone(), sender));
         Box::pin(async move {
-            spawned.map_err(|_| anyhow!("artwork: fetch failed"))?;
+            queued.map_err(|_| anyhow!("artwork: fetch failed"))?;
             let (status, bytes) = receiver
                 .await
                 .map_err(|_| anyhow!("artwork: fetch failed"))?
                 .inspect_err(|error| log::warn!("{error}"))?;
+            if status == 200 {
+                recent
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keep(target, &bytes, RECENT_BYTES);
+            }
             Ok(http::Response::builder()
                 .status(status)
                 .body(AsyncBody::from(bytes))?)
@@ -270,8 +308,13 @@ mod tests {
     fn sizes_are_rewritten_to_a_bucket_keeping_the_options() {
         let rewrite = |url, pixels| sized_artwork_url(url, pixels).unwrap();
         assert_eq!(
-            rewrite("https://lh3.googleusercontent.com/a=w60-h60-l90-rj", 300),
+            rewrite("https://lh3.googleusercontent.com/a=w60-h60-l90-rj", 321),
             "https://lh3.googleusercontent.com/a=w544-h544-l90-rj"
+        );
+        // A card at twice the density is its own size, not the next one up.
+        assert_eq!(
+            rewrite("https://lh3.googleusercontent.com/a=w60-h60", 316),
+            "https://lh3.googleusercontent.com/a=w320-h320"
         );
         assert_eq!(
             rewrite("https://lh3.googleusercontent.com/a=w226-h226", 226),
@@ -301,6 +344,22 @@ mod tests {
         assert_eq!(pixels_for(160.0, 2.0), 320);
         assert_eq!(pixels_for(150.0, 1.25), 188);
         assert_eq!(pixels_for(f32::NAN, 2.0), BUCKETS[0]);
+    }
+
+    #[test]
+    fn the_files_last_used_are_kept_and_no_more_than_fit() {
+        let mut recent = Recent::default();
+        for name in ["a", "b", "c"] {
+            recent.keep(name.into(), &[1; 10], 80);
+        }
+        assert_eq!(recent.take("a"), Some(vec![1; 10]));
+        for name in ["d", "e", "f", "g", "h", "i"] {
+            recent.keep(name.into(), &[1; 10], 80);
+        }
+        assert_eq!((recent.files.len(), recent.bytes), (8, 80));
+        assert!(recent.take("b").is_none() && recent.take("a").is_some());
+        recent.keep("large".into(), &[1; 11], 80);
+        assert!(recent.take("large").is_none());
     }
 
     #[test]
