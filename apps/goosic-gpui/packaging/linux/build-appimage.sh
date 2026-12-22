@@ -65,11 +65,17 @@ cp -a "$system/gdk-pixbuf-2.0" "$libs/"
 install -Dm644 -t "$app/usr/share/glib-2.0/schemas" /usr/share/glib-2.0/schemas/org.gtk.Settings.*.xml
 glib-compile-schemas "$app/usr/share/glib-2.0/schemas"
 
+# Every desktop has these, and its own fit its fonts and sound better. web-host.sh turns to them only
+# where one is missing.
+mkdir -p "$app/usr/lib/fallback"
+cp -L "$system"/{libfribidi.so.0,libharfbuzz.so.0,libasound.so.2} "$app/usr/lib/fallback/"
+
 export NO_STRIP=1
 "$tools/linuxdeploy" --appdir "$app" \
     --desktop-file "$here/$id.desktop" --icon-file "$here/$id.svg" \
     --executable "$app/usr/bin/goosic" --executable "$app/usr/bin/goosic-service" \
     --deploy-deps-only "$app/usr/libexec" \
+    --deploy-deps-only "$app/usr/lib/fallback" \
     --deploy-deps-only "$libs/$webkit" \
     --deploy-deps-only "$libs/$webkit/injected-bundle" \
     --deploy-deps-only "$libs/gstreamer-1.0" \
@@ -77,7 +83,7 @@ export NO_STRIP=1
     --deploy-deps-only "$(dirname "$(find "$libs/gdk-pixbuf-2.0" -name 'libpixbufloader-*.so' | head -1)")"
 
 # linuxdeploy says where the libraries are to what it copied, but not to what was already in place.
-find "$app/usr/libexec" "$libs" -type f | while read -r file; do
+find "$app/usr/libexec" "$app/usr/lib/fallback" "$libs" -type f | while read -r file; do
     head -c4 "$file" | grep -q ELF || continue
     patchelf --set-rpath "\$ORIGIN/$(realpath --relative-to="$(dirname "$file")" "$app/usr/lib")" "$file"
 done

@@ -17,6 +17,16 @@ if sed "s|@LIBS@|$libs|g" "$loaders" > "$cache/pixbuf-loaders.cache"; then
     export GDK_PIXBUF_MODULE_FILE="$cache/pixbuf-loaders.cache"
 fi
 
+# What this system does not have, from what came along (build-appimage.sh).
+rm -rf "$cache/libraries"
+for name in $(ldd "$usr/libexec/goosic-web-host" "$libs/gstreamer-1.0/libgstalsa.so" 2>/dev/null |
+    awk '/not found/ { print $1 }' | sort -u); do
+    [ -e "$usr/lib/fallback/$name" ] || continue
+    mkdir -p "$cache/libraries"
+    ln -s "$usr/lib/fallback/$name" "$cache/libraries/$name"
+    export LD_LIBRARY_PATH="$cache/libraries"
+done
+
 # WebKit's helpers are named from here (build-appimage.sh).
 cd "$usr" || exit 1
 exec "$usr/libexec/goosic-web-host" "$@"

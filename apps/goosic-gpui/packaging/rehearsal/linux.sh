@@ -38,7 +38,7 @@ ours=$HOME/.local/share/goosic/gpui-web-profiles/$profile
 check 'the shell is running' 'pgrep -x goosic > /dev/null'
 check 'its service is running' 'pgrep -f usr/bin/goosic-service > /dev/null'
 check 'its web host is running' 'pgrep -f libexec/goosic-web-host > /dev/null'
-check 'WebKit'"'"'s own processes are the ones that came with it' 'pgrep -af WebKitWebProcess | tee /dev/stderr | grep -q "/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess"'
+check 'WebKit'"'"'s own processes are the ones that came with it' 'pgrep -f "lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess" > /dev/null'
 check 'WebKit has a network process' 'pgrep -f WebKitNetworkProcess > /dev/null'
 check 'the Flatpak'"'"'s account came over' 'grep -q "$account" "$HOME/.config/goosic/accounts.json"'
 check 'its cookies are in use' '[ "$(sqlite3 "$ours/cookies.sqlite" "SELECT value FROM moz_cookies WHERE name='"'REHEARSAL'"'")" = kept ]'
@@ -47,7 +47,8 @@ check 'the Flatpak still has its own' '[ -f "$jar/cookies.sqlite" ] && [ -f "$fl
 timeout 20 "$HOME/Goosic.AppImage" > /dev/null 2>&1
 check 'opening it again does not start a second one' '[ "$(pgrep -cx goosic)" = 1 ]'
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
-kill "$(pgrep -x goosic)"; sleep 5
+pkill -x goosic; sleep 5
+pgrep -af "goosic-web-host|goosic-service|WebKit"
 check 'closing it ends all of it' '! pgrep -f "goosic-web-host|goosic-service" > /dev/null'
 pkill -f 'usr/bin/goosic|libexec/goosic'; sleep 1
 
