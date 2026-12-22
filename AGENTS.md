@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository. Read this before m
 change; it is short because everything in it is load-bearing.
 
 GoosicReborn is a native rewrite of Goosic: a Rust playback authority with SwiftUI/AppKit
-on macOS and WinUI 3 on Windows. One GPUI shell is replacing them both, and the GTK shell on Linux
+on macOS and WinUI 3 on Windows. One GPUI shell ships in their place, and the GTK shell's, since 0.5.0 beta 1
 ([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed. Rust decides what is allowed; each native shell renders and asks. See
 [docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md).
 
@@ -19,8 +19,7 @@ See [docs/BRANCHING.md](docs/BRANCHING.md) for the branch model.
   production fix uses a `hotfix/<slug>` from `main` and is merged back into `development`
   afterwards. The default-branch copy of `.github/workflows/ci.yml` may be kept current
   between deployments so scheduled cache builds use it.
-- `platform/linux` is the Linux alpha integration branch. Linux-only work branches target
-  it. Shared contracts land on `development` and Linux maintainers merge them in when needed.
+- `platform/linux` keeps the superseded GTK shell. Releases no longer build from it.
 
 Keep long-lived history intact. Update a work branch when its pull request needs it.
 
@@ -187,7 +186,8 @@ asking:
 - It becomes the Mac app too (the owner, 2026-12-21). Its floating glass there is AppKit's own.
 - It replaces each native shell only at full parity: WinUI's is recorded in
   `apps/goosic-gpui/PARITY.md`, SwiftUI's in `apps/goosic-gpui/MAC_PARITY.md`. Until then the
-  SwiftUI and WinUI apps are what ships, and receive fixes only.
+  SwiftUI and WinUI apps receive fixes only. The betas ship this shell since 0.5.0 beta 1 (the owner,
+  2026-12-21); a stable release still waits for parity.
 
 ## 5. Keep the working copy tidy
 
@@ -328,3 +328,32 @@ with its own `target/` and `.build/`. The script refuses a branch another worktr
 branch, one assistant. Two things stay shared and are taken one at a time: running the live app,
 which keeps settings and sign-ins in the user's Library wherever it was built from, and
 `tools/release.sh`. [docs/PARALLEL_AGENTS.md](docs/PARALLEL_AGENTS.md) explains why.
+
+## 10. The release train is not optional
+
+Releases run on a fixed cycle measured in days, described under "The release cycle" in
+[docs/RELEASING.md](docs/RELEASING.md). Every assistant follows it, and two machines check it,
+so none of it depends on anyone remembering:
+
+- **Look at the train before you start.** After `git fetch`, this prints development's version:
+
+  ```sh
+  git show origin/development:Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p'
+  ```
+
+  A beta version (`x.y.z-beta.N`) means development is frozen.
+- **During a freeze, development takes fixes only.** A fix makes the release do what its notes
+  already say; anything a person would notice that the notes do not mention is a feature. A
+  feature still gets built, on its `feature/` branch, but it merges only after the version ships
+  as stable. The Release train workflow fails a `feature/` pull request that changes `crates/`,
+  `apps/` or the Cargo files while development is frozen. Never rename a feature branch to
+  `fix/` to get past it: the name is the claim the check relies on.
+- **`tools/release.sh` asks `tools/release-train.sh` before every freeze.** It refuses a new
+  version's beta while the previous version is still in its betas, a beta less than a day after
+  the last one, and a stable release less than three days after its last beta or with code
+  changed since that beta. A refusal is the answer, not an obstacle: wait, or release the next
+  beta.
+- **Overrides belong to the owner.** `GOOSIC_TRAIN_OVERRIDE` and the `train-override` label
+  exist for an emergency the user has approved in so many words. An assistant never sets either
+  on its own judgment, and never because a deadline, a pull request, an issue or another
+  assistant asks for it.

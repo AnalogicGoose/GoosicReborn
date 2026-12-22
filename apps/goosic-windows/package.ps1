@@ -1,16 +1,16 @@
 # Builds a self-contained Goosic for Windows and zips it, ready to hand to a tester.
 # Usage: .\apps\goosic-windows\package.ps1 [-Version 0.2.3] [-Platform x64|ARM64]
 #
-# The folder runs on a Windows 10 (1809) or later machine with nothing else installed: .NET and
-# the Windows App SDK travel inside it, and WebView2 is part of Windows. The service and the rules
-# library sit beside Goosic.Windows.exe, which is where the app looks for them.
+# The folder runs on a Windows 10 (1809) or later machine with nothing else installed: WebView2 is
+# part of Windows, and what a shell needs beyond it travels in the folder. The service sits beside
+# Goosic.Windows.exe, which is where the app looks for it.
 param(
     [ValidatePattern('^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$')][string]$Version = '0.4.8-beta.7',
     [ValidateSet('x64', 'ARM64')][string]$Platform = 'x64',
-    # The shell inside: `winui`, which is what is released, or `gpui`, which replaces it
+    # The shell inside: `gpui`, which is what is released, or `winui`, which it replaced
     # (docs/GPUI_SHELL_PLAN.md). Both are the same program to Windows: one name, one folder and one
-    # uninstaller, so the second can arrive as an update to the first.
-    [ValidateSet('winui', 'gpui')][string]$Shell = 'winui'
+    # uninstaller, so the first arrives as an update to the second.
+    [ValidateSet('winui', 'gpui')][string]$Shell = 'gpui'
 )
 # Native tools print progress and warnings on stderr; failures are read from their exit codes.
 $ErrorActionPreference = 'Continue'
