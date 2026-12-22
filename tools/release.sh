@@ -20,6 +20,9 @@
 # The feed step signs with the private key in SPARKLE_PRIVATE_KEY when that is set, which is how
 # the workflow passes its secret, and otherwise with the key in this Mac's keychain.
 #
+# Before freezing, it asks tools/release-train.sh whether the release train allows this version
+# yet; see "The release cycle" in docs/RELEASING.md.
+#
 # Every step can be run again: it finds what an earlier run already did and carries on from
 # there, so an interrupted release is resumed by repeating the same command. It never touches
 # the checkout it is run from; the work happens in a temporary worktree. See docs/RELEASING.md.
@@ -189,6 +192,12 @@ warn_about_mac_feed() {
 prepare() {
     notes="docs/RELEASE_$version.md"
     warn_about_mac_feed
+    # The release train decides whether this version may go out yet: betas a day apart, and
+    # stable only after its last beta's quiet days. A repeat of a release already frozen skips
+    # it, so an interrupted run can always be resumed.
+    if [ "$(workspace_version origin/development)" != "$version" ]; then
+        sh tools/release-train.sh release "$version"
+    fi
     # Before the freeze, while the version's name can still change.
     say "Asking earlier versions whether they would offer $version"
     sh tools/check-updaters.sh "$version"
