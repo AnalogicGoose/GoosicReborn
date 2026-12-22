@@ -185,8 +185,9 @@ midpoint each tint closes toward opaque; above it, each opens toward 15 percent 
 opacity and no further, because labels over bare album art would stop being readable. The choice
 is kept with the Windows shell's local preferences. Where Windows draws acrylic solid (transparency
 effects off, or a contrast theme), the slider is disabled and says why rather than moving nothing.
-macOS and GTK take the system material's own transparency and have no equivalent control; that is
-a recorded platform difference, not a precedent.
+macOS has its own: since macOS 27, System Settings › Appearance has a Liquid Glass slider from
+clear to tinted, which the Mac's glass follows without Goosic doing anything. GTK stores a Liquid
+Glass tint of its own.
 
 The listener can customize the Windows sidebar. A Sidebar actions button beside the menu action
 (and a Sidebar row in Settings › General) opens Edit Sidebar, where each Discover and Library
@@ -433,22 +434,24 @@ import never changes audio or playback authority. See [LYRICS_TIMING.md](LYRICS_
 the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
-browser is light. Its backdrop is the cover's own colours at their full depth, darkened with
-black rather than veiled in grey, so a vivid cover gives a vivid field. The cover keeps
-the shape of its picture rather than being cropped to a square: a song's square art stays
-square, a music video's frame stays wide, and the controls and lyrics arrange themselves around
-whatever shape it is. The ratio is held between 9:16 and 16:9 and fitted into the space a square
-cover would take, by the rule `cover_aspect` and `fit_cover` in `goosic-shell-support`, so a wide
-cover is as wide as a square one and shorter, never taller than the room left above the
-controls. While playback is
-paused the artwork steps back to about three quarters of its size and springs forward again
-on resume, as Music's does; the metadata and transport below it do not move, and with reduced
-motion the size changes without the spring. Large artwork and track metadata occupy the leading column; Lyrics or Queue
-can occupy the trailing column. The timeline and full transport sit below the artwork. Close
-and mini-player actions are grouped at the top leading edge, volume at the top trailing edge,
-and Lyrics/Queue in a bottom trailing capsule. Top and bottom chrome share material and
+browser is light. Its backdrop is the cover's own colours at their full depth, never veiled in grey, so a vivid
+cover gives a vivid field. On December 21, 2026 the
+owner chose the layout of Music's full screen on the iPad: the cover has no frame. It starts at the
+window's top leading corner, and past its middle it loses its detail and then itself, into those same
+colours, so no edge of it can be seen. With neither Lyrics nor Up Next open it is in the middle of the
+window and dissolves on both sides. The track's name, the timeline, the transport and the volume
+stand over its foot, on a soft darkening that keeps them readable over a pale cover. A music video's
+frame stays wide and shorter, and the controls move up towards it; a picture taller than it is wide
+is cropped to the square. Where everything goes is the `immersive` module in `goosic-shell-support`,
+which both the Mac and the GPUI shell ask. The cover no longer steps back while playback is paused,
+because a picture that runs off the window has nothing to step back from. The WinUI shell keeps the
+framed cover until the GPUI shell replaces it. Lyrics or Queue occupy the trailing column; the queue
+there has a heading, a line between songs and a handle at each row's end to show it can be dragged.
+On the Mac, Close and mini-player actions are grouped at the top leading edge, and Lyrics/Queue in a
+bottom trailing capsule. Top and bottom chrome share material and
 appearance. The top capsules are clear glass, as Music's are: a light wash and rim over the
-background, never a dark plate, and the volume fill is white rather than the system accent.
+background, never a dark plate. The volume lies under the transport, filled white rather than with the system
+accent.
 Like and More are clear glass circles to match. Windows, which has no Liquid Glass, draws
 the same capsule and circles as a translucent white fill and rim. Full-player lyrics on macOS scale
 from 36 to 48 points with window height. Windows uses 48 points. The side panel stays at 25.
@@ -469,9 +472,19 @@ text. Use the same texture at different orientations across the compositor layer
 warm and cool regions can appear in several places. Animate the finished artwork so the soft
 colour boundaries travel visibly behind the controls over a few seconds. An off-centre pivot
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
-as it turns. Missing or unreadable artwork leaves the dark fallback. Stop decorative animation
-when the player is hidden or minimised, or when the effective motion preference suppresses it.
-While playback is paused the backdrop holds still where it is, as the artwork steps back, and
+as it turns. Missing or unreadable artwork leaves the dark fallback.
+
+The artwork and the backdrop are one picture. On December 21, 2026 the owner asked for the moving
+colours to blend with the cover, so the cover carries on past the edges where it dissolves: mirrored,
+further out of focus the further it goes, and giving way to the swirl over six tenths of its own
+width (`Layout::continues`). A red sleeve at the cover's side runs on as red beside it. In the GPUI
+shell what carries on is also stirred slowly in time with the swirl; on the Mac it is drawn once for
+each cover and the swirl moves beneath it. The GPUI shell holds every colour there to a lightness
+that white text stands out from by three to one. Its field is `artwork_field` in
+`goosic-shell-support`, a small picture made again thirty times a second while the song plays.
+
+Stop decorative animation when the player is hidden or minimised, or when the effective motion preference suppresses it.
+While playback is paused the backdrop holds still where it is, and
 carries on from the same place on resume: a paused player draws nothing on a clock. The drift is
 slow and the texture soft, so macOS asks Core Animation for at most 30 frames a second for it,
 which looks the same and composites the window a quarter as often on a 120 Hz display; the
@@ -645,26 +658,90 @@ the WinUI shell at full parity, and the GTK shell. The Mac keeps SwiftUI and App
 the rule above still holds where it matters: no view runtime is shared with the Mac. For the
 GPUI shell, the Windows and Linux columns of the table above read:
 
-- **Shell and window:** a GPUI window with the system's decorations.
+- **Shell and window:** a GPUI window with no title bar of the system's. The page and the sidebar
+  run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
+  Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
+  frame to the application, where it also draws the edges to resize by.
 - **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
-- **Icons:** one icon set for both systems, to be chosen in phase 1.
-- **Motion:** the kit's named motions.
+- **Icons:** one set for both systems, drawn for Goosic after the vocabulary the Mac takes from
+  SF Symbols, which may not be shipped off Apple's platforms.
+- **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
+  springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
+  panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
+  lyrics follow the Mac's per-row spring. Text cannot be blurred here, so a distant lyric line is
+  drawn a few times around its place to soften it, and the sung line's glow is made the same way;
+  each word lifts and a held word's letters swell and glow in turn, as on the Mac
+  (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
+  moves only while its song plays in the active window. Nothing asks for a frame once it has
+  settled, and reduced motion settles at once.
+- **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
+  down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
+  press opens the menu a right click does.
 - **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
 
-Its tokens live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`. Where this document gives
-no number, these choices were made there, and they are recorded here so the next change starts
-from them:
+The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an earlier build that
+mixed Windows' sizes and rows with the Mac's page read as neither. The SwiftUI shell is therefore
+the reference for every size, and where this document or the WinUI shell differs, the Mac's value
+wins. One thing is kept from Windows by the same decision, because the Mac's window never gets that
+small: that the sidebar gives way to icons in a narrow window. How those look is the Mac's.
 
-- **Shelf title: 20 semibold.** The WinUI reference; the Mac uses its 15-point title style.
-- **Page title: 30, collection title: 32,** as this document says. The WinUI 36 is not carried
-  over.
-- **Cards: 158,** following this document's call to align density with the Mac. The gaps are 16
-  in a carousel, and 18 and 22 in a grid, with a 24 gutter. WinUI's 196, 14 and 26 are not
-  carried over.
+- **Type:** the Mac's styles. Page title 30 bold, shelf title 15 semibold, body and row titles 13,
+  secondary row text 12, card titles 11, captions and card subtitles 10. Lines are 1.2 times the
+  size, rounded up, which is what makes a page land where the Mac's does.
+- **Expanded sidebar:** 212 wide at every window width. Entries are 32 high with a 6-point rounded
+  selection fill and no marker, under 11-point headings. The account sits below a line across the
+  whole panel, and its menu leads to Settings, which is not an entry. The one addition to the Mac's
+  is a button level with the window's own that collapses the sidebar to the rail.
+- **Rail:** below 1,008 points of window width the sidebar gives way as Windows' does, but the owner
+  asked on December 21, 2026 for it to look like the Mac. It is a capsule of the player's glass, 52
+  wide and no taller than its icons, with round 36-point entries whose fill marks the page; there is
+  no brand letter, no leading marker and no Settings, which is in the account's menu. The account is
+  a glass circle at the foot of the window. The button that expands the rail stands beside the
+  window's own buttons on the Mac, and at the same height over the rail on Windows and Linux. It
+  expands as a temporary overlay, the Mac's list on a floating panel.
+- **Artist pages:** the picture runs under the rail to the window's edge. Only a docked sidebar, a
+  column of its own, begins it further in.
+- **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
+  slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
+  its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
+- **Search:** the Mac's page, with the field and the category picker floating over the results. Off
+  the Mac they start below the title band, where the window's own buttons are. Songs are a list down
+  the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
+  the Mac draws as one sideways shelf: the results go on for as long as they are scrolled, and a
+  page that never grew taller would keep asking for more by itself.
+- **Lyrics and Up Next:** the Mac's 320-point inspector on the sidebar's material, flush with the
+  trailing edge, with the switch between the two at its top. The page and the player make room for
+  it. Below 820 points of window width it floats over the page instead and stops above the player,
+  whose buttons close it.
+- **Full player:** the Mac's, dark in either appearance. GPUI cannot mask a picture, so the cover's
+  dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
+  the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
+  leaves it.
+- **Mini player:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
+  Pointing at it swaps the song's name for its controls, and Lyrics or Up Next opens under it.
+- **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
+  the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
+  Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could
+  not be read.
+- **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
+  account's menu.
+- **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
+  tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
+  sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The
+  curve was measured from macOS 27.3 at five positions. Until it is moved in Settings, a Mac's own
+  value is followed, and elsewhere the middle.
+- **Scrolled pages** fade out over the 52 points at the top, and run off the bottom edge.
+- **Back** sits in the top band, level with the window's buttons, and only on a page that another
+  page opened. A page the sidebar leads to has none.
+- **Shelves:** 158 cards 16 apart with a 24 gutter; a grid's gaps are 18 and 22. Two 30-point
+  arrows beside the title move three cards. Quick picks are columns of four 300-point songs, and
+  moods and genres are 48-point tiles with a coloured stripe.
+- **Player:** the cover and the song sit over a thin timeline that thickens and shows the times
+  under the pointer. Skip is a pair of triangles each way.
 - **Search field radius: 8,** the Windows correction; the Mac keeps its capsule.
-- **Sidebar:** a 64 rail below 1008 points of window width, 236 docked, and 280 from 1200, as
-  on Windows.
 - **Tertiary text: the primary colour at 45 %.** No source names one yet.
+
+These live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`.
 
 The audit combines static source review, the user's macOS screenshots and corrections, and
 synthetic GTK desktop captures from the October 9 parity branch. Earlier Linux observations

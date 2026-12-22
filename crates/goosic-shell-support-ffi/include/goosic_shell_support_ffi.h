@@ -95,6 +95,22 @@ uint32_t goosic_artwork_max_concurrent_fetches(void);
 double goosic_cover_aspect(double pixel_width, double pixel_height);
 void goosic_cover_fit(double aspect, double max_width, double max_height, double *width,
                       double *height);
+
+typedef struct {
+  double cover_x;
+  double cover_width;
+  double cover_height;
+  double controls_x;
+  double controls_y;
+  double controls_width;
+  double pane_x;
+  double pane_width;
+  double continues;
+} GoosicImmersiveLayout;
+
+GoosicImmersiveLayout goosic_immersive_layout(double width, double height, double aspect,
+                                              double controls, double opened);
+
 double goosic_hero_height(double width);
 bool goosic_hero_tint(const uint8_t *rgba, size_t length, size_t width, size_t height,
                       uint8_t *rgb);
