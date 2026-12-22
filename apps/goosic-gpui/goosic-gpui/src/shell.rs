@@ -1209,6 +1209,7 @@ impl Render for Shell {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
                 wants_more = state.next_cursor.is_some()
                     && !state.loading_more()
+                    && !state.refreshing()
                     && !state.more_failed()
                     && left < LOAD_AHEAD;
                 page::loaded(showing, &choose, &page_theme)

@@ -88,6 +88,7 @@ jobs:
                 env:
                     PUSH_BEFORE: ${{ github.event.before }}
                     PR_BASE: ${{ github.event.pull_request.base.sha }}
+                    TARGET: ${{ github.base_ref || github.ref_name }}
                 run: |
                     set -euo pipefail
                     RUST=false; SWIFT=false; LINUX=false; WINDOWS=false; GPUI=false
@@ -129,10 +130,10 @@ jobs:
                             esac
                         done < "$CHANGED"
                     fi
-                    # The GTK shell lives on platform/linux and its feature branches. Where it does
-                    # not exist there is nothing to build, and a job failing on a missing directory
-                    # would be a red run about nothing.
-                    if [ ! -f apps/goosic-linux/Cargo.toml ]; then
+                    # The GTK shell is superseded and is kept, with the shared crates it was built
+                    # against, on platform/linux. main still carries the copy earlier releases left
+                    # there; no release builds it, and it does not follow the crates any more.
+                    if [ "$TARGET" != platform/linux ] || [ ! -f apps/goosic-linux/Cargo.toml ]; then
                         LINUX=false
                     fi
                     # The GPUI shell lives on feature/gpui-shell and its work branches. Where it does
