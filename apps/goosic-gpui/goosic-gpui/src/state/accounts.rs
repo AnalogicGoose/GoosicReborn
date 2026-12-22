@@ -551,13 +551,8 @@ impl ShellState {
         }
         self.not_kept();
         self.fail_personal();
-        if self.page_is_personal && self.next_cursor.take().is_some() {
-            // The way on went with the host. The next one reads the page again.
-            self.page_cut_short = true;
-            if let Some(page) = &mut self.page {
-                page.truncated = true;
-            }
-        }
+        // The next host reads the page again.
+        self.page_cut_short = self.lose_way_on();
     }
 
     /// Another host is starting in its place.

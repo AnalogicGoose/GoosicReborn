@@ -555,3 +555,28 @@ fn a_page_whose_host_went_is_read_again_by_the_next_one() {
     });
     assert!(!state.refreshing());
 }
+
+#[test]
+fn a_cursor_the_host_let_go_has_the_page_read_again() {
+    use super::super::navigation::Direction;
+    let (mut state, _) = signed_in();
+    let _ = state.browse(playlist("PL1").key(), Direction::Push);
+    answer(&mut state, &["a", "b"], &[], Some(7));
+    assert!(state.load_more().is_ok());
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        code: Code::InvalidCommand,
+        request_id: Some(request_id),
+    });
+    assert!(state.refreshing() && !state.more_failed());
+    assert_eq!(state.song_count().as_deref(), Some("2+ songs"));
+    // Any other failure leaves the cursor to be tried again.
+    answer(&mut state, &["a", "b"], &[], Some(8));
+    assert!(state.load_more().is_ok());
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        code: Code::Unavailable,
+        request_id: Some(request_id),
+    });
+    assert!(state.more_failed() && !state.refreshing());
+}

@@ -116,7 +116,12 @@ impl ShellState {
             self.copies.clear();
             self.say("Your YouTube Music session ended. Sign in again from the account menu.");
         }
+        let more = matches!(asked, Asked::More(ticket) if self.current_page_request(ticket));
         self.not_answered(asked);
+        // The host let the cursor go. Asking with it again would be refused every time.
+        if more && code == Code::InvalidCommand && self.lose_way_on() {
+            self.refresh_page();
+        }
     }
 
     fn not_answered(&mut self, asked: Asked) {

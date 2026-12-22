@@ -321,8 +321,11 @@ impl Reader {
             .take()
             .filter(|continuation| !continuation.is_empty())
             .and_then(|continuation| {
+                // The oldest goes, which is the least likely to be on screen still.
                 if self.cursors.len() >= MAX_CURSORS {
-                    self.cursors.clear();
+                    if let Some(oldest) = self.cursors.keys().min().copied() {
+                        self.cursors.remove(&oldest);
+                    }
                 }
                 self.issued += 1;
                 let handle = NonZeroU64::new(self.issued)?;
@@ -499,6 +502,23 @@ mod tests {
             },
         );
         assert!(reader.jobs[1].call.contains(r#""status":"LIKE""#));
+    }
+
+    #[test]
+    fn a_full_map_lets_only_its_oldest_cursor_go() {
+        let mut reader = Reader::default();
+        let source = Source::Radio {
+            video_id: "abcdefghijk".into(),
+        };
+        let body = r#"{"id":"p","title":"","subtitle":"","shelves":[],"tracks":[],
+            "thumbnail":null,"nextCursor":"next","truncated":false}"#;
+        assert!(decode_page(body).is_some());
+        for _ in 0..=MAX_CURSORS {
+            reader.answer_page(NonZeroU64::MIN, source.clone(), body);
+        }
+        assert_eq!(reader.cursors.len(), MAX_CURSORS);
+        assert!(!reader.cursors.contains_key(&NonZeroU64::MIN));
+        assert!(reader.cursors.contains_key(&NonZeroU64::new(2).unwrap()));
     }
 
     #[test]
