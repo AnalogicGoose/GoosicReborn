@@ -315,6 +315,7 @@ impl Player {
 
     /// Stops, gives the lease back, and tells `ShellState` when nothing holds it.
     pub fn quiet(&mut self, cx: &mut Context<Self>) {
+        self.withdraw();
         if let Some(generation) = self.generation.take() {
             self.send(Command::Pause { generation });
         }
@@ -476,6 +477,21 @@ impl Player {
         }
         self.presented = Some((generation, shown.clone(), Instant::now()));
         self.send(Command::Present { generation, shown });
+    }
+
+    /// Takes the song out of the system's media controls while the host still knows the
+    /// generation it was shown under. Once that is dropped, `present` can say nothing more, and
+    /// the controls would go on showing a song that their buttons no longer reach.
+    fn withdraw(&mut self) {
+        let Some((generation, Some(_), _)) = &self.presented else {
+            return;
+        };
+        let generation = *generation;
+        self.presented = Some((generation, None, Instant::now()));
+        self.send(Command::Present {
+            generation,
+            shown: None,
+        });
     }
 
     /// A media key, a headset, or a button of the system's own. It asks; what the app itself would
@@ -845,6 +861,7 @@ impl Player {
     }
 
     fn stop(&mut self, problem: &'static str, cx: &mut Context<Self>) {
+        self.withdraw();
         self.generation = None;
         self.awaiting_start = false;
         // No sample will come to settle a recovery, which would show as loading for good.
@@ -1164,6 +1181,49 @@ mod tests {
         player.read_with(cx, |player, _| {
             assert!(!player.is_loading() && player.generation.is_none());
             assert!(player.problem.is_some());
+        });
+    }
+
+    /// A song that cannot be brought back leaves the system's controls with nothing to show,
+    /// told under the lease the host still knows, and the same when nothing is to play at all.
+    #[gpui::test]
+    fn the_media_controls_let_go_of_a_song_that_stopped(cx: &mut gpui::TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let shown = Shown {
+            title: "Afterglow".into(),
+            artist: String::new(),
+            album: String::new(),
+            artwork: None,
+            state: Showing::Playing,
+            position: 10.,
+            duration: 200.,
+            next: false,
+            previous: false,
+            seek: true,
+        };
+        type Stops = fn(&mut Player, &mut Context<Player>);
+        let stops: [Stops; 2] = [
+            |player, cx| player.stop("Playback stopped because Goosic lost the player", cx),
+            |player, cx| player.quiet(cx),
+        ];
+        for stop in stops {
+            player.update(cx, |player, cx| {
+                player.presents = true;
+                player.generation = Some(7);
+                player.presented = Some((7, Some(shown.clone()), Instant::now()));
+                stop(player, cx);
+                assert!(player.generation.is_none());
+                assert!(matches!(player.presented, Some((7, None, _))));
+            });
+        }
+        // Nothing was shown, so nothing is taken back.
+        player.update(cx, |player, cx| {
+            player.presented = None;
+            player.generation = Some(8);
+            player.stop("Goosic could not start playback", cx);
+            assert!(player.presented.is_none());
         });
     }
 
