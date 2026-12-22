@@ -24,7 +24,8 @@ for name in $(ldd "$usr/libexec/goosic-web-host" "$libs/gstreamer-1.0/libgstalsa
     [ -e "$usr/lib/fallback/$name" ] || continue
     mkdir -p "$cache/libraries"
     ln -s "$usr/lib/fallback/$name" "$cache/libraries/$name"
-    export LD_LIBRARY_PATH="$cache/libraries"
+    # The second is for what these need in turn.
+    export LD_LIBRARY_PATH="$cache/libraries:$usr/lib"
 done
 
 # WebKit's helpers are named from here (build-appimage.sh).

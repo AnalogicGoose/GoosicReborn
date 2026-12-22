@@ -2,7 +2,7 @@
 # Opens the AppImage as someone who had the GTK Flatpak would, and checks what they would find. For
 # a throwaway Linux with xvfb, ImageMagick and Mesa: it works in a home folder of its own.
 #
-# Usage: bash linux.sh <AppImage> <folder for screenshots>
+# Usage: bash linux.sh <AppImage, or the folder it unpacks to> <folder for screenshots>
 set -uo pipefail
 image=$(readlink -f "$1"); mkdir -p "$2"; shots=$(readlink -f "$2")
 failures=0
@@ -12,7 +12,13 @@ HOME=$(mktemp -d); export HOME
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 export XDG_RUNTIME_DIR=$HOME/run; mkdir -m 700 "$XDG_RUNTIME_DIR"
 export APPIMAGE_EXTRACT_AND_RUN=1 NO_AT_BRIDGE=1
-cp "$image" "$HOME/Goosic.AppImage"; chmod +x "$HOME/Goosic.AppImage"
+if [ -d "$image" ]; then
+    ln -s "$image/AppRun" "$HOME/Goosic.AppImage"
+else
+    cp "$image" "$HOME/Goosic.AppImage"; chmod +x "$HOME/Goosic.AppImage"
+fi
+# A container has nobody to clear away processes that have ended.
+alive() { ps -eo stat=,args= | awk '$1 !~ /^Z/' | grep -E "$1" | grep -vE "grep|rehearsal"; }
 
 account=11111111-1111-4111-8111-111111111111
 profile=abcdef12-2222-4222-8222-222222222222
@@ -45,11 +51,12 @@ check 'its cookies are in use' '[ "$(sqlite3 "$ours/cookies.sqlite" "SELECT valu
 check 'its page was reached, and left cookies in the same jar' '[ "$(sqlite3 "$ours/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" -gt 1 ]'
 check 'the Flatpak still has its own' '[ -f "$jar/cookies.sqlite" ] && [ -f "$flatpak/config/goosic/accounts.json" ]'
 timeout 20 "$HOME/Goosic.AppImage" > /dev/null 2>&1
+ps -eo pid,stat,etime,args | grep -E '[u]sr/bin/goosic|[G]oosic.AppImage'
 check 'opening it again does not start a second one' '[ "$(pgrep -cx goosic)" = 1 ]'
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 pkill -x goosic; sleep 5
-pgrep -af "goosic-web-host|goosic-service|WebKit"
-check 'closing it ends all of it' '! pgrep -f "goosic-web-host|goosic-service" > /dev/null'
+alive "goosic-web-host|goosic-service|WebKit.*Process"
+check 'closing it ends all of it' '! alive "goosic-web-host|goosic-service" > /dev/null'
 pkill -f 'usr/bin/goosic|libexec/goosic'; sleep 1
 
 rm "$HOME/.config/goosic/accounts.json" && rm -r "$flatpak"
