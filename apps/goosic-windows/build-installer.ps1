@@ -38,6 +38,12 @@ $licence = @(
     [IO.File]::ReadAllText((Join-Path $repo 'LICENSE-GPL-3.0'))
 ) -join "`r`n"
 [IO.File]::WriteAllText((Join-Path $repo 'dist\installer-license.txt'), $licence)
+if ($Shell -eq 'gpui') {
+    # Setup removes whatever its BelongsHere does not name, so a new file has to be named there.
+    $names = Get-Content "$PSScriptRoot\installer.iss" -Raw
+    Get-ChildItem "dist\Goosic-$Version-windows-x64" | Where-Object { -not $names.Contains("'$($_.Name.ToLowerInvariant())'") } |
+        ForEach-Object { throw "$($_.Name) is packaged but BelongsHere in installer.iss does not name it" }
+}
 & $compiler "/DAppVersion=$Version" "/DShell=$Shell" "$PSScriptRoot\installer.iss"
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 # The in-app updater installs a release's Setup only if its hash matches this file, so it is

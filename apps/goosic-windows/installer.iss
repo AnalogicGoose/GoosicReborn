@@ -32,12 +32,7 @@ RestartApplications=no
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked checkedonce
 
 [Files]
-#if Shell == "gpui"
-; Before the first file, which is once Setup has closed the app: at ssInstall it is still open.
-Source: "..\..\dist\Goosic-{#AppVersion}-windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: ClearWinUI
-#else
 Source: "..\..\dist\Goosic-{#AppVersion}-windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 Source: "..\..\dist\installer-tools\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Icons]
@@ -57,25 +52,33 @@ begin
 end;
 
 #if Shell == "gpui"
-// The WinUI app was hundreds of files, .NET among them, and Setup only ever adds and replaces. They
-// go only where WinUI is known to have been installed, in a folder that is Goosic's own; the
-// uninstaller's files stay, because this is an update and not a new installation.
+// The WinUI app was hundreds of files, .NET among them, and Setup only ever adds and replaces. What
+// is not part of this app goes once this app is in place, so that a Setup that fails halfway leaves
+// a Goosic that opens. Only where WinUI is known to have been, in a folder that is Goosic's own.
+function BelongsHere(Name: String): Boolean;
+begin
+  Name := Lowercase(Name);
+  // build-installer.ps1 refuses to build when the package holds anything this does not name.
+  Result := (Pos('unins', Name) = 1) or (Name = '.') or (Name = '..')
+    or (Name = 'goosic.windows.exe') or (Name = 'goosic-service.exe')
+    or (Name = 'goosic-web-host.exe') or (Name = 'license') or (Name = 'license-gpl-3.0')
+    or (Name = 'third_party_notices.md');
+end;
+
 function ClearOnce(Folder: String): Boolean;
 var
   Found: TFindRec;
-  Name: String;
 begin
   Result := True;
   if FindFirst(Folder + '\*', Found) then begin
     try
       repeat
-        Name := Found.Name;
-        if (Name <> '.') and (Name <> '..') and (Pos('unins', Lowercase(Name)) <> 1) then begin
+        if not BelongsHere(Found.Name) then begin
           if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
-            if not DelTree(Folder + '\' + Name, True, True, True) then
+            if not DelTree(Folder + '\' + Found.Name, True, True, True) then
               Result := False;
-          end else if not DeleteFile(Folder + '\' + Name) then begin
-            Log('Still in use: ' + Name);
+          end else if not DeleteFile(Folder + '\' + Found.Name) then begin
+            Log('Still in use: ' + Found.Name);
             Result := False;
           end;
         end;
@@ -86,30 +89,25 @@ begin
   end;
 end;
 
-var
-  Cleared: Boolean;
-
-procedure ClearWinUI;
+procedure CurStepChanged(CurStep: TSetupStep);
 var
   Folder: String;
   Tries: Integer;
 begin
-  if Cleared then
+  if CurStep <> ssPostInstall then
     exit;
-  Cleared := True;
   Folder := ExpandConstant('{app}');
-  if not FileExists(Folder + '\Goosic.Windows.dll') then
+  if not FileExists(Folder + '\Goosic.Windows.dll')
+    or not FileExists(Folder + '\goosic-web-host.exe') then
     exit;
   if CompareText(ExtractFileName(Folder), 'Goosic') <> 0 then
     exit;
-  // The app that started this update is on its way out, and holds its libraries until it is gone.
   for Tries := 1 to 20 do begin
     if ClearOnce(Folder) then
       exit;
     Sleep(500);
   end;
 end;
-
 #endif
 
 function HasWebView2: Boolean;

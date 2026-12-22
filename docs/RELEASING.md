@@ -273,7 +273,8 @@ On the Mac, `GOOSIC_MAC_SHELL=gpui` keeps the bundle identifier, the feed and th
 WebKit files sign-ins by bundle identifier, so they stay where they are. On Windows,
 `build-installer.ps1 -Shell gpui` keeps Setup's identity, its folder and the name
 `Goosic.Windows.exe`, which shortcuts and taskbar pins open. Setup only ever adds files, so this one
-first clears WinUI's from its own folder. The shell goes on using the WebView2 profiles WinUI made.
+removes WinUI's from its own folder, once the new app is in place and never before: a Setup that
+fails halfway must leave a Goosic that opens. The shell goes on using the WebView2 profiles WinUI made.
 
 Linux changes package, from a Flatpak to an AppImage, and a Flatpak cannot be replaced from inside.
 An installed copy opens whatever the feed names for `linux-x86_64`, so it downloads the AppImage in
