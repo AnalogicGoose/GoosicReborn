@@ -120,8 +120,15 @@ check or a closed laptop is resumed by running it again.
    `updates/macos-alpha.xml` from `development`. The workflow runs `tools/release.sh feed`, which
    downloads the published ZIP, reads the app's `CFBundleVersion`, signs the ZIP with Sparkle's
    `sign_update` and the key in the `SPARKLE_PRIVATE_KEY` secret, checks the signature against
-   the public key inside the downloaded app, adds an item to the top of the feed, refuses if its
-   build is not above the newest one there, and merges it into `development` when CI is green.
+   the public key inside the downloaded app, adds an item to the feed, and merges it into
+   `development` when CI is green. The item goes to the top, and a release whose build is not above
+   the newest one there is refused, with one exception: a stable release that follows a beta of a
+   later version, as 0.4.8 followed 0.5.0 beta 1, goes below those betas, as long as every item
+   above it is on the experimental channel and no stable item is newer. Sparkle picks the highest
+   build a copy's channels allow, wherever it sits, so copies on Stable are offered it and copies
+   on Experimental, already past it, are not. Existing items are never edited, and
+   `tools/check-mac-feed.sh` prints what every copy would be offered and refuses a feed that
+   would offer the wrong update.
    Follow it with `gh run list --workflow "Mac update feed" --limit 1`. If it could not run, run
    it again from the Actions tab with the tag, or run `sh tools/release.sh feed <version>` on a
    Mac whose keychain holds the key; both do the same thing and both can be repeated.
