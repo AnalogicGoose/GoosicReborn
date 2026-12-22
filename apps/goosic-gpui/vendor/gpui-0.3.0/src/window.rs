@@ -1225,7 +1225,9 @@ impl Frame {
     }
 }
 
-const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
+// GOOSIC-SPIKE: 64 MB as published. A picture that has scrolled away is uploaded again from memory
+// when it returns, which takes less than a frame.
+const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 16 * 1024 * 1024;
 
 struct ResidentImageTile {
     texture_id: AtlasTextureId,
@@ -5487,11 +5489,60 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radius: Pixels,
-        params: crate::GlassParams,
+        mut params: crate::GlassParams,
     ) {
         self.invalidator.debug_assert_paint();
+        // GOOSIC-SPIKE: glass fades with the element that draws it.
+        params.opacity = self.element_opacity();
+        if params.opacity <= 0. {
+            return;
+        }
         let shape = self.snap_bounds(bounds);
-        let margin = ScaledPixels(crate::GLASS_MARGIN);
+        // With the platform's glass there is no other: this renderer's own is never started. Small
+        // buttons scroll with the page, which a view follows a frame late, so those painted before
+        // any glass are a plain translucent fill in the page.
+        let scene = &self.next_frame.scene;
+        let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
+        let is_small = shape.size.width <= small && shape.size.height <= small;
+        let native = crate::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed);
+        if native && is_small && !scene.glasses.iter().any(|glass| glass.native) {
+            let (fill, edge) = if params.dark_tint { (1., 0.12) } else { (0., 0.07) };
+            let radius = corner_radius.min(bounds.size.width / 2.).min(bounds.size.height / 2.);
+            self.paint_quad(crate::quad(
+                bounds,
+                radius,
+                crate::hsla(0., 0., fill, edge),
+                px(1.),
+                crate::hsla(0., 0., 1., 0.14),
+                crate::BorderStyle::default(),
+            ));
+            return;
+        }
+        if native {
+            let window = Bounds {
+                origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+                size: self.viewport_size.scale(self.scale_factor()),
+            };
+            let glass = crate::PaintGlass {
+                order: 0,
+                bounds: window,
+                content_mask: ContentMask { bounds: window },
+                shape,
+                corner_radius: corner_radius.scale(self.scale_factor()),
+                params,
+                native: true,
+            };
+            self.next_frame.scene.insert_primitive(glass);
+            return;
+        }
+        // Its place in the drawing order comes from these bounds, and glasses that share a place
+        // are drawn together. A small button's shadow is too faint to order anything by, and a
+        // page of shelves has two on each.
+        let margin = if is_small {
+            ScaledPixels(0.)
+        } else {
+            ScaledPixels(crate::GLASS_MARGIN)
+        };
         let outer = Bounds {
             origin: point(shape.origin.x - margin, shape.origin.y - margin),
             size: size(
@@ -5506,6 +5557,7 @@ impl Window {
             shape,
             corner_radius: corner_radius.scale(self.scale_factor()),
             params,
+            native: false,
         };
         self.next_frame.scene.insert_primitive(glass);
     }
@@ -5706,6 +5758,41 @@ impl Window {
         font_size: Pixels,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_with(origin, font_id, glyph_id, font_size, color, None)
+    }
+
+    /// GOOSIC-SPIKE: as `paint_glyph`, moved, scaled or turned by `transformation`, which is in
+    /// device pixels from the window's corner. The glyph is not rasterised again for it, so a
+    /// letter can move by less than a pixel at a time. Its edges are grey, never coloured for a
+    /// screen's stripes, which would be wrong once it has moved.
+    pub fn paint_transformed_glyph(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+    ) -> Result<()> {
+        self.paint_glyph_with(
+            origin,
+            font_id,
+            glyph_id,
+            font_size,
+            color,
+            Some(transformation),
+        )
+    }
+
+    fn paint_glyph_with(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: Option<TransformationMatrix>,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -5723,7 +5810,9 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let subpixel_rendering =
+            transformation.is_none() && self.should_use_subpixel_rendering(font_id, font_size);
+        let transformation = transformation.unwrap_or_else(TransformationMatrix::unit);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5754,7 +5843,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5764,7 +5853,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             }
         }

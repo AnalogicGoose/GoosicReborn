@@ -14,7 +14,7 @@ use goosic_shell_support::media::{
 };
 use goosic_shell_support::navigation::PlaybackTransition;
 use goosic_shell_support::playback::{AdPlaybackRecovery, EndGuard, SleepHold};
-use goosic_shell_support::{artwork, bridge, hero, login};
+use goosic_shell_support::{artwork, bridge, hero, immersive, login};
 
 use crate::{borrow, hand_over};
 
@@ -156,6 +156,20 @@ pub unsafe extern "C" fn goosic_cover_fit(
     if !height.is_null() {
         unsafe { *height = fitted_height };
     }
+}
+
+// ---- Full player -----------------------------------------------------------------------------
+
+/// Where the full player's cover, controls and side pane go. See `immersive::layout`.
+#[no_mangle]
+pub extern "C" fn goosic_immersive_layout(
+    width: f64,
+    height: f64,
+    aspect: f64,
+    controls: f64,
+    opened: f64,
+) -> immersive::Layout {
+    immersive::layout(width, height, aspect, controls, opened)
 }
 
 // ---- Artist hero -----------------------------------------------------------------------------
@@ -518,6 +532,7 @@ pub unsafe extern "C" fn goosic_media_project(
         duration: String::new(),
         video_id: String::new(),
         explicit: false,
+        is_video: false,
         thumbnail: None,
     });
     let snapshot = MediaSnapshot {
@@ -635,6 +650,14 @@ mod tests {
         let (mut width, mut height) = (0.0, 0.0);
         unsafe { goosic_cover_fit(16.0 / 9.0, 320.0, 320.0, &mut width, &mut height) };
         assert_eq!((width, height), (320.0, 180.0));
+    }
+
+    #[test]
+    fn the_full_player_is_laid_out_by_rust() {
+        assert_eq!(
+            goosic_immersive_layout(1280.0, 800.0, 1.0, 200.0, 1.0),
+            immersive::layout(1280.0, 800.0, 1.0, 200.0, 1.0)
+        );
     }
 
     #[test]

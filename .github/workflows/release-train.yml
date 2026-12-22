@@ -1,0 +1,28 @@
+name: Release train
+
+# While development is frozen at a beta, it takes fixes only: a feature/ branch that changes the
+# app waits on its branch until the version ships as stable. See "The release cycle" in
+# docs/RELEASING.md. The rule itself is tools/release-train.sh, which tools/release.sh also uses.
+#
+# The train-override label lets a pull request through. Only the owner adds it, for an emergency
+# they have approved.
+on:
+    pull_request:
+        branches: [development, "platform/**"]
+        types: [opened, synchronize, reopened, labeled, unlabeled]
+
+jobs:
+    freeze:
+        name: Respect the feature freeze
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v7
+                with:
+                    fetch-depth: 0
+
+            -   name: Ask the release train
+                env:
+                    HEAD_REF: ${{ github.head_ref }}
+                    BASE_REF: ${{ github.base_ref }}
+                    GOOSIC_TRAIN_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'train-override') && 'the train-override label' || '' }}
+                run: sh tools/release-train.sh pull-request "$HEAD_REF" "$BASE_REF"

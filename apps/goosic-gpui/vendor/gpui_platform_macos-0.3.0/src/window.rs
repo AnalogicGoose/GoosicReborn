@@ -71,9 +71,10 @@ use std::{
         Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+mod native_glass;
 mod native_views;
 
 const WINDOW_STATE_IVAR: &CStr = c"windowState";
@@ -697,6 +698,8 @@ struct MacWindowState {
     external_files_dragged: bool,
     // Whether the next left-mouse click is also the focusing click.
     first_mouse: bool,
+    /// GOOSIC-SPIKE: the fingers on the screen, and when and where the last one lifted.
+    touch: TouchState,
     // When true, the whole content view is reported as app-owned titlebar content via
     // `_opaqueRectForWindowMoveWhenInTitlebar`, so AppKit does not drag the window from
     // the titlebar or delay titlebar clicks (a delay first observed on macOS 27). Such
@@ -716,6 +719,7 @@ struct MacWindowState {
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
+    native_glass: native_glass::NativeGlass,
 }
 
 impl MacWindowState {
@@ -1042,6 +1046,10 @@ impl MacWindow {
     ) -> Result<Self> {
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+            gpui::NATIVE_GLASS.store(
+                native_glass::is_available(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
             if allows_automatic_window_tabbing {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
@@ -1215,6 +1223,7 @@ impl MacWindow {
                     do_command_handled: None,
                     external_files_dragged: false,
                     first_mouse: false,
+                    touch: TouchState::default(),
                     app_owns_titlebar_drag,
                     fullscreen_restore_bounds: Bounds::default(),
                     is_exiting_fullscreen: false,
@@ -1229,6 +1238,7 @@ impl MacWindow {
                     accesskit_adapter: None,
                     sheet_parent: None,
                     native_views: native_views::NativeViews::default(),
+                    native_glass: native_glass::NativeGlass::default(),
                 })
             });
             let mut window = Self(state, marker, view_link);
@@ -1285,6 +1295,8 @@ impl MacWindow {
             ];
 
             let native_view: *mut AnyObject = msg_send![native_view, autorelease];
+            // GOOSIC-SPIKE: `native_view` is a live `GPUIView`, an `NSView`.
+            crate::touch::TouchRecognizer::attach(&*native_view.cast::<NSView>(), marker);
             let _: () = msg_send![content_view, addSubview: native_view];
             let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
 
@@ -2258,8 +2270,13 @@ impl PlatformWindow for MacWindow {
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
         this.renderer.draw(scene);
+        // GOOSIC-SPIKE: the platform's glass goes where this scene has it.
+        let glass = native_glass::plan(&this, scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
+        if let Some(glass) = glass {
+            native_glass::apply(glass);
+        }
     }
 
     unsafe fn attach_native_view(
@@ -3151,6 +3168,13 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
         return;
     }
     let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
+    // GOOSIC-SPIKE: the touch itself has been delivered.
+    if let Some(event) = &event
+        && lock.touch.is_echo(event, Instant::now())
+    {
+        log::debug!("ignored the mouse's copy of a touch: {}", event.kind_name());
+        return;
+    }
 
     if let Some(mut event) = event {
         // AppKit unhides the cursor on the next mouse movement; mirror that here.
@@ -3304,6 +3328,95 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             callback(event);
             window_state.lock().event_callback = Some(callback);
         }
+    }
+}
+
+/// GOOSIC-SPIKE: macOS may also turn a finger into a mouse, for applications that know nothing of
+/// touch. GPUI has had the touch by then, and a second press would undo what the first one did.
+#[derive(Default)]
+struct TouchState {
+    down: Vec<gpui::TouchId>,
+    lifted: Option<(Instant, Point<Pixels>)>,
+}
+
+impl TouchState {
+    /// How long after a touch, and how near to it, a press is taken for its copy.
+    const ECHO: Duration = Duration::from_millis(350);
+    const NEAR: Pixels = px(12.);
+
+    fn saw(&mut self, event: &gpui::TouchEvent, now: Instant) {
+        match event.phase {
+            gpui::TouchPhase::Started => self.down.push(event.id),
+            gpui::TouchPhase::Moved => {}
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                self.down.retain(|id| *id != event.id);
+                self.lifted = Some((now, event.position));
+            }
+        }
+    }
+
+    fn is_echo(&self, event: &PlatformInput, now: Instant) -> bool {
+        let position = match event {
+            PlatformInput::MouseDown(event) => event.position,
+            PlatformInput::MouseUp(event) => event.position,
+            PlatformInput::MouseMove(event) => event.position,
+            PlatformInput::Scroll(event) => event.position,
+            _ => return false,
+        };
+        if !self.down.is_empty() {
+            return true;
+        }
+        let press = matches!(event, PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_));
+        press
+            && self.lifted.is_some_and(|(then, at)| {
+                now.saturating_duration_since(then) < Self::ECHO
+                    && (position.x - at.x).abs() < Self::NEAR
+                    && (position.y - at.y).abs() < Self::NEAR
+            })
+    }
+}
+
+/// GOOSIC-SPIKE: a touch from the view's `TouchRecognizer`.
+pub(crate) fn deliver_touch(view: &NSView, event: gpui::TouchEvent) {
+    let window_state = unsafe { get_window_state(view) };
+    let mut lock = window_state.lock();
+    lock.touch.saw(&event, Instant::now());
+    if let Some(mut callback) = lock.event_callback.take() {
+        drop(lock);
+        callback(PlatformInput::Touch(event));
+        window_state.lock().event_callback = Some(callback);
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+
+    #[test]
+    fn a_touch_is_not_also_a_click() {
+        let now = Instant::now();
+        let at = |x: f32| point(px(x), px(50.));
+        let press = |x: f32| {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: at(x),
+                ..Default::default()
+            })
+        };
+        let touch = |phase| gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position: at(100.),
+            ..Default::default()
+        };
+        let mut state = TouchState::default();
+        assert!(!state.is_echo(&press(100.), now));
+        state.saw(&touch(gpui::TouchPhase::Started), now);
+        assert!(state.is_echo(&press(400.), now));
+        state.saw(&touch(gpui::TouchPhase::Ended), now);
+        assert!(state.is_echo(&press(102.), now + Duration::from_millis(50)));
+        // The trackpad, elsewhere or a moment later, is not a copy.
+        assert!(!state.is_echo(&press(400.), now + Duration::from_millis(50)));
+        assert!(!state.is_echo(&press(102.), now + Duration::from_millis(400)));
     }
 }
 

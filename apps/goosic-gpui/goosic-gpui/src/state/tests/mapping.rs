@@ -1,6 +1,14 @@
 #[test]
 fn every_winui_operation_is_mapped_once() {
-    let operations = include_str!("../operations.rs");
+    // The rest of WinUI's operations are the web host's (which decides a substitute song), the
+    // player's, or have no counterpart here.
+    let operations = concat!(
+        include_str!("../accounts.rs"),
+        include_str!("../library.rs"),
+        include_str!("../lyrics.rs"),
+        include_str!("../operations.rs"),
+        include_str!("../preferences.rs"),
+    );
     let declarations: &[(&str, &[u32])] = &[
         (
             "ShellViewModel.Account.cs",
@@ -9,32 +17,24 @@ fn every_winui_operation_is_mapped_once() {
                 1025, 1062,
             ],
         ),
-        ("ShellViewModel.ArtistHero.cs", &[68]),
-        ("ShellViewModel.FeedNavigation.cs", &[25, 44]),
-        ("ShellViewModel.Lyrics.cs", &[171, 205]),
-        ("ShellViewModel.PlaylistEditing.cs", &[41, 63, 82, 123, 169]),
+        ("ShellViewModel.FeedNavigation.cs", &[44]),
+        ("ShellViewModel.PlaylistEditing.cs", &[123, 169]),
         (
             "ShellViewModel.Queue.cs",
             &[
-                251, 596, 613, 616, 621, 625, 632, 635, 645, 663, 675, 683, 692, 702, 744, 762,
-                829, 870, 881, 884, 979, 983,
+                251, 596, 613, 616, 621, 625, 635, 645, 663, 675, 683, 692, 702, 744, 829, 870,
+                884, 979, 983,
             ],
         ),
         ("ShellViewModel.SavedQueue.cs", &[72, 126]),
         ("ShellViewModel.Search.cs", &[47, 63, 83]),
         (
             "ShellViewModel.Settings.cs",
-            &[
-                78, 153, 167, 226, 244, 251, 257, 263, 269, 275, 298, 338, 354,
-            ],
+            &[153, 167, 226, 244, 251, 257, 263, 269, 275],
         ),
-        ("ShellViewModel.Sorting.cs", &[81]),
         (
             "ShellViewModel.cs",
-            &[
-                680, 695, 709, 737, 740, 743, 746, 903, 921, 1060, 1064, 1185, 1202, 1259, 1379,
-                1410, 1428, 1458, 1598, 1644, 1796, 1895, 1971, 2004,
-            ],
+            &[903, 1064, 1185, 1259, 1428, 1458, 1598, 1644, 1796, 1971],
         ),
     ];
     for (file, lines) in declarations {

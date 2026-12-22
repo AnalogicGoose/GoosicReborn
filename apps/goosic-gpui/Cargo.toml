@@ -1,4 +1,4 @@
-# The GPUI shell for Windows and Linux. See docs/GPUI_SHELL_PLAN.md.
+# The GPUI shell for Windows, Linux and the Mac. See docs/GPUI_SHELL_PLAN.md.
 #
 # Its own workspace on purpose, like apps/goosic-linux: GPUI is pre-1.0 and tracks the latest
 # stable Rust, the web host needs WebView2 or WebKitGTK, and neither may enter the root workspace

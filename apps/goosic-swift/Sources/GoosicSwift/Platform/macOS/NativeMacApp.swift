@@ -557,17 +557,6 @@ private struct NativeMacRootView: SwiftUI.View {
                         NativeMacPageMenu(entity: entity, model: model)
                     }
                 }
-                if fullPlayerCoversWindow {
-                    // Only a toolbar item keeps its drag in the title bar; a slider drawn there by
-                    // the content would move the window instead.
-                    // Volume at the trailing edge, as in Music.
-                    if #available(macOS 26.0, *) {
-                        ToolbarItem(placement: .automatic) { fullPlayerVolume }
-                            .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarItem(placement: .automatic) { fullPlayerVolume }
-                    }
-                }
             }
     }
 
@@ -605,12 +594,6 @@ private struct NativeMacRootView: SwiftUI.View {
         // During the sidebar collapse, AppKit briefly hosts this toolbar item
         // beside the old sidebar. Reveal it only at its final position.
         .opacity(detailAtWindowEdge ? 1 : 0)
-    }
-
-    private var fullPlayerVolume: some SwiftUI.View {
-        NativeMacFullPlayerVolume(store: store)
-            .modifier(NativeMacClearGlassCapsule())
-            .environment(\.colorScheme, .dark)
     }
 
     /// The page, the artwork backdrop under it, and the player bar and notices floating over it.
@@ -2170,13 +2153,21 @@ private struct NativeMacPageMenu: SwiftUI.View {
 
 struct NativeMacQueuePanel: SwiftUI.View {
     @ObservedObject var store: NativeMacModelStore
+    /// In the full player: a heading of its own, a line between songs and a handle to drag each by.
+    var immersive = false
     @SwiftUI.Environment(\.goosicReduceMotion) private var reduceMotion
 
     private var model: GoosicAppModel { store.model }
 
     var body: some SwiftUI.View {
         SwiftUI.VStack(alignment: .leading, spacing: 0) {
-            // "From Liked Music · 99 songs": where the queue came from, then what is left.
+            if immersive {
+                SwiftUI.Text("Up Next")
+                    .font(.title3.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 2)
+            }
             // "From Liked Music · 99 songs": where the queue came from, then what is left.
             SwiftUI.Text(model.upNextText)
                 .font(.subheadline)
@@ -2208,7 +2199,8 @@ struct NativeMacQueuePanel: SwiftUI.View {
                     SwiftUI.ForEach(Array(model.queue.tracks.enumerated()), id: \.offset) { index, track in
                         queueRow(track, index: index)
                             .listRowInsets(SwiftUI.EdgeInsets())
-                            .listRowSeparator(.hidden)
+                            .listRowSeparator(immersive ? .automatic : .hidden, edges: .bottom)
+                            .listRowSeparator(.hidden, edges: .top)
                             .listRowBackground(
                                 index == model.queue.currentIndex
                                     ? SwiftUI.Color.primary.opacity(0.08) : SwiftUI.Color.clear
@@ -2256,9 +2248,17 @@ struct NativeMacQueuePanel: SwiftUI.View {
             SwiftUI.HStack(spacing: 10) {
                 NativeMacPanelArtwork(url: track.thumbnail, size: 40)
                 SwiftUI.VStack(alignment: .leading, spacing: 2) {
-                    SwiftUI.Text(track.title)
-                        .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                        .lineLimit(1)
+                    SwiftUI.HStack(spacing: 5) {
+                        SwiftUI.Text(track.title)
+                            .font((immersive ? Font.body : .subheadline).weight(isCurrent ? .semibold : .regular))
+                            .lineLimit(1)
+                        if track.explicit {
+                            SwiftUI.Image(systemName: "e.square.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Explicit")
+                        }
+                    }
                     SwiftUI.Text(track.artist)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -2269,6 +2269,10 @@ struct NativeMacQueuePanel: SwiftUI.View {
                     SwiftUI.Image(systemName: "speaker.wave.2.fill")
                         .font(.caption)
                         .foregroundStyle(SwiftUI.Color.goosicAccent)
+                } else if immersive {
+                    SwiftUI.Image(systemName: "line.3.horizontal")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 } else {
                     SwiftUI.Text(track.duration)
                         .font(.caption2.monospacedDigit())

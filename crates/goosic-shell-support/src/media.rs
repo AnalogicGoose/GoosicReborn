@@ -6,6 +6,8 @@
 //! the desktop cannot offer a transition the app itself would refuse, and three adapters cannot
 //! disagree about when Next is allowed.
 
+use std::time::Duration;
+
 use goosic_protocol::Owner;
 
 use crate::catalog::Track;
@@ -39,6 +41,20 @@ pub enum MediaPlaybackState {
     Stopped,
     Paused,
     Playing,
+}
+
+/// How far the system's own count may stray from the song before it is told again.
+const DRIFT: f64 = 2.0;
+
+/// Whether the system's media controls, which count the seconds themselves, still show the truth:
+/// they were told `told` a while `since` ago, and the song is at `now`.
+pub fn position_still_shown(told: f64, playing: bool, since: Duration, now: f64) -> bool {
+    let counted = if playing {
+        told + since.as_secs_f64()
+    } else {
+        told
+    };
+    (now - counted).abs() < DRIFT
 }
 
 /// What the system shows as now playing.
@@ -185,6 +201,7 @@ mod tests {
             duration: "3:42".into(),
             video_id: "video".into(),
             explicit: false,
+            is_video: false,
             thumbnail: Some("https://example.test/art.jpg".into()),
         }
     }
@@ -215,6 +232,17 @@ mod tests {
         MediaCommand::Stop,
         MediaCommand::ChangeVolume,
     ];
+
+    #[test]
+    fn the_system_is_told_the_position_again_only_when_its_own_count_is_wrong() {
+        let after = Duration::from_secs(5);
+        assert!(position_still_shown(10.0, true, after, 15.4));
+        assert!(!position_still_shown(10.0, true, after, 40.0), "a seek");
+        assert!(!position_still_shown(10.0, true, after, 10.0), "it stalled");
+        assert!(position_still_shown(10.0, false, after, 10.0));
+        assert!(!position_still_shown(10.0, false, after, 15.0));
+        assert!(!position_still_shown(10.0, true, after, f64::NAN));
+    }
 
     #[test]
     fn the_projection_uses_the_confirmed_position_and_track_metadata() {
