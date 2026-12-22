@@ -62,7 +62,10 @@ pub struct Updates {
     pub status: Status,
     /// The release found at launch, until the shell has said so.
     news: Option<String>,
-    looked: bool,
+    /// The channel the status is about.
+    channel: Option<UpdateChannel>,
+    /// Counts the checks, so that one overtaken by a change of channel is not listened to.
+    checks: u64,
 }
 
 impl Global for Updates {}
@@ -72,6 +75,15 @@ impl Updates {
     pub fn take_news(cx: &mut App) -> Option<String> {
         cx.global::<Self>().news.as_ref()?;
         cx.global_mut::<Self>().news.take()
+    }
+
+    /// Whether another channel was followed until now. What it offered goes, and so does the answer to
+    /// a check still under way.
+    fn turn_to(&mut self, channel: UpdateChannel) -> bool {
+        self.checks += 1;
+        self.status = Status::Unknown;
+        self.news = None;
+        self.channel.replace(channel).is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -130,12 +142,18 @@ fn rehearsed() -> Option<PathBuf> {
     std::env::var_os("GOOSIC_UPDATE_FILE").map(PathBuf::from)
 }
 
-/// Looks once, shortly after launch, for a copy that can do something about what it finds.
-pub fn look_after_launch(channel: UpdateChannel, cx: &mut App) {
-    if cx.global::<Updates>().looked || !updates_itself() {
+/// Looks shortly after launch, for a copy that can do something about what it finds, and again when
+/// the listener changes channel: what one channel offered is not on offer in the other.
+pub fn follow(channel: UpdateChannel, cx: &mut App) {
+    let updates = cx.global::<Updates>();
+    // A download the listener asked for is finished, whatever they choose meanwhile.
+    let downloading = matches!(updates.status, Status::Downloading(..));
+    if updates.channel == Some(channel) || downloading || !updates_itself() {
         return;
     }
-    cx.global_mut::<Updates>().looked = true;
+    if cx.global_mut::<Updates>().turn_to(channel) {
+        return check(channel, false, cx);
+    }
     if let (Some(file), Some(target)) = (rehearsed(), installed()) {
         match hand_over(&file, &target) {
             Ok(()) => return cx.quit(),
@@ -144,7 +162,10 @@ pub fn look_after_launch(channel: UpdateChannel, cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLES).await;
-        cx.update(|cx| check(channel, false, cx));
+        cx.update(|cx| {
+            let channel = cx.global::<Updates>().channel.unwrap_or(channel);
+            check(channel, false, cx);
+        });
     })
     .detach();
 }
@@ -154,11 +175,17 @@ pub fn check(channel: UpdateChannel, asked: bool, cx: &mut App) {
     if cx.global::<Updates>().busy() {
         return;
     }
-    cx.global_mut::<Updates>().status = Status::Checking;
+    let updates = cx.global_mut::<Updates>();
+    updates.status = Status::Checking;
+    updates.checks += 1;
+    let ticket = updates.checks;
     let found = cx.background_executor().spawn(async move { find(channel) });
     cx.spawn(async move |cx| {
         let found = found.await;
         cx.update(|cx| {
+            if cx.global::<Updates>().checks != ticket {
+                return;
+            }
             let updates = cx.global_mut::<Updates>();
             updates.status = match found {
                 Ok(Some(offer)) => {
@@ -384,6 +411,18 @@ mod tests {
         ] {
             assert!(!replaces_this(&bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_change_of_channel_withdraws_the_offer_and_the_check_under_way() {
+        let mut updates = Updates::default();
+        assert!(!updates.turn_to(UpdateChannel::Experimental));
+        let under_way = updates.checks;
+        updates.status = Status::Checking;
+        updates.news = Some("news".into());
+        assert!(updates.turn_to(UpdateChannel::Stable));
+        assert!(matches!(updates.status, Status::Unknown) && updates.news.is_none());
+        assert_ne!(updates.checks, under_way);
     }
 
     #[test]

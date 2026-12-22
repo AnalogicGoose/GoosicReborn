@@ -552,8 +552,12 @@ impl ShellState {
             self.orders
                 .retain(|order| matches!(order, Order::Host(_) | Order::Quiet));
         }
+        let scope = self.account_scope();
         self.accounts = Some(snapshot);
         self.accounts_failed = false;
+        if !changed {
+            self.keep_scope(scope);
+        }
         self.bind_profile();
         if changed {
             self.dispatch(

@@ -429,7 +429,7 @@ impl Shell {
                 #[cfg(not(target_os = "macos"))]
                 {
                     let channel = goosic_shell_support::updates::UpdateChannel::parse(channel);
-                    crate::updater::look_after_launch(channel, cx);
+                    crate::updater::follow(channel, cx);
                 }
             }
             #[cfg(target_os = "macos")]
