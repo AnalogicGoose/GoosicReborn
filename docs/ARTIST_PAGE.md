@@ -2,9 +2,8 @@
 
 An artist page opens with the artist's own picture, in the manner of an Apple Music artist page,
 rather than a heading over a list. [UI_DESIGN.md](UI_DESIGN.md) is the product contract for what
-that looks like; this document is how each shell builds it. The macOS shell has it. Windows and
-Linux have the data already, because it arrives in the service's answer, and need only the
-native drawing described below. The macOS version, in
+that looks like; this document is how it is built. The SwiftUI, WinUI, GTK and GPUI shells all have
+it; the GPUI shell's is `apps/goosic-gpui/goosic-gpui/src/hero.rs`. The macOS version, in
 `apps/goosic-swift/Sources/GoosicSwift/Platform/macOS/NativeMacArtistHero.swift` and the artist
 branch of `NativeMacCatalogPage`, is the reference when a sentence here is not enough.
 
@@ -43,8 +42,8 @@ later pages do not, which `PageView::appending` in `goosic-shell-support` and
 
 Two decisions are numbers rather than drawing, and three shells computing them three ways would
 give one artist three different pages, so they live in `goosic-shell-support::hero`
-(`crates/goosic-shell-support/src/hero.rs`), with a Swift copy in `Core/ArtistHero.swift` held
-to the same test cases.
+(`crates/goosic-shell-support/src/hero.rs`), and every shell asks it:
+the GPUI and GTK shells directly, the SwiftUI and WinUI ones through `goosic-shell-support-ffi`.
 
 `hero::height(width)` is the hero's height for the width of the content area: the banner's own
 2.4 proportion, never shorter than 360 and never taller than 620, in the same units as the
@@ -112,72 +111,16 @@ the songs, and the shelves follow as on any page. The page's usual heading is no
 the hero is the heading. Share and More stay in the toolbar as on every page; on an artist page
 More gains Shuffle, which turns shuffle on and plays the top songs from a random one.
 
-## Windows
+## In the other shells
 
-The work is in `apps/goosic-windows` on a feature branch cut from `development`.
+The WinUI shell draws it in `MainWindow.ArtistHero.cs`, from `ViewModels/ShellViewModel.ArtistHero.cs`
+and the `artist` field in `Service/CatalogModels.cs`. `Presentation/ArtistHero.cs` asks Rust for its
+height and tint. The picture is a layer behind the page's `ScrollViewer`, because a
+picture inside the scrolled content could not stay still while the text moves over it.
 
-Start with the data. Add an `ArtistHeader` record beside `CatalogPage` in
-`Service/CatalogModels.cs`, with nullable `Banner`, `Portrait`, `Audience`, `Description` and
-`Subscribers` properties named `banner`, `portrait`, `audience`, `description` and
-`subscribers` in JSON, and an `[JsonPropertyName("artist")] public ArtistHeader? Artist` on
-`CatalogPage`. Wherever the view model appends a continuation, keep the first page's header
-when the next one has none, as `PageView::appending` does.
-
-The shell does not link `goosic-shell-support`, so restate `hero::height` and `hero::tint` in a
-`Presentation/ArtistHero.cs`, in the style of the other rule files there, and add
-`Goosic.Windows.Tests/ArtistHeroTests.cs` with the same five cases as the Rust module: 1200
-wide gives 500, 600 gives 360, 2400 gives 620; a 4 by 4 bitmap of (20, 30, 60) keeps that
-colour; a white one gives (118, 118, 118); a 4 by 8 bitmap white above and black in its last
-two rows gives black; and a 12-byte bitmap claiming 2 by 2 gives null, as does an empty one.
-A change to one copy is a change to all three in the same commit.
-
-Put the picture layer behind the page's `ScrollViewer` and the text block as the first element
-of its content, with widths bound to the content area's actual width and heights from
-`ArtistHero.Height`. Progress comes from the `ScrollViewer`'s `ViewChanging` and `ViewChanged`
-offsets, which keep arriving whether or not the hero is realised; the blur is a Win2D
-`GaussianBlurEffect` with `BorderMode` set to hard, or a Composition `GaussianBlurEffect`
-through `CompositionEffectBrush`, whose radius is an animatable property that can be driven
-from the scroll offset with an `ExpressionAnimation` instead of from code on every change. An `Image` with `Stretch="UniformToFill"` and `VerticalAlignment="Top"`
-inside a clipped `Grid` gives the crop; the scrim is a `LinearGradientBrush` with the stops
-above; the round buttons are `Button`s with a `CornerRadius` of half their size. Load the
-banner through `ArtworkLoader`, which already caches by URL, and sample the tint from a
-`SoftwareBitmap` decoded at 48 pixels wide with `BitmapDecoder` and a `BitmapTransform`, off the
-UI thread. Set `RequestedTheme="Dark"` on the page while the hero shows and put the page colour
-and its gradient on the page's background. The About details fit a `Flyout`. Check
-`UISettings.AnimationsEnabled` and `AccessibilitySettings.HighContrast`, and the app's own
-reduce-motion setting, as the other pages do. The page's existing header, which
-`ShellViewModel.Account.cs` decides with `ShowPageHeader` and fills from `page.Thumbnail`, is
-hidden when the page has an artist header.
-
-## Linux
-
-The work is in `apps/goosic-linux` on a `feature/linux/<slug>` branch cut from `platform/linux`,
-after `development` with this change has been synced into it. The GTK shell links
-`goosic-shell-support`, so it reads `PageView.artist` and calls `goosic_shell_support::hero`
-directly; it restates nothing.
-
-The page is a `gtk::ListView` of `PageRow`s built in `src/pages.rs` and drawn by `row_widget`
-in `src/ui.rs`. Add a `PageRow::ArtistHero` variant holding the header, the name, the channel
-and the top songs, emitted first for an artist page in place of the usual heading row, and give
-`same_row` a case for it so a refresh does not rebuild it. That row is the transparent text
-block. The picture belongs behind the list in a `gtk::Overlay`, drawn by a custom widget's
-`snapshot`, as `src/backdrop.rs` already draws the artwork background, so the crop can be
-anchored at the top, which `gtk::Picture` cannot do, and the blur is
-`gtk::Snapshot::push_blur` with the radius from progress. Progress comes from the list's
-`gtk::ScrolledWindow` vertical adjustment, whose `value` keeps changing after the `ListView`
-has recycled the hero row; connect to its `value-changed` and queue a redraw of the picture
-widget alone. The scrim is a CSS `linear-gradient` on an overlay
-box, written with the page colour, and the buttons are `gtk::Button`s with the `circular` style
-class. The row has to break out of the list's usual side margin, so it carries a style class
-that removes it.
-
-Load the banner through `src/artwork.rs`'s `ArtworkCache`. Once its file is cached, decode it on
-a worker thread at 48 pixels wide with `gdk_pixbuf::Pixbuf::from_file_at_scale`, add an alpha
-channel if it has none, and pass the pixel bytes, row by row without the rowstride padding, to
-`hero::tint`. Put the colour on the page's background through a small
-per-page CSS provider, together with the dark style. Follow `gtk::Settings`'
-`gtk-enable-animations` and the app's reduce-motion preference for the colour change, and the
-desktop's high-contrast theme for the strong scrim. About is a `gtk::Popover` on its button.
+The GPUI shell calls `goosic_shell_support::hero` directly and restates nothing. The picture runs
+under the folded sidebar to the window's edge, which [UI_DESIGN.md](UI_DESIGN.md#the-gpui-shell)
+asks for. The GTK shell, on `platform/linux`, does the same with its own widgets.
 
 Since compilation is not a visual check on any platform, each shell's change should be looked
 at on its own desktop against the two pictures in UI_DESIGN.md's description: a wide banner, and

@@ -7,7 +7,7 @@ must read it. The product must have the same information hierarchy, navigation, 
 interaction outcomes and responsive behavior on all three platforms. Native widgets, fonts,
 window decorations and supported materials adapt to the operating system.
 
-The reference is the user's current native macOS UI and corrections through September 30,
+The reference is the user's native macOS UI and corrections, which began with those of September 30,
 2026: artwork-led discovery, grouped navigation, floating playback and search controls,
 capsule-shaped search, a native single-selection search picker, and a volume layer that does
 not resize the player. Apple Music screenshots supplied by the user establish the requested
@@ -20,7 +20,12 @@ where current code differs. A guideline being documented does not mean every she
 implements it. Current user instructions can revise a design choice; update this contract in
 the same change so the other platforms inherit that decision. The ownership, credential,
 advertisement and licensing invariants in [ARCHITECTURE.md](ARCHITECTURE.md) still govern UI
-behavior. [MACOS_UI_GUIDELINES.md](MACOS_UI_GUIDELINES.md) contains only macOS adaptations.
+behavior. [MACOS_UI_GUIDELINES.md](MACOS_UI_GUIDELINES.md) contains only the SwiftUI app's adaptations.
+
+The shell that carries this design forward is the GPUI one, which ships on all three systems since
+0.5.0 beta 1; its own choices are under [The GPUI shell](#the-gpui-shell). The SwiftUI and WinUI
+apps, which stable releases still ship, receive fixes only, and the GTK app is superseded. Text
+below that compares those three describes them, not work that is planned for them.
 
 ## Composition and visual hierarchy
 
@@ -628,6 +633,8 @@ is not a justification to destroy an authenticated profile or a playing renderer
 
 ## Native adaptation and evidence
 
+This table is for the native apps. The GPUI shell's answers to the same rows follow it.
+
 | Shared requirement | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Shell and window | SwiftUI/AppKit; native titlebar/split view | WinUI; native window integration | GTK 4; native desktop decorations, without libadwaita |
@@ -658,15 +665,16 @@ the WinUI shell at full parity, and the GTK shell. On 2026-12-21 the owner made 
 app too, which ends the rule above against a view runtime shared with the Mac: what the Mac keeps
 is its own system behaviour, not its own screens. There it has AppKit's glass on macOS 26, a menu
 bar, the Mac's keys and window buttons, Now Playing, and a window that closes without stopping the
-music. The SwiftUI app stays the reference and the shipping app until then. For the GPUI shell, the
-Windows and Linux columns of the table above read:
+music. The SwiftUI app stays the design reference, and stays the stable channel's Mac app until the
+GPUI shell reaches parity; the betas ship the GPUI shell on every system. For the GPUI shell, the
+table above reads:
 
 - **Shell and window:** a GPUI window with no title bar of the system's. The page and the sidebar
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
-- **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
-- **Icons:** one set for both systems, drawn for Goosic after the vocabulary the Mac takes from
+- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere, drawn as a solid surface under reduced transparency.
+- **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
   springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
@@ -746,7 +754,12 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
 
 These live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`.
 
-The audit combines static source review, the user's macOS screenshots and corrections, and
+### Audit of the native apps
+
+This audit covers the SwiftUI, WinUI and GTK apps and is kept as the record of where they differ. It
+is not a work list: those apps receive fixes only, and the GPUI shell's gaps are in
+[`PARITY.md`](../apps/goosic-gpui/PARITY.md) and [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md).
+It combines static source review, the user's macOS screenshots and corrections, and
 synthetic GTK desktop captures from the October 9 parity branch. Earlier Linux observations
 came from origin/platform/linux at fc0a31e. Captures establish fixture rendering, not live
 Windows/Linux playback or the user's visual acceptance; macOS acceptance remains separate.
@@ -758,7 +771,6 @@ Windows/Linux playback or the user's visual acceptance; macOS acceptance remains
 | Volume | Mac corrected overlay; Windows fixed speaker capsule; GTK parity branch uses a homogeneous stack to cover utility icons while More and the speaker remain reachable | Keep geometry fixed; verify native assistive-technology behavior |
 | Player bar | Mac 740-wide capsule; Windows now the same width, with a Like button the Mac bar does not have, and it stays in place beside an opening panel until the panel would reach it; GTK parity branch has the same capsule width and native controls | Decide whether Like belongs in the bar on every platform; verify GTK text scaling |
 | Lyrics | Mac and Windows use contextual opacity/blur, supplied-end rests, interlude dots, per-row following on SwiftUI spring curves, a glow on the sung line, seekable lines with a pointer highlight, and timed-lyrics import; Windows sweeps each character with a feathered edge but has no word lift or held-note swell, which a TextBlock cannot draw; GTK emphasizes synced lines with manual-follow suspension and line seeking | Word lift and swell on Windows need a custom text renderer; adopt native motion on GTK (parity #159); see LYRICS_TIMING.md |
-| Accent | Mac and Windows draw icons and active states in the neutral primary colour; GTK parity branch still uses #FF0552 | Retire the pink on GTK when Linux is back in scope |
 | Density | Mac standard art 158; Windows palette card token 196; GTK artwork/card sizing differs | Compare at equivalent scaling and align perceived density to the current reference |
 | Navigation/inspector | Mac native split regions; Windows adaptive columns/overlays; GTK parity branch adapts navigation and panels down to a 480-pixel window | Preserve native hit areas and verify text scaling and desktop contrast |
 | Full/mini presentation | Mac and Windows immersive players, with the cover at its picture's own shape in the player bar and full player; GTK parity branch has an expanded dark cover/lyrics/queue surface with inspected synthetic captures | GTK mini player and live presentation acceptance remain pending |
@@ -775,9 +787,9 @@ on the platform/linux ref above. [CONTENT_PARITY.md](CONTENT_PARITY.md) and
 ## Required implementation and review practice
 
 Before editing, identify the affected design sections and inspect the corresponding controls
-in the other shells or their platform branch. A current discrepancy is a parity gap to record,
-not a precedent for introducing another interpretation. Keep shared specification changes on
-development-based branches and native implementation work on the correct platform branch.
+in the other shells. A current discrepancy is a parity gap to record,
+not a precedent for introducing another interpretation. Change the specification and the
+implementation together, on a branch cut from `development`.
 Avoid copying presentation constants into several unrelated files; use each shell's existing
 shared theme/layout definitions when applying a token.
 
