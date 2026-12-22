@@ -21,6 +21,14 @@ pub struct Held {
     request: PathBuf,
 }
 
+impl Held {
+    /// Whether another copy has asked since the last time. It borrows all of this on purpose: a task
+    /// that read only the path would capture only the path, and let go of the lock.
+    fn asked(&self) -> bool {
+        std::fs::remove_file(&self.request).is_ok()
+    }
+}
+
 /// `None` when another copy is running, and has been asked to come forward. A folder that cannot be
 /// written holds nobody back: better two copies than none.
 pub fn hold() -> Option<Option<Held>> {
@@ -77,7 +85,7 @@ fn hold_in(folder: &Path, wait: Duration) -> Option<Option<Held>> {
 pub fn answer(held: Held, window: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(LOOK_EVERY).await;
-        if std::fs::remove_file(&held.request).is_err() {
+        if !held.asked() {
             continue;
         }
         let shown = window.update(cx, |_, window, cx| {
@@ -111,6 +119,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(second.join().unwrap());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_lock_is_held_while_requests_are_answered(cx: &mut gpui::TestAppContext) {
+        let folder = folder("answering");
+        let first = hold_in(&folder, WAIT).unwrap().unwrap();
+        let request = first.request.clone();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        cx.update(|cx| answer(first, window.into(), cx));
+        for _ in 0..2 {
+            std::fs::write(&request, []).unwrap();
+            cx.executor().advance_clock(LOOK_EVERY * 2);
+            cx.run_until_parked();
+            assert!(!request.exists());
+            assert!(hold_in(&folder, Duration::ZERO).is_none());
+            let _ = std::fs::remove_file(&request);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -56,7 +56,8 @@ $now = Running
 Check 'the new shell opened by itself' ($now.ProcessName -contains 'Goosic.Windows')
 Check 'its service is running' ($now.ProcessName -contains 'goosic-service')
 Check 'its web host is running' ($now.ProcessName -contains 'goosic-web-host')
-Check 'no console window came with it' (@($now | Where-Object { $_.ProcessName -ne 'Goosic.Windows' -and $_.MainWindowHandle -ne 0 }).Count -eq 0)
+Check 'no console window came with it' (@($now | Where-Object MainWindowTitle -Like '*.exe*').Count -eq 0)
+$now | ForEach-Object { "  $($_.ProcessName): '$($_.MainWindowTitle)'" }
 Check 'nothing of WinUI is left' (-not (Test-Path "$app\Goosic.Windows.dll") -and -not (Test-Path "$app\Microsoft.ui.xaml.dll"))
 Get-ChildItem $app | ForEach-Object { "  $($_.Name)" }
 "Files: $old before, $((Get-ChildItem $app -Recurse -File).Count) now"

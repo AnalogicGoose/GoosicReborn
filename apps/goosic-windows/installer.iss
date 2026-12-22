@@ -32,7 +32,12 @@ RestartApplications=no
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked checkedonce
 
 [Files]
+#if Shell == "gpui"
+; Before the first file, which is once Setup has closed the app: at ssInstall it is still open.
+Source: "..\..\dist\Goosic-{#AppVersion}-windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: ClearWinUI
+#else
 Source: "..\..\dist\Goosic-{#AppVersion}-windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 Source: "..\..\dist\installer-tools\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Icons]
@@ -81,11 +86,17 @@ begin
   end;
 end;
 
+var
+  Cleared: Boolean;
+
 procedure ClearWinUI;
 var
   Folder: String;
   Tries: Integer;
 begin
+  if Cleared then
+    exit;
+  Cleared := True;
   Folder := ExpandConstant('{app}');
   if not FileExists(Folder + '\Goosic.Windows.dll') then
     exit;
@@ -99,11 +110,6 @@ begin
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssInstall then
-    ClearWinUI;
-end;
 #endif
 
 function HasWebView2: Boolean;
