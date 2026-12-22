@@ -59,7 +59,9 @@ once, because Rust granted one song. If the song had been heard, that was its en
 Another version of the same song is loaded in its place, under the same generation and at
 most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
 `refused`, and the shell passes over the song. Neither event names the page's video or
-title. After each load the host also turns off the page's Automix, which fades out of a
+title. A later `playback.play` for that generation loads the granted song again from its
+beginning, because the document holds the page's own choice by then. After each load the host
+also turns off the page's Automix, which fades out of a
 song before it ends, and prefers the song where the page offers its music video.
 
 `playback.present` says what the system's media controls show for a generation: `shown` is the

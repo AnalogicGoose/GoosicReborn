@@ -134,6 +134,13 @@ struct Load {
     presented: bool,
 }
 
+impl Load {
+    /// Whether the document holds some other video by now, so that Play has to load the song again.
+    fn play_needs_reload(&self, generation: u64) -> bool {
+        self.moved_on && self.generation == generation
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn present(view: &wry::WebView, load: &mut Load, proxy: &EventLoopProxy<UserEvent>) {
     load.presented = true;
@@ -554,6 +561,32 @@ fn main() {
             #[cfg(not(target_os = "macos"))]
             Event::UserEvent(UserEvent::Command(Command::Present { .. })) => {
                 error(Code::Unavailable)
+            }
+            // The page has gone on to a song of its own choosing, which must not be what Play
+            // starts. The one Rust granted is loaded again, from its beginning.
+            Event::UserEvent(UserEvent::Command(Command::Play { generation }))
+                if load
+                    .as_ref()
+                    .is_some_and(|l| l.play_needs_reload(generation)) =>
+            {
+                let (Some(active), Some(current)) = (profile.as_mut(), load.take()) else {
+                    error(Code::NoProfile);
+                    return;
+                };
+                web_view = None;
+                let song = Song {
+                    video_id: current.video_id,
+                    generation,
+                    start_position: 0.,
+                    gain: current.gain,
+                    title: current.title,
+                    adoptions: current.adoptions,
+                    paused: false,
+                };
+                match start(active, &window, song, &proxy) {
+                    Some((view, started)) => (web_view, load) = (Some(view), Some(started)),
+                    None => error(Code::Unavailable),
+                }
             }
             Event::UserEvent(UserEvent::Command(command)) => {
                 let (Some(view), Some(current)) = (&web_view, &mut load) else {
@@ -1077,6 +1110,16 @@ mod tests {
             "duration": 1, "isAdvertisement": advertisement, "volume": 1, "muted": false
         })
         .to_string()
+    }
+
+    #[test]
+    fn play_loads_the_song_again_only_once_the_page_has_left_it() {
+        let mut load = loaded();
+        let generation = load.generation;
+        assert!(!load.play_needs_reload(generation));
+        load.moved_on = true;
+        assert!(load.play_needs_reload(generation));
+        assert!(!load.play_needs_reload(generation + 1), "a stale command");
     }
 
     #[test]

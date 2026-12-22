@@ -177,6 +177,18 @@ impl ShellState {
         Ok(())
     }
 
+    /// The host no longer knows the cursor of the account's page on screen, which is partial from
+    /// now on. False when it had none.
+    pub(super) fn lose_way_on(&mut self) -> bool {
+        if !self.page_is_personal || self.next_cursor.take().is_none() {
+            return false;
+        }
+        if let Some(page) = &mut self.page {
+            page.truncated = true;
+        }
+        true
+    }
+
     /// Reads the page on screen again without taking it away.
     pub(super) fn refresh_page(&mut self) {
         if self.pending.is_none() && !self.route.is_empty() {
