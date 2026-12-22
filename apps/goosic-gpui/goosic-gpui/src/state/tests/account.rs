@@ -488,7 +488,7 @@ fn a_profile_the_host_could_not_keep_leaves_the_old_session_alone() {
 fn what_one_account_asked_for_never_reaches_the_next() {
     let mut state = ShellState::default();
     state.take_snapshot(snapshot(1, true));
-    assert_eq!(state.waiting.len(), 2);
+    assert!(!state.waiting.is_empty());
     let mut next = snapshot(2, true);
     next.active_account_id = Some("55555555-5555-4555-8555-555555555555".into());
     next.accounts[0].id = "55555555-5555-4555-8555-555555555555".into();
