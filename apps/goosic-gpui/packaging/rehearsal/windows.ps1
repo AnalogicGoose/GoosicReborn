@@ -45,7 +45,8 @@ $theirs = Join-Path $web ('WV2Profile_account-' + $profile.Replace('-', ''))
 Check 'the account''s profile is where the new app looks for it' (Test-Path $theirs)
 
 '== The update, as the released app starts it'
-Start-Process $NewSetup '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1' -Wait
+Start-Process $NewSetup '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /LOG=setup.log' -Wait
+Select-String -Path setup.log -Pattern 'Still in use' -ErrorAction SilentlyContinue | Select-Object -Last 5 | ForEach-Object Line
 Start-Sleep 25
 Shot '2-updated'
 $now = Running
@@ -55,6 +56,7 @@ Check 'its service is running' ($now.ProcessName -contains 'goosic-service')
 Check 'its web host is running' ($now.ProcessName -contains 'goosic-web-host')
 Check 'no console window came with it' (@($now | Where-Object { $_.ProcessName -ne 'Goosic.Windows' -and $_.MainWindowHandle -ne 0 }).Count -eq 0)
 Check 'nothing of WinUI is left' (-not (Test-Path "$app\Goosic.Windows.dll") -and -not (Test-Path "$app\Microsoft.ui.xaml.dll"))
+Get-ChildItem $app | ForEach-Object { "  $($_.Name)" }
 "Files: $old before, $((Get-ChildItem $app -Recurse -File).Count) now"
 $entry = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -Like 'Goosic*')
 'Installed apps: ' + (($entry | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ')

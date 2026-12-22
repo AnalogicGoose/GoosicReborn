@@ -55,30 +55,47 @@ end;
 // The WinUI app was hundreds of files, .NET among them, and Setup only ever adds and replaces. They
 // go only where WinUI is known to have been installed, in a folder that is Goosic's own; the
 // uninstaller's files stay, because this is an update and not a new installation.
-procedure ClearWinUI;
+function ClearOnce(Folder: String): Boolean;
 var
   Found: TFindRec;
-  Folder, Name: String;
+  Name: String;
+begin
+  Result := True;
+  if FindFirst(Folder + '\*', Found) then begin
+    try
+      repeat
+        Name := Found.Name;
+        if (Name <> '.') and (Name <> '..') and (Pos('unins', Lowercase(Name)) <> 1) then begin
+          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
+            if not DelTree(Folder + '\' + Name, True, True, True) then
+              Result := False;
+          end else if not DeleteFile(Folder + '\' + Name) then begin
+            Log('Still in use: ' + Name);
+            Result := False;
+          end;
+        end;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+procedure ClearWinUI;
+var
+  Folder: String;
+  Tries: Integer;
 begin
   Folder := ExpandConstant('{app}');
   if not FileExists(Folder + '\Goosic.Windows.dll') then
     exit;
   if CompareText(ExtractFileName(Folder), 'Goosic') <> 0 then
     exit;
-  if FindFirst(Folder + '\*', Found) then begin
-    try
-      repeat
-        Name := Found.Name;
-        if (Name <> '.') and (Name <> '..') and (Pos('unins', Lowercase(Name)) <> 1) then begin
-          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
-            DelTree(Folder + '\' + Name, True, True, True)
-          else
-            DeleteFile(Folder + '\' + Name);
-        end;
-      until not FindNext(Found);
-    finally
-      FindClose(Found);
-    end;
+  // The app that started this update is on its way out, and holds its libraries until it is gone.
+  for Tries := 1 to 20 do begin
+    if ClearOnce(Folder) then
+      exit;
+    Sleep(500);
   end;
 end;
 

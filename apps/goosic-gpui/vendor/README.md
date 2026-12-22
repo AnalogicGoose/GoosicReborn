@@ -30,7 +30,7 @@ purpose and in one pull request, never piecemeal.
 | `gpui_platform_macos` | `platform.rs`: a disabled menu item stays disabled, and `validateMenuItem:` lets its lock go when a tag has no action | AppKit asks again as a menu opens and enabled every item; the lock, held, hung the app |
 | `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
 | `gpui` | `elements/div.rs`: `aria_disabled`, which sets AccessKit's disabled flag | a control that is present but unavailable must say so to screen readers |
-| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. **Not yet built on Windows**: no Windows target on the Mac that wrote it |
+| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. `platform.rs`: a window needs either renderer, not Direct3D 11 alone, or every start ends in a panic. A push to `test-build/**` opens it on Windows |
 
 Known gaps in the fork, owned by the rendering lead:
 
