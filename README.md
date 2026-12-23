@@ -15,7 +15,7 @@
   <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?label=stable&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Stable Release" /></a>
   <a href="https://github.com/AnalogicGoose/GoosicReborn/releases"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?include_prereleases&amp;label=experimental&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Experimental Release" /></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20(exp)-0071E3?style=flat&labelColor=1D1D1F" alt="Platforms: macOS, Windows, Linux experimental" />
-  <a href="LICENSE-GPL-3.0"><img src="https://img.shields.io/badge/license-GPL--3.0-0071E3?style=flat&labelColor=1D1D1F" alt="License: GPL-3.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0071E3?style=flat&labelColor=1D1D1F" alt="License: GPL-3.0" /></a>
 </p>
 
 <p align="center">
@@ -261,4 +261,4 @@ make test-ui-macos     # Run macOS UI tests via XcodeGen + xcodebuild
 
 ## Licensing
 
-GoosicReborn is distributed under the **GNU General Public License v3.0** ([LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Original GoosicReborn code and the root Rust workspace are licensed under the **MIT License** ([LICENSE](LICENSE)), while components ported from the legacy Goosic codebase retain their GPL-3.0 headers and original authors' copyright &#x2014; making the combined program GPL-3.0. See [docs/LEGACY_COMPATIBILITY.md](docs/LEGACY_COMPATIBILITY.md) for the exact migration boundary and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices, including SparkGlass (MIT) and GPUI (Apache-2.0).
+GoosicReborn is licensed under the **GNU General Public License v3.0 (`GPL-3.0-or-later`)** ([LICENSE](LICENSE), also bundled as [LICENSE-GPL-3.0](LICENSE-GPL-3.0)). Components ported from the legacy Goosic codebase retain their GPL-3.0 headers and original authors' copyright. See [docs/LEGACY_COMPATIBILITY.md](docs/LEGACY_COMPATIBILITY.md) for the exact migration boundary and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices, including SparkGlass and GPUI (Apache-2.0).
