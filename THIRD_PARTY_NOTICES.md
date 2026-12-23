@@ -3,12 +3,11 @@
 ## SparkGlass
 
 The Liquid Glass material Goosic draws on Windows, Linux and Macs before macOS 26 is
-[SparkGlass](https://github.com/AnalogicGoose/SparkGlass). GoosicReborn currently links and vendors
-SparkGlass `v0.2.0` under its original MIT license (preserved below). Starting with `v0.4.0`,
-SparkGlass is dual-licensed under `GPL-3.0-only` and the Analogic Goose Commercial License, which is
-fully compatible with GoosicReborn's GPL-3.0 license. The GPUI shell links it as a crate and carries
-its shaders in `apps/goosic-gpui/vendor/gpui_renderer_wgpu-0.3.0/`. The superseded GTK shell uses it
-too.
+[SparkGlass](https://github.com/AnalogicGoose/SparkGlass). The GPUI shell links SparkGlass `v0.4.0`,
+which is dual-licensed under `GPL-3.0-only` and the Analogic Goose Commercial License (fully
+compatible with GoosicReborn's GPL-3.0 license). The vendored shaders in
+`apps/goosic-gpui/vendor/gpui_renderer_wgpu-0.3.0/src/spark_glass/` and the superseded GTK shell
+retain their original `v0.2.0` MIT license (preserved below).
 
 Copyright (c) 2026 Analogic Goose
 
