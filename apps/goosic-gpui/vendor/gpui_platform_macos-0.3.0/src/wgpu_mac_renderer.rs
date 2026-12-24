@@ -93,7 +93,7 @@ impl WgpuMacRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
-        let layers = scene.glass_layers().into_iter().max().unwrap_or(0);
+        let layers = scene.glass_layers().iter().copied().max().unwrap_or(0);
         while self.glass_layers.len() < layers {
             let layer = CAMetalLayer::new();
             layer.setContentsScale(self.layer.contentsScale());

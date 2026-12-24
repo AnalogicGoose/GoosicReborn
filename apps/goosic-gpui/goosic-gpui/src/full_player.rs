@@ -1,6 +1,5 @@
-//! The full-screen player (NativeMacFullPlayer): the cover runs off the window's corner and
-//! dissolves into its own colours, with the song and its controls over its foot, beside the lyrics
-//! or Up Next. It covers the window and everything in it.
+//! The full-screen player. The cover sits above the controls and dissolves into its own
+//! colours, beside the lyrics or Up Next. It covers the window and everything in it.
 
 use std::time::Instant;
 
@@ -321,7 +320,10 @@ impl Render for FullPlayer {
         let url = song.as_ref().and_then(|song| song.thumbnail.clone());
         self.cover
             .show(url.as_deref(), |full| &mut full.cover, window, cx);
-        let moving = self.wander(theme.reduce_motion || !window.is_window_active(), cx);
+        let moving = self.wander(
+            theme.reduce_motion || !window.is_window_active() || !self.cover.has_motion(),
+            cx,
+        );
 
         let view = window.viewport_size();
         let (width, height) = (view.width, view.height);
@@ -365,28 +367,6 @@ impl Render for FullPlayer {
             });
         let whole = || div().absolute().top_0().left_0().size_full();
         let exit = self.choose.clone();
-        // A narrow window has room for the words or the cover.
-        let cover_shown = if beside { 1. } else { 1. - opened };
-        let art = (cover_shown > 0.).then(|| {
-            let size = (place(at.cover_width), place(at.cover_height));
-            div()
-                .id("full-cover")
-                .role(gpui::Role::Button)
-                .aria_label("Close the full-screen player")
-                .cursor_pointer()
-                .absolute()
-                .top_0()
-                .left(place(at.cover_x))
-                .opacity(cover_shown)
-                .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
-                .child(self.cover.picture(size, if beside { opened } else { 0. }))
-        });
-        // What the controls stand on, whatever the cover's foot looks like.
-        let shade = whole().bg(linear_gradient(
-            180.,
-            linear_color_stop(gpui::black().opacity(0.), 0.45),
-            linear_color_stop(gpui::black().opacity(0.4), 1.),
-        ));
         let narrow = (width - px(64.)).min(px(420.));
         let (controls_x, controls_y, column) = if beside {
             (
@@ -398,10 +378,51 @@ impl Render for FullPlayer {
             // Clear of the switcher in the corner.
             ((width - narrow) / 2., height - CONTROLS - px(76.), narrow)
         };
+        let cover = immersive::fitted_cover(
+            f32::from(controls_x + column / 2.).into(),
+            if beside {
+                at.cover_width
+            } else {
+                f32::from(width).into()
+            },
+            f32::from(controls_y).into(),
+            self.cover.aspect(),
+        );
+        // A narrow window has room for the words or the cover.
+        let cover_shown = if beside { 1. } else { 1. - opened };
+        let art = (cover_shown > 0.).then(|| {
+            let size = (place(cover.width), place(cover.height));
+            div()
+                .id("full-cover")
+                .role(gpui::Role::Button)
+                .aria_label("Close the full-screen player")
+                .cursor_pointer()
+                .absolute()
+                .top(place(cover.y))
+                .left(place(cover.x))
+                .opacity(cover_shown)
+                .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
+                .child(self.cover.picture(size))
+        });
+        // What the controls stand on, whatever the cover's foot looks like.
+        let shade = whole().bg(linear_gradient(
+            180.,
+            linear_color_stop(gpui::black().opacity(0.), 0.45),
+            linear_color_stop(gpui::black().opacity(0.4), 1.),
+        ));
         let controls = self.controls(column, &theme, cx);
         let body = whole()
             .children(art)
             .child(shade)
+            // Darken the moving colours gradually behind the words or queue, without a divider.
+            .when(beside && opened > 0., |body| {
+                let pane = (at.pane_x / f64::from(f32::from(width))) as f32;
+                body.child(whole().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(gpui::black().opacity(0.), pane * 0.68),
+                    linear_color_stop(gpui::black().opacity(0.32 * opened), pane + 0.12),
+                )))
+            })
             .children(shown.map(|pane| {
                 let pane = div().absolute().opacity(opened).child(pane);
                 if beside {
@@ -430,10 +451,10 @@ impl Render for FullPlayer {
         let scene = Scene {
             width: f32::from(width).into(),
             height: f32::from(height).into(),
-            cover_x: at.cover_x,
-            cover_width: at.cover_width,
-            cover_height: at.cover_height,
-            continues: at.continues,
+            cover,
+            // Spread the border colours a full column beyond the image, under the pane.
+            continues: at.cover_width,
+            controls_y: f32::from(controls_y).into(),
             strength: cover_shown.into(),
             seconds: self.drift,
         };

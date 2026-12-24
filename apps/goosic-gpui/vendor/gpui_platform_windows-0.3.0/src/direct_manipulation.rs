@@ -111,6 +111,14 @@ impl DirectManipulationHandler {
         }
     }
 
+    /// GOOSIC-SPIKE: whether a gesture is under way, its inertia included.
+    pub fn is_moving(&self) -> bool {
+        let status = unsafe { self.viewport.GetStatus() };
+        status.is_ok_and(|status| {
+            status == DIRECTMANIPULATION_RUNNING || status == DIRECTMANIPULATION_INERTIA
+        })
+    }
+
     pub fn drain_events(&self) -> Vec<PlatformInput> {
         std::mem::take(&mut *self.pending_events.borrow_mut())
     }
