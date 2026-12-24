@@ -59,12 +59,14 @@ pub fn bring_over() {
     }
 }
 
-/// A file that is already there is this shell's own, and is never replaced.
+/// A file that is already there is this shell's own, and is never replaced. Nor is a damaged one the
+/// service put aside: the settings started over then, and the Flatpak's are older than what was lost.
 #[cfg(any(target_os = "linux", test))]
 fn bring(theirs: &Path, ours: &Path) -> std::io::Result<()> {
     for name in ["accounts.json", "settings.json"] {
         let (from, to) = (theirs.join(name), ours.join(name));
-        if to.exists() || !from.is_file() {
+        let started_over = name == "settings.json" && ours.join("settings.damaged.json").exists();
+        if to.exists() || started_over || !from.is_file() {
             continue;
         }
         std::fs::create_dir_all(ours)?;
@@ -160,6 +162,23 @@ mod tests {
         assert!(switched_on(&theirs.join("discord_presence")));
         assert!(!switched_on(&theirs.join("absent")));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Nothing may have been chosen since, so there may be no new file yet.
+    #[test]
+    fn settings_that_started_over_do_not_become_the_flatpaks() {
+        let home = std::env::temp_dir().join(format!("goosic-former-{}", uuid::Uuid::new_v4()));
+        let (theirs, ours) = (home.join("theirs"), home.join("ours"));
+        for folder in [&theirs, &ours] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(theirs.join("accounts.json"), b"theirs").unwrap();
+        std::fs::write(theirs.join("settings.json"), b"theirs").unwrap();
+        std::fs::write(ours.join("settings.damaged.json"), b"{").unwrap();
+        bring(&theirs, &ours).unwrap();
+        let brought = ["accounts.json", "settings.json"].map(|name| ours.join(name).exists());
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(brought, [true, false]);
     }
 
     #[test]
