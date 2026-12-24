@@ -1657,12 +1657,14 @@ mod tests {
             cx.set_global(Theme::new(false));
         });
         let session = cx.update(Session::start);
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            let shell = Shell::new(session, window, cx);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        // Nothing moves, or what a test finds would hang on how fast the machine is. The window
+        // takes its theme once more as it opens, so a theme set before that would be lost.
+        cx.update(|window, cx| {
             let mut theme = cx.global::<Theme>().clone();
             theme.reduce_motion = true;
             cx.set_global(theme);
-            shell
+            window.refresh();
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
@@ -1956,9 +1958,20 @@ mod tests {
             entity: EntityReference::Playlist("LM".into()),
             title: "Liked Music".into(),
         };
-        for stop in stops(cx) {
-            cx.update(|window, cx| window.focus(&stop, cx));
+        let count = stops(cx).len();
+        for place in 1..=count {
+            // From the start each time: a press may collapse the sidebar or leave the page.
+            turn_to(&shell, "first", &["one", "two"], cx);
+            shell.update_in(cx, |shell, window, cx| {
+                shell.expanded = true;
+                shell.take_focus(window, cx);
+                cx.notify();
+            });
             cx.run_until_parked();
+            for _ in 0..place {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+            }
             cx.simulate_keystrokes("space");
             let keystroke = Keystroke::parse("space").unwrap();
             cx.simulate_event(KeyUpEvent { keystroke });
