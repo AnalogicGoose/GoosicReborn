@@ -942,6 +942,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_floats_over_the_bar_is_pressed_before_it(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(700.)));
+        play_on(&shell, 1, cx);
+        let state = shell.read_with(cx, |shell, _| shell.state_entity().clone());
+        let shuffled = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.queue().shuffle);
+        let press = |x: usize, cx: &mut VisualTestContext| {
+            let at = gpui::point(gpui::px(x as f32), gpui::px(656.));
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // The bar's first button, which the sidebar covers once it is open.
+        let shuffle = (0..200).step_by(8).find(|x| {
+            press(*x, cx);
+            shuffled(cx)
+        });
+        let shuffle = shuffle.expect("the bar can be pressed after it was replayed");
+
+        shell.update_in(cx, |shell, window, cx| {
+            let sidebar = Choice::Shortcut(crate::shortcuts::Shortcut::Sidebar);
+            shell.choose(sidebar, window, cx)
+        });
+        play_on(&shell, 21, cx);
+        press(shuffle, cx);
+        assert!(shuffled(cx), "the press went through the sidebar");
+        // Beside the sidebar a press puts it away, and the bar can be pressed again.
+        press(690, cx);
+        play_on(&shell, 41, cx);
+        press(shuffle, cx);
+        assert!(!shuffled(cx));
+    }
+
+    #[gpui::test]
+    fn tab_goes_the_same_way_through_parts_that_were_replayed(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let round = |cx: &mut VisualTestContext| -> Vec<_> {
+            (0..40)
+                .map(|_| {
+                    cx.update(|window, cx| {
+                        window.focus_next(cx);
+                        window.focused(cx)
+                    })
+                })
+                .collect()
+        };
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        play_on(&shell, 1, cx);
+        let replayed = round(cx);
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let first = &replayed[0];
+        assert!(first.is_some() && replayed.iter().any(|at| at != first));
+        assert_eq!(round(cx), replayed);
+    }
+
+    #[gpui::test]
     fn session_keeps_state_when_main_window_closes_and_reopens(cx: &mut gpui::TestAppContext) {
         let session = start(cx);
         let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
