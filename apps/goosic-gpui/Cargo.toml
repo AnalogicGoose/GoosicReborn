@@ -18,7 +18,7 @@ publish = false
 [workspace.dependencies]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-spark_glass = { git = "https://github.com/AnalogicGoose/SparkGlass", tag = "v0.2.0", default-features = false }
+spark_glass = { git = "https://github.com/AnalogicGoose/SparkGlass", tag = "latest", default-features = false }
 goosic-protocol = { path = "../../crates/goosic-protocol" }
 goosic-shell-support = { path = "../../crates/goosic-shell-support" }
 anyhow = "1"

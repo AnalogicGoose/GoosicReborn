@@ -1,5 +1,9 @@
 # Windows lyrics motion port: handoff (November 16, 2026)
 
+> **Historical.** The port is finished and shipped in 0.4.1, and the branches and next steps below no
+> longer exist. [LYRICS_TIMING.md](../../docs/LYRICS_TIMING.md) is the current contract and
+> [HANDOFF.md](HANDOFF.md) the state of the WinUI shell.
+
 ## Goal
 
 Port the macOS lyrics motion (commit `d747f8f` on `feature/macos/lyrics-motion`) to Windows, then

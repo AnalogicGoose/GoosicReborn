@@ -20,7 +20,7 @@ env_logger = "0.11"
 log = "0.4"
 futures = "0.3"
 # The blurred cover behind the page (backdrop.rs) is a picture GPUI draws; this is GPUI's own version.
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Anonymous artwork fetching (artwork.rs). Cookies are a cargo feature of ureq and stay off, so the
 # agent has no jar to share. http_client is the crate GPUI's own HttpClient trait comes from.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
@@ -40,6 +40,10 @@ objc2-foundation = { version = "0.3", features = [
     "NSArray", "NSBundle", "NSNotification", "NSOperation", "NSSet", "NSString",
     "NSUserDefaults", "block2",
 ] }
+
+# StatusNotifierItem + dbusmenu over the session D-Bus (tray.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

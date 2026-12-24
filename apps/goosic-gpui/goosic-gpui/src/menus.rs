@@ -674,7 +674,8 @@ impl Menus {
                 .disabled(busy),
             );
         }
-        menu.item(
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let mut menu = menu.item(
             item(
                 "settings",
                 "Settings…",
@@ -682,7 +683,17 @@ impl Menus {
                 chooses(&self.choose, || Choice::Settings),
             )
             .shortcut(crate::shortcuts::hint(",")),
-        )
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            menu = menu.item(MenuItem::separator()).item(item(
+                "quit",
+                "Quit Goosic",
+                Icon::Close,
+                chooses(&self.choose, || Choice::Quit),
+            ));
+        }
+        menu
     }
 
     fn manage(&self, menu: Menu, id: &str, cx: &Context<Self>) -> Option<Menu> {

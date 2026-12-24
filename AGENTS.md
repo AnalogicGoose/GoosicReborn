@@ -3,10 +3,13 @@
 Instructions for AI coding agents working in this repository. Read this before making a
 change; it is short because everything in it is load-bearing.
 
-GoosicReborn is a native rewrite of Goosic: a Rust playback authority with SwiftUI/AppKit
-on macOS and WinUI 3 on Windows. One GPUI shell ships in their place, and the GTK shell's, since 0.5.0 beta 1
-([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). SwiftCrossUI is removed. Rust decides what is allowed; each native shell renders and asks. See
-[docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md).
+GoosicReborn is a rewrite of Goosic: a Rust playback authority with one GPUI shell for macOS,
+Windows and Linux. That shell ships in the betas since 0.5.0 beta 1
+([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). It replaces three native shells: SwiftUI/AppKit
+on macOS and WinUI 3 on Windows, which stable releases still ship and which receive fixes only, and
+GTK 4 on Linux, which is superseded. Rust decides what is allowed; a shell renders and asks.
+[docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md) records how the native shells came
+to be.
 
 ## 1. Check what branch you are on first
 
@@ -32,6 +35,7 @@ make test-swift      # Swift only
 make build-swift     # build the native macOS shell
 make run-swift       # build the service and launch the shell against it
 make test-rust-live  # opt-in; hits music.youtube.com. Do not run it in a normal check.
+cargo test --manifest-path apps/goosic-gpui/Cargo.toml --workspace  # the GPUI shell; not in make test
 make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
 ```
@@ -41,7 +45,9 @@ Commits that do not change application code do not require application tests or 
 the changed files as appropriate, such as checking links and rendering for documentation.
 CI runs the affected suites for pull
 requests and integration pushes. When selected, the Rust suite runs on all three operating
-systems and the Windows suite tests the presentation rules and builds WinUI. Source behind a
+systems, the Windows suite tests the presentation rules and builds WinUI, and the GPUI workspace
+is built and tested on all three. `make test` does not reach that workspace, so run its own tests
+when you change it or a crate it links. Source behind a
 platform-specific `#if` needs a build on that platform. See [docs/BRANCHING.md](docs/BRANCHING.md)
 for CI and the README's Prerequisites for the Linux formatting and lint packages.
 
@@ -80,14 +86,14 @@ task seems to require breaking one, stop and say so instead of working around it
 
 ## 4. Where platform-specific code lives
 
-Each native shell owns its platform integrations:
+Each shell owns its platform integrations:
 
 ```
 apps/goosic-swift/Sources/GoosicSwift/
     Core/                 macOS model, protocol DTOs and tested rules
     Platform/macOS/       SwiftUI, AppKit, WebKit, AVFoundation, MediaPlayer
-apps/goosic-linux/         GTK 4, WebKitGTK, GStreamer, MPRIS (superseded by goosic-gpui)
-apps/goosic-windows/       WinUI 3, WebView2, Windows media controls (until goosic-gpui ships)
+apps/goosic-linux/         GTK 4, WebKitGTK, MPRIS (superseded; kept on platform/linux)
+apps/goosic-windows/       WinUI 3, WebView2, Windows media controls (fixes only)
 apps/goosic-gpui/          GPUI for all three: Apple's glass on macOS 26, SparkGlass elsewhere;
                            goosic-web-host (wry)
 ```
@@ -105,8 +111,8 @@ lands on `development` first.
 
 Those platform-neutral rules live in Rust, in `goosic-shell-support` — login navigation policy,
 bridge event validation, media projection, catalog conversion, the listening queue and the rest;
-the crate documentation has the table. Both shells call it through `goosic-shell-support-ffi`:
-Windows loads the DLL, macOS links the static library, and the queue (`QueueEngine`) and the
+the crate documentation has the table. The GPUI shell links it directly and keeps no copy. The
+SwiftUI and WinUI shells call it through `goosic-shell-support-ffi`: Windows loads the DLL, macOS links the static library, and the queue (`QueueEngine`) and the
 player's queue copy come only from there. **A new rule goes into the crate, not into a shell.**
 Rules a shell has not yet moved over keep a copy held to the same test cases, and a change to one
 of those is a change to the Rust rule and every copy, in the same commit; moving the copy onto the
@@ -171,8 +177,9 @@ three assistants to [docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md), which sa
 part; read it before you touch the directory. These are settled and not yours to reopen without
 asking:
 
-- It lives on the `feature/gpui-shell` integration branch until `development` reopens. Work
-  branches are cut from it and return to it through pull requests.
+- It lives on `development` since 0.5.0 beta 1. Work branches are cut from `development` and
+  return to it through pull requests, like any other. `feature/gpui-shell`, where it was built, is
+  merged and takes no more work.
 - It is its own Cargo workspace, for the same reason as the GTK shell: GPUI, WebView2 and
   WebKitGTK must never enter the root workspace.
 - It links `goosic-shell-support` and `goosic-protocol` and nothing else from `crates/`, and
@@ -265,8 +272,8 @@ divider behind floating search controls, resize the player for temporary volume 
 essential narrow-layout actions, or invent a different brand or interaction on one platform.
 Read the implementation-gap audit: existing divergence is work to align, not a design precedent.
 A user-approved design correction updates the shared specification in the same change, and
-platform differences must be recorded there. Shared documentation belongs on development;
-native implementation follows the platform branch rules above. Respect system and app motion,
+platform differences must be recorded there. Documentation and every shell that ships are changed on
+`development`. Respect system and app motion,
 transparency and contrast settings. Compilation and tests do not establish visual acceptance;
 report actual inspection and leave live testing to the user when requested.
 
@@ -289,10 +296,10 @@ What a system's API needs is still done for each.
 
 **Linux comes with the GPUI shell.** The owner brought Linux into scope on 2026-12-20 through
 the GPUI shell, which is one codebase for Windows and Linux, so a change made there reaches both
-at once. The GTK shell is superseded and is not ported to. While the GPUI shell is being built,
-a change on `development` still needs macOS and Windows (the WinUI shell); Linux's line in the
-Parity section names the GPUI pull request or says "with the GPUI shell". A change on
-`feature/gpui-shell` that a person can see or hear reaches the Mac through the shell itself.
+at once. The GTK shell is superseded and is not ported to. A change to the GPUI shell that a person
+can see or hear reaches all three systems through the shell itself. A fix to a native shell still
+needs both macOS and Windows (the WinUI shell), and the GPUI shell when it has the same fault;
+Linux's line in the Parity section names the GPUI pull request or says "with the GPUI shell".
 
 1. **Find the same behavior in the other shells.** Read their code; do not assume. The paths
    in section 4 say where each shell keeps it.
