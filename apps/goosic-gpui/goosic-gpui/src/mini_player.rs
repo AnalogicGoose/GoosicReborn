@@ -6,7 +6,8 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, Icon, IconButton, Motion, Size, Slider, Space, TextRole, Theme,
+    artwork, focus_navigation, row_has_focus, Icon, IconButton, Motion, Size, Slider, Space,
+    TextRole, Theme,
 };
 use gpui::{
     div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
@@ -293,7 +294,7 @@ impl Render for MiniPlayer {
         )
         .on_key_down(
             cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
-                let control = !mini.focus.is_focused(window);
+                let control = !mini.focus.is_focused(window) && !row_has_focus(window);
                 let mac = cfg!(target_os = "macos");
                 if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
                     let keys = keys.clone();
@@ -437,5 +438,33 @@ mod tests {
         });
         cx.simulate_keystrokes("space secondary-right");
         assert_eq!(*pressed.borrow(), [Shortcut::Toggle, Shortcut::Next]);
+    }
+
+    #[gpui::test]
+    fn space_on_a_song_pauses_and_enter_plays_it(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let current = |mini: &MiniPlayer, cx: &gpui::App| mini.state.read(cx).queue().current;
+        let before = mini.read_with(cx, current);
+        let press = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        press(cx, "space");
+        assert_eq!(*pressed.borrow(), [Shortcut::Toggle]);
+        assert_eq!(mini.read_with(cx, current), before);
+        press(cx, "enter");
+        assert_eq!(mini.read_with(cx, current), Some(1));
+
+        // A button is still pressed by it.
+        cx.update(|window, cx| {
+            window.focus(&mini.read(cx).focus.clone(), cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        press(cx, "space");
+        assert_eq!(pressed.borrow().len(), 1);
     }
 }

@@ -5,7 +5,7 @@
 //! [`focus_navigation`]. Tab visits elements in the order they are painted; [`focus_region`] puts
 //! the parts of a window in reading order when what floats over the page is painted last.
 
-use gpui::{actions, App, InteractiveElement, KeyBinding};
+use gpui::{actions, App, ClickEvent, InteractiveElement, KeyBinding, KeyboardButton, Window};
 
 actions!(goosic_kit, [FocusNext, FocusPrevious]);
 
@@ -28,6 +28,24 @@ pub fn focus_navigation<E: InteractiveElement>(root: E) -> E {
 /// region with a higher `order`, however the regions are painted. The region is not a stop itself.
 pub fn focus_region<E: InteractiveElement>(part: E, order: isize) -> E {
     part.tab_index(order).tab_stop(false).tab_group()
+}
+
+/// The key context of a list's rows.
+pub(crate) const ROW: &str = "GoosicRow";
+
+/// Whether the keyboard is on a row of a list. Return opens or plays a row; Space there is the
+/// window's, which pauses or plays the music with it as it does with nothing in focus. A click
+/// leaves the keyboard on the row, so a row that took Space would start the song just chosen again.
+pub fn row_has_focus(window: &Window) -> bool {
+    window
+        .context_stack()
+        .last()
+        .is_some_and(|context| context.contains(ROW))
+}
+
+/// GPUI turns Space into a press as it does Return; to a row it is not one.
+pub(crate) fn is_space(event: &ClickEvent) -> bool {
+    matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space)
 }
 
 #[cfg(test)]

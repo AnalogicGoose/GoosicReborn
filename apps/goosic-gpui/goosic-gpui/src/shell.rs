@@ -8,9 +8,9 @@ use std::time::Duration;
 use goosic_gpui::state::{Place, ShellState};
 use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
-    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
-    Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    decor, focus_navigation, focus_region, glass_surface, row_has_focus, themed, tokens, Artwork,
+    Button, ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView,
+    Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -765,7 +765,9 @@ impl Shell {
         }
         let field = self.find.read(cx).focus_handle().is_focused(window)
             || self.search.read(cx).is_typing(window, cx);
-        let bare = self.focus.is_focused(window) || self.full.read(cx).is_focused(window);
+        let bare = self.focus.is_focused(window)
+            || self.full.read(cx).is_focused(window)
+            || row_has_focus(window);
         let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
@@ -1802,5 +1804,31 @@ mod tests {
                 assert!(shell.search.read(cx).is_typing(window, cx), "full: {full}");
             });
         }
+    }
+
+    #[gpui::test]
+    fn space_on_a_song_of_the_page_is_the_windows(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        // Only a key that nothing in the window took gets this far.
+        let left = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _heard = cx.update(|_, cx| {
+            let left = left.clone();
+            cx.observe_keystrokes(move |_, _, _| left.set(left.get() + 1))
+        });
+        let mut rows = 0;
+        for stop in stops(cx) {
+            cx.update(|window, cx| window.focus(&stop, cx));
+            cx.run_until_parked();
+            let row = cx.update(|window, _| row_has_focus(window));
+            left.set(0);
+            cx.simulate_keystrokes("space");
+            assert_eq!(left.get(), usize::from(!row), "a control keeps its Space");
+            rows += usize::from(row);
+        }
+        // The two songs, and at least one of the sidebar's entries.
+        assert!(rows > 2, "{rows}");
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.state.read(cx).queue().entries.is_empty());
+        });
     }
 }

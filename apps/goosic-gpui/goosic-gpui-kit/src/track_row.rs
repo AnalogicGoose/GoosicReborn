@@ -6,6 +6,7 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Pixels, Role, Shared
 
 use crate::components::{draw_glyph, focus_ring, focus_state, picture, Artwork, OnClick};
 use crate::icons::Icon;
+use crate::keys::{is_space, ROW};
 use crate::motion::hover_fill;
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
@@ -15,8 +16,8 @@ pub enum Lead {
     Cover(Artwork),
 }
 
-/// Pressing it once selects it and twice plays it; Return and Space play it, and Up and Down move
-/// between rows. The number or cover becomes a Play button under the pointer, and a speaker on
+/// Pressing it once selects it and twice plays it; Return plays it, Space is left to the window, and
+/// Up and Down move between rows. The number or cover becomes a Play button under the pointer, and a speaker on
 /// the song that is playing.
 #[derive(IntoElement)]
 pub struct TrackRow {
@@ -284,12 +285,13 @@ impl RenderOnce for TrackRow {
             .py(padding(numbered))
             .rounded(Radius::ROW)
             .track_focus(&focus)
+            .key_context(ROW)
             .when(chosen, |row| row.bg(colors.selection))
             .when(!chosen, |row| {
                 row.child(hover_fill(&id, Radius::ROW, hover))
             })
             .on_click(move |event, window, cx| {
-                if event.is_keyboard() || event.click_count() == 2 {
+                if event.is_keyboard() && !is_space(event) || event.click_count() == 2 {
                     play(event, window, cx);
                 }
             })
