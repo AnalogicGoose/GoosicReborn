@@ -418,7 +418,7 @@ impl Player {
 
     // ---- The system's media controls ------------------------------------------------------------
 
-    fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
+    pub fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
         let state = self.state.read(cx);
         MediaSnapshot {
             track: self.song.clone(),
@@ -640,6 +640,10 @@ impl Player {
 
     pub fn can_toggle(&self) -> bool {
         self.song.is_some() && self.host.is_some()
+    }
+
+    pub fn can_start_restored(&self) -> bool {
+        self.generation.is_none() && !self.leasing && self.can_toggle()
     }
 
     pub fn is_playing(&self) -> bool {

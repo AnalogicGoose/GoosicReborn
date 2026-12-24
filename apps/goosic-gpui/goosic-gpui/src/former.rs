@@ -119,6 +119,7 @@ fn from_windows(bytes: &[u8]) -> crate::preferences::Preferences {
         discord_status: bool,
         debug_mode: bool,
         efficiency_mode: bool,
+        close_to_tray: Option<bool>,
     }
     let theirs: Theirs = serde_json::from_slice(bytes).unwrap_or_default();
     crate::preferences::Preferences {
@@ -126,6 +127,7 @@ fn from_windows(bytes: &[u8]) -> crate::preferences::Preferences {
         discord_status: theirs.discord_status,
         debug_mode: theirs.debug_mode,
         performance_mode: theirs.efficiency_mode,
+        close_to_tray: theirs.close_to_tray.unwrap_or(true),
         ..Default::default()
     }
 }
@@ -165,9 +167,11 @@ mod tests {
             "materialTransparency":40}"#;
         let kept = from_windows(kept);
         assert_eq!(kept.recent_searches, ["one"]);
-        assert!(kept.discord_status && !kept.debug_mode);
+        assert!(kept.discord_status && !kept.debug_mode && kept.close_to_tray);
         assert!(!kept.performance_mode);
         assert!(from_windows(br#"{"efficiencyMode":true}"#).performance_mode);
+        let off = from_windows(br#"{"closeToTray":false}"#);
+        assert!(!off.close_to_tray);
         assert_eq!(from_windows(b"{"), Default::default());
     }
 }
