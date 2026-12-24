@@ -137,6 +137,12 @@ struct Load {
 }
 
 impl Load {
+    /// Whether a song that sounds may be hidden. The page can still report the old level after the
+    /// listener has turned the volume to 0, and must not be hidden again for it.
+    fn may_hide(&self) -> bool {
+        self.settings.settled() && self.gain.is_none_or(|gain| gain > 0.)
+    }
+
     /// Whether the document holds some other video by now, so that Play has to load the song again.
     fn play_needs_reload(&self, generation: u64) -> bool {
         self.moved_on && self.generation == generation
@@ -621,7 +627,7 @@ fn main() {
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
                         current.gain = Some(volume);
-                        // Before the sound goes, not half a second after.
+                        // Before the sound goes, not once the page has said so.
                         if volume <= 0. {
                             drawing::tell(view, current.drawing.show());
                         }
@@ -660,8 +666,8 @@ fn main() {
                 if let Some(view) = &web_view {
                     let seen = match &accepted {
                         Ok(event) => {
-                            let set_up = current.settings.settled();
-                            current.drawing.report(event, set_up, Instant::now())
+                            let may_hide = current.may_hide();
+                            current.drawing.report(event, may_hide, Instant::now())
                         }
                         Err(_) => current.drawing.show(),
                     };
@@ -1181,6 +1187,27 @@ mod tests {
         settings.answered(Setting::SongVersion, "song");
         assert!(settings.due(now + Duration::from_secs(2)).is_empty());
         assert!(settings.settled());
+    }
+
+    #[test]
+    fn a_report_from_before_the_volume_went_to_0_does_not_hide_the_page_again() {
+        let mut load = loaded();
+        load.drawing = drawing::Drawing::new(true);
+        (load.settings.automix, load.settings.song_version) = (0, 0);
+        load.gain = Some(0.5);
+        let body =
+            sample("abcdefghijk", 1, false).replace("\"currentTime\":0", "\"currentTime\":9");
+        let event = accept(&mut load, URL, &body).ok().expect("the song");
+        let report = |load: &mut Load| {
+            let may_hide = load.may_hide();
+            load.drawing.report(&event, may_hide, Instant::now())
+        };
+        assert_eq!(report(&mut load), Some(false));
+        load.gain = Some(0.);
+        assert_eq!(load.drawing.show(), Some(true));
+        assert_eq!(report(&mut load), None, "still the old level");
+        load.gain = Some(0.5);
+        assert_eq!(report(&mut load), Some(false));
     }
 
     #[test]

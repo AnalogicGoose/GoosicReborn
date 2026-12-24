@@ -30,8 +30,9 @@ impl Drawing {
 
     /// The page is hidden only while the song itself is heard, and seen in every other case: an
     /// advertisement plays as it always has, and Chromium stops a hidden video without sound.
-    /// `set_up` says that nothing is left to look for in the page, some of which it draws late.
-    pub fn report(&mut self, event: &BridgeEvent, set_up: bool, now: Instant) -> Option<bool> {
+    /// `may_hide` is false while something is left to look for in the page, some of which it draws
+    /// late and none of it unseen, and once the listener has asked for silence.
+    pub fn report(&mut self, event: &BridgeEvent, may_hide: bool, now: Instant) -> Option<bool> {
         let song = event.state == "playing"
             && !event.is_advertisement
             && event.current_time > 0.
@@ -43,7 +44,7 @@ impl Drawing {
         let hidden = self.hidden.is_some();
         // A seek or a slow stretch hides nothing, and is no reason to show the page either.
         let waiting = event.buffering.unwrap_or(false);
-        if !self.told || !hidden && (waiting || !set_up) {
+        if !self.told || !hidden && (waiting || !may_hide) {
             return None;
         }
         self.hidden = Some(now);
