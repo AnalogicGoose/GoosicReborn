@@ -16,6 +16,7 @@ mod bleed;
 mod covers;
 mod dialog;
 mod discord;
+mod fonts;
 mod former;
 mod frame;
 mod full_player;
@@ -78,6 +79,7 @@ fn main() {
         }
     });
     app.run(move |cx: &mut App| {
+        fonts::install(cx);
         artwork::install(cx);
         updater::install(cx);
         goosic_gpui_kit::init(cx);
