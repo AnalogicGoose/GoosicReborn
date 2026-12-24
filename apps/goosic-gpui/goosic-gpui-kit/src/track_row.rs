@@ -6,7 +6,7 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Pixels, Role, Shared
 
 use crate::components::{draw_glyph, focus_ring, focus_state, picture, Artwork, OnClick};
 use crate::icons::Icon;
-use crate::keys::{is_space, ROW};
+use crate::keys::{is_space, SONG};
 use crate::motion::hover_fill;
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
@@ -285,7 +285,7 @@ impl RenderOnce for TrackRow {
             .py(padding(numbered))
             .rounded(Radius::ROW)
             .track_focus(&focus)
-            .key_context(ROW)
+            .key_context(SONG)
             .when(chosen, |row| row.bg(colors.selection))
             .when(!chosen, |row| {
                 row.child(hover_fill(&id, Radius::ROW, hover))

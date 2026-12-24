@@ -133,6 +133,7 @@ impl QueuePanel {
             .explicit(track.explicit)
             .selected(current)
             .position(index + 1, queue.entries.len())
+            .song()
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.ask(cx, |state| state.jump_to(entry));
             }));

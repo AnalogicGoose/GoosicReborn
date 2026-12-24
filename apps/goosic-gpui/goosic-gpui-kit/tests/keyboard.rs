@@ -23,12 +23,12 @@ fn ready(cx: &mut TestAppContext) {
     });
 }
 
-/// A song on a page, a song in a list and a button, in Tab's order.
-struct Rows([Count; 3]);
+/// A song on a page, a song in a list, a list's other row and a button, in Tab's order.
+struct Rows([Count; 4]);
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let [song, entry, button] = self.0.clone().map(|count| {
+        let [song, pick, entry, button] = self.0.clone().map(|count| {
             move |_: &gpui::ClickEvent, _: &mut Window, _: &mut gpui::App| {
                 count.set(count.get() + 1)
             }
@@ -41,17 +41,18 @@ impl Render for Rows {
                 Lead::Cover(Artwork::Empty),
                 song,
             ))
+            .child(ListRow::new("pick", "Pick").song().on_click(pick))
             .child(ListRow::new("entry", "Entry").on_click(entry))
             .child(Button::new("button", "Button").on_click(button))
     }
 }
 
 #[gpui::test]
-fn enter_plays_a_row_and_space_only_presses_buttons(cx: &mut TestAppContext) {
+fn enter_presses_every_row_and_space_all_but_a_songs(cx: &mut TestAppContext) {
     ready(cx);
-    let counts: [Count; 3] = Default::default();
+    let counts: [Count; 4] = Default::default();
     let (_, cx) = cx.add_window_view(|_, _| Rows(counts.clone()));
-    for (place, by_space) in [0, 0, 1].into_iter().enumerate() {
+    for (place, by_space) in [0, 0, 1, 1].into_iter().enumerate() {
         cx.update(|window, cx| window.focus_next(cx));
         cx.run_until_parked();
         press(cx, "space");

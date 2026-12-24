@@ -8,7 +8,7 @@ use std::time::Duration;
 use goosic_gpui::state::{Place, ShellState};
 use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, glass_surface, row_has_focus, themed, tokens, Artwork,
+    decor, focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Artwork,
     Button, ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView,
     Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
@@ -767,7 +767,7 @@ impl Shell {
             || self.search.read(cx).is_typing(window, cx);
         let bare = self.focus.is_focused(window)
             || self.full.read(cx).is_focused(window)
-            || row_has_focus(window);
+            || song_has_focus(window);
         let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
@@ -1590,9 +1590,9 @@ fn fades(id: &'static str, content: impl IntoElement) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage};
+    use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage, CatalogShelf, ShelfLayout};
     use goosic_shell_support::catalog::{PageView, Track};
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -1809,6 +1809,22 @@ mod tests {
     #[gpui::test]
     fn space_on_a_song_of_the_page_is_the_windows(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        state.update(cx, |state, cx| {
+            let page = CatalogPage {
+                shelves: vec![CatalogShelf {
+                    id: "picks".into(),
+                    title: "Quick picks".into(),
+                    items: vec![song("three")],
+                    layout: ShelfLayout::List,
+                }],
+                tracks: vec![song("one"), song("two")],
+                ..Default::default()
+            };
+            state.page = Some(PageView::from_wire(&page));
+            cx.notify();
+        });
+        cx.run_until_parked();
         // Only a key that nothing in the window took gets this far.
         let left = std::rc::Rc::new(std::cell::Cell::new(0));
         let _heard = cx.update(|_, cx| {
@@ -1819,17 +1835,38 @@ mod tests {
         for stop in stops(cx) {
             cx.update(|window, cx| window.focus(&stop, cx));
             cx.run_until_parked();
-            let row = cx.update(|window, _| row_has_focus(window));
+            let row = cx.update(|window, _| song_has_focus(window));
             left.set(0);
             cx.simulate_keystrokes("space");
             assert_eq!(left.get(), usize::from(!row), "a control keeps its Space");
             rows += usize::from(row);
         }
-        // The two songs, and at least one of the sidebar's entries.
-        assert!(rows > 2, "{rows}");
+        assert_eq!(rows, 3, "the two songs and the quick pick, not the sidebar");
         shell.read_with(cx, |shell, cx| {
             assert!(shell.state.read(cx).queue().entries.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn space_on_a_sidebar_entry_opens_it(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let route = |shell: &Shell, cx: &gpui::App| shell.state.read(cx).route.clone();
+        let liked = Place::Entity {
+            entity: EntityReference::Playlist("LM".into()),
+            title: "Liked Music".into(),
+        };
+        for stop in stops(cx) {
+            cx.update(|window, cx| window.focus(&stop, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("space");
+            let keystroke = Keystroke::parse("space").unwrap();
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            if shell.read_with(cx, route) == liked.key() {
+                break;
+            }
+        }
+        assert_eq!(shell.read_with(cx, route), liked.key());
     }
 
     #[gpui::test]

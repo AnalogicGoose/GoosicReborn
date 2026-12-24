@@ -20,7 +20,7 @@ use gpui::{
 
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
-use crate::keys::{is_space, ROW};
+use crate::keys::{is_space, SONG};
 use crate::motion::{self, blend, follow, hover_fill, touched, Marker, Touched};
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
@@ -1397,8 +1397,7 @@ const ENTRY_PADDING: Pixels = px(7.);
 const ENTRY_ICON: Pixels = px(19.);
 const ENTRY_GAP: Pixels = px(10.);
 
-/// One line in a list: a song in a playlist, a sidebar entry, a search result. Return presses it;
-/// Space is left to the window.
+/// One line in a list: a song in a playlist, a sidebar entry, a search result.
 #[derive(IntoElement)]
 pub struct ListRow {
     id: ElementId,
@@ -1417,6 +1416,7 @@ pub struct ListRow {
     selected: bool,
     marked: Option<Marker>,
     position: Option<(usize, usize)>,
+    song: bool,
     on_click: Option<OnClick>,
 }
 
@@ -1439,8 +1439,16 @@ impl ListRow {
             selected: false,
             marked: None,
             position: None,
+            song: false,
             on_click: None,
         }
+    }
+
+    /// Pressing the row plays a song: Return does it too, and Space is left to the window, which
+    /// pauses with it. Any other row is a button, which both press.
+    pub fn song(mut self) -> Self {
+        self.song = true;
+        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -1536,6 +1544,7 @@ impl RenderOnce for ListRow {
         let hover = theme.colors.fill_hover;
         let on_click = self.on_click;
         let interactive = on_click.is_some();
+        let song = self.song;
         let (focus, ring) = focus_state(&self.id, window, cx);
         let entry = self.icon.is_some() && !self.compact;
         let (height, radius) = if entry {
@@ -1591,14 +1600,14 @@ impl RenderOnce for ListRow {
                 row.child(hover_fill(&id, radius, hover))
                     .cursor_pointer()
                     .track_focus(&focus)
-                    .key_context(ROW)
+                    .when(song, |row| row.key_context(SONG))
             })
             .when(interactive && ring, |row| {
                 row.child(focus_ring(&theme, radius))
             })
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| {
-                    if !is_space(event) {
+                    if !(song && is_space(event)) {
                         handler(event, window, cx);
                     }
                 })

@@ -6,7 +6,7 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, row_has_focus, Icon, IconButton, Motion, Size, Slider, Space,
+    artwork, focus_navigation, song_has_focus, Icon, IconButton, Motion, Size, Slider, Space,
     TextRole, Theme,
 };
 use gpui::{
@@ -294,7 +294,7 @@ impl Render for MiniPlayer {
         )
         .on_key_down(
             cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
-                let control = !mini.focus.is_focused(window) && !row_has_focus(window);
+                let control = !mini.focus.is_focused(window) && !song_has_focus(window);
                 let mac = cfg!(target_os = "macos");
                 if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
                     let keys = keys.clone();

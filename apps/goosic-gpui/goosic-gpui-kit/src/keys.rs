@@ -30,20 +30,20 @@ pub fn focus_region<E: InteractiveElement>(part: E, order: isize) -> E {
     part.tab_index(order).tab_stop(false).tab_group()
 }
 
-/// The key context of a list's rows.
-pub(crate) const ROW: &str = "GoosicRow";
+/// The key context of a song's row.
+pub(crate) const SONG: &str = "GoosicSong";
 
-/// Whether the keyboard is on a row of a list. Return opens or plays a row; Space there is the
-/// window's, which pauses or plays the music with it as it does with nothing in focus. A click
-/// leaves the keyboard on the row, so a row that took Space would start the song just chosen again.
-pub fn row_has_focus(window: &Window) -> bool {
+/// Whether the keyboard is on a song's row. Return plays the song; Space there is the window's,
+/// which pauses or plays the music with it as it does with nothing in focus. A click leaves the
+/// keyboard on the row, so a row that took Space would start the song just chosen again.
+pub fn song_has_focus(window: &Window) -> bool {
     window
         .context_stack()
         .last()
-        .is_some_and(|context| context.contains(ROW))
+        .is_some_and(|context| context.contains(SONG))
 }
 
-/// GPUI turns Space into a press as it does Return; to a row it is not one.
+/// GPUI turns Space into a press as it does Return; to a song's row it is not one.
 pub(crate) fn is_space(event: &ClickEvent) -> bool {
     matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space)
 }
