@@ -41,7 +41,12 @@ pub fn fades_for(offset: f32, max_offset: f32) -> Fades {
 
 /// The default room under the content for the player pill floating over it.
 pub fn default_bottom_inset() -> Pixels {
-    Size::PLAYER_HEIGHT + Size::PLAYER_BOTTOM_CLEARANCE + Space::L
+    player_bottom_inset(Size::PLAYER_SINGLE_ROW_MINIMUM)
+}
+
+/// Content must scroll clear of either player height, plus its bottom margin and normal gap.
+pub fn player_bottom_inset(available: Pixels) -> Pixels {
+    Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::L
 }
 
 #[derive(IntoElement)]
@@ -273,5 +278,15 @@ mod tests {
     #[test]
     fn default_bottom_inset_clears_the_player() {
         assert_eq!(f32::from(default_bottom_inset()), 64. + 12. + 16.);
+    }
+
+    #[test]
+    fn bottom_inset_follows_the_player_at_its_layout_breakpoint() {
+        assert_eq!(player_bottom_inset(px(539.)), px(102. + 12. + 16.));
+        assert_eq!(player_bottom_inset(px(540.)), px(64. + 12. + 16.));
+        // Window minimum and docked sidebar + inspector leave the player in its stacked form.
+        for available in [452., 400., 436.] {
+            assert_eq!(player_bottom_inset(px(available)), px(130.));
+        }
     }
 }

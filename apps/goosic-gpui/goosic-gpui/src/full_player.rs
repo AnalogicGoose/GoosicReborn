@@ -278,8 +278,12 @@ impl FullPlayer {
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
             let button = IconButton::new(id, icon, label)
                 .size(Size::TRANSPORT)
+                .selected(on)
                 .on_click(press);
-            let light = Theme::new(false);
+            let mut light = theme.with_appearance(false);
+            // The travelling marker is the selection fill; keep the button's semantics but
+            // do not draw a second selection surface on top of that marker.
+            light.colors.selection = light.colors.selection.opacity(0.);
             if on {
                 div()
                     .relative()

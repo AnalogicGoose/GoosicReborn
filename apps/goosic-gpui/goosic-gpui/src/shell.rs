@@ -958,8 +958,7 @@ impl Shell {
                 scale: window.scale_factor(),
             });
         let showing = showing.filter(|showing| {
-            let library = matches!(showing.place, Place::Library(_));
-            settled && !wants_account && (library || !showing.page.is_empty())
+            settled && !wants_account && page::show_empty_or_populated(showing.place, showing.page)
         });
 
         let query = match &place {
@@ -1026,7 +1025,7 @@ impl Shell {
                     &page_theme,
                 )]
             }
-            _ if loading => page::loading(place.as_ref(), insets),
+            _ if loading => page::loading(place.as_ref(), insets, width),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
                 wants_more = state.next_cursor.is_some()
@@ -1170,7 +1169,10 @@ impl Shell {
         };
         let mut scroller = ScrollView::new("page", title.clone())
             .track(self.scroll.clone())
-            .content_insets(top, goosic_gpui_kit::scroll::default_bottom_inset());
+            .content_insets(
+                top,
+                goosic_gpui_kit::scroll::player_bottom_inset(self.placement.available()),
+            );
         // The song's artwork behind the page has no one colour the edge could fade to.
         let art_behind = (!is_artist)
             .then(|| {
@@ -1441,11 +1443,7 @@ impl Render for Shell {
             }
         };
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
-            let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
-                Size::PLAYER_STACKED_HEIGHT
-            } else {
-                Size::PLAYER_HEIGHT
-            };
+            let player = Size::player_height(available);
             let pick = choose.clone();
             let content = match panel {
                 Panel::Lyrics => fades("side-lyrics", self.lyrics.clone()),
