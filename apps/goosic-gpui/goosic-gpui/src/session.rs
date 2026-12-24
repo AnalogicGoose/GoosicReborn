@@ -421,6 +421,8 @@ impl Session {
     fn choose_from_mini(&mut self, choice: Choice, cx: &mut Context<Self>) {
         match choice {
             Choice::ShowMain => self.open_or_focus_main(cx),
+            // The Mac quits from its menu bar, so its choices have no Quit.
+            #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.quit(cx),
             Choice::Shortcut(pressed) => {
                 if let Some(main) = &self.main {
