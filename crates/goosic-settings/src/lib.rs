@@ -12,6 +12,7 @@ pub mod legacy;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -367,15 +368,27 @@ impl SettingsStore {
         }
         let encoded = serde_json::to_vec_pretty(&self.document)
             .map_err(|error| SettingsError::Unwritable(std::io::Error::other(error)))?;
-        let temporary = self.path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&temporary).map_err(SettingsError::Unwritable)?;
-        file.write_all(&encoded)
-            .and_then(|()| sync(&file))
-            .map_err(SettingsError::Unwritable)?;
-        drop(file);
-        std::fs::rename(&temporary, &self.path).map_err(SettingsError::Unwritable)?;
-        Ok(())
+        // Two Goosics can be open, a beta beside the stable one. Were they to write one temporary
+        // file, either could put the other's half into place, and that reads as damaged.
+        static WRITTEN: AtomicU64 = AtomicU64::new(0);
+        let temporary = self.path.with_extension(format!(
+            "json.{}-{}.tmp",
+            std::process::id(),
+            WRITTEN.fetch_add(1, Ordering::Relaxed)
+        ));
+        write(&temporary, &encoded)
+            .and_then(|()| std::fs::rename(&temporary, &self.path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&temporary);
+                SettingsError::Unwritable(error)
+            })
     }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    sync(&file)
 }
 
 /// Waits until the disk has the file. A file system that has no such thing still keeps settings.
@@ -561,6 +574,21 @@ mod tests {
                 .unwrap();
             assert_eq!(store(directory.path()).preferences().volume, 0.25);
         }
+    }
+
+    /// Another Goosic's half-written file would be put into place as this one's, and the next to
+    /// open it would find it damaged.
+    #[test]
+    fn saving_leaves_alone_what_another_goosic_is_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let theirs = directory.path().join("settings.json.tmp");
+        std::fs::write(&theirs, "half").unwrap();
+        store(directory.path())
+            .update(PreferencesPatch::default())
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(theirs).unwrap(), "half");
+        let files = std::fs::read_dir(directory.path()).unwrap().count();
+        assert_eq!(files, 2, "nothing half written is left behind");
     }
 
     #[cfg(target_os = "linux")]
