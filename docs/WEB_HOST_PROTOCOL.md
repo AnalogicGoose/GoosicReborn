@@ -56,6 +56,10 @@ shell takes neither for a refusal; its start watch decides, by the samples. A lo
 sample at all has no player in it to refuse the song, so it is taken for a page that never
 arrived. After a `playback.play` for a song not yet heard, the host asks the page again when it reports `paused`, a few times at most.
 
+A page whose process died or hangs says nothing, and the host does not notice either. While a song
+should be sounding the shell therefore takes 15 seconds without a sample for a dead page, and loads
+the song again at its place, once. An advertisement is only said to have stalled.
+
 `playback.load` may carry `title`, the song's catalog title. The official page can leave
 the granted song for a video of its own. Two reports in a row about another video, from the
 document and lease of the current load, are the page having moved. The host pauses it at

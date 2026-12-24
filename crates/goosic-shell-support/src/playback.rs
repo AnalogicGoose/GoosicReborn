@@ -120,6 +120,10 @@ pub const STALL_AFTER: Duration = Duration::from_secs(12);
 /// A fresh page loads paused and is nudged once, which takes well under this.
 pub const UNREQUESTED_PAUSE_AFTER: Duration = Duration::from_secs(5);
 
+/// How long a page that should be sounding may report nothing at all before it is taken for dead.
+/// It reports twice a second for as long as it has a player, also while it buffers.
+pub const SILENT_AFTER_SECONDS: f64 = 15.0;
+
 /// Playback the listener wanted that the official page stopped delivering.
 ///
 /// YouTube can stop sending a song partway through: its stream switches to a status that carries
@@ -128,7 +132,8 @@ pub const UNREQUESTED_PAUSE_AFTER: Duration = Duration::from_secs(5);
 /// for a song the listener never paused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackInterruption {
-    /// The page says it is playing, but its clock has not moved for [`STALL_AFTER`].
+    /// The page says it is playing, but its clock has not moved for [`STALL_AFTER`], or it has
+    /// said nothing for [`SILENT_AFTER_SECONDS`].
     Stalled,
     /// The page stopped, or emptied itself, without the listener pausing it.
     StoppedByPage,
@@ -183,6 +188,9 @@ pub struct WatchSample<'a> {
 /// Feed it every believed sample with [`PlaybackWatch::observe`], and [`PlaybackWatch::reset`] it
 /// for each new load. It decides nothing about authority and requests nothing from the page: it
 /// only tells the shell when to say that playback stopped, and when that is no longer true.
+///
+/// A page whose process died sends no sample to observe, so a shell also calls
+/// [`PlaybackWatch::silent`] about once a second while the song should be sounding.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlaybackWatch {
     last_position: Option<f64>,
@@ -192,6 +200,8 @@ pub struct PlaybackWatch {
     /// playing at zero and then sit paused there for as long as loading takes, and that is not the
     /// page stopping.
     played: bool,
+    /// Seconds since the page last reported.
+    silence: f64,
     current: Option<PlaybackInterruption>,
 }
 
@@ -214,6 +224,28 @@ impl PlaybackWatch {
     /// The interruption in force, if any.
     pub fn interruption(&self) -> Option<PlaybackInterruption> {
         self.current
+    }
+
+    /// The page reported, whatever it said. Called as a report arrives, not once it is acknowledged:
+    /// a slow service is not a dead page.
+    pub fn reported(&mut self) {
+        self.silence = 0.0;
+    }
+
+    /// `passed` more seconds went by. Answers whether the page has been silent for so long that it
+    /// is taken for dead, which is a stall. A step longer than a computer that is awake takes
+    /// starts the count over, so that the page has its time after waking too.
+    pub fn silent(&mut self, passed: f64) -> bool {
+        if passed > LONGEST_STEP_SECONDS {
+            self.silence = 0.0;
+            return false;
+        }
+        self.silence += passed;
+        if self.silence < SILENT_AFTER_SECONDS {
+            return false;
+        }
+        self.current = Some(PlaybackInterruption::Stalled);
+        true
     }
 
     pub fn observe(&mut self, sample: &WatchSample, now: Instant) -> WatchChange {
@@ -339,6 +371,18 @@ impl StallRecovery {
     /// loading and not yet as stopped.
     pub fn recovering(&self) -> bool {
         self.reseeked_at.is_some()
+    }
+
+    /// The page reports nothing any more, as [`PlaybackWatch::silent`] found. A seek means nothing
+    /// to it, so only the one fresh load is left. An advertisement is only said to have stopped.
+    pub fn page_died(&mut self, is_advertisement: bool, position: f64) -> StallStep {
+        self.reseeked_at = None;
+        if is_advertisement || self.reloaded {
+            self.gave_up = true;
+            return StallStep::GiveUp;
+        }
+        self.reloaded = true;
+        StallStep::Reload { position }
     }
 
     /// Called with every believed sample: `stalled` is whether [`PlaybackWatch::interruption`] is
@@ -912,7 +956,7 @@ pub const NO_REPORT_GIVE_UP_AFTER_SECONDS: f64 = 45.0;
 /// deadline, so without a limit the asking could go on for ever.
 pub const START_ASKS: u8 = 3;
 
-/// The most that one step of the watch counts as silence. Steps come every second, so a longer gap
+/// The most that one step of a watch counts as silence. Steps come every second, so a longer gap
 /// is the computer asleep: Windows' clock goes on meanwhile, and the page does not.
 const LONGEST_STEP_SECONDS: f64 = 2.0;
 
@@ -1675,6 +1719,45 @@ mod tests {
             StallStep::Wait
         );
         assert!(!recovery.recovering());
+    }
+
+    #[test]
+    fn a_page_that_reports_nothing_is_dead_after_fifteen_seconds() {
+        let mut watch = PlaybackWatch::default();
+        for _ in 0..3 {
+            assert!((0..14).all(|_| !watch.silent(1.0)));
+            // Any report will do.
+            watch.reported();
+        }
+        assert!((0..14).all(|_| !watch.silent(1.0)));
+        assert!(watch.silent(1.0));
+        assert_eq!(watch.interruption(), Some(PlaybackInterruption::Stalled));
+        // It was only slow: its clock moving again ends that like any stall.
+        let back = watch.observe(&watch_sample("playing", 31.0), Instant::now());
+        assert_eq!(back, WatchChange::Recovered);
+    }
+
+    #[test]
+    fn a_page_has_its_time_again_after_the_computer_slept() {
+        let mut watch = PlaybackWatch::default();
+        assert!((0..14).all(|_| !watch.silent(1.0)));
+        assert!(!watch.silent(28_800.0));
+        assert!((0..14).all(|_| !watch.silent(1.0)));
+        assert!(watch.silent(1.0));
+    }
+
+    #[test]
+    fn a_dead_page_is_loaded_again_once_and_an_advertisement_never() {
+        let mut recovery = StallRecovery::default();
+        let reload = StallStep::Reload { position: 30.0 };
+        assert_eq!(recovery.page_died(false, 30.0), reload);
+        // It played again and died again.
+        recovery.step(false, false, 31.0, Instant::now());
+        assert_eq!(recovery.page_died(false, 32.0), StallStep::GiveUp);
+        assert!(recovery.gave_up() && !recovery.recovering());
+        recovery.reset();
+        assert_eq!(recovery.page_died(true, 5.0), StallStep::GiveUp);
+        assert_eq!(recovery.page_died(false, 30.0), reload);
     }
 
     #[test]
