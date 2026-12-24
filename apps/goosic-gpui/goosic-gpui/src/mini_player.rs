@@ -441,6 +441,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_volume_keys_on_a_song_change_the_volume(cx: &mut TestAppContext) {
+        let (_mini, pressed, cx) = open(cx);
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let song = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("secondary-up secondary-down");
+        assert_eq!(*pressed.borrow(), [Shortcut::Louder, Shortcut::Quieter]);
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), song);
+        cx.simulate_keystrokes("up");
+        assert_ne!(cx.update(|window, cx| window.focused(cx)), song);
+    }
+
+    #[gpui::test]
     fn space_on_a_song_pauses_and_enter_plays_it(cx: &mut TestAppContext) {
         let (mini, pressed, cx) = open(cx);
         cx.update(|window, cx| window.focus_prev(cx));

@@ -1806,6 +1806,25 @@ mod tests {
         assert_ne!(focused(cx), menu);
     }
 
+    #[gpui::test]
+    fn the_volume_keys_leave_the_keyboard_on_a_song(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx);
+        let mut songs = 0;
+        for stop in stops(cx) {
+            cx.update(|window, cx| window.focus(&stop, cx));
+            cx.run_until_parked();
+            if !cx.update(|window, _| song_has_focus(window)) {
+                continue;
+            }
+            songs += 1;
+            cx.simulate_keystrokes("secondary-up secondary-down");
+            assert_eq!(focused(cx).as_ref(), Some(&stop));
+            cx.simulate_keystrokes("down");
+            assert_ne!(focused(cx), Some(stop));
+        }
+        assert_eq!(songs, 2);
+    }
+
     /// Chooses Full-Screen Player, the last thing in the player's More.
     fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| {

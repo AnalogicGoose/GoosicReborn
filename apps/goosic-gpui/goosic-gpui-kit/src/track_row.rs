@@ -296,6 +296,10 @@ impl RenderOnce for TrackRow {
                 }
             })
             .on_key_down(|event, window, cx| {
+                // With a modifier they are the window's, such as the volume.
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "down" => window.focus_next(cx),
                     "up" => window.focus_prev(cx),

@@ -183,8 +183,8 @@ impl QueuePanel {
                     match key.key.as_str() {
                         "up" if key.modifiers.alt => panel.shift(entry, true, cx),
                         "down" if key.modifiers.alt => panel.shift(entry, false, cx),
-                        "up" => window.focus_prev(cx),
-                        "down" => window.focus_next(cx),
+                        "up" if !key.modifiers.modified() => window.focus_prev(cx),
+                        "down" if !key.modifiers.modified() => window.focus_next(cx),
                         "delete" | "backspace" if !current => {
                             panel.ask(cx, |state| state.remove_from_queue(entry))
                         }
