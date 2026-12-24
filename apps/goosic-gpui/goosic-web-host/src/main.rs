@@ -1141,6 +1141,30 @@ mod tests {
         ));
     }
 
+    /// `play()` makes an element say it is playing before it has any data, and the page may still
+    /// swap its source. Asking it to play must not end there.
+    #[test]
+    fn a_page_that_has_no_data_yet_is_not_heard_playing() {
+        let mut load = loaded();
+        let mut body: serde_json::Value =
+            serde_json::from_str(&sample("abcdefghijk", 1, false)).unwrap();
+        body["buffering"] = true.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(!load.heard_playing, "nothing has played");
+        body["sequence"] = 2.into();
+        body["buffering"] = false.into();
+        body["currentTime"] = 1.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(load.heard_playing);
+    }
+
+    #[test]
+    fn an_advertisement_is_heard_playing() {
+        let mut load = loaded();
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 1, true)).is_ok());
+        assert!(load.heard_playing);
+    }
+
     #[test]
     fn the_page_settings_are_asked_for_until_they_answer() {
         let now = Instant::now();
