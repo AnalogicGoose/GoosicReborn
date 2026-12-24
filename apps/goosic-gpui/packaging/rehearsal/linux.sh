@@ -4,6 +4,7 @@
 #
 # Usage: bash linux.sh <AppImage, or the folder it unpacks to> <folder for screenshots>
 set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 image=$(readlink -f "$1"); mkdir -p "$2"; shots=$(readlink -f "$2")
 failures=0
 check() { if eval "$2"; then echo "ok      $1"; else echo "FAILED  $1"; failures=$((failures + 1)); fi; }
@@ -65,8 +66,29 @@ export GOOSIC_DEMO_SONG=dQw4w9WgXcQ
 run 2-guest-playing
 sleep 50; shot 2-guest-playing
 check 'it is still running' 'pgrep -x goosic > /dev/null'
+sleep 25; shot 2b-guest-25s-later
+python3 "$here/close_window.py" Goosic; closed=$?
+check 'the main window was asked to close' '[ "$closed" -eq 0 ]'
+sleep 5
+check 'the main window closed' '! python3 "$here/close_window.py" --find Goosic'
+sleep 40
+check 'closing the window leaves Goosic running' 'pgrep -x goosic > /dev/null'
+check 'closing the window leaves its web host running' 'pgrep -f libexec/goosic-web-host > /dev/null'
+shot 2c-window-closed
+timeout 20 "$HOME/Goosic.AppImage" > "$shots/2d-reopen.log" 2>&1
+sleep 10; shot 2d-reopened-after-45s-closed
+check 'opening it again brings the window back' 'python3 "$here/close_window.py" --find Goosic'
+sleep 30; shot 2e-30s-after-reopen
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 pkill -x goosic; sleep 3
+for view in changelog whats-new; do
+    unset GOOSIC_DEMO_SONG
+    GOOSIC_SHOW=$view run 4-$view
+    sleep 30; shot 4-$view
+    pkill -x goosic; sleep 3
+done
+echo "== font warnings: $(cat "$shots"/*.log "$HOME/.config/goosic/logs/"*.log 2>/dev/null | grep -c 'failed to load font')"
+cat "$shots"/*.log "$HOME/.config/goosic/logs/"*.log 2>/dev/null | grep 'failed to load font' | sort | uniq -c | head
 if [ -f "$image" ]; then
     echo '== The new app updating itself'
     unset GOOSIC_DEMO_SONG
