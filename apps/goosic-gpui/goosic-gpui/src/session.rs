@@ -749,7 +749,12 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::player::Progress;
 
     #[test]
     fn background_policy_checks_quitting_preference_and_tray() {
@@ -760,8 +765,8 @@ mod tests {
         assert!(keeps_running_on_close(false, true, false, false));
     }
 
-    #[gpui::test]
-    fn session_keeps_state_when_main_window_closes_and_reopens(cx: &mut gpui::TestAppContext) {
+    /// A session with no service or web host behind it.
+    fn start(cx: &mut TestAppContext) -> Entity<Session> {
         std::env::set_var("GOOSIC_SERVICE_PATH", "/nowhere/goosic-service");
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
@@ -771,8 +776,157 @@ mod tests {
             Preferences::hold(cx);
             cx.set_global(goosic_gpui_kit::Theme::new(false));
         });
+        cx.update(Session::start)
+    }
 
-        let session = cx.update(Session::start);
+    fn song(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            video_id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        }
+    }
+
+    /// The window with a song in its player, which `accept` then plays.
+    fn listening(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let session = start(cx);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        // Nothing moves, or how often a part is built would hang on how fast the machine is.
+        cx.update(|window, cx| {
+            let mut theme = cx.global::<goosic_gpui_kit::Theme>().clone();
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            window.refresh();
+        });
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        player.update(cx, |player, cx| player.show(Some(&song("one")), cx));
+        sample(&shell, 1, Progress::at("playing", 1.), cx);
+        (shell, cx)
+    }
+
+    fn sample(shell: &Entity<Shell>, at: u64, progress: Progress, cx: &mut VisualTestContext) {
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        player.update(cx, |player, cx| player.accept(at, progress, cx));
+        cx.run_until_parked();
+    }
+
+    /// How often the page, the sidebar and the bar are built while `act` runs.
+    fn built(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        act: impl FnOnce(&mut VisualTestContext),
+    ) -> [usize; 3] {
+        let before = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        act(cx);
+        cx.run_until_parked();
+        let after = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        std::array::from_fn(|part| after[part] - before[part])
+    }
+
+    /// Twenty samples, ten seconds of music, starting after `from`.
+    fn play_on(shell: &Entity<Shell>, from: u64, cx: &mut VisualTestContext) {
+        for at in from + 1..=from + 20 {
+            sample(shell, at, Progress::at("playing", at as f64 * 0.5), cx);
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_bar_is_built_again_while_a_song_moves(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let (state, player) = shell.read_with(cx, |shell, _| {
+            (shell.state_entity().clone(), shell.player_entity().clone())
+        });
+        // The tray, the menu bar, Discord, the media controls, the lyrics and the full and mini
+        // players hear the player itself, every time.
+        let told = Rc::new(Cell::new((0, 0)));
+        let _heard = cx.update(|_, cx| {
+            let (of_state, of_player) = (told.clone(), told.clone());
+            [
+                cx.observe(&state, move |_, _| {
+                    let (states, players) = of_state.get();
+                    of_state.set((states + 1, players));
+                }),
+                cx.observe(&player, move |_, _| {
+                    let (states, players) = of_player.get();
+                    of_player.set((states, players + 1));
+                }),
+            ]
+        });
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx)), [0, 0, 20]);
+        assert_eq!(told.get(), (0, 20));
+
+        let turned = built(&shell, cx, |cx| {
+            for step in 1..=20 {
+                let to = f64::from(step) / 20.;
+                player.update(cx, |player, cx| player.set_volume_position(to, cx));
+            }
+        });
+        assert_eq!(turned, [0, 0, 20]);
+    }
+
+    #[gpui::test]
+    fn the_page_hears_what_it_shows_of_the_player(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        let paused = built(&shell, cx, |cx| {
+            sample(&shell, 2, Progress::at("paused", 2.), cx);
+        });
+        assert_eq!(paused, [1, 1, 1]);
+        let played = built(&shell, cx, |cx| {
+            sample(&shell, 3, Progress::at("playing", 2.), cx);
+        });
+        assert_eq!(played, [1, 1, 1]);
+        // At once, not with the next sample.
+        let pressed = built(&shell, cx, |cx| {
+            player.update(cx, |player, cx| player.toggle(cx));
+        });
+        assert_eq!(pressed, [1, 1, 1]);
+        let another = built(&shell, cx, |cx| {
+            player.update(cx, |player, cx| {
+                player.song = Some(song("two"));
+                cx.notify();
+            });
+        });
+        assert_eq!(another, [1, 1, 1]);
+
+        // What an advertisement holds back is the state's, and it says so as one starts and ends.
+        let mut advertisement = Progress::at("playing", 3.);
+        advertisement.advertisement = true;
+        for (at, progress) in [(4, advertisement), (5, Progress::at("playing", 3.))] {
+            let changed = built(&shell, cx, |cx| sample(&shell, at, progress, cx));
+            assert_eq!(changed, [1, 1, 1]);
+        }
+    }
+
+    #[gpui::test]
+    fn the_page_waits_under_the_full_player_and_is_up_to_date_after_it(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let full = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.choose(Choice::FullPlayer, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        full(cx);
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx))[..2], [0, 0]);
+        assert_ne!(built(&shell, cx, full)[..2], [0, 0]);
+        // It is built once more to be kept, and replayed from then on.
+        play_on(&shell, 21, cx);
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 41, cx)), [0, 0, 20]);
+    }
+
+    #[gpui::test]
+    fn session_keeps_state_when_main_window_closes_and_reopens(cx: &mut gpui::TestAppContext) {
+        let session = start(cx);
         let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
 
         let first = cx.add_window(|window, cx| Shell::new(session.clone(), window, cx));

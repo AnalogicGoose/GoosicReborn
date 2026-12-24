@@ -55,10 +55,31 @@ pub enum Panel {
     UpNext,
 }
 
+/// What the page shows of the player. The rest moves with every sample and is the bar's to follow.
+#[derive(PartialEq, Eq)]
+struct Playing {
+    song: Option<(String, Option<String>)>,
+    playing: bool,
+    can_toggle: bool,
+}
+
+impl Playing {
+    fn of(player: &Player) -> Self {
+        let song = player.song.as_ref();
+        Self {
+            song: song.map(|song| (song.video_id.clone(), song.thumbnail.clone())),
+            playing: player.is_playing(),
+            can_toggle: player.can_toggle(),
+        }
+    }
+}
+
 pub struct Shell {
     session: Entity<Session>,
     state: Entity<ShellState>,
     player: Entity<Player>,
+    /// What the page was last built from.
+    playing: Playing,
     /// The page the scroll position belongs to.
     shown: String,
     hero: Option<Hero>,
@@ -86,8 +107,9 @@ pub struct Shell {
     sight: Sight,
     placement: Placement,
     page_layer: Entity<Layer>,
-    controls_layer: Entity<Layer>,
-    /// The full player hid both of them in the last frame.
+    bar_layer: Entity<Layer>,
+    sidebar_layer: Entity<Layer>,
+    /// The full player hid all of them in the last frame.
     covered: bool,
     notice: Option<SharedString>,
     notices: u64,
@@ -122,31 +144,45 @@ impl Placement {
     }
 }
 
-/// A part of the window drawn again only when the shell itself changes. Lyrics sung word by word
+/// A part of the window drawn again only when the shell itself changes, or for the player's bar the
+/// player, whose samples come about twice a second while music plays. Lyrics sung word by word
 /// and the full player's colours move many times a second, and what stands beside or beneath them
 /// is replayed as it was instead of being built and laid out for each of their frames.
 struct Layer {
     shell: WeakEntity<Shell>,
     draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement,
-    _shell: Subscription,
+    #[cfg(test)]
+    built: usize,
+    _heard: Vec<Subscription>,
 }
 
 impl Layer {
     fn new(
         draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement,
+        player: Option<&Entity<Player>>,
         cx: &mut Context<Shell>,
     ) -> Entity<Self> {
         let shell = cx.entity();
-        cx.new(|cx| Self {
-            shell: shell.downgrade(),
-            draw,
-            _shell: cx.observe(&shell, |_, _, cx| cx.notify()),
+        cx.new(|cx| {
+            let mut heard = vec![cx.observe(&shell, |_, _, cx| cx.notify())];
+            heard.extend(player.map(|player| cx.observe(player, |_, _, cx| cx.notify())));
+            Self {
+                shell: shell.downgrade(),
+                draw,
+                #[cfg(test)]
+                built: 0,
+                _heard: heard,
+            }
         })
     }
 }
 
 impl Render for Layer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.built += 1;
+        }
         let draw = self.draw;
         let drawn = self.shell.update(cx, |shell, cx| draw(shell, window, cx));
         div().relative().size_full().children(drawn.ok())
@@ -199,7 +235,13 @@ impl Shell {
         cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
-            cx.observe(&player, |_, _, cx| cx.notify()),
+            cx.observe(&player, |shell, player, cx| {
+                let playing = Playing::of(player.read(cx));
+                if shell.playing != playing {
+                    shell.playing = playing;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&session, |shell, _, notice: &Notice, cx| {
                 shell.say(notice.0.clone(), cx);
             }),
@@ -247,10 +289,13 @@ impl Shell {
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let bar_layer = Layer::new(Self::player_bar, Some(&player), cx);
+        let playing = Playing::of(player.read(cx));
         let mut shell = Self {
             session: session.clone(),
             state,
             player,
+            playing,
             shown,
             hero: None,
             about_open: false,
@@ -280,8 +325,9 @@ impl Shell {
                 reserved: px(0.),
                 panel: px(0.),
             },
-            page_layer: Layer::new(Self::page, cx),
-            controls_layer: Layer::new(Self::controls, cx),
+            page_layer: Layer::new(Self::page, None, cx),
+            bar_layer,
+            sidebar_layer: Layer::new(Self::sidebar, None, cx),
             covered: false,
             notice: None,
             notices: 0,
@@ -381,6 +427,13 @@ impl Shell {
     #[cfg(test)]
     pub fn player_entity(&self) -> &Entity<Player> {
         &self.player
+    }
+
+    /// How many times the page, the sidebar and the player's bar have been built.
+    #[cfg(test)]
+    pub fn builds(&self, cx: &gpui::App) -> [usize; 3] {
+        let layers = [&self.page_layer, &self.sidebar_layer, &self.bar_layer];
+        layers.map(|layer| layer.read(cx).built)
     }
 
     /// Development only: plays the page, then moves near the end of the first song, so what
@@ -1260,13 +1313,33 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The player and the sidebar, over the page.
-    fn controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The player, over the page.
+    fn player_bar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let available = self.placement.available();
+        focus_region(div().id("player-region"), 2)
+            .absolute()
+            .bottom(Size::PLAYER_BOTTOM_CLEARANCE)
+            .left(self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE)
+            .w(available)
+            .flex()
+            .justify_center()
+            .child(PlayerBar {
+                player: self.player.clone(),
+                state: self.state.clone(),
+                available,
+                volume_open: self.volume_open.clone(),
+                panel: self.panel,
+                choose: Self::chooser(cx),
+            })
+            .into_any_element()
+    }
+
+    /// The sidebar, over the page and, while it floats, over the player.
+    fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Placement {
             form,
             docked,
             floated,
-            reserved,
             ..
         } = self.placement;
         let shell = cx.entity().downgrade();
@@ -1301,23 +1374,6 @@ impl Shell {
             });
         });
 
-        let available = self.placement.available();
-        let player = focus_region(div().id("player-region"), 2)
-            .absolute()
-            .bottom(Size::PLAYER_BOTTOM_CLEARANCE)
-            .left(reserved + Size::PLAYER_SIDE_CLEARANCE)
-            .w(available)
-            .flex()
-            .justify_center()
-            .child(PlayerBar {
-                player: self.player.clone(),
-                state: self.state.clone(),
-                available,
-                volume_open: self.volume_open.clone(),
-                panel: self.panel,
-                choose,
-            });
-
         // The rail is there until a wider form has taken its place.
         let forms = [
             (Form::Rail, 1. - docked.max(floated)),
@@ -1340,7 +1396,6 @@ impl Shell {
 
         div()
             .size_full()
-            .child(player)
             .when(form == Form::Overlay, |root| {
                 root.child(
                     div()
@@ -1554,7 +1609,8 @@ impl Render for Shell {
                 .when(covered, |under| under.invisible())
                 .child(layer(&self.page_layer))
                 .children(side)
-                .child(layer(&self.controls_layer)),
+                .child(layer(&self.bar_layer))
+                .child(layer(&self.sidebar_layer)),
         )
         .children(full)
         .child(self.menus.clone())
