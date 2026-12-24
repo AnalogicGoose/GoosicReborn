@@ -13,6 +13,7 @@ use crate::appearance;
 use crate::menus::Kind;
 use crate::page::{cover, Choice, Insets, OnChoose};
 use crate::preferences::Preferences;
+use crate::updater::Updates;
 
 const START_PAGES: [(&str, &str); 4] = [
     ("last", "Where I left off"),
@@ -42,7 +43,7 @@ fn update_button(_: UpdateChannel, _: &App) -> Option<Button> {
 
 #[cfg(not(target_os = "macos"))]
 fn update_button(channel: UpdateChannel, cx: &App) -> Option<Button> {
-    use crate::updater::{self, Status, Updates};
+    use crate::updater::{self, Status};
     if !updater::updates_itself() {
         return None;
     }
@@ -56,6 +57,40 @@ fn update_button(channel: UpdateChannel, cx: &App) -> Option<Button> {
             .disabled(updates.busy())
             .on_click(move |_, _, cx| updater::check(channel, true, cx)),
     })
+}
+
+/// Why the web page is all this copy offers.
+const WEB_PAGE_ONLY: &str = if option_env!("GOOSIC_VERSION").is_none() {
+    "Development builds don’t update themselves."
+} else if cfg!(windows) {
+    "This copy can’t update itself. Install Goosic with Setup, and updates install from here."
+} else if cfg!(target_os = "linux") {
+    "This copy can’t update itself. Keep the AppImage in a folder you can change, and updates install from here."
+} else {
+    "This copy can’t update itself."
+};
+
+/// The version with the one button that updates it. The web page has a row of its own: next to the
+/// updater it was taken for the update itself, but it stays within reach, because it is the way out
+/// that works when the updater is what went wrong.
+fn version_rows(channel: UpdateChannel, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+    let version = format!("Goosic {VERSION}");
+    let page = releases_page(channel);
+    let web = Button::new("releases", "Download from GitHub…")
+        .on_click(move |_, _, cx| cx.open_url(page));
+    let Some(update) = update_button(channel, cx) else {
+        return vec![row(version, Some(WEB_PAGE_ONLY), web, theme)];
+    };
+    let words = cx.global::<Updates>().words().map(Into::into);
+    vec![
+        row_saying(version, words, update, theme),
+        row(
+            "Trouble updating?",
+            Some("Get the newest release from its web page and install it yourself."),
+            web,
+            theme,
+        ),
+    ]
 }
 
 fn group(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
@@ -229,7 +264,6 @@ pub fn page(
     }
 
     let tint = appearance::glass_tint(cx);
-    let releases = releases_page(UpdateChannel::parse(&channel));
     let mut general = vec![
         row(
             "Open Goosic to",
@@ -349,22 +383,8 @@ pub fn page(
             ),
             theme,
         ),
-        row_saying(
-            format!("Goosic {VERSION}"),
-            cx.global::<crate::updater::Updates>()
-                .words()
-                .map(Into::into),
-            div()
-                .flex()
-                .gap(Space::S)
-                .children(update_button(UpdateChannel::parse(&channel), cx))
-                .child(
-                    Button::new("releases", "Download Latest…")
-                        .on_click(move |_, _, cx| cx.open_url(releases)),
-                ),
-            theme,
-        ),
     ]);
+    general.extend(version_rows(UpdateChannel::parse(&channel), theme, cx));
     groups.push(group("General", general, theme));
 
     groups.push(group(
