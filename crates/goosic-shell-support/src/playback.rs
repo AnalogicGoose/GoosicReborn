@@ -833,6 +833,10 @@ pub const NO_REPORT_GIVE_UP_AFTER_SECONDS: f64 = 45.0;
 /// deadline, so without a limit the asking could go on for ever.
 pub const START_ASKS: u8 = 3;
 
+/// The most that one step of the watch counts as silence. Steps come every second, so a longer gap
+/// is the computer asleep: Windows' clock goes on meanwhile, and the page does not.
+const LONGEST_STEP_SECONDS: f64 = 2.0;
+
 /// How many songs in a row may be given up on, with nothing heard in between, before Goosic stays
 /// on the last. By then the songs are not the likely cause, and the next would fail the same way.
 pub const REFUSALS_IN_A_ROW: u8 = 3;
@@ -930,6 +934,7 @@ impl StartWatch {
     /// Called about once a second, with the seconds since the wait began.
     pub fn step(&mut self, waited: f64, started: bool, listener_took_over: bool) -> StartStep {
         let passed = waited - std::mem::replace(&mut self.stepped_at, waited);
+        let passed = passed.min(LONGEST_STEP_SECONDS);
         if std::mem::take(&mut self.says_playing) && !started && !listener_took_over {
             if self.nudged && self.asks < START_ASKS {
                 self.fresh_silence();
@@ -1284,6 +1289,25 @@ mod start_watch_tests {
         assert_eq!(asks.count(), usize::from(START_ASKS), "{acts:?}");
     }
 
+    /// On Windows the clock goes on while the computer sleeps, and the page does not.
+    #[test]
+    fn the_hours_a_computer_sleeps_are_not_the_page_s_silence() {
+        for (reported, waits_until) in [(true, 20), (false, 45)] {
+            let mut start = StartWatch::default();
+            start.begin();
+            if reported {
+                start.observe("paused", 0.0, false, false);
+            }
+            let slept = |second: u32| f64::from(second) + if second > 10 { 28_800.0 } else { 0.0 };
+            let ended = (0..60).find(|second| {
+                let step = start.step(slept(*second), false, false);
+                !matches!(step, StartStep::Wait | StartStep::Nudge)
+            });
+            let ended = ended.expect("an end");
+            assert!((waits_until - 2..=waits_until).contains(&ended), "{ended}");
+        }
+    }
+
     #[test]
     fn a_pause_after_buffering_has_its_own_ask_and_deadline() {
         // Paused for 6 s, buffering for 60 s, then paused from second 66.
@@ -1317,18 +1341,23 @@ mod start_watch_tests {
 
     #[test]
     fn an_advertisement_that_does_not_start_is_never_skipped() {
+        // What twenty seconds without another report come to.
+        let silence = |watch: &mut StartWatch| {
+            let steps = (0..=20).map(|second| watch.step(f64::from(second), false, false));
+            steps.last().unwrap()
+        };
         let mut watch = StartWatch::default();
         for _ in 0..4 {
             watch.begin();
             watch.observe("paused", 0.0, false, true);
             let kept = StartStep::Keep(StartProblem::Advertisement);
-            assert_eq!(watch.step(20.0, false, false), kept);
+            assert_eq!(silence(&mut watch), kept);
         }
         // The song after it is a song like any other.
         watch.begin();
         watch.observe("paused", 0.0, false, true);
         watch.observe("paused", 0.0, false, false);
-        assert_eq!(watch.step(20.0, false, false), StartStep::Skip);
+        assert_eq!(silence(&mut watch), StartStep::Skip);
     }
 
     #[test]
