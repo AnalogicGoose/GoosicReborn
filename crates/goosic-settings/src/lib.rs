@@ -394,11 +394,19 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Waits until the disk has the file. A file system that has no such thing still keeps settings.
 /// The GPUI shell's `files.rs` does the same for its own.
 fn sync(file: &std::fs::File) -> std::io::Result<()> {
-    use std::io::ErrorKind::{InvalidInput, Unsupported};
     match file.sync_all() {
-        Err(error) if matches!(error.kind(), Unsupported | InvalidInput) => Ok(()),
+        Err(error) if cannot_sync(&error) => Ok(()),
         result => result,
     }
+}
+
+/// A Mac asks the disk itself, and a home folder on a server can answer that with "not a terminal",
+/// which Rust has no kind for. The number means something else on Windows.
+fn cannot_sync(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    const ENOTTY: i32 = 25;
+    matches!(error.kind(), Unsupported | InvalidInput)
+        || cfg!(unix) && error.raw_os_error() == Some(ENOTTY)
 }
 
 #[cfg(test)]
@@ -597,6 +605,15 @@ mod tests {
         let cannot = std::fs::File::open("/dev/null").unwrap();
         assert!(cannot.sync_all().is_err());
         assert!(sync(&cannot).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_fails_is_not_one_that_cannot_sync() {
+        let answers = |code| cannot_sync(&std::io::Error::from_raw_os_error(code));
+        assert!(answers(25), "a Mac's home folder on a server");
+        assert!(!answers(5), "a failing disk");
+        assert!(!answers(28), "a full disk");
     }
 
     fn legacy_database(directory: &Path) -> PathBuf {
