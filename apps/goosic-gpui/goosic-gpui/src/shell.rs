@@ -1740,6 +1740,33 @@ mod tests {
         assert!(hears(&shell, cx));
     }
 
+    #[gpui::test]
+    fn return_deletes_nothing_once_the_question_was_handed_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let asks = [
+            Ask::Delete("PL1".into(), "Mix".into()),
+            Ask::SignOut("1".into(), "Someone".into()),
+        ];
+        for ask in asks {
+            for handed_back in [false, true] {
+                let ask = ask.clone();
+                shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+                cx.run_until_parked();
+                if handed_back {
+                    cx.update(|window, cx| window.blur(cx));
+                    cx.run_until_parked();
+                }
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let asking = shell.read_with(cx, |shell, _| shell.dialog.is_some());
+                assert_eq!(asking, handed_back);
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        }
+    }
+
     /// Chooses Full-Screen Player, the last thing in the player's More.
     fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| {

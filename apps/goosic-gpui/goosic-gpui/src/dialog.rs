@@ -54,6 +54,8 @@ pub struct Dialog {
     pending_scroll: Option<usize>,
     focus: FocusHandle,
     focused: bool,
+    /// It was given the keyboard back, in the middle of whatever was being typed.
+    handed_back: bool,
     on_close: Rc<dyn Fn(&mut Window, &mut gpui::App)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -254,14 +256,23 @@ impl Dialog {
             pending_scroll: None,
             focus: cx.focus_handle(),
             focused: false,
+            handed_back: false,
             on_close,
             _subscriptions: subscriptions,
         }
     }
 
     /// Gives the keyboard to the question itself, when what had it inside is gone.
-    pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handed_back = true;
         window.focus(&self.focus, cx);
+    }
+
+    /// Whether Return with nothing in focus answers yes. What takes something away stops
+    /// listening for it once the keyboard was handed back: that Return may have been meant for
+    /// what is gone. Its buttons and Escape still answer.
+    fn takes_return(&self) -> bool {
+        !(self.handed_back && matches!(self.ask, Ask::Delete(..) | Ask::SignOut(..)))
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -393,7 +404,9 @@ impl Render for Dialog {
                         // Nothing under a question hears the keyboard.
                         match event.keystroke.key.as_str() {
                             "escape" => dialog.dismiss(window, cx),
-                            "enter" if dialog.focus.is_focused(window) => dialog.accept(window, cx),
+                            "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
+                                dialog.accept(window, cx)
+                            }
                             _ => {}
                         }
                         cx.stop_propagation();
