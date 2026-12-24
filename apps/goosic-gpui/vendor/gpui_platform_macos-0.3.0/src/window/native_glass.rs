@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
     NSView, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 
@@ -56,8 +56,14 @@ struct Place {
     radius: f64,
     dark: bool,
     clear: bool,
+    /// Whether this is the sidebar's material rather than a control's.
+    sidebar: bool,
     opacity: f64,
 }
+
+/// The kind of glass AppKit gives the sidebar of an `NSSplitViewController` on macOS 27.3. It has
+/// no lens or rim, and in the active window the colour of what stands beside it glows in.
+const SIDEBAR_VARIANT: isize = 18;
 
 impl Place {
     fn new(shape: Bounds<ScaledPixels>, radius: ScaledPixels, params: GlassParams, scale: f64) -> Self {
@@ -68,6 +74,7 @@ impl Place {
             radius: points(radius).min(width / 2.).min(height / 2.),
             dark: params.dark_tint,
             clear: params.tint < 1.,
+            sidebar: params.sidebar_page.is_some(),
             opacity: f64::from(params.opacity),
         }
     }
@@ -81,7 +88,8 @@ impl Place {
             .zip(other.frame)
             .map(|(here, there)| (here - there).abs())
             .sum();
-        moved + if self.clear == other.clear { 0. } else { 1e6 }
+        let same = self.clear == other.clear && self.sidebar == other.sidebar;
+        moved + if same { 0. } else { 1e6 }
     }
 }
 
@@ -234,6 +242,15 @@ impl GlassView {
             }
             if changed(|place| f64::from(place.clear)) {
                 let _: () = msg_send![&*self.view, setStyle: place.clear as isize];
+            }
+            // No public name exists for the sidebar's glass outside a split view. Where AppKit no
+            // longer answers to this one, the sidebar stays regular glass.
+            let sel = sel!(set_variant:);
+            if last.map_or(place.sidebar, |last| last.sidebar != place.sidebar)
+                && self.view.respondsToSelector(sel)
+            {
+                let variant = if place.sidebar { SIDEBAR_VARIANT } else { 0 };
+                let _: () = msg_send![&*self.view, set_variant: variant];
             }
             if changed(|place| f64::from(place.dark)) {
                 let name = if place.dark {

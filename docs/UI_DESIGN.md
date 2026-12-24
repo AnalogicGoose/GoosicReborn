@@ -718,7 +718,9 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   column of its own, begins it further in.
 - **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
-  its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
+  its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
+  system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
+  and not the regular glass of a control, which is lighter and takes in no colour.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
