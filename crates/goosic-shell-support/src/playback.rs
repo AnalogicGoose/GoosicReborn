@@ -918,7 +918,6 @@ impl StartWatch {
     ) -> bool {
         if self.advertisement.replace(is_advertisement).is_none() {
             self.fresh_silence();
-            self.asks = 0;
         }
         self.says_playing |= state == "playing";
         let started = has_started(state, position, buffering, is_advertisement);
@@ -1266,6 +1265,23 @@ mod start_watch_tests {
         let acts = watch(&mut StartWatch::default(), says);
         let (nudge, skip) = (StartStep::Nudge, StartStep::Skip);
         assert_eq!(acts, [(4, nudge), (33, nudge), (49, skip)]);
+    }
+
+    /// The ask made before the page was there counts like the others.
+    #[test]
+    fn a_late_page_is_asked_no_more_often_than_another() {
+        let says = (0..200).map(|second| match second {
+            0..30 => None,
+            _ if second % 6 == 5 => Some("playing"),
+            _ => Some("paused"),
+        });
+        let acts = watch(&mut StartWatch::default(), says);
+        assert!(
+            matches!(acts.last(), Some((_, StartStep::Skip))),
+            "{acts:?}"
+        );
+        let asks = acts.iter().filter(|(_, act)| *act == StartStep::Nudge);
+        assert_eq!(asks.count(), usize::from(START_ASKS), "{acts:?}");
     }
 
     #[test]
