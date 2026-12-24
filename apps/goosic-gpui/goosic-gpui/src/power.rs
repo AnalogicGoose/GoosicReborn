@@ -1,0 +1,246 @@
+//! Whether this computer is running on external power or battery.
+//!
+//! Used by Auto performance mode (live) and Auto graphics selection (at startup). When a platform
+//! cannot report its power state, it defaults to [`PowerSource::Ac`] so desktop machines and
+//! unsupported environments never lose visual quality or hardware acceleration.
+
+use std::time::Duration;
+
+use gpui::{App, Global};
+
+/// How often the shell polls power state in the background.
+const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// External power versus running on battery.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PowerSource {
+    #[default]
+    Ac,
+    Battery,
+}
+
+/// The current power source kept as a GPUI global so views update only when it changes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    pub source: PowerSource,
+}
+
+impl Global for Power {}
+
+impl Power {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global().copied().unwrap_or_default()
+    }
+
+    pub fn on_battery(cx: &App) -> bool {
+        Self::get(cx).source == PowerSource::Battery
+    }
+
+    fn take(self, cx: &mut App) {
+        if self != Self::get(cx) {
+            cx.set_global(self);
+        }
+    }
+}
+
+/// Installs the initial power source and begins watching for changes in the background.
+pub fn start(cx: &mut App, initial: PowerSource) {
+    cx.set_global(Power { source: initial });
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(POLL_INTERVAL).await;
+        let source = cx.background_executor().spawn(async { read() }).await;
+        cx.update(|cx| Power { source }.take(cx));
+    })
+    .detach();
+}
+
+/// Reads the power source again in the background (for example when a window becomes active).
+pub fn again(cx: &mut App) {
+    let read_task = cx.background_executor().spawn(async { read() });
+    cx.spawn(async move |cx| {
+        let source = read_task.await;
+        cx.update(|cx| Power { source }.take(cx));
+    })
+    .detach();
+}
+
+/// Reads the current power source synchronously.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn read() -> PowerSource {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return PowerSource::Ac;
+    };
+    let supplies: Vec<LinuxSupply> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let kind = std::fs::read_to_string(path.join("type")).ok()?;
+            let online = std::fs::read_to_string(path.join("online"))
+                .ok()
+                .and_then(|text| match text.trim() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                });
+            let status = std::fs::read_to_string(path.join("status"))
+                .ok()
+                .map(|text| text.trim().to_owned());
+            Some(LinuxSupply {
+                kind: kind.trim().to_owned(),
+                online,
+                status,
+            })
+        })
+        .collect();
+    classify_linux_supplies(&supplies)
+}
+
+#[cfg(windows)]
+pub fn read() -> PowerSource {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(out: *mut SystemPowerStatus) -> i32;
+    }
+
+    let mut status = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 255,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    // SAFETY: `status` is valid, properly aligned, and exclusively owned for the call.
+    let ok = unsafe { GetSystemPowerStatus(&mut status) != 0 };
+    if ok && status.ac_line_status == 0 {
+        PowerSource::Battery
+    } else {
+        PowerSource::Ac
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn read() -> PowerSource {
+    let output = std::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .output()
+        .ok();
+    match output.filter(|out| out.status.success()) {
+        Some(out) => parse_pmset(&String::from_utf8_lossy(&out.stdout)),
+        None => PowerSource::Ac,
+    }
+}
+
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+struct LinuxSupply {
+    kind: String,
+    online: Option<bool>,
+    status: Option<String>,
+}
+
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn classify_linux_supplies(supplies: &[LinuxSupply]) -> PowerSource {
+    let has_battery = supplies.iter().any(|supply| supply.kind == "Battery");
+    if !has_battery {
+        return PowerSource::Ac;
+    }
+    let has_mains = supplies.iter().any(|supply| supply.kind == "Mains");
+    if has_mains {
+        return if supplies
+            .iter()
+            .any(|supply| supply.kind == "Mains" && supply.online == Some(true))
+        {
+            PowerSource::Ac
+        } else {
+            PowerSource::Battery
+        };
+    }
+    if supplies
+        .iter()
+        .any(|supply| supply.kind == "Battery" && supply.status.as_deref() == Some("Discharging"))
+    {
+        PowerSource::Battery
+    } else {
+        PowerSource::Ac
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_pmset(output: &str) -> PowerSource {
+    if output.contains("'Battery Power'") {
+        PowerSource::Battery
+    } else {
+        PowerSource::Ac
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supply(kind: &str, online: Option<bool>, status: Option<&str>) -> LinuxSupply {
+        LinuxSupply {
+            kind: kind.to_owned(),
+            online,
+            status: status.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn linux_supplies_classify_desktop_ac_and_battery() {
+        assert_eq!(classify_linux_supplies(&[]), PowerSource::Ac);
+        assert_eq!(
+            classify_linux_supplies(&[supply("Mains", Some(false), None)]),
+            PowerSource::Ac
+        );
+        assert_eq!(
+            classify_linux_supplies(&[
+                supply("Mains", Some(true), None),
+                supply("Battery", None, Some("Charging")),
+            ]),
+            PowerSource::Ac
+        );
+        assert_eq!(
+            classify_linux_supplies(&[
+                supply("Mains", Some(false), None),
+                supply("Battery", None, Some("Discharging")),
+            ]),
+            PowerSource::Battery
+        );
+        assert_eq!(
+            classify_linux_supplies(&[supply("Battery", None, Some("Discharging"))]),
+            PowerSource::Battery
+        );
+        assert_eq!(
+            classify_linux_supplies(&[supply("Battery", None, Some("Charging"))]),
+            PowerSource::Ac
+        );
+    }
+
+    #[test]
+    fn pmset_output_identifies_battery_and_ac() {
+        assert_eq!(
+            parse_pmset("Now drawing from 'Battery Power'\n -InternalBattery-0\t80%"),
+            PowerSource::Battery
+        );
+        assert_eq!(
+            parse_pmset("Now drawing from 'AC Power'\n -InternalBattery-0\t100%"),
+            PowerSource::Ac
+        );
+        assert_eq!(parse_pmset(""), PowerSource::Ac);
+    }
+
+    #[test]
+    fn read_does_not_panic_on_this_machine() {
+        let _ = read();
+    }
+}

@@ -10,6 +10,7 @@ publish.workspace = true
 goosic-gpui-kit = { path = "../goosic-gpui-kit" }
 gpui.workspace = true
 gpui_platform.workspace = true
+gpui_renderer_wgpu = "=0.3.0"
 goosic-protocol.workspace = true
 goosic-shell-support.workspace = true
 anyhow.workspace = true

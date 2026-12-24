@@ -275,9 +275,12 @@ impl Shell {
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
+            cx.observe_global::<crate::power::Power>(|shell, cx| shell.retheme(cx)),
+            cx.observe_global::<crate::graphics::Graphics>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     crate::accessibility::again(cx);
+                    crate::power::again(cx);
                 }
             }),
             cx.observe_window_appearance(window, |shell, window, cx| {

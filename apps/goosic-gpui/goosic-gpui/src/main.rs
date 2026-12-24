@@ -22,6 +22,7 @@ mod former;
 mod frame;
 mod full_player;
 mod gallery;
+mod graphics;
 mod hero;
 mod logging;
 mod lyric_text;
@@ -37,6 +38,7 @@ mod page_art;
 mod paths;
 mod player;
 mod player_bar;
+mod power;
 mod preferences;
 mod queue_panel;
 mod saved_queue;
@@ -70,6 +72,9 @@ fn main() {
     logging::start();
     #[cfg(not(any(windows, target_os = "macos")))]
     former::bring_over();
+    let initial_prefs = preferences::Preferences::peek();
+    let initial_power = power::read();
+    graphics::configure_at_startup(&initial_prefs.graphics, initial_power);
     let app = application()
         .with_assets(goosic_gpui_kit::Assets)
         .with_quit_mode(gpui::QuitMode::Explicit);
@@ -88,6 +93,8 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        power::start(cx, initial_power);
+        graphics::install(initial_prefs.graphics.clone(), cx);
         accessibility::start(cx);
         if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
             gallery::open(cx);
