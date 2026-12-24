@@ -61,8 +61,8 @@ the granted song for a video of its own. Two reports in a row about another vide
 document and lease of the current load, are the page having moved. The host pauses it at
 once, because Rust granted one song. If the song had been heard, that was its end:
 `movedOn` with outcome `ended`. If not, the host compares the page's title with `title`.
-Another version of the same song is loaded in its place, under the same generation and at
-most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
+Another version of the same song is loaded in its place, under the same generation, from any
+`startPosition` not yet taken up and at most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
 `refused`, and the shell passes over the song. Neither event names the page's video or
 title. A later `playback.play` for that generation loads the granted song again from its
 beginning, because the document holds the page's own choice by then. After each load the host

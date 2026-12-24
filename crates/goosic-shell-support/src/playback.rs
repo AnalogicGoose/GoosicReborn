@@ -146,6 +146,23 @@ impl PlaybackInterruption {
             (Self::StoppedByPage, false) => "YouTube stopped. Choose the song again.",
         }
     }
+
+    /// Whether the page only paused, and still holds the song for Play to go on with. Pausing from
+    /// the system's own media controls looks like this where they are the web player's, and so does
+    /// its "still listening?" prompt. A page that emptied its player reports no length.
+    pub fn only_paused(self, duration: f64) -> bool {
+        self == Self::StoppedByPage && duration > 0.0
+    }
+
+    /// [`PlaybackInterruption::message`], for a shell that knows the last sample's `duration`: a
+    /// pause is not called a stop.
+    pub fn message_for(self, is_advertisement: bool, duration: f64) -> &'static str {
+        if self.only_paused(duration) && !is_advertisement {
+            "YouTube paused. Press Play again."
+        } else {
+            self.message(is_advertisement)
+        }
+    }
 }
 
 /// A sample as [`PlaybackWatch`] needs to see it.
@@ -371,6 +388,68 @@ impl StallRecovery {
 /// Where a reloaded song seeks back to once it plays, or `None` to let it start over.
 pub fn resume_position(position: f64) -> Option<f64> {
     (position.is_finite() && position > RESUME_FLOOR).then_some(position)
+}
+
+/// How far a song that was to go on from [`SongPlace`] may play from its start before that is taken
+/// for where it is. The page seeks as soon as it plays, so by then no seek is coming.
+const RETURNS_WITHIN_SECONDS: f64 = 10.0;
+
+/// Where the song is, kept when the page stops, so that Play goes on from there.
+///
+/// Only a song's own clock counts. A page that emptied its player reports 0, an advertisement has a
+/// clock of its own, and a song loaded again plays from its start for a moment before it seeks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SongPlace {
+    position: f64,
+    /// The song has been loaded again and has not been seen back at `position` yet.
+    returning: bool,
+}
+
+impl SongPlace {
+    /// Forgets the place: another song was chosen, or this one ended.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The listener or a recovery moves the song.
+    pub fn move_to(&mut self, position: f64) {
+        *self = Self {
+            position,
+            returning: false,
+        };
+    }
+
+    /// Whether there is a place to go back to.
+    pub fn is_kept(&self) -> bool {
+        resume_position(self.position).is_some()
+    }
+
+    /// The song is being loaded again: where it starts.
+    pub fn load(&mut self) -> f64 {
+        self.returning = self.is_kept();
+        resume_position(self.position).unwrap_or(0.0)
+    }
+
+    /// Where a seek in place belongs, for a page that says it is at `position`. One that has not
+    /// gone back yet stands near the start, and a seek there would take the place of its own.
+    pub fn seek_from(&self, position: f64) -> f64 {
+        if self.returning {
+            self.position
+        } else {
+            position
+        }
+    }
+
+    /// Takes in one believed sample.
+    pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+        if is_advertisement || !has_started(state, position, buffering, false) {
+            return;
+        }
+        let away = position < self.position - SEEK_LANDED_TOLERANCE_SECONDS;
+        if !(self.returning && away && position < RETURNS_WITHIN_SECONDS) {
+            self.move_to(position);
+        }
+    }
 }
 
 /// A position in `0..count` that differs from call to call. Not cryptographic, and it does not
@@ -1819,6 +1898,62 @@ mod tests {
         assert_eq!(watch.interruption(), None);
         let t1 = t0 + Duration::from_secs(14);
         assert!(feed(&mut watch, watch_sample("playing", 0.0), t1, 5.0, true).is_empty());
+    }
+
+    #[test]
+    fn a_place_is_kept_through_what_is_not_the_song() {
+        let mut place = SongPlace::default();
+        assert!(!place.is_kept());
+        place.observe("playing", 90.0, false, false);
+        // Emptied, paused, an advertisement's clock, and a new source with no data yet.
+        place.observe("paused", 0.0, false, false);
+        place.observe("playing", 5.0, false, true);
+        place.observe("playing", 0.0, true, false);
+        assert_eq!(place.load(), 90.0);
+        // The reloaded page plays from the start until it seeks, and may stop before that.
+        place.observe("playing", 0.6, false, false);
+        assert_eq!(place.load(), 90.0);
+        assert_eq!(place.seek_from(0.6), 90.0);
+        place.observe("playing", 89.0, false, false);
+        assert_eq!(place.seek_from(89.4), 89.4);
+        // Back. From here the song's clock is believed, wherever it goes.
+        place.observe("playing", 4.0, false, false);
+        assert_eq!(place.load(), 4.0);
+    }
+
+    #[test]
+    fn a_place_follows_a_song_that_never_went_back() {
+        let mut place = SongPlace::default();
+        place.move_to(90.0);
+        place.load();
+        place.observe("playing", 9.0, false, false);
+        assert_eq!(place.load(), 90.0);
+        place.observe("playing", 11.0, false, false);
+        assert_eq!(place.load(), 11.0);
+    }
+
+    #[test]
+    fn a_place_is_forgotten_with_its_song_and_a_short_one_is_not_kept() {
+        let mut place = SongPlace::default();
+        place.observe("playing", 1.5, false, false);
+        assert!(!place.is_kept());
+        assert_eq!(place.load(), 0.0);
+        place.move_to(f64::NAN);
+        assert_eq!(place.load(), 0.0);
+        place.move_to(90.0);
+        place.reset();
+        assert_eq!(place.load(), 0.0);
+    }
+
+    #[test]
+    fn a_pause_is_not_called_a_stop() {
+        let stopped = PlaybackInterruption::StoppedByPage;
+        let paused = stopped.message_for(false, 200.0);
+        assert!(paused.contains("paused") && paused.chars().count() <= 40);
+        assert_eq!(stopped.message_for(false, 0.0), stopped.message(false));
+        assert_eq!(stopped.message_for(true, 200.0), stopped.message(true));
+        let stalled = PlaybackInterruption::Stalled;
+        assert_eq!(stalled.message_for(false, 200.0), stalled.message(false));
     }
 
     #[test]
