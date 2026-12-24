@@ -15,6 +15,7 @@
 //! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
 //! never needs to host a web engine itself.
 
+mod drawing;
 #[cfg(any(not(target_os = "macos"), test))]
 mod former;
 mod input;
@@ -127,6 +128,7 @@ struct Load {
     stray: u32,
     moved_on: bool,
     settings: Settings,
+    drawing: drawing::Drawing,
     /// What Now Playing shows, kept for a document that was not ready to be told.
     #[cfg(target_os = "macos")]
     shown: Option<goosic_web_host::protocol::Shown>,
@@ -189,6 +191,11 @@ impl Settings {
             due.push((Setting::SongVersion, bridge::SONG_VERSION_SCRIPT));
         }
         due
+    }
+
+    /// Whether nothing is left to look for.
+    fn settled(&self) -> bool {
+        self.automix == 0 && self.song_version == 0
     }
 
     fn answered(&mut self, which: Setting, answer: &str) {
@@ -326,6 +333,7 @@ fn main() {
                 login::Session::tick(&mut session, &proxy);
                 reader.tick(profile.as_mut(), &library, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
+                    drawing::tell(view, current.drawing.tick(Instant::now()));
                     if let Some(pending) = &mut current.listener {
                         let now = Instant::now();
                         if let Some((id, script)) = pending.read(now) {
@@ -613,6 +621,10 @@ fn main() {
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
                         current.gain = Some(volume);
+                        // Before the sound goes, not half a second after.
+                        if volume <= 0. {
+                            drawing::tell(view, current.drawing.show());
+                        }
                         format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
                     Command::Seek {
@@ -645,6 +657,16 @@ fn main() {
                     return;
                 };
                 let accepted = accept(current, &url, &body);
+                if let Some(view) = &web_view {
+                    let seen = match &accepted {
+                        Ok(event) => {
+                            let set_up = current.settings.settled();
+                            current.drawing.report(event, set_up, Instant::now())
+                        }
+                        Err(_) => current.drawing.show(),
+                    };
+                    drawing::tell(view, seen);
+                }
                 if let (Some(view), false) = (&web_view, current.moved_on) {
                     for (which, script) in current.settings.due(Instant::now()) {
                         ask(
@@ -777,7 +799,9 @@ fn wake(
         .as_ref()
         .and_then(|l| l.listener.as_ref())
         .map(|p| p.deadline);
+    let drawing = load.as_ref().and_then(|l| l.drawing.wake());
     play.into_iter()
+        .chain(drawing)
         .chain(session.as_ref().map(login::Session::wake))
         .chain(reader.wake())
         .min()
@@ -916,6 +940,7 @@ fn start(
         stray: 0,
         moved_on: false,
         settings: Settings::new(Instant::now()),
+        drawing: drawing::Drawing::new(cfg!(windows)),
         #[cfg(target_os = "macos")]
         shown: None,
         #[cfg(target_os = "macos")]
@@ -1096,6 +1121,7 @@ mod tests {
             stray: 0,
             moved_on: false,
             settings: Settings::new(Instant::now()),
+            drawing: drawing::Drawing::new(cfg!(windows)),
             #[cfg(target_os = "macos")]
             shown: None,
             #[cfg(target_os = "macos")]
@@ -1146,6 +1172,7 @@ mod tests {
         let now = Instant::now();
         let mut settings = Settings::new(now);
         assert_eq!(settings.due(now).len(), 2);
+        assert!(!settings.settled());
         assert!(settings.due(now).is_empty(), "not again at once");
         settings.answered(Setting::Automix, "absent");
         settings.answered(Setting::SongVersion, "pending");
@@ -1153,6 +1180,7 @@ mod tests {
         settings.answered(Setting::Automix, "turned off");
         settings.answered(Setting::SongVersion, "song");
         assert!(settings.due(now + Duration::from_secs(2)).is_empty());
+        assert!(settings.settled());
     }
 
     #[test]
