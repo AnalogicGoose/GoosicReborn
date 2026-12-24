@@ -71,6 +71,12 @@ fn offers_window_menu(linux: bool, decorations: Decorations) -> bool {
     linux && matches!(decorations, Decorations::Client { .. })
 }
 
+/// A control standing on a [`drag_band`]. Windows takes every press on the band for its title bar,
+/// so whatever is to be clicked there has to hide the band from the pointer.
+pub fn on_band(control: impl IntoElement) -> Div {
+    div().occlude().child(control)
+}
+
 /// Whether nobody else draws Minimise, Maximise and Close.
 fn draws_caption(window: &Window) -> bool {
     cfg!(target_os = "windows")
@@ -257,6 +263,8 @@ pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{point, Entity, Modifiers, Render, StyleRefinement, TestAppContext};
+
     use super::*;
 
     #[test]
@@ -267,5 +275,48 @@ mod tests {
         assert!(offers_window_menu(true, ours));
         assert!(!offers_window_menu(true, Decorations::Server));
         assert!(!offers_window_menu(false, ours));
+    }
+
+    struct Band;
+
+    impl Render for Band {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let button = div().id("button").size(px(30.)).on_click(|_, _, _| {});
+            div()
+                .size_full()
+                .child(drag_band("band", window, cx).child(on_band(button).w(px(30.))))
+        }
+    }
+
+    /// Draws the band again only when it changes, as the shell does its page.
+    struct Kept(Entity<Band>);
+
+    impl Render for Kept {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let whole = StyleRefinement::default().size_full();
+            div()
+                .size_full()
+                .child(gpui::AnyView::from(self.0.clone()).cached(whole))
+        }
+    }
+
+    #[gpui::test]
+    fn a_band_moves_the_window_except_under_its_controls(cx: &mut TestAppContext) {
+        let (kept, cx) = cx.add_window_view(|_, cx| Kept(cx.new(|_| Band)));
+        // The second and third time, the band is the one drawn before.
+        for _ in 0..3 {
+            cx.simulate_mouse_move(point(px(200.), px(20.)), None, Modifiers::default());
+            let area = cx.update(|window, _| window.window_control_at_pointer());
+            assert!(matches!(area, Some(WindowControlArea::Drag)));
+            cx.simulate_mouse_move(point(px(15.), px(15.)), None, Modifiers::default());
+            let area = cx.update(|window, _| window.window_control_at_pointer());
+            assert!(area.is_none());
+            kept.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
     }
 }

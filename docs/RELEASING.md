@@ -5,12 +5,13 @@ There are two kinds of build here, and only one of them is a deployment.
 A **deployment** is `development` → `main`, described in [BRANCHING.md](BRANCHING.md). It is what
 "shipped" means, and it happens when the trunk is coherent on every platform it claims.
 
-A **test build** is a pre-release download for platform acceptance, such as a Linux-only
-`-linux-alpha.N` build published from `platform/linux`.
+A **test build** is a download for platform acceptance that no installed copy is offered. A push to
+`test-build/<anything>` makes one of every package; see *Replacing the native apps with the GPUI
+shell*. Earlier ones were published as `-macos-alpha.N` and `-linux-alpha.N` pre-releases.
 
 Every release carries all three platforms under one tag: the macOS app, the Windows installer
-and portable ZIP, and the Linux AppImage. All of them are the GPUI shell, built from the tag. A beta is
-experimental on all three, and its notes say what each platform's acceptance evidence is.
+and portable ZIP, and the Linux AppImage. Since 0.5.0 beta 1 all of them are the GPUI shell, built
+from the tag. A beta is experimental on all three, and its notes say what each platform's acceptance evidence is.
 
 ## The release cycle
 
@@ -40,8 +41,8 @@ the experimental channel.
 **From the freeze until the stable release, `development` takes fixes only.** A fix makes the
 release do what its notes already say. Any change a person would notice that the notes do not
 mention is a feature, however small. A feature that finishes during the freeze stays on its own
-branch and merges the day the release ships. The automatic merges down the branch tree keep its
-branch up to date in the meantime. This needs no extra long-lived branch: `release/<version>`
+branch and merges the day the release ships; bring `development` into it when it needs a fix from
+there or has a conflict. This needs no extra long-lived branch: `release/<version>`
 still lives only as long as the freeze pull request.
 
 **The fix days are for hands-on use.** Install the packaged beta on a Mac and a Windows machine
@@ -72,14 +73,13 @@ into `development`.
 previous version is still in its betas, a beta less than a day after the one before it, and a
 stable release less than three days after its last beta or with anything but documentation
 changed since that beta. The Release train workflow runs the same script on every pull request
-into `development` or a platform branch. While `development`'s version is a beta, it fails a
+into `development` or `platform/linux`. While `development`'s version is a beta, it fails a
 `feature/` branch that changes `crates/`, `apps/` or the Cargo files. A change to documentation,
 tools or workflows can still merge, because no listener runs it. An emergency the owner approves
 can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the `train-override`
 label on a pull request. Section 10 of AGENTS.md says no assistant sets either on its own.
 
-0.4.8 is the first train run this way: its features stop at beta 7, and the betas after it carry
-fixes only.
+0.4.8 is the first train run this way: its features stopped at beta 7.
 
 ## Making one
 
@@ -311,9 +311,10 @@ it means, because copies that learned the old meaning are out of reach.
 
 Settings also offers a way out that does not depend on any comparison being right. Windows has
 Reinstall latest, which installs the newest release of the chosen channel even when the copy already
-reports it. The Mac has Download Latest, which opens the
+reports it. The Mac, and the GPUI shell everywhere, open the
 release page, because Sparkle will not install a build that is not above the running one. None of
-them offers an older release.
+them offers an older release. In the GPUI shell the page is a row of its own, *Trouble updating?*,
+because beside the updater's button people took it for the update.
 
 ## Asking installed copies first
 
@@ -434,9 +435,10 @@ count. Green CI is necessary and nowhere near sufficient: CI proves the code com
 rules hold, and every gate below is something CI cannot see.
 
 **Every platform the release names has passed acceptance.** For macOS that means the acceptance
-matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build. Linux is either accepted, which means the open rows in
-[LINUX_SHELL.md](LINUX_SHELL.md) that belong to "a person" are closed and the release workflow
-builds its download, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
+matrix in [UI_DESIGN.md](UI_DESIGN.md) inspected on a packaged build, and the open rows of
+[`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md) closed. For Windows and Linux it means the
+checks in [`PARITY.md`](../apps/goosic-gpui/PARITY.md) seen on real machines. Linux is either
+accepted that way, or the 1.0 notes say plainly that Linux is not part of it. Shipping 1.0 with
 Linux left out is honest; implying it is included is not. The rule is the one a deployment
 already follows: a release claims only the platforms it has evidence for.
 
@@ -468,17 +470,17 @@ a user's "damaged app" report is not.
 workspace `version` in `Cargo.toml` all read `1.0.0`, and the notes live in `RELEASE_1.0.0.md`
 beside the earlier ones.
 
-Not every piece of open work is a gate. Moving the macOS and Windows shells onto
-`goosic-shell-support` instead of their own copies of the shared rules, and the features under
-*Worth doing next* in [FEATURE_PARITY.md](FEATURE_PARITY.md), can follow 1.0, because their absence
-does not make the app behave differently from what its notes promise.
+Not every piece of open work is a gate. The features under *Worth doing next* in
+[FEATURE_PARITY.md](FEATURE_PARITY.md) can follow 1.0, because their absence does not make the app behave differently from what its notes promise.
 
 ## Version names
 
-`v0.1.0-alpha.N` while the platforms are still being finished. The name is the tag, the release,
-and what the app reports; keep them the same so a bug report names something findable.
+The name is the tag, the release, and what the app reports: `v0.5.0-beta.1` is "0.5.0 beta 1"
+everywhere a person reads it. Keep them the same so a bug report names something findable. *Stable
+and experimental releases* has the scheme.
 
-Platform alphas can move ahead of the stable Windows release. The September 30 macOS build is
+The rest of this section records how platform alphas were made before every release carried all
+three platforms. The September 30 macOS build is
 `v0.2.4-macos-alpha.1`, with notes in [RELEASE_0.2.4_MACOS_ALPHA_1.md](RELEASE_0.2.4_MACOS_ALPHA_1.md).
 It is a test build from the source snapshot containing the native macOS changes, not a
 deployment to main. Tags containing `-macos-` deliberately do not run the combined release

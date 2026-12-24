@@ -18,16 +18,20 @@ credentials, cookies, and tokens before sharing them. Do not post credentials in
 ## Set up and make a change
 
 The [README](README.md#building-and-testing) lists the prerequisites and build commands.
-The Rust workspace is shared; the macOS shell is in `apps/goosic-swift`, and the Windows shell
-is in `apps/goosic-windows`. See the [Windows build notes](apps/goosic-windows/HANDOFF.md)
-and [Linux shell notes](docs/LINUX_SHELL.md) for platform details.
+The Rust workspace is shared. The app for macOS, Windows and Linux is in `apps/goosic-gpui`, and
+new work goes there. The SwiftUI app in `apps/goosic-swift` and the WinUI app in
+`apps/goosic-windows` are what stable releases still ship; they receive fixes only. See the
+[GPUI shell plan](docs/GPUI_SHELL_PLAN.md) and the
+[Windows build notes](apps/goosic-windows/HANDOFF.md) for details.
 
 Read [AGENTS.md](AGENTS.md) for project invariants and [docs/BRANCHING.md](docs/BRANCHING.md)
-for the branch workflow. For shared work, branch from `development` and target it with your pull
-request; Linux-only work targets `platform/linux`. Explain the problem, your change, and how you
+for the branch workflow. Branch from `development` and target it with your pull request, on every
+platform. While `development` is at a beta version it takes fixes only, so a feature waits until
+that version ships as stable. Explain the problem, your change, and how you
 tested it. Include screenshots or a recording for visual changes when possible.
 
 For application code changes, run `make test` where supported, along with any relevant platform
-checks. Changes that do not modify application code do not require app tests or builds; check
+checks. The GPUI shell is a workspace of its own, which `make test` does not cover:
+`cargo test --manifest-path apps/goosic-gpui/Cargo.toml --workspace`. Changes that do not modify application code do not require app tests or builds; check
 the changed material as appropriate. If a check needs a platform or account you do not have,
 say what you could not verify in the pull request. The maintainers can help with next steps.

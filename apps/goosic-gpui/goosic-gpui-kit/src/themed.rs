@@ -24,8 +24,9 @@ pub struct Themed {
 impl Themed {
     /// Components read the global while they are drawn, so it is swapped for as long as that takes.
     fn within<R>(&mut self, cx: &mut App, draw: impl FnOnce(&mut AnyElement, &mut App) -> R) -> R {
-        // Whoever asked for less motion asked for it everywhere.
+        // Whoever asked for less motion, or less work, asked for it everywhere.
         self.theme.reduce_motion = cx.global::<Theme>().reduce_motion;
+        self.theme.performance = cx.global::<Theme>().performance;
         std::mem::swap(cx.global_mut::<Theme>(), &mut self.theme);
         let result = draw(&mut self.child, cx);
         std::mem::swap(cx.global_mut::<Theme>(), &mut self.theme);

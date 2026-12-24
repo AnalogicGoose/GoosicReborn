@@ -1,5 +1,14 @@
 # Native-shell migration plan
 
+> **This plan is finished and has been succeeded.** It took Goosic from one SwiftCrossUI app to three
+> native shells, and everything it says about the service, the protocol and the invariants still
+> holds. The three shells do not: on 2026-12-20 and 2026-12-21 the owner chose one GPUI shell for
+> Windows, Linux and the Mac, which ships since 0.5.0 beta 1. Read
+> [GPUI_SHELL_PLAN.md](GPUI_SHELL_PLAN.md) for the shell being built now,
+> [BRANCHING.md](BRANCHING.md) for the branch model and [RELEASING.md](RELEASING.md) for packaging and
+> versions. This document is kept for the reasons behind the shared crates and the shells that stable
+> releases still ship.
+
 ## Decision
 
 GoosicReborn has removed SwiftCrossUI in favor of three native shells and retains one Rust backend. The macOS shell uses SwiftUI and AppKit, the Linux shell GTK 4 written in Rust, and the Windows shell WinUI 3 and WebView2. They are three renderers for one product, not three product forks. Every shell starts one private `goosic-service` child and speaks the existing versioned NDJSON protocol over inherited stdin and stdout.
@@ -60,25 +69,27 @@ Do not force UI state into Rust merely to remove Swift. Screens, focus, layout, 
 
 3. Complete the macOS SwiftUI shell. Replace remaining SwiftCrossUI-backed components and model observation while retaining the WebKit, AVFoundation, account, and media-control guarantees. Bundle the matching service inside the macOS application.
 
-   *Implemented.* `apps/goosic-swift` now contains only the native macOS shell, with Combine observation and native SwiftUI representables. Live Low Power Mode performance and packaged acceptance still need measurement.
+   *Done, and shipped on the stable channel.* `apps/goosic-swift` contains only the native macOS shell, with Combine observation and native SwiftUI representables.
 
 4. Build `apps/goosic-linux` beside the Swift shell. Start with catalog, search, queue, settings, and protocol transport. Then add WebKitGTK playback and account hosts, local audio, and media controls. The Swift Linux shell is only a temporary conformance reference and is deleted after GTK parity and packaging.
 
-   *Built, packaged acceptance pending.* The GTK app and its Flatpak now exist; [LINUX_SHELL.md](LINUX_SHELL.md) records the remaining live account and session checks. The Swift Linux reference has been deleted.
+   *Built, then superseded.* The GTK app and its Flatpak shipped in the Linux alphas and the 0.4.8 betas, and never reached the stable channel. [LINUX_SHELL.md](LINUX_SHELL.md) records it. The Swift Linux reference has been deleted.
 
 5. Build `apps/goosic-windows` around WinUI 3, WebView2, Windows media controls, and local audio. Do not claim Windows support until it passes the same fixtures and platform-host security checks.
 
-   *Started*, ahead of the Linux shell rather than after it, because that is the platform being worked on. `apps/goosic-windows` is a WinUI 3 application in C#: the icon rail, the transport in the caption bar, the named sidebar drawn over the content, and the catalog shelves render against the live service. Its transport to `goosic-service` is C#, because what a replacement shell implements is the protocol and its fixtures rather than any particular language's client.
+   *Done, and shipped on the stable channel.* `apps/goosic-windows` is a WinUI 3 application in C#: the icon rail, the transport in the caption bar, the named sidebar drawn over the content, and the catalog shelves render against the live service. Its transport to `goosic-service` is C#, because what a replacement shell implements is the protocol and its fixtures rather than any particular language's client.
 
    The rules are not restated in C#. `goosic-shell-support-ffi` exposes them over a C ABI the shell reaches through P/Invoke, which is step two's "only when a real use proves it valuable" arriving: the injected page scripts and the bridge validators are security-sensitive generated JavaScript and the checks that decide whether to believe the page, and a third copy of those is exactly the failure [SHELL_CONTRACT.md](SHELL_CONTRACT.md) describes. What crosses the boundary is every decision without a machine in it -- the scripts, the validators, the listening queue, the stateless rules beside it, the per-sample playback rules, advertisement recovery, the system media controls' projection, artwork hosts and cache keys, the playing cover's shape, an artist hero's height and tint, and catalog failure copy -- and never screens, focus or layout. What stays in each shell is what needs a machine: drawing, the WebView that plays, fetches that must run where the account's cookies live, and the operating system's own APIs.
 
-   The native Windows x64 app is released with official WebView2 playback, search, accounts and media controls. Local audio remains unavailable.
+   The native Windows x64 app is released with official WebView2 playback, search, accounts and media controls. Local audio was dropped from the plan when protocol 0.5.0 made Goosic online only.
 
 6. Remove the portable toolkit while keeping the native macOS Swift package.
 
    *Done.* SwiftCrossUI package dependencies, portable views, Linux Swift hosts, Windows stubs, C shims, backend-selection variables and the Swift Linux CI job have been removed. macOS builds through SwiftPM or its native Xcode projects. Toolkit removal does not establish live playback or performance acceptance on every platform; those gates remain explicit.
 
 ## Delivery, deployment, and CI
+
+This section is what was planned. What was built is simpler: every platform ships together under one tag and one version, and [RELEASING.md](RELEASING.md) describes it.
 
 Keep one product release line and protocol policy, but publish independent platform artifact revisions. For example, product `1.4.0` may contain macOS `1.4.0+3`, Linux `1.4.0+5`, and Windows `1.4.0+2`. A Linux-only shell fix publishes only a Linux package; the other platforms keep their current packages. Each package embeds its own compatible private service binary.
 
@@ -90,7 +101,7 @@ CI becomes path-aware. Rust, protocol, fixture, release-manifest, and shared pac
 
 ## Branches and document transition
 
-The five-branch model remains valid. Rust, protocol, fixture, release-manifest, and plan work is cross-platform work from `development`; native shell work comes from `platform/<os>`. A platform branch never introduces a shared protocol change first.
+The `platform/macos` and `platform/windows` branches this section relied on are retired; [BRANCHING.md](BRANCHING.md) has the current model. As planned, the five-branch model applied. Rust, protocol, fixture, release-manifest, and plan work is cross-platform work from `development`; native shell work comes from `platform/<os>`. A platform branch never introduces a shared protocol change first.
 
 Current documents remain the source of truth for what ships today. Each phase updates the relevant claim: architecture removes SwiftCrossUI constraints, content parity changes when a host genuinely lands, legacy compatibility preserves its GPL and credential guarantees, branching changes when CI and release workflows exist, and the README changes commands and supported-platform statements. This keeps the destination architecture from being represented as shipped work.
 
