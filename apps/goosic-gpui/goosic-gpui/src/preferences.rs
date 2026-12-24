@@ -147,4 +147,35 @@ mod tests {
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    /// A later build may keep a setting in another shape, as Performance mode is about to be, and
+    /// going back to this one must cost that setting alone.
+    #[test]
+    fn a_setting_of_another_shape_leaves_the_others_as_they_were() {
+        let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("shell.json");
+        std::fs::write(
+            &path,
+            br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
+                "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
+                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
+        )
+        .unwrap();
+        let read = Preferences::load(Some(&path));
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(
+            read,
+            Preferences {
+                recent_searches: vec!["one".into()],
+                glass_tint: Some(0.25),
+                reduce_transparency: true,
+                performance_mode: false,
+                debug_mode: true,
+                discord_status: true,
+                close_to_tray: false,
+                last_seen_version: Some("0.5.0-beta.2".into()),
+            }
+        );
+    }
 }

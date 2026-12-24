@@ -523,6 +523,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json at all");
     }
 
+    /// What a power cut can leave of a file that was renamed before it reached the disk: nothing,
+    /// or on NTFS the right length in zeros. There is nothing in either to protect.
+    #[test]
+    fn a_file_with_nothing_in_it_opens_as_defaults_and_is_written_again() {
+        for left in [&b""[..], &[0; 512][..]] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("settings.json");
+            std::fs::write(&path, left).unwrap();
+            let mut opened = SettingsStore::open(path)
+                .unwrap_or_else(|error| panic!("{} bytes of nothing: {error}", left.len()));
+            assert_eq!(opened.preferences(), &Preferences::default());
+            opened
+                .update(PreferencesPatch {
+                    volume: Some(0.25),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(store(directory.path()).preferences().volume, 0.25);
+        }
+    }
+
     fn legacy_database(directory: &Path) -> PathBuf {
         let path = directory.join("localstorage.sqlite3");
         let connection = rusqlite::Connection::open(&path).unwrap();

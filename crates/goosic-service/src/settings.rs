@@ -364,4 +364,61 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.volume, 0.42);
     }
+
+    fn set_volume(store: &mut Settings, volume: f64) -> ResponseEnvelope {
+        let payload = RequestPayload {
+            preferences: Some(goosic_protocol::PreferencesPatch {
+                volume: Some(volume),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        handle(store, "settings.set", "1", &payload).unwrap()
+    }
+
+    fn empty_directory(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    /// Half a file must not end the settings for good. What was there is kept beside the new one.
+    #[test]
+    fn settings_are_kept_again_after_a_damaged_file_which_is_put_aside() {
+        let directory = empty_directory("goosic-settings-damaged");
+        let damaged = r#"{"version":1,"preferences":{"theme":"dark","vol"#;
+        std::fs::write(directory.join("settings.json"), damaged).unwrap();
+
+        let answer = set_volume(&mut settings(&directory), 0.25);
+        assert!(answer.ok, "nothing is remembered: {:?}", answer.error);
+        let kept = SettingsStore::open(directory.join("settings.json")).unwrap();
+        assert_eq!(kept.preferences().volume, 0.25);
+        let put_aside = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+            .any(|text| text == damaged);
+        assert!(put_aside, "the damaged file was thrown away");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// A newer Goosic's file is whole. Going back to this one must not cost the listener it.
+    #[test]
+    fn a_newer_settings_file_is_neither_replaced_nor_put_aside() {
+        let directory = empty_directory("goosic-settings-newer");
+        let newer = r#"{"version":99,"preferences":{}}"#;
+        std::fs::write(directory.join("settings.json"), newer).unwrap();
+
+        assert!(!set_volume(&mut settings(&directory), 0.25).ok);
+        let names: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+        assert_eq!(
+            std::fs::read_to_string(directory.join("settings.json")).unwrap(),
+            newer
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
