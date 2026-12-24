@@ -141,7 +141,6 @@ fn render_release_card(notes: &ReleaseNotes, theme: &Theme) -> impl IntoElement 
         .flex_col()
         .gap(Space::M)
         .rounded(Radius::POPOVER)
-        .overflow_hidden()
         .text_color(theme.colors.text_primary)
         .child(glass_surface(Glass::Card, theme))
         .child(
@@ -362,6 +361,7 @@ impl Render for Dialog {
                 .into_any_element(),
             _ => self.render_standard(shown, &theme, cx).into_any_element(),
         };
+        let is_changelog = matches!(self.ask, Ask::Changelog);
         deferred(
             div()
                 .id("dialog-scrim")
@@ -371,10 +371,14 @@ impl Render for Dialog {
                 .size_full()
                 .occlude()
                 .flex()
-                .items_center()
+                .when(is_changelog, |scrim| {
+                    scrim.items_start().bg(gpui::black().opacity(0.45))
+                })
+                .when(!is_changelog, |scrim| {
+                    scrim.items_center().bg(gpui::black().opacity(0.28))
+                })
                 .justify_center()
                 .opacity(shown)
-                .bg(gpui::black().opacity(0.28))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
                         // Nothing under a question hears the keyboard.
@@ -531,7 +535,6 @@ impl Dialog {
             .flex_col()
             .gap(Space::M)
             .rounded(Radius::POPOVER)
-            .overflow_hidden()
             .text_color(theme.colors.text_primary)
             .child(glass_surface(Glass::Card, theme))
             .child(
@@ -630,21 +633,67 @@ impl Dialog {
             .iter()
             .position(|item| *item == self.changelog_filter)
             .unwrap_or(0);
-        let filter_labels = ChangelogFilter::ALL
-            .iter()
-            .map(|item| item.label().into())
-            .collect();
         let large = theme.text(TextRole::ShelfTitle);
         let secondary = theme.text(TextRole::Secondary);
         let dialog = cx.entity().downgrade();
         let viewport = window.viewport_size();
-        let width = (viewport.width - px(64.)).clamp(px(560.), px(920.));
-        let height = (viewport.height - px(64.)).clamp(px(400.), px(660.));
+        let width = (viewport.width - px(48.)).clamp(px(560.), px(940.));
+        let height = viewport.height;
         let count_label = if visible.len() == 1 {
             "1 release".to_owned()
         } else {
             format!("{} releases", visible.len())
         };
+
+        let filter_strip = div()
+            .id("changelog-filter")
+            .role(gpui::Role::RadioGroup)
+            .aria_label("Release type")
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded_full()
+            .bg(theme.colors.fill)
+            .children(
+                ChangelogFilter::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let active = index == filter_idx;
+                        let dialog = dialog.clone();
+                        div()
+                            .id(SharedString::from(format!("changelog-filter-{index}")))
+                            .role(gpui::Role::RadioButton)
+                            .aria_label(item.label())
+                            .aria_selected(active)
+                            .px(Space::M)
+                            .py(px(5.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .when(active, |pill| {
+                                pill.bg(theme.colors.fill_strong)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.colors.text_primary)
+                            })
+                            .when(!active, |pill| {
+                                pill.text_color(theme.colors.text_secondary)
+                                    .hover(|style| style.bg(theme.colors.fill_hover))
+                            })
+                            .on_click(move |_, _, cx| {
+                                let _ = dialog.update(cx, |dialog, cx| {
+                                    dialog.changelog_filter = ChangelogFilter::ALL[index];
+                                    dialog.selected_release = 0;
+                                    dialog.pending_scroll = None;
+                                    dialog.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                                    dialog.nav_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                                    cx.notify();
+                                });
+                            })
+                            .child(item.label())
+                    }),
+            );
 
         let nav_items: Vec<_> = visible
             .iter()
@@ -695,6 +744,7 @@ impl Dialog {
             .occlude()
             .w(width)
             .h(height)
+            .pt(px(24.))
             .flex()
             .flex_col()
             .gap(Space::M)
@@ -706,7 +756,6 @@ impl Dialog {
                     .px(px(20.))
                     .py(px(14.))
                     .rounded(Radius::POPOVER)
-                    .overflow_hidden()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -739,24 +788,7 @@ impl Dialog {
                             .flex()
                             .items_center()
                             .gap(Space::S)
-                            .child(
-                                Segmented::new(
-                                    "changelog-filter",
-                                    "Release type",
-                                    filter_labels,
-                                    filter_idx,
-                                )
-                                .on_select(move |index, _, cx| {
-                                    let _ = dialog.update(cx, |dialog, cx| {
-                                        dialog.changelog_filter = ChangelogFilter::ALL[index];
-                                        dialog.selected_release = 0;
-                                        dialog.pending_scroll = None;
-                                        dialog.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                                        dialog.nav_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                                        cx.notify();
-                                    });
-                                }),
-                            )
+                            .child(filter_strip)
                             .child(
                                 Button::new("changelog-github", "GitHub")
                                     .on_click(move |_, _, cx| cx.open_url(releases_url)),
@@ -776,30 +808,38 @@ impl Dialog {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .gap(Space::M)
+                    .gap(Space::XS)
                     .child(
                         div()
                             .relative()
                             .w(px(220.))
+                            .mb(px(24.))
                             .flex_none()
                             .rounded(Radius::POPOVER)
-                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .child(glass_surface(Glass::Card, theme))
                             .child(
                                 div()
-                                    .id("changelog-nav")
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.nav_scroll)
-                                    .p(Space::S)
+                                    .py(Space::S)
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.))
-                                    .children(nav_items),
+                                    .child(
+                                        div()
+                                            .id("changelog-nav")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.nav_scroll)
+                                            .px(Space::S)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .children(nav_items),
+                                    ),
                             ),
                     )
                     .child(
@@ -810,7 +850,9 @@ impl Dialog {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .pr(Space::XS)
+                            .px(Space::M)
+                            .pt(px(4.))
+                            .pb(px(36.))
                             .flex()
                             .flex_col()
                             .gap(Space::M)
