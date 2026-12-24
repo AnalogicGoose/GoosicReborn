@@ -792,7 +792,8 @@ pub const START_GIVE_UP_AFTER_SECONDS: f64 = 20.0;
 /// stops behind something only the page can show. The page reports "paused" for all of those,
 /// exactly as it does for a track the listener paused, so without a deadline the player sat on
 /// a silent track and the click looked like it did nothing. A page that is merely slow reports
-/// "playing" while it buffers, which ends the watch.
+/// "playing" while it buffers. [`StartWatch`] counts none of that time and [`has_started`] says
+/// when the watch is over; the SwiftUI and WinUI shells still end it at the first "playing".
 ///
 /// `heard_playing` counts an advertisement: the page is working and the track follows it. A
 /// listener who pressed Play or Pause since the load has taken over, and their choice is theirs
@@ -815,11 +816,171 @@ pub fn start_watch(
     StartWatchAction::Wait
 }
 
+/// Whether a sample shows that the page has started, so nothing need ask it to play again.
+///
+/// `play()` makes an element report "playing" at once, before it has any data, and the page can
+/// still swap the element's source, which leaves it paused at the start. So the song counts once
+/// its clock has moved. An advertisement that plays counts as it is: the track follows it.
+pub fn has_started(state: &str, position: f64, buffering: bool, is_advertisement: bool) -> bool {
+    state == "playing" && (is_advertisement || (!buffering && position > 0.0))
+}
+
+/// How long to wait for a page that has not reported anything. It has not arrived, so there is no
+/// song yet to call refused; the personal reader gives YouTube Music as long to answer.
+pub const NO_REPORT_GIVE_UP_AFTER_SECONDS: f64 = 45.0;
+
+/// How often one load is asked to play. Each ask that brings out a moment of "playing" earns a new
+/// deadline, so without a limit the asking could go on for ever.
+pub const START_ASKS: u8 = 3;
+
+/// The most that one step of the watch counts as silence. Steps come every second, so a longer gap
+/// is the computer asleep: Windows' clock goes on meanwhile, and the page does not.
+const LONGEST_STEP_SECONDS: f64 = 2.0;
+
+/// How many songs in a row may be given up on, with nothing heard in between, before Goosic stays
+/// on the last. By then the songs are not the likely cause, and the next would fail the same way.
+pub const REFUSALS_IN_A_ROW: u8 = 3;
+
+/// What to do about a song that was asked for and has not started; see [`StartWatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartStep {
+    /// Keep waiting; the page may still be loading.
+    Wait,
+    /// Ask the page to play.
+    Nudge,
+    /// Nothing more to watch for.
+    Done,
+    /// The page will not play this song: say so and let the queue move on.
+    Skip,
+    /// Stop waiting, but keep the song and its place, and say why.
+    Keep(StartProblem),
+}
+
+/// Why a song that never started is kept rather than skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartProblem {
+    /// The page never reported anything, which is the connection's doing and not the song's.
+    NoPage,
+    /// An advertisement has not started. Moving on would be going round it.
+    Advertisement,
+    /// The page will not play the song, nor the ones before it.
+    WouldNotPlay,
+}
+
+impl StartProblem {
+    /// What the listener is told in the player bar.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoPage => "The player couldn’t load. Check your connection and try again.",
+            Self::Advertisement => PlaybackInterruption::Stalled.message(true),
+            Self::WouldNotPlay => "The official player would not play this song",
+        }
+    }
+}
+
+/// Watches a requested song until it starts, and decides what becomes of one that does not.
+///
+/// [`start_watch`] times the page's silence. Three things are this one's to know. A page that has
+/// not reported has not arrived, so its deadline is longer and counts from the first report once
+/// there is one. Time the page spends saying it is playing is not silence, however long it
+/// buffers: a page that does it for good has stalled, which is [`PlaybackWatch`]'s to answer. And
+/// an ask that brings the page to say so has done something, so the next silence has its own ask
+/// and its own deadline, [`START_ASKS`] times at most.
+///
+/// Feed it every believed sample with [`StartWatch::observe`], and call [`StartWatch::begin`] for
+/// each wait. One lasts for the whole session, because it counts the songs given up on in a row.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StartWatch {
+    /// Whether the last report of this wait was of an advertisement; `None` before the first.
+    advertisement: Option<bool>,
+    /// The page has said it is playing since the last step.
+    says_playing: bool,
+    stepped_at: f64,
+    /// Seconds of silence since the wait began, the page first reported, or an ask was answered.
+    silent: f64,
+    nudged: bool,
+    asks: u8,
+    refusals: u8,
+}
+
+impl StartWatch {
+    /// A wait begins: a song was chosen, loaded again, or asked for again after a pause.
+    pub fn begin(&mut self) {
+        *self = Self {
+            refusals: self.refusals,
+            ..Self::default()
+        };
+    }
+
+    /// Takes in one sample, and answers whether it shows that the page [`has_started`].
+    pub fn observe(
+        &mut self,
+        state: &str,
+        position: f64,
+        buffering: bool,
+        is_advertisement: bool,
+    ) -> bool {
+        if self.advertisement.replace(is_advertisement).is_none() {
+            self.fresh_silence();
+        }
+        self.says_playing |= state == "playing";
+        let started = has_started(state, position, buffering, is_advertisement);
+        if started {
+            self.refusals = 0;
+        }
+        started
+    }
+
+    /// Called about once a second, with the seconds since the wait began.
+    pub fn step(&mut self, waited: f64, started: bool, listener_took_over: bool) -> StartStep {
+        let passed = waited - std::mem::replace(&mut self.stepped_at, waited);
+        let passed = passed.min(LONGEST_STEP_SECONDS);
+        if std::mem::take(&mut self.says_playing) && !started && !listener_took_over {
+            if self.nudged && self.asks < START_ASKS {
+                self.fresh_silence();
+            }
+            return StartStep::Wait;
+        }
+        self.silent += passed;
+        match start_watch(self.silent, started, listener_took_over, self.nudged) {
+            StartWatchAction::Wait => StartStep::Wait,
+            StartWatchAction::Done => StartStep::Done,
+            StartWatchAction::Nudge => {
+                self.nudged = true;
+                self.asks += 1;
+                StartStep::Nudge
+            }
+            StartWatchAction::GiveUp => self.give_up(),
+        }
+    }
+
+    fn give_up(&mut self) -> StartStep {
+        match self.advertisement {
+            None if self.silent < NO_REPORT_GIVE_UP_AFTER_SECONDS => StartStep::Wait,
+            None => StartStep::Keep(StartProblem::NoPage),
+            Some(true) => StartStep::Keep(StartProblem::Advertisement),
+            Some(false) => {
+                self.refusals = self.refusals.saturating_add(1);
+                if self.refusals < REFUSALS_IN_A_ROW {
+                    StartStep::Skip
+                } else {
+                    StartStep::Keep(StartProblem::WouldNotPlay)
+                }
+            }
+        }
+    }
+
+    fn fresh_silence(&mut self) {
+        self.silent = 0.0;
+        self.nudged = false;
+    }
+}
+
 /// Whether the player shows that it is loading instead of a Play or Pause it cannot honour yet.
 ///
 /// Loading is the wait between a request and sound: a requested track not yet heard playing
-/// (`awaiting_start`, which the start watch ends within [`START_GIVE_UP_AFTER_SECONDS`]), or a
-/// playing track the page reports as buffering. A pause the listener asked for always shows as
+/// (`awaiting_start`, which the start watch always ends), or a playing track the page reports as
+/// buffering. A pause the listener asked for always shows as
 /// paused, so the indicator never stands in for their choice, and it can never outlive the
 /// watch: the specification forbids a permanent preparation spinner.
 pub fn shows_loading(awaiting_start: bool, buffering: bool, listener_paused: bool) -> bool {
@@ -1008,7 +1169,9 @@ mod sleep_hold_tests {
 
 #[cfg(test)]
 mod start_watch_tests {
-    use super::{start_watch, StartWatchAction::*};
+    use super::{
+        start_watch, StartProblem, StartStep, StartWatch, StartWatchAction::*, START_ASKS,
+    };
 
     // The same cases the Windows shell's copy was held to before it moved here.
 
@@ -1039,6 +1202,186 @@ mod start_watch_tests {
     fn a_pause_the_listener_chose_is_left_alone() {
         assert_eq!(start_watch(5.0, false, true, false), Done);
         assert_eq!(start_watch(60.0, false, true, false), Done);
+    }
+
+    #[test]
+    fn a_song_has_started_once_its_clock_moves() {
+        use super::has_started;
+        assert!(has_started("playing", 0.4, false, false));
+        assert!(!has_started("playing", 0.0, false, false), "only said so");
+        assert!(!has_started("playing", 0.0, true, false), "no data yet");
+        assert!(!has_started("playing", 90.0, true, false), "seeking back");
+        assert!(!has_started("paused", 0.4, false, false));
+        assert!(has_started("playing", 0.0, true, true), "an advertisement");
+        assert!(!has_started("paused", 0.0, false, true));
+    }
+
+    /// What the watch decides second by second, for a page that reports `state` at 0:00 in each,
+    /// or nothing.
+    fn watch(
+        watch: &mut StartWatch,
+        says: impl IntoIterator<Item = Option<&'static str>>,
+    ) -> Vec<(usize, StartStep)> {
+        watch.begin();
+        let mut acts = Vec::new();
+        for (second, state) in says.into_iter().enumerate() {
+            if let Some(state) = state {
+                watch.observe(state, 0.0, false, false);
+            }
+            match watch.step(second as f64, false, false) {
+                StartStep::Wait => {}
+                act => acts.push((second, act)),
+            }
+            if !matches!(acts.last(), None | Some((_, StartStep::Nudge))) {
+                break;
+            }
+        }
+        acts
+    }
+
+    /// A page that says it is playing in some seconds and is paused in the others.
+    fn flips(seconds: usize, plays: impl Fn(usize) -> bool) -> Vec<(usize, StartStep)> {
+        let says =
+            (0..seconds).map(|second| Some(if plays(second) { "playing" } else { "paused" }));
+        watch(&mut StartWatch::default(), says)
+    }
+
+    #[test]
+    fn a_page_that_stays_paused_is_asked_once_and_then_given_up_on() {
+        let acts = flips(60, |_| false);
+        assert_eq!(acts, [(4, StartStep::Nudge), (20, StartStep::Skip)]);
+    }
+
+    #[test]
+    fn a_page_that_never_reports_is_the_connection_and_not_the_song() {
+        let mut start = StartWatch::default();
+        let gone = (45, StartStep::Keep(StartProblem::NoPage));
+        // However many songs it happens to: none of them was refused.
+        for _ in 0..4 {
+            assert_eq!(watch(&mut start, [None; 60]), [(4, StartStep::Nudge), gone]);
+        }
+        let refused = watch(&mut start, [Some("paused"); 60]);
+        assert_eq!(refused.last(), Some(&(20, StartStep::Skip)));
+    }
+
+    #[test]
+    fn the_deadline_counts_from_the_first_report_of_a_late_page() {
+        let says = (0..90).map(|second| (second >= 30).then_some("paused"));
+        let acts = watch(&mut StartWatch::default(), says);
+        let (nudge, skip) = (StartStep::Nudge, StartStep::Skip);
+        assert_eq!(acts, [(4, nudge), (33, nudge), (49, skip)]);
+    }
+
+    /// The ask made before the page was there counts like the others.
+    #[test]
+    fn a_late_page_is_asked_no_more_often_than_another() {
+        let says = (0..200).map(|second| match second {
+            0..30 => None,
+            _ if second % 6 == 5 => Some("playing"),
+            _ => Some("paused"),
+        });
+        let acts = watch(&mut StartWatch::default(), says);
+        assert!(
+            matches!(acts.last(), Some((_, StartStep::Skip))),
+            "{acts:?}"
+        );
+        let asks = acts.iter().filter(|(_, act)| *act == StartStep::Nudge);
+        assert_eq!(asks.count(), usize::from(START_ASKS), "{acts:?}");
+    }
+
+    /// On Windows the clock goes on while the computer sleeps, and the page does not.
+    #[test]
+    fn the_hours_a_computer_sleeps_are_not_the_page_s_silence() {
+        for (reported, waits_until) in [(true, 20), (false, 45)] {
+            let mut start = StartWatch::default();
+            start.begin();
+            if reported {
+                start.observe("paused", 0.0, false, false);
+            }
+            let slept = |second: u32| f64::from(second) + if second > 10 { 28_800.0 } else { 0.0 };
+            let ended = (0..60).find(|second| {
+                let step = start.step(slept(*second), false, false);
+                !matches!(step, StartStep::Wait | StartStep::Nudge)
+            });
+            let ended = ended.expect("an end");
+            assert!((waits_until - 2..=waits_until).contains(&ended), "{ended}");
+        }
+    }
+
+    #[test]
+    fn a_pause_after_buffering_has_its_own_ask_and_deadline() {
+        // Paused for 6 s, buffering for 60 s, then paused from second 66.
+        let acts = flips(100, |second| (6..66).contains(&second));
+        let (nudge, skip) = (StartStep::Nudge, StartStep::Skip);
+        assert_eq!(acts, [(4, nudge), (69, nudge), (85, skip)]);
+    }
+
+    /// Earlier silence must not take away the ask a new pause is promised.
+    #[test]
+    fn a_pause_after_much_earlier_silence_is_still_asked() {
+        // Two silences of 19 s, each ended by the page saying it plays, then a third.
+        let acts = flips(70, |second| matches!(second, 19 | 20 | 40 | 41));
+        let last = acts.iter().find(|(second, _)| *second > 41);
+        assert!(matches!(last, Some((_, StartStep::Nudge))), "{acts:?}");
+    }
+
+    #[test]
+    fn a_page_that_only_ever_says_it_is_playing_is_given_up_on() {
+        // A moment of "playing" after every ask, or so often that none is due in between.
+        for every in [2, 3, 6, 19] {
+            let acts = flips(200, |second| second % every == every - 1);
+            assert!(
+                matches!(acts.last(), Some((_, StartStep::Skip))),
+                "{acts:?}"
+            );
+            let asks = acts.iter().filter(|(_, act)| *act == StartStep::Nudge);
+            assert!(asks.count() <= usize::from(START_ASKS), "{acts:?}");
+        }
+    }
+
+    #[test]
+    fn an_advertisement_that_does_not_start_is_never_skipped() {
+        // What twenty seconds without another report come to.
+        let silence = |watch: &mut StartWatch| {
+            let steps = (0..=20).map(|second| watch.step(f64::from(second), false, false));
+            steps.last().unwrap()
+        };
+        let mut watch = StartWatch::default();
+        for _ in 0..4 {
+            watch.begin();
+            watch.observe("paused", 0.0, false, true);
+            let kept = StartStep::Keep(StartProblem::Advertisement);
+            assert_eq!(silence(&mut watch), kept);
+        }
+        // The song after it is a song like any other.
+        watch.begin();
+        watch.observe("paused", 0.0, false, true);
+        watch.observe("paused", 0.0, false, false);
+        assert_eq!(silence(&mut watch), StartStep::Skip);
+    }
+
+    #[test]
+    fn songs_are_not_skipped_for_ever_when_none_starts() {
+        let mut start = StartWatch::default();
+        let ends = |start: &mut StartWatch| watch(start, [Some("paused"); 60]).pop().unwrap().1;
+        let kept = StartStep::Keep(StartProblem::WouldNotPlay);
+        assert_eq!(ends(&mut start), StartStep::Skip);
+        assert_eq!(ends(&mut start), StartStep::Skip);
+        assert_eq!(ends(&mut start), kept);
+        assert_eq!(ends(&mut start), kept, "until something starts");
+        assert!(start.observe("playing", 0.5, false, false));
+        assert_eq!(ends(&mut start), StartStep::Skip);
+    }
+
+    #[test]
+    fn the_watch_ends_with_a_start_or_with_the_listener() {
+        let mut watch = StartWatch::default();
+        assert!(!watch.observe("playing", 0.0, false, false));
+        assert_eq!(watch.step(0.0, false, false), StartStep::Wait);
+        assert!(watch.observe("playing", 0.5, false, false));
+        assert_eq!(watch.step(1.0, true, false), StartStep::Done);
+        watch.observe("playing", 0.0, false, false);
+        assert_eq!(watch.step(60.0, false, true), StartStep::Done);
     }
 
     #[test]
