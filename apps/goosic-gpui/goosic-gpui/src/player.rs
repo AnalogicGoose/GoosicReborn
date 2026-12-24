@@ -760,6 +760,7 @@ impl Player {
         if let (Some(generation), true) = (self.generation, self.listener_paused) {
             self.listener_paused = false;
             self.send(Command::Play { generation });
+            self.watch_resumed_start(cx);
         }
     }
 
@@ -1739,6 +1740,22 @@ mod tests {
             player.read_with(cx, |player, _| player.problem.clone()),
             None
         );
+    }
+
+    /// Pause while the first song loads, then Previous, which plays it from its start.
+    #[gpui::test]
+    fn previous_after_a_pause_while_loading_is_watched(cx: &mut gpui::TestAppContext) {
+        let (_, player) = starting_one(cx);
+        pass(&player, 2, None, cx);
+        player.update(cx, |player, cx| player.toggle(cx));
+        pass(&player, 2, Some(at("paused", 0.)), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| player.restart(cx));
+        assert!(told(&player, cx).contains(&Command::Play { generation: 1 }));
+        pass(&player, 3, Some(at("paused", 0.)), cx);
+        hear_outcome(&player, Outcome::Failed, cx);
+        pass(&player, 60, Some(at("paused", 0.)), cx);
+        assert!(!player.read_with(cx, |player, _| player.is_loading()));
     }
 
     #[gpui::test]
