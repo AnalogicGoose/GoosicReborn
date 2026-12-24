@@ -447,6 +447,8 @@ pub struct SongPlace {
     position: f64,
     /// The song has been loaded again and has not been seen back at `position` yet.
     returning: bool,
+    /// An advertisement was playing, and the page has not gone on to the song since.
+    in_advertisement: bool,
 }
 
 impl SongPlace {
@@ -459,17 +461,21 @@ impl SongPlace {
     pub fn move_to(&mut self, position: f64) {
         *self = Self {
             position,
-            returning: false,
+            ..Self::default()
         };
     }
 
     /// Whether there is a place to go back to.
     pub fn is_kept(&self) -> bool {
-        resume_position(self.position).is_some()
+        !self.in_advertisement && resume_position(self.position).is_some()
     }
 
-    /// The song is being loaded again: where it starts.
+    /// The song is being loaded again: where it starts. That is its beginning if an advertisement
+    /// was cut short, because going on from the song's place could pass over it.
     pub fn load(&mut self) -> f64 {
+        if self.in_advertisement {
+            self.reset();
+        }
         self.returning = self.is_kept();
         resume_position(self.position).unwrap_or(0.0)
     }
@@ -486,6 +492,8 @@ impl SongPlace {
 
     /// Takes in one believed sample.
     pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+        // Only the page going on by itself ends one: an emptied page no longer names it.
+        self.in_advertisement = is_advertisement || (self.in_advertisement && state != "playing");
         if is_advertisement || !has_started(state, position, buffering, false) {
             return;
         }
@@ -2002,6 +2010,22 @@ mod tests {
         // Back. From here the song's clock is believed, wherever it goes.
         place.observe("playing", 4.0, false, false);
         assert_eq!(place.load(), 4.0);
+    }
+
+    #[test]
+    fn a_song_starts_over_after_an_advertisement_that_was_cut_short() {
+        let mut place = SongPlace::default();
+        place.observe("playing", 90.0, false, false);
+        place.observe("playing", 5.0, false, true);
+        // The page dropped its player, and reports no advertisement any more.
+        place.observe("paused", 0.0, false, false);
+        assert!(!place.is_kept());
+        assert_eq!(place.load(), 0.0);
+        // One that played through leaves the song where it was.
+        place.observe("playing", 90.0, false, false);
+        place.observe("playing", 5.0, false, true);
+        place.observe("playing", 90.0, true, false);
+        assert_eq!(place.load(), 90.0);
     }
 
     #[test]

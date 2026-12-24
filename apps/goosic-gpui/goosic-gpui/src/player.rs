@@ -1023,10 +1023,6 @@ impl Player {
         // No sample will come to settle a recovery, which would show as loading for good.
         self.recovery.reset();
         self.watch.reset();
-        if self.progress.is_some_and(|last| last.advertisement) {
-            // Going on from the song's place could pass over the advertisement.
-            self.place.reset();
-        }
         self.progress = None;
         self.seeking = None;
         self.problem = Some(problem.into());
@@ -2433,6 +2429,51 @@ mod tests {
             matches!(commands[..], [Command::Seek { position, .. }] if position == 90.),
             "{commands:?}"
         );
+    }
+
+    /// The page dropped its player in the middle of an advertisement, and with it the word that
+    /// there was one.
+    #[gpui::test]
+    fn play_after_the_page_emptied_itself_in_an_advertisement_starts_the_song_over(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, player) = playing_one(cx);
+        report(&player, at("playing", 90.), cx);
+        let ad = Progress {
+            advertisement: true,
+            ..at("playing", 5.)
+        };
+        report(&player, ad, cx);
+        let emptied = Progress {
+            duration: 0.,
+            ..at("paused", 0.)
+        };
+        report(&player, emptied, cx);
+        player.update(cx, |player, _| {
+            let ago = Instant::now() - Duration::from_secs(6);
+            let sample = WatchSample {
+                state: "paused",
+                position: 0.,
+                duration: 0.,
+                is_advertisement: false,
+                listener_paused: false,
+                pause_requested: false,
+            };
+            player.watch.reset();
+            player.watch.observe(
+                &WatchSample {
+                    state: "playing",
+                    position: 5.,
+                    ..sample
+                },
+                ago,
+            );
+            player.watch.observe(&sample, ago);
+        });
+        report(&player, emptied, cx);
+        assert!(player.read_with(cx, |player, _| player.stopped()));
+        told(&player, cx);
+        assert_eq!(loaded_at(&press_play(&player, cx)), Some(0.));
     }
 
     /// Previous on the only song of a queue, after the web host stopped under it.
