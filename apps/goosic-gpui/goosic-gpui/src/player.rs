@@ -892,6 +892,8 @@ impl Player {
 
     /// Previous, once a song is past its first seconds.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        // A song that stopped has nothing to seek in, and still starts over at the next Play.
+        self.place.reset();
         self.seek(0., cx);
         if let (Some(generation), true) = (self.generation, self.listener_paused) {
             self.listener_paused = false;
@@ -2431,6 +2433,20 @@ mod tests {
             matches!(commands[..], [Command::Seek { position, .. }] if position == 90.),
             "{commands:?}"
         );
+    }
+
+    /// Previous on the only song of a queue, after the web host stopped under it.
+    #[gpui::test]
+    fn previous_on_a_stopped_song_starts_it_over(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        report(&player, at("playing", 90.), cx);
+        player.update(cx, |player, cx| {
+            player.hear(Heard::Gone, cx);
+            player.profile_open = true;
+            player.restart(cx);
+        });
+        told(&player, cx);
+        assert_eq!(loaded_at(&press_play(&player, cx)), Some(0.));
     }
 
     /// A page that emptied its player does not answer Play, and reports no position either.
