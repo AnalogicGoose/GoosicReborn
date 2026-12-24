@@ -62,6 +62,9 @@ pub struct Menus {
     player: Entity<Player>,
     choose: OnChoose,
     open: Option<Open>,
+    /// How many were opened. A right click elsewhere closes one menu and opens the next before
+    /// anything is drawn, and only its number tells the next from the one that had the keyboard.
+    opened: usize,
     /// What replaces the menu that is closing.
     next: Option<Kind>,
     /// The open menu's own hold on the keyboard, the same for one that replaces it.
@@ -165,6 +168,7 @@ impl Menus {
             player,
             choose,
             open: None,
+            opened: 0,
             next: None,
             keyboard: cx.focus_handle(),
             focus: None,
@@ -185,6 +189,7 @@ impl Menus {
         }
         self.next = None;
         self.open = Some(Open { kind, at, above });
+        self.opened += 1;
         cx.notify();
     }
 
@@ -923,7 +928,7 @@ impl Render for Menus {
             let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
-        div().children(built.map(|menu| {
+        div().id(("menus", self.opened)).children(built.map(|menu| {
             menu.on_dismiss(move |window, cx| {
                 let _ = menus.update(cx, |menus, cx| menus.closed(window, cx));
             })

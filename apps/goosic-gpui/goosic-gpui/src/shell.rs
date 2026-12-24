@@ -1767,6 +1767,45 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_menu_opened_over_another_has_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Account, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        let menu = focused(cx);
+        cx.simulate_keystrokes("escape");
+        let right = |at, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+            cx.run_until_parked();
+        };
+        // Down the middle of the page, where the songs' own menus are.
+        let view = cx.update(|window, _| window.viewport_size());
+        let mut songs = Vec::new();
+        for y in (60..f32::from(view.height) as i32 - 120).step_by(12) {
+            let at = gpui::point(view.width / 2., px(y as f32));
+            right(at, cx);
+            if focused(cx) == menu {
+                songs.push(at);
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            }
+        }
+        // The lower first: its menu opens downwards and leaves the upper song in reach.
+        let (upper, lower) = (songs[0], *songs.last().unwrap());
+        assert_ne!(upper, lower);
+        right(lower, cx);
+        assert_eq!(focused(cx), menu);
+        right(upper, cx);
+        assert_eq!(focused(cx), menu, "the second menu hears no key");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_ne!(focused(cx), menu);
+    }
+
     /// Chooses Full-Screen Player, the last thing in the player's More.
     fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| {
