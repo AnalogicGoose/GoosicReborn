@@ -2252,16 +2252,15 @@ impl Window {
                     })
                     .log_err();
 
-                // Keep presenting briefly after high-rate input to prevent display
-                // underclocking, but subject to the same power limits as redraws.
+                // GOOSIC-SPIKE: upstream presents the same picture again for a second after
+                // high-rate input. It only lifts an inactive window's frame limit here.
                 let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_demand_besides_animation = invalidator.is_dirty()
                     || force_render
                     || has_next_frame_callbacks
                     || request_frame_options.require_presentation
-                    || needs_present.get()
-                    || high_rate_input;
+                    || needs_present.get();
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
@@ -2356,8 +2355,7 @@ impl Window {
                 let should_draw = invalidator.is_dirty() || force_render;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || scene_animation_interval.get().is_some()
-                    || high_rate_input;
+                    || scene_animation_interval.get().is_some();
                 if should_draw {
                     measure("frame duration", || {
                         handle

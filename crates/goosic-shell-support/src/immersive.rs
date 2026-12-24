@@ -3,7 +3,8 @@
 //! The cover starts at the window's top leading corner and has no frame: past its middle it
 //! dissolves into the artwork's colours, and the controls stand over its foot. With nothing beside
 //! it the cover is in the middle. Drawing that is native work; these are numbers, and macOS asks for
-//! them through `goosic-shell-support-ffi`.
+//! them through `goosic-shell-support-ffi`. GPUI fits the artwork inside the same column with
+//! [`fitted_cover`] so the window buttons and track name stay clear.
 
 /// The part of the window's width the cover takes beside lyrics or Up Next.
 const COVER_PART: f64 = 0.47;
@@ -12,12 +13,6 @@ const OVERLAP: f64 = 0.07;
 
 /// How far past the cover's edge its colours carry on, as a part of its width.
 const CONTINUES: f64 = 0.6;
-
-/// How far across and down the cover starts to dissolve. It is gone at its edge.
-pub const DISSOLVES_ACROSS: f64 = 0.64;
-/// The same on either side of a cover in the middle, which has two sides to lose.
-pub const DISSOLVES_ALONE: f64 = 0.82;
-pub const DISSOLVES_DOWN: f64 = 0.62;
 
 /// The places of the full player's parts, in the units of the window's size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -61,9 +56,61 @@ pub fn layout(width: f64, height: f64, aspect: f64, controls: f64, opened: f64) 
     }
 }
 
+/// The visible artwork inside the player column, in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cover {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Centre the full picture above the transport, following the column as the pane opens.
+/// Only the feathered foot may overlap the track name. Keep the top clear of the window
+/// buttons even when the cover fills the width of its column.
+pub fn fitted_cover(center_x: f64, column_width: f64, controls_y: f64, aspect: f64) -> Cover {
+    const TOP: f64 = 36.;
+    let aspect = if aspect.is_finite() && aspect > 0. {
+        aspect
+    } else {
+        1.
+    };
+    let available = (controls_y - TOP).max(0.);
+    let overlap = (available.min(column_width) * 0.04).min(20.);
+    let height = (available + overlap).min(column_width / aspect);
+    let width = height * aspect;
+    Cover {
+        x: center_x - width / 2.,
+        y: TOP + (available - height).max(0.) / 2.,
+        width,
+        height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_artwork_clears_the_window_buttons_and_controls_at_every_shape() {
+        for (width, height) in [(1280., 800.), (860., 560.), (900., 1200.), (1920., 1080.)] {
+            for aspect in [1., 16. / 9., 9. / 16., 3., 1. / 3.] {
+                for opened in [0., 0.5, 1.] {
+                    let at = layout(width, height, aspect, 222., opened);
+                    let center = at.controls_x + at.controls_width / 2.;
+                    let art = fitted_cover(center, at.cover_width, at.controls_y, aspect);
+                    assert!((art.x + art.width / 2. - center).abs() < 1e-9);
+                    assert!(art.x >= -1e-9 && art.y >= 36.);
+                    assert!(art.y + art.height <= at.controls_y + 20. + 1e-9);
+                    assert!((art.width / art.height - aspect).abs() < 1e-9);
+                    assert!((art.width - at.cover_width).abs() < 1e-9 || art.y == 36.);
+                    if opened == 1. {
+                        assert!(art.x + art.width < at.pane_x);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_controls_stand_over_the_foot_of_the_cover_and_inside_the_window() {
