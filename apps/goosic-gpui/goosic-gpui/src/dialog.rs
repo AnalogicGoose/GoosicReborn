@@ -702,6 +702,7 @@ impl Dialog {
                     }),
             );
 
+        let show_channel = self.changelog_filter == ChangelogFilter::All;
         let nav_items: Vec<_> = visible
             .iter()
             .enumerate()
@@ -740,14 +741,17 @@ impl Dialog {
                             .truncate()
                             .child(release.headline.clone()),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(theme.colors.text_tertiary)
-                            .truncate()
-                            .child(release.channel.label()),
-                    )
+                    // The filter already says which kind every release is, unless it shows all.
+                    .when(show_channel, |item| {
+                        item.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(theme.colors.text_tertiary)
+                                .truncate()
+                                .child(release.channel.label()),
+                        )
+                    })
             })
             .collect();
 
