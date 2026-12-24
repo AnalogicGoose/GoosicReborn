@@ -64,6 +64,8 @@ pub struct Menus {
     open: Option<Open>,
     /// What replaces the menu that is closing.
     next: Option<Kind>,
+    /// The open menu's own hold on the keyboard, the same for one that replaces it.
+    keyboard: FocusHandle,
     /// Where the keyboard was, to go back to.
     focus: Option<FocusHandle>,
     _state: Subscription,
@@ -164,6 +166,7 @@ impl Menus {
             choose,
             open: None,
             next: None,
+            keyboard: cx.focus_handle(),
             focus: None,
             _state: changed,
         }
@@ -187,9 +190,12 @@ impl Menus {
 
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.open.take();
+        // A choice that gave the keyboard to something else, as the full player does, has moved on
+        // from where it was.
+        let kept = self.keyboard.is_focused(window);
         if let (Some(kind), Some(was)) = (self.next.take(), was) {
             self.open = Some(Open { kind, ..was });
-        } else if let Some(focus) = self.focus.take() {
+        } else if let Some(focus) = self.focus.take().filter(|_| kept) {
             window.focus(&focus, cx);
         }
         cx.notify();
@@ -913,7 +919,8 @@ impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menus = cx.entity().downgrade();
         let built = self.open.as_ref().and_then(|open| {
-            let menu = self.build(open, cx)?.anchor(open.at);
+            let menu = self.build(open, cx)?;
+            let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
         div().children(built.map(|menu| {

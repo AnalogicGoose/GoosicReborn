@@ -37,7 +37,7 @@ pub struct MiniPlayer {
     hovered: bool,
     choose: OnChoose,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl MiniPlayer {
@@ -64,6 +64,8 @@ impl MiniPlayer {
         let subscriptions = [
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
+            // A song removed from Up Next, or a pane that closed, had the keyboard.
+            cx.on_focus_lost(window, |mini, window, cx| window.focus(&mini.focus, cx)),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -355,5 +357,85 @@ impl Render for MiniPlayer {
         )
         .child(self.menus.clone())
         .children(frame::edges(window, &theme))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use goosic_shell_support::catalog::Track;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::shortcuts::Shortcut;
+
+    type Pressed = Rc<RefCell<Vec<Shortcut>>>;
+
+    fn song(name: &str) -> Track {
+        Track {
+            id: name.into(),
+            title: name.into(),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            video_id: name.into(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        }
+    }
+
+    /// The mini player on Up Next with two songs waiting, and the shortcuts it asks for.
+    fn open(cx: &mut TestAppContext) -> (Entity<MiniPlayer>, Pressed, &mut VisualTestContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            crate::artwork::install(cx);
+            goosic_gpui_kit::init(cx);
+            crate::preferences::Preferences::hold(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            state.enqueue(song("one"), false);
+            state.enqueue(song("two"), false);
+        });
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let pressed = Pressed::default();
+        let choose: OnChoose = {
+            let pressed = pressed.clone();
+            Rc::new(move |choice, _, _| {
+                if let Choice::Shortcut(one) = choice {
+                    pressed.borrow_mut().push(one);
+                }
+            })
+        };
+        let (mini, cx) =
+            cx.add_window_view(|window, cx| MiniPlayer::new(state, player, choose, window, cx));
+        mini.update_in(cx, |mini, window, cx| {
+            mini.toggle(Panel::UpNext, window, cx)
+        });
+        cx.run_until_parked();
+        (mini, pressed, cx)
+    }
+
+    #[gpui::test]
+    fn a_song_removed_from_up_next_leaves_the_window_its_keys(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        // The last thing Tab stops at is the last song.
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        mini.read_with(cx, |mini, cx| {
+            assert_eq!(mini.state.read(cx).queue().entries.len(), 1);
+        });
+        cx.simulate_keystrokes("space secondary-right");
+        assert_eq!(*pressed.borrow(), [Shortcut::Toggle, Shortcut::Next]);
     }
 }

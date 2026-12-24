@@ -259,6 +259,11 @@ impl Dialog {
         }
     }
 
+    /// Gives the keyboard to the question itself, when what had it inside is gone.
+    pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         let close = self.on_close.clone();
         window.defer(cx, move |window, cx| close(window, cx));

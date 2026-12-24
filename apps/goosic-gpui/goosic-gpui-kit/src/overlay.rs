@@ -93,9 +93,14 @@ struct OverlayState {
     highlight: Option<usize>,
 }
 
-fn overlay_state(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<OverlayState> {
+fn overlay_state(
+    id: &ElementId,
+    focus: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<OverlayState> {
     let state = window.use_keyed_state((id.clone(), "overlay"), cx, |_, cx| OverlayState {
-        focus: cx.focus_handle(),
+        focus: focus.unwrap_or_else(|| cx.focus_handle()),
         focused: false,
         highlight: None,
     });
@@ -154,7 +159,7 @@ impl Popover {
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let state = overlay_state(&self.id, window, cx);
+        let state = overlay_state(&self.id, None, window, cx);
         let focus = state.read(cx).focus.clone();
         let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
         let dismiss_out = self.on_dismiss.clone();
@@ -270,6 +275,7 @@ pub struct Menu {
     anchor: Point<Pixels>,
     above: bool,
     entries: Vec<MenuEntry>,
+    focus: Option<FocusHandle>,
     on_dismiss: Option<Callback>,
 }
 
@@ -281,6 +287,7 @@ impl Menu {
             anchor: point(px(0.), px(0.)),
             above: false,
             entries: Vec::new(),
+            focus: None,
             on_dismiss: None,
         }
     }
@@ -293,6 +300,12 @@ impl Menu {
     /// Opens upwards: the anchor is the menu's lower corner, for a button near the window's foot.
     pub fn above(mut self) -> Self {
         self.above = true;
+        self
+    }
+
+    /// The handle the menu takes the keyboard with, for an owner that asks who has it.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -315,7 +328,7 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let state = overlay_state(&self.id, window, cx);
+        let state = overlay_state(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
         let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
