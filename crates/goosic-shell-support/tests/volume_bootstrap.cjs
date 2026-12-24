@@ -131,13 +131,92 @@ quantized.listeners.volumechange({ target: quantized.media });
 assert.equal(quantized.getWrites(), 1);
 assert.ok(Math.abs(quantized.media.volume - 0.2441860465116279) < 0.001);
 
-// True zero stays exact even inside TOLERANCE.
+// True zero is muted even when the sink reflects a small residual.
 quantized.resetWrites();
 quantized.window.goosicSetVolumePreference(0, false);
 assert.equal(quantized.getWrites(), 1);
 quantized.resetWrites();
 quantized.media._volume = 0.0005;
 quantized.listeners.volumechange({ target: quantized.media });
-assert.equal(quantized.getWrites(), 1);
+assert.equal(quantized.getWrites(), 0);
+assert.equal(quantized.media.muted, true);
 
-console.log('volume bootstrap tests passed');
+// Exercise the same behavior in the scripts shipped by all three shells.
+const root = path.resolve(__dirname, '../../..');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const swift = read('apps/goosic-swift/Sources/GoosicSwift/Core/OfficialVolumeBootstrap.swift')
+  .split('"""')[1].replaceAll('\\(safeVolume)', '0').replaceAll('\\(muted)', 'false');
+const host = read('apps/goosic-windows/Goosic.Windows/Service/OfficialPlaybackHost.cs');
+const winStart = host.indexOf('(() => {', host.indexOf('private async Task PrimeVolumeAsync'));
+const win = host.slice(winStart, host.indexOf('"""', winStart))
+  .replaceAll('{{level}}', '0').replaceAll('{{muted}}', 'false');
+
+function delayed(script, offset) {
+  const tasks = [], writes = [], listeners = {};
+  class Media {
+    constructor() { this.v = 1; this.m = false; }
+    get volume() { return this.v; }
+    set volume(value) {
+      writes.push(['volume', value]);
+      this.v = value;
+      tasks.push(() => {
+        this.v = Math.min(1, value + offset);
+        listeners.volumechange?.({ target: this });
+      });
+    }
+    get muted() { return this.m; }
+    set muted(value) {
+      writes.push(['muted', value]);
+      this.m = value;
+      tasks.push(() => listeners.volumechange?.({ target: this }));
+    }
+    play() {}
+  }
+  const media = new Media(), window = {};
+  window.top = window;
+  const document = {
+    getElementsByTagName: tag => tag === 'video' ? [media] : [],
+    addEventListener: (name, handler) => { listeners[name] = handler; },
+  };
+  class MutationObserver { observe() {} }
+  vm.runInNewContext(script, {
+    window, document, HTMLMediaElement: Media, MutationObserver,
+    location: { hostname: 'music.youtube.com', origin: 'https://music.youtube.com' },
+  });
+  const flush = () => {
+    for (let count = 0; tasks.length; count++) {
+      assert.ok(count < 32, 'queued native events did not settle');
+      tasks.shift()();
+    }
+  };
+  flush();
+  writes.length = 0;
+  return { set: window.goosicSetVolumePreference, media, writes, flush };
+}
+const cases = [['GPUI', '(' + source + ')(0, false)'], ['Swift', swift], ['WinUI', win]];
+for (const [name, script] of cases) {
+  for (const offset of [0, 0.00000035]) {
+    const run = delayed(script, offset);
+    assert.equal(run.media.muted, true, name);
+    assert.equal(run.media.volume, offset, name);
+    for (const slider of [0.05, 0.1, 0.05, 0.01]) {
+      const gain = slider ** 3;
+      run.set(gain, false);
+      run.flush();
+      assert.equal(run.media.volume, gain + offset, name);
+      assert.equal(run.media.muted, false, name);
+    }
+    assert.deepEqual(run.writes.slice(0, 2), [['volume', 0.05 ** 3], ['muted', false]], name);
+    run.writes.length = 0;
+    run.set(0, false);
+    run.flush();
+    assert.deepEqual(run.writes, [['muted', true], ['volume', 0]], name);
+    run.writes.length = 0;
+    run.set(0, false);
+    run.media.muted = false;
+    run.flush();
+    assert.equal(run.media.muted, true, name);
+    assert.deepEqual(run.writes, [], name);
+  }
+}
+console.log('volume bootstrap tests passed (GPUI, Swift, WinUI)');

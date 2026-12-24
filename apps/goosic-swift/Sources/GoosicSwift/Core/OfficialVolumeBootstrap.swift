@@ -18,14 +18,33 @@ enum OfficialVolumeBootstrap {
           // unmuting cut a playing song to silence and back on every step of the volume slider,
           // which was heard as crackling. Muting goes first and unmuting last, so the old level
           // is never heard at the new state.
+          // Apply every new preference exactly once per element. Use the tolerance only
+          // for sink feedback at the same preference, not for changes to the slider.
+          const applied = new WeakMap();
+          const applying = new WeakSet();
           function apply(media) {
-            const isMuted = muted.get.call(media);
-            if (intendedMute && !isMuted) muted.set.call(media, true);
-            const currentVolume = volume.get.call(media);
-            if (preferred === 0 ? currentVolume !== 0 : Math.abs(currentVolume - preferred) > TOLERANCE) {
-              volume.set.call(media, preferred);
+            if (applying.has(media)) return;
+            applying.add(media);
+            try {
+              // Some sinks report a tiny offset even at zero. Mute before setting zero
+              // so that tolerating the offset cannot leak sound; unmute after setting gain.
+              const shouldMute = intendedMute || preferred === 0;
+              const isMuted = muted.get.call(media);
+              if (shouldMute && !isMuted) muted.set.call(media, true);
+              const current = volume.get.call(media);
+              const previous = applied.get(media);
+              const changed = previous?.requested !== preferred;
+              if (current !== preferred && (changed ||
+                  (current !== previous.reflected && Math.abs(current - preferred) > TOLERANCE))) {
+                volume.set.call(media, preferred);
+                applied.set(media, { requested: preferred, reflected: volume.get.call(media) });
+              } else if (changed) {
+                applied.set(media, { requested: preferred, reflected: current });
+              }
+              if (!shouldMute && isMuted) muted.set.call(media, false);
+            } finally {
+              applying.delete(media);
             }
-            if (!intendedMute && isMuted) muted.set.call(media, false);
           }
           Object.defineProperty(proto, 'volume', {
             ...volume,
