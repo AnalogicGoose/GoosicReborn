@@ -908,6 +908,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_follow_the_samples_in_debug_mode(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state_entity().clone());
+        state.update(cx, |state, cx| {
+            let _ = state.load_route("settings".into(), true, None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx)), [0, 0, 20]);
+        cx.update(|_, cx| Preferences::change(cx, |kept| kept.debug_mode = true));
+        assert_eq!(
+            built(&shell, cx, |cx| play_on(&shell, 21, cx)),
+            [20, 20, 20]
+        );
+    }
+
+    #[gpui::test]
     fn the_page_waits_under_the_full_player_and_is_up_to_date_after_it(cx: &mut TestAppContext) {
         let (shell, cx) = listening(cx);
         let full = |cx: &mut VisualTestContext| {

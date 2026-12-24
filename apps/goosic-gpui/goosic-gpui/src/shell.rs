@@ -237,7 +237,10 @@ impl Shell {
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&player, |shell, player, cx| {
                 let playing = Playing::of(player.read(cx));
-                if shell.playing != playing {
+                // Debug mode's line in Settings is about the samples themselves.
+                let counted = crate::preferences::Preferences::get(cx).debug_mode
+                    && shell.at(cx) == Route::Settings.raw_value();
+                if shell.playing != playing || counted {
                     shell.playing = playing;
                     cx.notify();
                 }
