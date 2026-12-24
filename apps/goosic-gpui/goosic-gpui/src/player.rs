@@ -732,6 +732,9 @@ impl Player {
             position,
             requested_at: Instant::now(),
         });
+        // A near-threshold stall timer from before this seek must not reseek back to the old spot.
+        self.watch.reset();
+        self.recovery.reset();
         cx.notify();
     }
 
@@ -953,6 +956,9 @@ impl Player {
 
     /// A song whose stream stops arriving is brought back before the listener is told.
     fn watch_stall(&mut self, progress: Progress, generation: u64, cx: &mut Context<Self>) {
+        if self.seeking.is_some() {
+            return;
+        }
         let now = Instant::now();
         let change = self.watch.observe(
             &WatchSample {
@@ -1168,6 +1174,37 @@ mod tests {
         player.read_with(cx, |player, _| {
             assert!(!player.is_loading() && player.generation.is_none());
             assert!(player.problem.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn manual_seek_resets_stall_recovery_and_waits_to_settle(cx: &mut gpui::TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state, cx));
+        player.update(cx, |player, cx| {
+            let progress = Progress {
+                state: "playing",
+                position: 30.,
+                duration: 200.,
+                advertisement: false,
+                buffering: false,
+            };
+            player.generation = Some(1);
+            player.progress = Some(progress);
+            let now = Instant::now();
+            player.recovery.step(true, false, 30., now);
+            assert!(player.recovery.recovering());
+
+            player.seek(120., cx);
+            assert!(player.seeking.is_some());
+            assert!(!player.recovery.recovering());
+            assert!(player.watch.interruption().is_none());
+
+            // Pre-seek samples arriving while the seek settles must not restart stall recovery.
+            player.watch_stall(progress, 1, cx);
+            assert!(!player.recovery.recovering());
+            assert!(player.watch.interruption().is_none());
         });
     }
 

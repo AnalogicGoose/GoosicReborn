@@ -64,4 +64,80 @@ const untouched = new wrong.Media();
 untouched.volume = 0.8;
 untouched.play();
 assert.deepEqual(untouched.playedAt, [0.8, false]);
+
+// PulseAudio/PipeWire quantization simulation: writing volume returns a slightly shifted float
+// and fires `volumechange`. The tolerance check must prevent a feedback loop.
+const quantized = (() => {
+  const videos = [];
+  const audios = [];
+  const listeners = {};
+  let writes = 0;
+  class QuantizedMedia {
+    constructor() { this._volume = 1; this._muted = false; }
+    get volume() { return this._volume; }
+    set volume(value) {
+      writes += 1;
+      if (writes > 10) throw new Error('volumechange feedback loop detected');
+      this._volume = Math.min(1, value + 0.00000035);
+      listeners.volumechange?.({ target: this });
+    }
+    get muted() { return this._muted; }
+    set muted(value) { this._muted = value; }
+    play() {}
+  }
+  const window = {};
+  window.top = window;
+  const document = {
+    getElementsByTagName: tag => tag === 'video' ? videos : audios,
+    getElementById: () => null,
+    addEventListener: (name, handler) => { listeners[name] = handler; },
+  };
+  class MutationObserver {
+    observe() {}
+  }
+  const context = vm.createContext({
+    window,
+    location: { origin: 'https://music.youtube.com' },
+    document,
+    HTMLMediaElement: QuantizedMedia,
+    MutationObserver,
+  });
+  vm.runInContext(`(${source})(0.25, false)`, context);
+  const media = new QuantizedMedia();
+  videos.push(media);
+  return {
+    window,
+    media,
+    listeners,
+    getWrites: () => writes,
+    resetWrites: () => { writes = 0; },
+  };
+})();
+
+quantized.resetWrites();
+quantized.window.goosicSetVolumePreference(0.2441860465116279, false);
+assert.equal(quantized.getWrites(), 1);
+
+// Intercepted page write to a different level never reaches the native setter while already matched.
+quantized.resetWrites();
+quantized.media.volume = 0.9;
+assert.equal(quantized.getWrites(), 0);
+assert.ok(Math.abs(quantized.media.volume - 0.2441860465116279) < 0.001);
+
+// Native drift (e.g. engine resetting volume directly) corrects once and stops within tolerance.
+quantized.resetWrites();
+quantized.media._volume = 0.9;
+quantized.listeners.volumechange({ target: quantized.media });
+assert.equal(quantized.getWrites(), 1);
+assert.ok(Math.abs(quantized.media.volume - 0.2441860465116279) < 0.001);
+
+// True zero stays exact even inside TOLERANCE.
+quantized.resetWrites();
+quantized.window.goosicSetVolumePreference(0, false);
+assert.equal(quantized.getWrites(), 1);
+quantized.resetWrites();
+quantized.media._volume = 0.0005;
+quantized.listeners.volumechange({ target: quantized.media });
+assert.equal(quantized.getWrites(), 1);
+
 console.log('volume bootstrap tests passed');
