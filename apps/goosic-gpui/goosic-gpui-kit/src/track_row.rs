@@ -16,9 +16,9 @@ pub enum Lead {
     Cover(Artwork),
 }
 
-/// Pressing it once selects it and twice plays it; Return plays it, Space is left to the window, and
-/// Up and Down move between rows. The number or cover becomes a Play button under the pointer, and a speaker on
-/// the song that is playing.
+/// Pressing it once selects it and twice plays it; Return plays it, Space is left to the window,
+/// and Up and Down move between rows. The number or cover becomes a Play button under the pointer,
+/// and a speaker on the song that is playing.
 #[derive(IntoElement)]
 pub struct TrackRow {
     id: ElementId,
