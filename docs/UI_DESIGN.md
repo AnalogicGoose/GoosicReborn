@@ -678,14 +678,6 @@ table above reads:
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
 - **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere, drawn as a solid surface under reduced transparency.
-- **Performance mode:** off until the listener turns it on in Settings › General, on every system.
-  Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent
-  opaque; 60 for a round control or a control over artwork), with the same shape and hairline and
-  no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in
-  half as many steps, and go without the softening and the glow. The full player's colours hold
-  still. Layout, controls and page motion do not change; Reduce Motion is a separate choice, and
-  reduced transparency still makes the surface solid. It takes over WinUI's Efficiency mode, whose
-  setting is brought over on the first start.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
@@ -697,6 +689,14 @@ table above reads:
   (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
   moves only while its song plays in the active window. Nothing asks for a frame once it has
   settled, and reduced motion settles at once.
+- **Performance mode:** off until the listener turns it on in Settings › General, on every system.
+  Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent
+  opaque; 60 for a round control or a control over artwork), with the same shape and hairline and
+  no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in
+  half as many steps, and go without the softening and the glow. The full player's colours hold
+  still. Layout, controls and page motion do not change; Reduce Motion is a separate choice, and
+  reduced transparency still makes the surface solid. It takes over WinUI's Efficiency mode, whose
+  setting is brought over on the first start.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
   down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
   press opens the menu a right click does.
