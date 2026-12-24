@@ -920,22 +920,32 @@ impl Player {
                     self.listener_paused = true;
                     self.send(Command::Pause { generation });
                 }
-                if let Some(seek) = &self.seeking {
-                    let waited = seek.requested_at.elapsed().as_secs_f64();
-                    if playback::settle_seek(progress.position, seek.position, waited).settled {
-                        self.seeking = None;
-                    }
+                // An ad's position is not confirmation of a seek in the song.
+                if !progress.advertisement
+                    && self
+                        .seeking
+                        .is_some_and(|seek| seek.is_settled_by(progress.position, Instant::now()))
+                {
+                    self.seeking = None;
                 }
                 self.progress = Some(progress);
                 self.advertising(progress.advertisement, cx);
-                let verdict = self.end.observe(
-                    true,
-                    progress.advertisement,
-                    progress.state,
-                    progress.position,
-                    progress.duration,
-                    self.listener_paused,
-                );
+                let verdict = if self.seeking.is_some() {
+                    self.end.observe_while_seeking(
+                        progress.advertisement,
+                        progress.state,
+                        self.listener_paused,
+                    )
+                } else {
+                    self.end.observe(
+                        true,
+                        progress.advertisement,
+                        progress.state,
+                        progress.position,
+                        progress.duration,
+                        self.listener_paused,
+                    )
+                };
                 if verdict.resume {
                     self.send(Command::Play { generation });
                 }
@@ -1205,6 +1215,45 @@ mod tests {
             player.watch_stall(progress, 1, cx);
             assert!(!player.recovery.recovering());
             assert!(player.watch.interruption().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_stale_end_cannot_advance_the_queue_during_a_manual_seek(cx: &mut gpui::TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state, cx));
+        let sample = |sample_sequence, state, position| Update::Acknowledged {
+            state: PlaybackState {
+                account_id: None,
+                owner: Owner::OfficialWebView,
+                generation: 1,
+                sample_sequence,
+            },
+            progress: Progress {
+                state,
+                position,
+                duration: 200.,
+                advertisement: false,
+                buffering: false,
+            },
+        };
+        player.update(cx, |player, cx| {
+            player.generation = Some(1);
+            player.apply(sample(1, "playing", 198.), cx);
+            assert!(player.end.heard);
+            player.seek(30., cx);
+
+            player.apply(sample(2, "paused", 199.5), cx);
+            player.apply(sample(3, "ended", 200.), cx);
+            assert!(player.seeking.is_some());
+            assert!(player.end.heard && !player.end.handled);
+            assert_eq!(player.position(), 30.);
+
+            player.apply(sample(4, "playing", 30.), cx);
+            assert!(player.seeking.is_none());
+            player.apply(sample(5, "ended", 200.), cx);
+            assert!(player.end.handled);
         });
     }
 

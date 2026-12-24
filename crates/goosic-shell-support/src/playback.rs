@@ -753,6 +753,20 @@ impl EndGuard {
         EndVerdict { advance, resume }
     }
 
+    /// An unsettled seek may still report the old position or an old terminal state. Keep
+    /// tracking advertisement handoffs, but leave the current play's end bookkeeping untouched.
+    pub fn observe_while_seeking(
+        &mut self,
+        advertisement: bool,
+        state: &str,
+        listener_paused: bool,
+    ) -> EndVerdict {
+        EndVerdict {
+            advance: false,
+            resume: self.ads.observe(advertisement, state, listener_paused),
+        }
+    }
+
     /// The page moved past the requested play on its own after it was heard. Answers whether this
     /// is the first end recorded for it, so the queue advances once.
     pub fn page_ended(&mut self, is_current: bool) -> bool {
@@ -1154,6 +1168,47 @@ mod tests {
                 .observe(true, false, "ended", 200.0, 200.0, false)
                 .advance
         );
+    }
+
+    #[test]
+    fn stale_end_samples_do_not_consume_the_play_while_seeking_back() {
+        for state in ["paused", "ended"] {
+            let mut guard = EndGuard::default();
+            guard.observe(true, false, "playing", 198.0, 200.0, false);
+            let requested_at = Instant::now();
+            let seek = PendingSeek {
+                position: 30.0,
+                requested_at,
+            };
+            assert!(!seek.is_settled_by(199.5, requested_at + Duration::from_millis(100)));
+            assert!(!guard.observe_while_seeking(false, state, false).advance);
+            assert!(guard.heard && !guard.handled);
+
+            assert!(seek.is_settled_by(30.0, requested_at + Duration::from_millis(200)));
+            guard.observe(true, false, "playing", 30.0, 200.0, false);
+            assert!(
+                guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+            assert!(
+                !guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+        }
+    }
+
+    #[test]
+    fn a_seek_does_not_suppress_the_advertisement_handoff() {
+        let mut guard = EndGuard::default();
+        guard.observe(true, false, "playing", 198.0, 200.0, false);
+        let ad = guard.observe_while_seeking(true, "ended", false);
+        assert_eq!(ad, EndVerdict::default());
+        let after = guard.observe_while_seeking(false, "paused", false);
+        assert!(after.resume && !after.advance);
+        assert!(guard.heard && !guard.handled);
+        assert!(!guard.observe_while_seeking(false, "paused", false).resume);
     }
 
     #[test]
