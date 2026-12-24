@@ -6,6 +6,7 @@
 //! What is current, when a line rests and where the clock stands between two samples are the
 //! shared rules in `lyrics` and `lyrics_motion`; this draws them.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
@@ -71,6 +72,22 @@ impl Clock {
     }
 }
 
+/// Everything a row's height depends on.
+struct Measure {
+    document: Rc<LyricsDocument>,
+    size: Pixels,
+    /// The column's width in the last frame, and the window's in this one.
+    widths: (Pixels, Pixels),
+}
+
+impl Measure {
+    fn holds_for(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.document, &other.document)
+            && self.size == other.size
+            && self.widths == other.widths
+    }
+}
+
 pub struct LyricsView {
     state: Entity<ShellState>,
     player: Entity<Player>,
@@ -84,6 +101,8 @@ pub struct LyricsView {
     active: Option<usize>,
     /// The column on its way from one place to another.
     moving: Option<(Pixels, Pixels, Instant)>,
+    /// What the heights of the rows held by `scroll` were measured for.
+    measured: Option<Measure>,
     /// Draws again when something changes next. Dropping it cancels it.
     tick: Option<Task<()>>,
     _player: Subscription,
@@ -160,6 +179,7 @@ impl LyricsView {
             follows: true,
             active: None,
             moving: None,
+            measured: None,
             tick: None,
             _player: heard,
             _state: changed,
@@ -218,6 +238,18 @@ impl LyricsView {
             .set_offset(gpui::point(px(0.), to + (from - to) * left));
     }
 
+    /// Whether a line is close enough to what is seen for its motion to matter. The others keep
+    /// their place in the column and are drawn at rest, which nobody sees.
+    fn is_near(&self, line: usize) -> bool {
+        let view = self.scroll.bounds();
+        let Some(row) = self.scroll.bounds_for_item(line) else {
+            return true;
+        };
+        let top = row.top() + self.scroll.offset().y;
+        let ahead = view.size.height;
+        top < view.bottom() + ahead && top + row.size.height > view.top() - ahead
+    }
+
     fn dots(
         &self,
         gap: Interlude,
@@ -251,7 +283,7 @@ impl LyricsView {
 
     fn column(
         &mut self,
-        document: &LyricsDocument,
+        document: &Rc<LyricsDocument>,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -326,8 +358,32 @@ impl LyricsView {
             bounds: self.scroll.bounds(),
             immersive: self.immersive,
         });
+        // A row far from what is seen is an empty one of the height it was last given, unless
+        // something that heights depend on has changed: then every row is laid out, and once more
+        // in the next frame, which knows the column's new width. A screen reader is told of all.
+        let measure = Measure {
+            document: document.clone(),
+            size,
+            widths: (
+                self.scroll.bounds().size.width,
+                window.viewport_size().width,
+            ),
+        };
+        let known = (self.measured.as_ref()).is_some_and(|last| last.holds_for(&measure));
+        if !known {
+            self.measured = Some(measure);
+            window.request_animation_frame();
+        }
+        let spared = known && !window.is_a11y_active();
         let mut rows = Vec::with_capacity(count);
         for (index, line) in lines.iter().enumerate() {
+            let seen = self.is_near(index);
+            if spared && !seen {
+                if let Some(row) = self.scroll.bounds_for_item(index) {
+                    rows.push(div().flex_none().h(row.size.height));
+                    continue;
+                }
+            }
             let current = Some(index) == active && !resting;
             let offset = index as isize - active.map_or(-1, |active| active as isize);
             let near = offset.unsigned_abs() <= SOFTENED_ROWS;
@@ -338,11 +394,15 @@ impl LyricsView {
                 0.85
             };
             let id: ElementId = ("lyric", index).into();
-            let (touch, watch) = touched(&id, window, cx);
-            let reveal = if can_seek { touch.hover } else { 0. };
+            let (touch, watch) = seen.then(|| touched(&id, window, cx)).unzip();
+            let reveal = touch.filter(|_| can_seek).map_or(0., |touch| touch.hover);
             let mut eased = |name: &'static str, to: f32| {
                 let id = (name, index);
-                follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
+                if seen {
+                    follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
+                } else {
+                    to
+                }
             };
             let shade = eased("lyric-shade", shade);
             let radius = eased(
@@ -404,7 +464,7 @@ impl LyricsView {
                 .mx(px(-10.))
                 .my(px(-6.))
                 .bg(hover.opacity(reveal))
-                .child(watch)
+                .children(watch)
                 .child(words);
             if can_seek {
                 row = row
