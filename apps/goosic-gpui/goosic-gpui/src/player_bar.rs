@@ -230,7 +230,7 @@ pub struct PlayerBar {
 impl RenderOnce for PlayerBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let stacked = self.available < Size::PLAYER_SINGLE_ROW_MINIMUM;
+        let stacked = Size::player_stacks(self.available);
         let volume_open = *self.volume_open.read(cx);
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let player = self.player.read(cx);
@@ -485,7 +485,7 @@ impl RenderOnce for PlayerBar {
                 &theme,
             ));
         if stacked {
-            pill.h(Size::PLAYER_STACKED_HEIGHT).child(
+            pill.h(Size::player_height(self.available)).child(
                 div()
                     .relative()
                     .size_full()
@@ -506,7 +506,7 @@ impl RenderOnce for PlayerBar {
                     ),
             )
         } else {
-            pill.h(Size::PLAYER_HEIGHT).child(
+            pill.h(Size::player_height(self.available)).child(
                 div()
                     .relative()
                     .size_full()
