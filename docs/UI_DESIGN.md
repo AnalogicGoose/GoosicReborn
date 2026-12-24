@@ -440,17 +440,18 @@ the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
 browser is light. Its backdrop is the cover's own colours at their full depth, never veiled in grey, so a vivid
-cover gives a vivid field. On December 21, 2026 the
-owner chose the layout of Music's full screen on the iPad: the cover has no frame. It starts at the
-window's top leading corner, and past its middle it loses its detail and then itself, into those same
-colours, so no edge of it can be seen. With neither Lyrics nor Up Next open it is in the middle of the
-window and dissolves on both sides. The track's name, the timeline, the transport and the volume
-stand over its foot, on a soft darkening that keeps them readable over a pale cover. A music video's
-frame stays wide and shorter, and the controls move up towards it; a picture taller than it is wide
-is cropped to the square. Where everything goes is the `immersive` module in `goosic-shell-support`,
-which both the Mac and the GPUI shell ask. The cover no longer steps back while playback is paused,
-because a picture that runs off the window has nothing to step back from. The WinUI shell keeps the
-framed cover until the GPUI shell replaces it. Lyrics or Queue occupy the trailing column; the queue
+cover gives a vivid field. The cover has no frame. In GPUI the complete picture fits above the
+transport, centred on the controls and clear of the window buttons. Its colour continues to the
+window edges. A portrait keeps its top and bottom and a video keeps its width. The sharp image
+fades on all four sides, with a little more room for the fade in the corners. Only the soft foot
+can pass under the track name. The background darkens gradually behind Lyrics and Up Next.
+With both closed, the artwork and controls move to the middle of the window. Pausing leaves
+the cover in place.
+
+The shared `immersive` module positions the columns. GPUI uses `fitted_cover` within that layout.
+The native SwiftUI player still starts its cover at the top leading corner and crops portraits
+to a square. The WinUI shell keeps its framed cover until the GPUI shell replaces it.
+Lyrics or Queue occupy the trailing column; the queue
 there has a heading, a line between songs and a handle at each row's end to show it can be dragged.
 On the Mac, Close and mini-player actions are grouped at the top leading edge, and Lyrics/Queue in a
 bottom trailing capsule. Top and bottom chrome share material and
@@ -479,14 +480,17 @@ colour boundaries travel visibly behind the controls over a few seconds. An off-
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
 as it turns. Missing or unreadable artwork leaves the dark fallback.
 
-The artwork and the backdrop are one picture. On December 21, 2026 the owner asked for the moving
-colours to blend with the cover, so the cover carries on past the edges where it dissolves: mirrored,
-further out of focus the further it goes, and giving way to the swirl over six tenths of its own
-width (`Layout::continues`). A red sleeve at the cover's side runs on as red beside it. In the GPUI
-shell what carries on is also stirred slowly in time with the swirl; on the Mac it is drawn once for
-each cover and the swirl moves beneath it. The GPUI shell holds every colour there to a lightness
-that white text stands out from by three to one. Its field is `artwork_field` in
-`goosic-shell-support`, a small picture made again thirty times a second while the song plays.
+The artwork and backdrop read as one picture. GPUI samples the nearest part of each border
+from a softly blurred copy of the full cover. A red sleeve on the left continues as red beside
+it, even when the other side is green. If at least four fifths of each of the four borders are
+nearly black, the whole backdrop stays black and still. A narrow fade keeps bright lettering
+near those edges visible. A single dark side or a pair of letterbox bars keeps the colour field.
+On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
+continue for a full player column beyond the artwork, losing detail close to the edge so that
+stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
+The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
+30 frames per second during playback. The native SwiftUI player mirrors the edges once per
+cover and moves the colours beneath them.
 
 Stop decorative animation when the player is hidden or minimised, or when the effective motion preference suppresses it.
 While playback is paused the backdrop holds still where it is, and
@@ -724,7 +728,7 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   trailing edge, with the switch between the two at its top. The page and the player make room for
   it. Below 820 points of window width it floats over the page instead and stops above the player,
   whose buttons close it.
-- **Full player:** the Mac's, dark in either appearance. GPUI cannot mask a picture, so the cover's
+- **Full player:** dark in either appearance. GPUI cannot mask a picture, so the cover's
   dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
   the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
   leaves it.
