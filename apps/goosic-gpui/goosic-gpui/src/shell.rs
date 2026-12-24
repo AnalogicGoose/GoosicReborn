@@ -894,7 +894,7 @@ impl Shell {
         let on_settings = place == Some(Place::Route(Route::Settings));
         // What only an account has, with no account to ask or one whose session has ended.
         let wants_account = place.as_ref().is_some_and(Place::needs_account)
-            && (!state.signed_in() || state.session_expired);
+            && (!state.account_metadata_available() || !state.signed_in() || state.session_expired);
         let is_collection = matches!(
             &place,
             Some(Place::Entity {
@@ -989,7 +989,14 @@ impl Shell {
             _ if on_settings => settings_page,
             _ if wants_account && !loading => {
                 let ended = state.session_expired;
-                let (title, detail, label) = if ended {
+                let unavailable = !state.account_metadata_available();
+                let (title, detail, label) = if unavailable {
+                    (
+                        if state.accounts_failed { "Accounts unavailable" } else { "Checking accounts…" },
+                        "Try reading your account status again. If the problem continues, restart Goosic.",
+                        "Retry",
+                    )
+                } else if ended {
                     (
                         "Your session ended",
                         "Sign in again to see your library.",
@@ -1005,6 +1012,10 @@ impl Shell {
                 };
                 let sign_in = cx.listener(move |shell: &mut Shell, _, _, cx| {
                     shell.ask(cx, |state| {
+                        if unavailable {
+                            state.retry_accounts();
+                            return;
+                        }
                         let _ = if ended {
                             state.sign_in_again()
                         } else {
@@ -1018,7 +1029,7 @@ impl Shell {
                     Some(
                         Button::new("page-sign-in", label)
                             .style(ButtonStyle::Primary)
-                            .disabled(state.account_busy())
+                            .disabled(state.account_busy() || (unavailable && state.accounts_refreshing()))
                             .on_click(sign_in)
                             .into_any_element(),
                     ),
