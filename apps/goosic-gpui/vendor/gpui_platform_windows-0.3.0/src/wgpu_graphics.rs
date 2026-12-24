@@ -86,7 +86,10 @@ impl GraphicsRenderer {
         self.renderer.update_drawable_size(size);
     }
 
-    pub(crate) fn mark_drawable(&mut self) {}
+    /// Called for a forced frame, which is drawn even if it looks like the last one.
+    pub(crate) fn mark_drawable(&mut self) {
+        self.renderer.forget_shown();
+    }
 
     pub(crate) fn draw(
         &mut self,

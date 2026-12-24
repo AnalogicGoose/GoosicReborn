@@ -41,7 +41,7 @@ fn layers(paint: impl FnOnce(&mut Scene)) -> Vec<usize> {
     let mut scene = Scene::default();
     paint(&mut scene);
     scene.finish();
-    scene.glass_layers()
+    scene.glass_layers().to_vec()
 }
 
 #[test]

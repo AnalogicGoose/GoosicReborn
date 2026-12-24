@@ -111,7 +111,7 @@ pub(super) fn plan(state: &MacWindowState, scene: &Scene) -> Option<Plan> {
             let places = scene
                 .glasses
                 .iter()
-                .zip(&above)
+                .zip(above)
                 .filter(|(_, layer)| **layer == index + 1)
                 .map(|(glass, _)| Place::new(glass.shape, glass.corner_radius, glass.params, scale))
                 .collect();

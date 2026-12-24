@@ -216,6 +216,18 @@ impl LyricsView {
             .set_offset(gpui::point(px(0.), to + (from - to) * left));
     }
 
+    /// Whether a line is close enough to what is seen for its motion to matter. The others keep
+    /// their place in the column and are drawn at rest, which nobody sees.
+    fn is_near(&self, line: usize) -> bool {
+        let view = self.scroll.bounds();
+        let Some(row) = self.scroll.bounds_for_item(line) else {
+            return true;
+        };
+        let top = row.top() + self.scroll.offset().y;
+        let ahead = view.size.height;
+        top < view.bottom() + ahead && top + row.size.height > view.top() - ahead
+    }
+
     fn dots(
         &self,
         gap: Interlude,
@@ -330,11 +342,16 @@ impl LyricsView {
                 0.85
             };
             let id: ElementId = ("lyric", index).into();
-            let (touch, watch) = touched(&id, window, cx);
-            let reveal = if can_seek { touch.hover } else { 0. };
+            let seen = self.is_near(index);
+            let (touch, watch) = seen.then(|| touched(&id, window, cx)).unzip();
+            let reveal = touch.filter(|_| can_seek).map_or(0., |touch| touch.hover);
             let mut eased = |name: &'static str, to: f32| {
                 let id = (name, index);
-                follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
+                if seen {
+                    follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
+                } else {
+                    to
+                }
             };
             let shade = eased("lyric-shade", shade);
             let radius = eased("lyric-blur", blur(offset, idle, soften && near, resting));
@@ -393,7 +410,7 @@ impl LyricsView {
                 .mx(px(-10.))
                 .my(px(-6.))
                 .bg(hover.opacity(reveal))
-                .child(watch)
+                .children(watch)
                 .child(words);
             if can_seek {
                 row = row
