@@ -19,9 +19,10 @@ use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, Bounds, Context, Entity, FocusHandle,
-    PathPromptOptions, Pixels, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Bounds, Context, Entity,
+    FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString, StyleRefinement,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions,
 };
 
 use crate::appearance;
@@ -100,12 +101,73 @@ pub struct Shell {
     menu_bar: Option<crate::menu_bar::Shown>,
     scroll: ScrollHandle,
     sight: Sight,
+    placement: Placement,
+    page_layer: Entity<Layer>,
+    controls_layer: Entity<Layer>,
+    /// The full player hid both of them in the last frame.
+    covered: bool,
     notice: Option<SharedString>,
     notices: u64,
     /// The notice is up. Its words stay while it leaves.
     noticing: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Where everything in the window stands, for one frame.
+#[derive(Clone, Copy)]
+struct Placement {
+    form: Form,
+    /// How far the sidebar is into being docked, or floating.
+    docked: f32,
+    floated: f32,
+    width: Pixels,
+    /// What the sidebar and the side panel take of it.
+    reserved: Pixels,
+    panel: Pixels,
+}
+
+impl Placement {
+    /// What the sidebar and the panel leave of the page.
+    fn visible(&self) -> Pixels {
+        self.width - self.reserved - self.panel
+    }
+
+    /// What the player may take of that.
+    fn available(&self) -> Pixels {
+        self.visible() - Size::PLAYER_SIDE_CLEARANCE * 2.
+    }
+}
+
+/// A part of the window drawn again only when the shell itself changes. Lyrics sung word by word
+/// and the full player's colours move many times a second, and what stands beside or beneath them
+/// is replayed as it was instead of being built and laid out for each of their frames.
+struct Layer {
+    shell: WeakEntity<Shell>,
+    draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement,
+    _shell: Subscription,
+}
+
+impl Layer {
+    fn new(
+        draw: fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement,
+        cx: &mut Context<Shell>,
+    ) -> Entity<Self> {
+        let shell = cx.entity();
+        cx.new(|cx| Self {
+            shell: shell.downgrade(),
+            draw,
+            _shell: cx.observe(&shell, |_, _, cx| cx.notify()),
+        })
+    }
+}
+
+impl Render for Layer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.draw;
+        let drawn = self.shell.update(cx, |shell, cx| draw(shell, window, cx));
+        div().relative().size_full().children(drawn.ok())
+    }
 }
 
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
@@ -265,6 +327,17 @@ impl Shell {
             menu_bar: None,
             scroll: ScrollHandle::new(),
             sight: Sight::default(),
+            placement: Placement {
+                form: Form::Rail,
+                docked: 0.,
+                floated: 0.,
+                width: px(0.),
+                reserved: px(0.),
+                panel: px(0.),
+            },
+            page_layer: Layer::new(Self::page, cx),
+            controls_layer: Layer::new(Self::controls, cx),
+            covered: false,
             notice: None,
             notices: 0,
             noticing: false,
@@ -938,63 +1011,36 @@ impl Shell {
     }
 }
 
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Shell {
+    fn chooser(cx: &Context<Self>) -> page::OnChoose {
+        let shell = cx.entity().downgrade();
+        Rc::new(move |choice, window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
+        })
+    }
+
+    /// The page, with what floats over its top.
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let width = window.viewport_size().width;
-        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
-        let form = match (self.docked, self.expanded) {
-            (true, true) => Form::Docked,
-            (false, true) => Form::Overlay,
-            (_, false) => Form::Rail,
-        };
         let up = |on: bool| if on { 1. } else { 0. };
-        let docked = up(form == Form::Docked);
-        let docked = follow("sidebar-docks", docked, Motion::PanelSwap, window, cx);
-        let floated = up(form == Form::Overlay);
-        let floated = follow("sidebar-floats", floated, Motion::Popup, window, cx);
-        // The overlay floats over the page; only a docked panel or the rail pushes it in, and the
-        // page and the player glide with it.
-        let rail = Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL;
-        let reserved = rail + (Size::SIDEBAR_WIDTH - rail) * docked;
-        // Lyrics and Up Next take room beside the page, or float over it in a narrow window.
-        self.last_panel = self.panel.unwrap_or(self.last_panel);
-        let side_open = up(self.panel.is_some());
-        let side_open = follow("side-opens", side_open, Motion::PanelSwap, window, cx);
-        let floats = width < Size::NARROW_BELOW;
-        let panel = if floats {
-            px(0.)
-        } else {
-            Size::SIDE_PANEL * side_open
-        };
-        let full_shown = up(self.full_open);
-        let full_shown = follow(
-            "full-slides",
-            full_shown,
-            Motion::FullPlayerSlide,
-            window,
-            cx,
-        );
-        let noticed = up(self.noticing);
-        let noticed = follow("notice-rises", noticed, Motion::Notice, window, cx);
+        let Placement {
+            docked,
+            width,
+            reserved,
+            panel,
+            ..
+        } = self.placement;
         let insets = Insets {
             left: reserved + Space::GUTTER,
             right: panel + Space::GUTTER,
         };
-        // What the sidebar and the panel leave of the page.
-        let visible = width - reserved - panel;
         // An artist's picture runs on beneath the rail, to the window's edge. Only a docked
         // sidebar, which is a column of its own, begins it further in.
         let hero_left = Size::SIDEBAR_WIDTH * docked;
         let hero_width = width - hero_left - panel;
 
         let shell = cx.entity().downgrade();
-        let choose: page::OnChoose = {
-            let shell = shell.clone();
-            Rc::new(move |choice, window, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.choose(choice, window, cx));
-            })
-        };
+        let choose = Self::chooser(cx);
 
         let header = {
             let state = self.state.read(cx);
@@ -1417,15 +1463,45 @@ impl Render for Shell {
                     .absolute()
                     .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
                     .left(insets.left.max(beside_menu))
-                    .child(themed(
+                    .child(frame::on_band(themed(
                         page_theme,
                         IconButton::new("back", Icon::Back, "Back")
                             .style(ButtonStyle::Glass)
                             .on_click(cx.listener(|shell, _, _, cx| shell.back(cx))),
-                    )),
+                    ))),
             )
         });
 
+        div()
+            .size_full()
+            .child(page)
+            .child(title_bar)
+            .when(on_search, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(reserved)
+                        .w(self.placement.visible())
+                        .child(self.search.clone()),
+                )
+            })
+            .children(about)
+            .into_any_element()
+    }
+
+    /// The player and the sidebar, over the page.
+    fn controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Placement {
+            form,
+            docked,
+            floated,
+            reserved,
+            ..
+        } = self.placement;
+        let shell = cx.entity().downgrade();
+        let choose = Self::chooser(cx);
+        let place = Place::parse(&self.at(cx));
         let on_open = {
             let shell = shell.clone();
             Rc::new(move |to, window: &mut Window, cx: &mut gpui::App| {
@@ -1455,7 +1531,7 @@ impl Render for Shell {
             });
         });
 
-        let available = visible - Size::PLAYER_SIDE_CLEARANCE * 2.;
+        let available = self.placement.available();
         let player = focus_region(div().id("player-region"), 2)
             .absolute()
             .bottom(Size::PLAYER_BOTTOM_CLEARANCE)
@@ -1469,9 +1545,121 @@ impl Render for Shell {
                 available,
                 volume_open: self.volume_open.clone(),
                 panel: self.panel,
-                choose: choose.clone(),
+                choose,
             });
 
+        // The rail is there until a wider form has taken its place.
+        let forms = [
+            (Form::Rail, 1. - docked.max(floated)),
+            (Form::Docked, docked),
+            (Form::Overlay, floated),
+        ];
+        let sidebars = forms.map(|(form, shown)| {
+            (shown > 0.).then(|| Sidebar {
+                form,
+                shown,
+                width: Size::SIDEBAR_WIDTH,
+                current: place.clone(),
+                who: Who::of(self.state.read(cx)),
+                scale: window.scale_factor(),
+                on_open: on_open.clone(),
+                on_menu: on_menu.clone(),
+                on_account: on_account.clone(),
+            })
+        });
+
+        div()
+            .size_full()
+            .child(player)
+            .when(form == Form::Overlay, |root| {
+                root.child(
+                    div()
+                        .id("sidebar-dismiss")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.expanded = false;
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(sidebars.into_iter().flatten())
+            .into_any_element()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let width = window.viewport_size().width;
+        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
+        let form = match (self.docked, self.expanded) {
+            (true, true) => Form::Docked,
+            (false, true) => Form::Overlay,
+            (_, false) => Form::Rail,
+        };
+        let up = |on: bool| if on { 1. } else { 0. };
+        let docked = up(form == Form::Docked);
+        let docked = follow("sidebar-docks", docked, Motion::PanelSwap, window, cx);
+        let floated = up(form == Form::Overlay);
+        let floated = follow("sidebar-floats", floated, Motion::Popup, window, cx);
+        // The overlay floats over the page; only a docked panel or the rail pushes it in, and the
+        // page and the player glide with it.
+        let rail = Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL;
+        let reserved = rail + (Size::SIDEBAR_WIDTH - rail) * docked;
+        // Lyrics and Up Next take room beside the page, or float over it in a narrow window.
+        self.last_panel = self.panel.unwrap_or(self.last_panel);
+        let side_open = up(self.panel.is_some());
+        let side_open = follow("side-opens", side_open, Motion::PanelSwap, window, cx);
+        let floats = width < Size::NARROW_BELOW;
+        let panel = if floats {
+            px(0.)
+        } else {
+            Size::SIDE_PANEL * side_open
+        };
+        let full_shown = up(self.full_open);
+        let full_shown = follow(
+            "full-slides",
+            full_shown,
+            Motion::FullPlayerSlide,
+            window,
+            cx,
+        );
+        let noticed = up(self.noticing);
+        let noticed = follow("notice-rises", noticed, Motion::Notice, window, cx);
+        self.placement = Placement {
+            form,
+            docked,
+            floated,
+            width,
+            reserved,
+            panel,
+        };
+        let available = self.placement.available();
+        let choose = Self::chooser(cx);
+        // What was hidden has not been painted since, so it cannot be replayed as it comes back.
+        // A replayed view is also missing from what a screen reader is told, so with one listening
+        // nothing is replayed.
+        let covered = full_shown >= 1.;
+        let uncovered = std::mem::replace(&mut self.covered, covered) && !covered;
+        let replays = !uncovered && !window.is_a11y_active();
+        let layer = move |layer: &Entity<Layer>| {
+            let whole = StyleRefinement::default()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+            if replays {
+                layer.clone().cached(whole).into_any_element()
+            } else {
+                let mut whole_div = div();
+                *whole_div.style() = whole;
+                whole_div.child(layer.clone()).into_any_element()
+            }
+        };
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
             let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
                 Size::PLAYER_STACKED_HEIGHT
@@ -1563,26 +1751,6 @@ impl Render for Shell {
                 .size_full()
                 .child(self.full.clone())
         });
-        // The rail is there until a wider form has taken its place.
-        let forms = [
-            (Form::Rail, 1. - docked.max(floated)),
-            (Form::Docked, docked),
-            (Form::Overlay, floated),
-        ];
-        let sidebars = forms.map(|(form, shown)| {
-            (shown > 0.).then(|| Sidebar {
-                form,
-                shown,
-                width: Size::SIDEBAR_WIDTH,
-                current: place.clone(),
-                who: Who::of(self.state.read(cx)),
-                scale: window.scale_factor(),
-                on_open: on_open.clone(),
-                on_menu: on_menu.clone(),
-                on_account: on_account.clone(),
-            })
-        });
-
         focus_navigation(
             div()
                 .image_cache(Covers::shared(cx))
@@ -1603,38 +1771,10 @@ impl Render for Shell {
                 .left_0()
                 .size_full()
                 // Kept as it was, and neither seen nor reached, under the full player.
-                .when(full_shown >= 1., |under| under.invisible())
-                .child(page)
-                .child(title_bar)
-                .when(on_search, |root| {
-                    root.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(reserved)
-                            .w(visible)
-                            .child(self.search.clone()),
-                    )
-                })
+                .when(covered, |under| under.invisible())
+                .child(layer(&self.page_layer))
                 .children(side)
-                .child(player)
-                .when(form == Form::Overlay, |root| {
-                    root.child(
-                        div()
-                            .id("sidebar-dismiss")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .occlude()
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.expanded = false;
-                                cx.notify();
-                            })),
-                    )
-                })
-                .children(sidebars.into_iter().flatten())
-                .children(about),
+                .child(layer(&self.controls_layer)),
         )
         .children(full)
         .child(self.menus.clone())
@@ -1651,7 +1791,7 @@ impl Render for Shell {
 }
 
 /// One face of a panel, fading in as it takes the other's place.
-fn fades(id: &'static str, content: impl IntoElement) -> gpui::AnyElement {
+fn fades(id: &'static str, content: impl IntoElement) -> AnyElement {
     arrive(id, px(0.), content).fills().into_any_element()
 }
 

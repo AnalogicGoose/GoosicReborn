@@ -1,8 +1,12 @@
 # Feature parity with Apple Music, Spotify and YouTube Music
 
-This document records an audit of the Windows shell against Apple Music, Spotify and YouTube
-Music, what the audit changed, and what the macOS and Linux shells need to do to reach the same
-place. [CONTENT_PARITY.md](CONTENT_PARITY.md) answers a different question, whether Reborn can
+> **Status, December 2026.** The behaviours below were found on the WinUI shell and are now the bar
+> for the GPUI shell, which replaces the native apps on all three systems. Progress against them is
+> tracked in [`PARITY.md`](../apps/goosic-gpui/PARITY.md) and, for the Mac's own behaviour,
+> [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md), not here.
+
+This document records an audit of the WinUI shell against Apple Music, Spotify and YouTube
+Music, what the audit changed, and the behaviour every shell is held to. [CONTENT_PARITY.md](CONTENT_PARITY.md) answers a different question, whether Reborn can
 read everything the previous Goosic could. This one is about whether it behaves the way people
 expect a music app to behave. The bar was set on purpose at Apple's level of detail, because the
 gaps it found were small things that each made the app feel unfinished rather than large missing
@@ -26,7 +30,7 @@ read as songs by nobody. They are not repeated under *Songs*.
 **Podcast episodes are videos, not songs.** An episode row carries a video id, so it used to fall
 through to `Song` and appear in the *Songs* shelf of an unfiltered search.
 
-**Moods & genres opens, and the protocol is now 0.4.0.** The page is two grids of
+**Moods & genres opens, which took protocol 0.4.0.** The page is two grids of
 `musicNavigationButtonRenderer` buttons, which the parser did not read, and opening one needs a
 browse id *and* parameters, which the request payload had no field for. The buttons now become
 items of a new kind, `category`, with an optional `color` (`#RRGGBB`, the stripe YouTube Music
@@ -37,7 +41,7 @@ Because shells and service must speak the same version string, the constant move
 `goosic-protocol`, in the fixtures, in the Windows shell and in the Swift shell's hand-copied
 `goosicProtocolVersion`. [COMPATIBILITY.md](COMPATIBILITY.md) has the details.
 `goosic-shell-support` maps a category to `CardAction::Show(EntityReference::Category(id))`, and
-`CatalogKey::Category` caches it, so the Linux shell gets navigation for free.
+`CatalogKey::Category` caches it, so a shell that links the crate gets navigation for free.
 
 **Artwork from `gstatic.com` is allowed, and Home ends where YouTube Music ends it.** Both
 landed shortly before the audit. Liked Music and the yearly Recap draw their art from
@@ -45,7 +49,7 @@ landed shortly before the audit. Liked Music and the yearly Recap draw their art
 answers past the last page of Home with an empty tab frame, which `PersonalCatalog.js` reported
 as an unrecognised response; it is now the end of the feed.
 
-## Windows: behaviour to reproduce on macOS and Linux
+## Behaviour every shell reproduces
 
 Each item says what the listener sees and the rule behind it. The Windows file is named so the
 implementation can be read, not so it can be copied.
@@ -175,20 +179,8 @@ rather than half-built:
   `PersonalCatalog.js` and giving shells a chip row to draw them in.
 - **Search suggestions as you type**, from YouTube Music's `music/get_search_suggestions`. That
   is a new anonymous catalog command.
-- **An artist's About section and "Fans also like".** The second often arrives as an ordinary
-  carousel already; the first needs the header's description.
 
-## For the macOS shell
-
-The Swift shell compiles with the 0.4.0 constant and decodes `category` items as `.unknown`, so a
-mood tile is visible but inert until it learns the kind. To finish Moods & genres there: add a
-`category` case to `GoosicCatalogKind`, read the optional `color`, draw a shelf of categories as
-a grid, and open one with `catalog.category`. The rest of the list above is presentation and can
-follow in any order; the like button and *Up next* source are the two people will notice first.
-
-## For the Linux shell
-
-`goosic-shell-support` already turns a category into a `Show` action and caches it under
-`CatalogKey::Category`, so the GTK shell needs only to draw the grid and send `catalog.category`
-when it builds its catalog views. Everything else above is presentation for it to reproduce with
-GTK widgets.
+An artist's About text, once on this list, is done: the page's header carries it and every shell
+shows it ([ARTIST_PAGE.md](ARTIST_PAGE.md)). The first item touches both the anonymous parser and
+`PersonalCatalog.js`, and the second adds a protocol command, so each is shared work before it is
+anything on a screen.

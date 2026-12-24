@@ -423,10 +423,10 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(
+                    .child(crate::frame::on_band(
                         IconButton::new("menu", Icon::Sidebar, "Collapse sidebar")
                             .on_click(move |_, window, cx| menu(window, cx)),
-                    ),
+                    )),
             )
             .child(
                 div()
@@ -507,7 +507,45 @@ impl RenderOnce for Sidebar {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{point, Modifiers, Render, TestAppContext, WindowControlArea};
+
     use super::*;
+
+    struct Docked(Rc<std::cell::Cell<u32>>);
+
+    impl Render for Docked {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let pressed = self.0.clone();
+            div().w(px(220.)).h_full().child(Sidebar {
+                form: Form::Docked,
+                shown: 1.,
+                width: px(220.),
+                current: None,
+                who: Who::default(),
+                scale: 1.,
+                on_open: Rc::new(|_, _, _| {}),
+                on_menu: Rc::new(move |_, _| pressed.set(pressed.get() + 1)),
+                on_account: Rc::new(|_, _| {}),
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn the_collapse_button_is_not_taken_for_the_title_bar(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(true)));
+        let pressed = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Docked(pressed.clone()));
+        let button = point(px(220.) - Space::S - px(16.), Size::TITLE_BAR / 2.);
+        cx.simulate_mouse_move(button, None, Modifiers::default());
+        let area = cx.update(|window, _| window.window_control_at_pointer());
+        assert!(area.is_none(), "{area:?}");
+        cx.simulate_click(button, Modifiers::default());
+        assert_eq!(pressed.get(), 1);
+        let beside = point(px(60.), Size::TITLE_BAR / 2.);
+        cx.simulate_mouse_move(beside, None, Modifiers::default());
+        let area = cx.update(|window, _| window.window_control_at_pointer());
+        assert!(matches!(area, Some(WindowControlArea::Drag)));
+    }
 
     #[test]
     fn every_route_has_one_entry_and_a_title() {

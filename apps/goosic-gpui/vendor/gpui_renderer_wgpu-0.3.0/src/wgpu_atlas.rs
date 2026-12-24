@@ -73,6 +73,9 @@ struct WgpuAtlasTextures {
     next_texture_generation: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
+    /// GOOSIC-SPIKE: how many times pictures have been sent, so a renderer knows that a tile it
+    /// has drawn may hold another one now.
+    revision: u64,
     #[cfg(not(target_family = "wasm"))]
     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
 }
@@ -100,6 +103,7 @@ impl WgpuAtlas {
             next_texture_generation: 0,
             dropped_textures: false,
             dropped_texture_count: 0,
+            revision: 0,
             #[cfg(not(target_family = "wasm"))]
             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
         });
@@ -120,6 +124,11 @@ impl WgpuAtlas {
 
     pub fn before_frame(&self) {
         self.state.lock().backend.flush_uploads();
+    }
+
+    /// GOOSIC-SPIKE: changes whenever a tile's picture does.
+    pub(crate) fn revision(&self) -> u64 {
+        self.state.lock().backend.revision
     }
 
     pub fn take_dropped_textures(&self) -> bool {
@@ -522,6 +531,9 @@ impl WgpuAtlasTextures {
     }
 
     fn flush_uploads(&mut self) {
+        if !self.pending_uploads.is_empty() {
+            self.revision += 1;
+        }
         for ((id, _), upload) in self.pending_uploads.drain() {
             let Some(texture) = self.storage.get(id) else {
                 continue;

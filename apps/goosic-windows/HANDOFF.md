@@ -1,7 +1,12 @@
 # Windows shell — state, audit against YouTube Music, and what is left
 
-Written to be read once, start to finish, before touching anything. The last section is a prompt
-that can be pasted into another coding agent as-is.
+Written to be read once, start to finish, before touching anything.
+
+> **Status, December 2026: fixes only.** This WinUI app is what stable 0.4.x releases ship on
+> Windows. The GPUI shell in `apps/goosic-gpui` replaces it, and already ships in the betas since
+> 0.5.0 beta 1. New features go there. This document is for fixing this app, and for reading what it
+> does when bringing the other to parity ([`PARITY.md`](../goosic-gpui/PARITY.md)). `installer.iss`,
+> `build-installer.ps1` and `package.ps1` are still current: they package both shells.
 
 ## Lyrics motion (0.4.1)
 
@@ -15,11 +20,10 @@ interlude row height and let each column reach its 36% anchor.
 
 Windows has no word lift, held-word swell or glow and uses character fill rather than
 a soft gradient. `docs/LYRICS_TIMING.md` records the adaptations and acceptance cases.
-341 presentation tests passed locally with .NET 9. Windows CI is the compilation gate.
-No Windows visual acceptance has been performed: the scroll jump and row translations
+Windows CI is the compilation gate.
+When the port was written no Windows visual acceptance had been performed: the scroll jump and row translations
 may land in different frames, causing a one-frame flash. If reproduced, position the
-column with offsets instead. Release 0.4.1 remains a draft for owner inspection; Sparkle
-feed signing is the owner's step.
+column with offsets instead.
 
 ## In-app updates
 
@@ -73,8 +77,8 @@ key so that Task Manager's Startup apps page stays in agreement.
 Efficiency mode is Windows' EcoQoS for this process plus no decorative motion. It does not set
 WebView2's low-memory target, which Microsoft intends for an inactive WebView; the player's is
 always playing. The tray icon is written against `Shell_NotifyIcon` directly (`Service/TrayIcon.cs`).
-Discord status talks to the Discord app's local IPC pipe and stays disabled until
-`DiscordPresence.ApplicationId` holds a registered Discord application's id. The window, tray
+Discord status talks to the Discord app's local IPC pipe, as the application registered under
+`DiscordPresence.ApplicationId`. The window, tray
 and executable use the macOS app icon, converted to `Assets/Goosic.ico`.
 
 Home follows YouTube Music's layout: a shelf whose `layout` is `list` (Quick picks) is drawn
@@ -83,7 +87,7 @@ without the field, from an older service, is cards, as before.
 
 ## Read these first
 
-`AGENTS.md`, then `docs/NATIVE_SHELL_MIGRATION.md` (step 5 is this work) and
+`AGENTS.md`, then `docs/GPUI_SHELL_PLAN.md` (what replaces this app) and
 `docs/SHELL_CONTRACT.md` (what may and may not be reimplemented per shell). Open work branches
 from `development`. Windows integrations live in this app, and shared rules belong in the
 shared crates.
@@ -141,14 +145,14 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 | --- | --- | --- |
 | Home, Explore, Charts, Moods & genres, New releases | Shelves | ✅ (`catalog.browse`); signed-in Home via personal reader |
 | Home mood chips (Relax, Energize…) | Filter Home | ❌ not exposed by the catalog protocol |
-| Search | Results + filters | ✅ results, ✅ filter chips (All/Songs/Albums/Artists/Playlists) |
-| Search suggestions / history | As you type | ❌ needs a protocol command (cross-platform) |
-| Videos / podcasts / episodes filters | Yes | ❌ |
+| Search | Results + filters | ✅ results, ✅ filter chips (All/Songs/Videos/Albums/Artists/Playlists), ✅ recent searches |
+| Search suggestions | As you type | ❌ needs a protocol command (cross-platform) |
+| Podcasts / episodes filters | Yes | ❌ |
 | Infinite scroll | Automatic | ✅ loads more near the end; "Load more" remains as fallback |
 | Shelf "More" (open full shelf) | Yes | ❌ shelf browse endpoints not in the protocol |
 | Album page | Tracks, play, shuffle, save | 🟡 numbered rows, cover from the opening card, song count and length; no "save album to library" (needs audio-playlist id) |
-| Playlist page | Tracks, edit, reorder, description | 🟡 rename/privacy/delete/remove ✅; reorder ❌; description ❌ |
-| Artist page | Shelves, subscribe, shuffle, radio | 🟡 shelves + subscribe ✅; artist shuffle/radio buttons ❌ |
+| Playlist page | Tracks, edit, reorder, description | 🟡 rename/privacy/delete/remove ✅; reorder ✅; sort and find ✅; description ❌ |
+| Artist page | Shelves, subscribe, shuffle, radio | ✅ hero, shelves, subscribe, shuffle and radio from the top songs (see `docs/ARTIST_PAGE.md`) |
 | Library | Playlists/Songs/Albums/Artists/Subscriptions, sort | ✅ sections; sort ❌; Uploads ❌ |
 | Liked songs, History | Yes | ✅; remove from history ❌ |
 | Play, pause, seek, next, previous | Yes | ✅; previous restarts after 3 s |
@@ -157,14 +161,14 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 | Queue: view, play next, add, remove, clear | Yes | ✅ Now playing / Up next split; Clear is immediate with Undo |
 | Queue reorder by drag | Yes | ✅ drag handle, or Alt+↑/↓ on a row (drag not hand-tested) |
 | Start radio | Yes | ✅ signed in: the account's own Up Next via `PersonalCatalog.js` `radio()`; guest: `catalog.radio`. A song card or search result starts a station; albums, playlists, liked songs and artists play in order (`launch_kind_for` in `goosic-shell-support`) |
-| Like / dislike | Shows current state | 🟡 works, but only ratings set this session show — current like state is never read |
+| Like / dislike | Shows current state | 🟡 the player's heart shows what Liked Music holds, as far as its pages have been read; the playing song's own state is not read |
 | Save to playlist, new playlist | Yes | ✅ |
 | Go to artist / album, share link | Yes | ✅ copy link |
 | Not interested, pin to Listen again, song credits | Yes | ❌ |
 | Lyrics | YouTube's own, synced when available | 🟡 via `lyrics.get` (third-party source), synced highlighting ✅ |
 | "Related" tab in player | Yes | ❌ |
 | Volume, mute | Persisted | ✅ persisted in settings, primed before each page so tracks start at the chosen level |
-| Keyboard shortcuts | Space, seek, next/prev, like… | 🟡 Space, Shift+←/→ ±10 s, Ctrl+←/→, Ctrl+↑/↓, Ctrl+M/S/R/F/L/Q/B, F11, Alt+←, Esc; no like/dislike keys |
+| Keyboard shortcuts | Space, seek, next/prev, like… | 🟡 Space, Shift+←/→ ±10 s, Ctrl+←/→, Ctrl+↑/↓, Ctrl+M/S/R/F/L/Q/B, F11, Alt+←, Alt+Shift+B to like, Esc; no dislike key |
 | Media keys / OS overlay | Browser media session | ✅ SMTC |
 | Full-screen player with lyrics | Yes | ✅ window-filling, optional OS full screen |
 | Accounts: sign in, switch, sign out | Yes | ✅ (sign-in run once by the user) |
@@ -176,9 +180,8 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 - **Automix is switched off in the renderer.** With it on, YouTube Music fades into its own next
   track some seconds before the requested one ends; the host saw another video, paused, and the
   song lost its ending. `OfficialPlaybackHost.KeepAutomixOffAsync` turns the page's `#automix`
-  switch off after each load (bridge.log: `automix "turned off"`). It is behaviour every shell
-  wants, so the script belongs in `goosic-shell-support` beside the observer once that crate's FFI
-  question is settled.
+  switch off after each load (bridge.log: `automix "turned off"`). The script is
+  `AUTOMIX_OFF_SCRIPT` in `goosic-shell-support`, which every shell uses.
 - **The renderer plays the song version.** A song with an audio version and a music video plays
   whichever the page's Song/Video switch prefers, and the page swaps the requested id before it
   starts. `OfficialPlaybackHost.PreferSongVersionAsync` presses the page's Song button after each
@@ -189,23 +192,15 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
   song under another id is kept, anything else is reported as refused, dimmed, and skipped for the
   session. Unreleased tracks on pre-release albums arrive from the catalog with a video id and no
   play count, and are the usual case.
-- **Advertisements freeze track changes, seeking and volume**, as on macOS.
+- **Advertisements freeze track changes and seeking**, as on macOS. Volume and mute stay available.
 
-## What is left, in priority order
+## What was left
 
-1. **Hand-test** everything marked "not hand-tested": queue drag, volume primer at track start,
-   auto-advance when a song ends (`bridge.log` line "the page moved on to its own track"),
-   full-screen toggle, sign out/switch, playlist edits, SMTC buttons.
-2. **Real like state.** Read `likeStatus` for the playing track in the signed-in profile. This
-   needs `PersonalCatalog.js` to grow a read (e.g. from the `next` endpoint) — a cross-platform
-   change on `development`, mirrored in the Swift shell.
-3. **Playlist reorder and description**, **save album** (needs the album's audio playlist id from
-   the catalog), **artist shuffle/radio** buttons, **remove from history**, **library sort**.
-4. **Search suggestions** and **shelf "More"** — both need protocol additions on `development`.
-5. **Like/dislike shortcuts**, **Related** tab, **song credits**.
-6. **Packaging:** MSIX with `goosic-service.exe` beside the app; run the protocol fixtures.
-7. The completion script in `AccountLoginWindow.cs` mirrors the macOS one; replace the stale
-   copy in `goosic-shell-support` on `development` and export it through the FFI.
+Nothing here is planned for this app. The gaps in the table above that are about what YouTube Music
+offers rather than about WinUI are shared work, listed under *Worth doing next* in
+[FEATURE_PARITY.md](../../docs/FEATURE_PARITY.md#worth-doing-next), and arrive in the GPUI shell.
+What a fix to this app still has to do is be tried by hand: a passing build says nothing about
+queue dragging, the full-screen toggle, switching accounts or the media overlay.
 
 ## Build and run
 
@@ -252,16 +247,3 @@ once every five seconds, not for every sample.
 Rust is the playback authority (claim before sound; one owner; generation-scoped). Service
 stdout is protocol only. Catalog reads are anonymous. Credentials never cross the protocol.
 Advertisements are reported, never bypassed. Ported GPL code keeps its notice.
-
-## Prompt for the next agent
-
-> You are continuing the native Windows shell of GoosicReborn on a work branch from `development`
-> (repo root `C:\DEV\GoosicReborn`). Read `AGENTS.md`, then `apps/goosic-windows/HANDOFF.md`
-> fully. The app is WinUI 3 / C# / .NET 9 in `apps/goosic-windows/Goosic.Windows`. Work through
-> "What is left, in priority order" in that file, top to bottom. Rules: keep every invariant in
-> the handoff and open the pull request against `development`; commit
-> in small pieces with imperative messages that explain why; `dotnet build` must succeed and
-> `make test` must pass before you hand back; never automate the user's mouse or keyboard —
-> ask them to test and read `%LOCALAPPDATA%\Goosic\logs\bridge.log`; update HANDOFF.md's audit
-> table as items move. Report what you verified in the running app separately from what only
-> compiled.

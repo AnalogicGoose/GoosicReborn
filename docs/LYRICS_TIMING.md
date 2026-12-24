@@ -96,11 +96,10 @@ and compilation do not establish a screenshot match or live singing alignment.
 
 ## Decisions to preserve when adding native shells
 
-This section is the September 30, 2026 handoff for Windows and Linux. Read
-[UI_DESIGN.md](UI_DESIGN.md) before changing presentation; that document remains the shared
-product design authority. Lyricsfile parsing and source selection are shared Rust service
-work. Windows native work and shared rules target `development`. Linux-only changes target
-`platform/linux`, which takes shared changes from `development` as needed.
+These decisions were recorded on September 30, 2026, and hold for every shell, the GPUI one
+included. Read [UI_DESIGN.md](UI_DESIGN.md) before changing presentation; that document remains
+the shared product design authority. Lyricsfile parsing and source selection are shared Rust
+service work.
 
 The user explicitly kept the Music-like lyric treatment after the first audit removed too
 much of it. Preserve contextual blur, fading, active-line emphasis and smooth following.
@@ -206,8 +205,7 @@ This is `LyricsTiming.sweeps`, and it only shapes drawing. `LyricsTiming.progres
 `word_progress` are unchanged and still report a start-only word as complete at its start.
 A line without `words` gets no sweep, no lift and no partial fill, exactly as before. Windows uses the same sweep spans. `goosic-shell-support::lyrics_motion` now owns
 the sweep spans, rest and interlude boundaries, dot drawing values and row-motion parameters.
-Swift and C# retain tested native copies until their bridges expose these rules. Linux has
-not yet adopted the drawing.
+The GPUI shell calls it directly. Swift and C# keep tested copies.
 
 The emphasis on a held word uses the same span, so a word followed by a rest inside its line
 can be emphasised as though it were held. The 2.5-second cap, the limit of seven characters and
@@ -324,60 +322,17 @@ contextual label and current-line value; decorative per-character runs must not 
 hundreds of screen-reader elements or announcements. Preserve readable focus, keyboard
 activation, pause/seek commands and manual browsing across main/full-player presentation changes.
 
-## Windows implementation handoff
+## Shell adoption
 
-The current WinUI DTO in `apps/goosic-windows/Goosic.Windows/Service/CatalogModels.cs` keeps
-only a line's text and start. Add an optional/default-empty segment collection with the exact
-wire names and a nullable signed 64-bit `endMs`. Preserve words through the line projection in
-`ViewModels/ShellViewModel.cs`; the current `LyricLineViewModel` and `FollowLyrics` logic track
-whole lines. Retain lookup identity, request-version checks, source captions, unavailable/
-not-found/loading states and `truncated` messaging in `Presentation/LyricsState.cs` and
-`Presentation/LyricsLookup.cs`.
+The Windows and Linux handoffs that stood here are done or overtaken. WinUI carries words and line
+ends from the wire, draws them as *Windows native motion* describes below, and imports a timed
+file. The GPUI shell links `goosic-shell-support` and uses its timing and motion rules as they are.
+The GTK shell is superseded; what it draws is in [LINUX_SHELL.md](LINUX_SHELL.md).
 
-`MainWindow.SidePanel.cs`, `MainWindow.FullPlayer.cs` and the lyric templates in
-`MainWindow.xaml` are the native presentation entry points. Share one word-progress/following
-state between inspector and full player. Use native shaped text and rendering/composition
-resources for glyph ranges; do not place independent buttons or separate layout boxes around
-each character. Observe system animation/contrast preferences together with app Reduce Motion,
-and dispose rendering subscriptions on teardown. Keep the line as a native accessible action.
-
-The Rust word-progress and import-validation helpers are not currently exported through
-`goosic-shell-support-ffi`. If Windows needs a callable binding, add it on development with
-conformance tests before native work. Until a binding exists, a pure managed equivalent must
-be held to the same Rust boundary cases; no WinUI dependency belongs in the shared helper.
-Extend `Goosic.Windows.Tests/LyricsStateTests.cs` and `LyricsLookupTests.cs` and add focused
-wire/progress/import tests. Unit tests cannot establish live WinUI blur, text shaping or
-screen-reader acceptance.
-
-Use a native file picker for the local JSON import route, scoped to the current recording.
-Apply it to the current listening session, reject oversized/invalid files without replacing
-existing lyrics, and prevent an outstanding lookup from overwriting a successful import.
-Do not add persistence, uploads or credentials as a side effect of this parity work.
-
-## Linux implementation handoff
-
-The GTK source examined for this handoff is `origin/platform/linux` at
-`fc0a31eec1af7b297c0bbca36d0599b4aa63eae4`; refresh the branch state before implementation.
-The files are `apps/goosic-linux/src/lyrics.rs`, `src/side_panels.rs` and the native UI/theme
-files. `lyrics.rs` already stores `goosic_protocol::LyricsDocument` and calls shell-support's
-active-line rule. Preserve that typed document, including word arrays, through GTK rendering.
-When updating protocol dependencies, add `words: Vec::new()` to old Rust `LyricsLine` test
-literals; serde defaults preserve old responses but do not supply missing struct-literal fields.
-
-Call the existing shell-support progress/validation functions directly. Keep decision state
-outside GTK, as the current lyrics module does, and retain its late-answer rejection and
-revision-based updates. Add native follow-suspension/import state without rebuilding the list
-on frame ticks. Use GTK/Pango's shaped layout and native accessibility for text ranges and line
-actions; use a widget-scoped tick/update callback only while the active line is visible and
-animated. Native theme colors, reduced motion/contrast preferences and readable fallbacks must
-remain intact. GTK's theme adaptation and the no-libadwaita requirement still apply.
-
-Use a native GTK file dialog and the same current-track/session-only import contract. The
-main/full-player rendering paths should share state when a full-window listening surface is
-implemented; the existing Linux notes identify that full player as separate open work. This
-handoff does not claim that GTK already has the macOS immersive surface or word effects.
-The GTK app stays in its separate Cargo workspace and uses the service installed beside it;
-do not link playback authority or fetch lyrics directly in the native shell.
+Importing a file follows one contract everywhere. It is a native file picker, scoped to the current
+recording and the current listening session. An oversized or invalid file is refused without
+replacing the lyrics already shown, a file chosen for a song that has since changed is refused too,
+and a lookup still under way cannot overwrite a successful import. Nothing is stored or uploaded.
 
 ## Acceptance and evidence
 
@@ -406,7 +361,8 @@ recording duration and timing presence whenever live word alignment is accepted.
 The shared Rust tests and all 240 Swift tests passed after the September 30 Lyricsfile change,
 and both the service and macOS shell built. The sampled live records checked afterward had
 no word timing, so live word-following alignment remains unverified. Windows rendering is implemented, but native visual and accessibility acceptance remains
-pending. GTK motion and non-macOS import dialogs remain pending native work.
+pending. The GPUI shell draws the same motion and imports a local file on every system; how it
+looks beside the Mac app is recorded in [UI_DESIGN.md](UI_DESIGN.md#the-gpui-shell).
 
 ## Windows native motion
 

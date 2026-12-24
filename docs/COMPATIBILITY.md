@@ -1,46 +1,48 @@
 # Compatibility manifest
 
-This document declares which protocol each shell speaks and which service it is paired with. It
-exists because the migration replaces one shell with three, and three shells shipped on their
-own schedules will eventually be asked to talk to a service that is not the one they were built
-against. A shell must fail saying so rather than guessing, and a reader must be able to find out
-which combinations are supposed to work without reading three codebases.
+This document declares which protocol each shell speaks and which service it is paired with. More
+than one shell ships at a time, on different channels, and a shell handed a service it was not
+built against must fail saying so rather than guess. A reader must be able to find out which
+combinations are supposed to work without reading every codebase.
 
-It describes what is true today. Where today's answer is narrower than the plan's eventual one,
-that is recorded as a limit rather than smoothed over — a manifest that describes an intention
-is worse than none, because it is believed.
+It describes what is true today. Where today's answer is narrower than it could be, that is
+recorded as a limit rather than smoothed over: a manifest that describes an intention is worse
+than none, because it is believed.
 
 ## What ships today
 
 | Shell | Status | Protocol | Service pairing |
 | --- | --- | --- | --- |
-| `apps/goosic-swift` (macOS) | unreleased, in-tree | `0.5.0` exactly | none bundled; resolved at launch |
-| `apps/goosic-swift` (Linux) | unreleased, in-tree | `0.5.0` exactly | none bundled; resolved at launch |
-| `apps/goosic-swift` (Windows) | stubs only | `0.5.0` exactly | none bundled; resolved at launch |
-| `apps/goosic-linux` (GTK 4) | designed, not started | `0.5.0` exactly, through `goosic-shell-support` | its own, bundled in the Flatpak at `/app/bin` |
-| `apps/goosic-windows` (WinUI 3) | 0.2.3 Windows x64 setup and ZIP | `0.5.0` exactly | private service and rules DLL bundled beside the executable |
+| `apps/goosic-gpui` (macOS, Windows, Linux) | experimental channel, since 0.5.0 beta 1 | `0.5.0` exactly, through `goosic-protocol` | bundled beside the executable, with `goosic-web-host` |
+| `apps/goosic-swift` (macOS) | stable channel, 0.4.x; fixes only | `0.5.0` exactly | bundled in `Contents/MacOS` |
+| `apps/goosic-windows` (Windows x64) | stable channel, 0.4.x; fixes only | `0.5.0` exactly | service and rules DLL bundled beside the executable |
+| `apps/goosic-linux` (GTK 4, on `platform/linux`) | superseded; last shipped as a Flatpak in the 0.4.8 betas | `0.5.0` exactly, through `goosic-shell-support` | bundled in the Flatpak at `/app/bin` |
 
-Product version is `0.2.3`, from the Cargo workspace. Windows is the first packaged platform.
-The release includes SHA-256 checksums for the installer, ZIP, service and rules DLL. Its source
-is identified by the release tag; all bundled application binaries are built from that source.
-The
-`1.4.0+3` scheme in [the migration plan](NATIVE_SHELL_MIGRATION.md) describes where this table
-is going, not what it holds.
+The product version comes from the root Cargo workspace, and every package of a release carries the
+same one. It is not the protocol version. The two can read alike, as 0.5.0 beta 1 and protocol
+`0.5.0` do, and that is a coincidence: the 0.4.x releases speak protocol `0.5.0` too.
+
+The GPUI shell has a second pipe, to `goosic-web-host`. That one carries no version, because the two
+are built from one workspace and packaged together, and neither is ever paired with another build.
+[WEB_HOST_PROTOCOL.md](WEB_HOST_PROTOCOL.md) defines it.
 
 ## What changed in 0.5.0
 
-`0.5.0` removes downloads. Goosic now plays online only, so the wire loses everything that served
-local files: the `downloads.list`, `downloads.importLegacy` and `downloads.prepare` commands, the
-`downloads` and `localFile` response fields, and the `localDownloadedFile` owner. `officialWebView`
-is the one owner a shell can claim. Nothing was added. Removing an owner is not additive, since a
-0.4.0 shell could still send it, so the version moved and every shell's constant moved with it:
-`ServiceProtocol.Version` on Windows and `goosicProtocolVersion` in the Swift shell both say
-`0.5.0`. The GTK shell on `platform/linux` still plays downloaded files through that owner, and has
-to drop it when it next takes `development`.
+Protocol `0.5.0` removes downloads. Goosic now plays online only, so the wire loses everything that
+served local files: the `downloads.list`, `downloads.importLegacy` and `downloads.prepare` commands,
+the `downloads` and `localFile` response fields, and the `localDownloadedFile` owner.
+`officialWebView` is the one owner a shell can claim. Nothing was added. Removing an owner is not
+additive, since a `0.4.0` shell could still send it, so the version moved and every shell's constant
+moved with it.
 
 ## What changed in 0.4.0
 
-`0.4.0` adds Moods & genres. A mood or genre is a new catalog item kind, `category`, with an optional `color`, and it opens with a new command, `catalog.category`, whose `catalogId` is the item's id. YouTube Music opens a category with a browse id *and* parameters; the service packs both into that id so no shell has to take it apart or send a field the request payload does not have. Nothing else on the wire changed, but equality is the rule, so every shell's constant moved with it: the Windows shell's `ServiceProtocol.Version` and the Swift shell's hand-copied `goosicProtocolVersion` both say `0.4.0`. A shell that does not yet draw categories decodes them as it decodes any kind it does not know, and shows them inert.
+Protocol `0.4.0` adds Moods & genres. A mood or genre is a catalog item kind, `category`, with an
+optional `color`, and it opens with the command `catalog.category`, whose `catalogId` is the item's
+id. YouTube Music opens a category with a browse id *and* parameters; the service packs both into
+that id so no shell has to take it apart or send a field the request payload does not have. A shell
+that does not draw categories decodes them as it decodes any kind it does not know, and shows them
+inert.
 
 ## The compatibility rule
 
@@ -63,18 +65,18 @@ is still showing "Connecting" rather than halfway through a session.
 
 ## Why equality and not a range
 
-The plan asks for a declared protocol *range* per shell, and this manifest declares a single
-version instead. That is deliberate: the code implements equality, and a manifest that declared
-`>=0.5.0, <0.6.0` would be describing a tolerance no line of code provides. A shell handed a
-`0.6.0` service today refuses it, correctly, and would refuse it just as flatly if this document
+The migration plan asked for a declared protocol *range* per shell, and this manifest declares a
+single version instead. That is deliberate: the code implements equality, and a manifest that
+declared `>=0.5.0, <0.6.0` would be describing a tolerance no line of code provides. A shell handed
+a `0.6.0` service today refuses it, correctly, and would refuse it just as flatly if this document
 promised otherwise.
 
-There is also nothing yet to be tolerant of. A range earns its complexity when two supported
-versions exist at once — when a Linux package lags a service change by a release, say, and both
-must work. Until then a range would be untested tolerance, which is the kind that turns out not
-to work on the day it is first needed.
+There is also nothing to be tolerant of. A range earns its complexity when a shell can meet a
+service from another release, and packaging rules that out: every package carries its own. Until
+that changes a range would be untested tolerance, which is the kind that turns out not to work on
+the day it is first needed.
 
-When that day comes the change is small and it is named here so nobody has to rediscover it: the
+If that day comes the change is small and it is named here so nobody has to rediscover it: the
 comparison in `goosic-service`'s `handle_request`, the one in `goosic-shell-support`'s
 `decode_response`, and this table. The [exchange fixtures](../crates/goosic-protocol/fixtures/exchanges.json)
 already contain an `unsupported-protocol-version` conversation, so a change from equality to a
@@ -83,46 +85,29 @@ range has to update a recorded answer rather than pass silently.
 ## Where the version numbers actually live
 
 `goosic-protocol` is the source of truth: `PROTOCOL_VERSION` in `crates/goosic-protocol/src/lib.rs`.
-The service and `goosic-shell-support` both read that constant, so neither can drift from it.
+The service and `goosic-shell-support` both read that constant, so neither can drift from it, and
+the GPUI and GTK shells get it through them.
 
-The Swift shell does not. It carries its own `goosicProtocolVersion` in
-`apps/goosic-swift/Sources/GoosicSwift/Core/Protocol.swift`, hand-copied, with nothing verifying
-the two agree. They agree because someone kept them in step. This is the same class of gap that
-`Protocol.swift`'s hand-written DTOs represent, and it closes the same way — when the Swift
-shell runs against the conformance fixtures, whose canonical lines carry the version, a drifted
-constant stops being invisible. Until then, treat the Swift copy as a copy.
+The two shells that are not Rust carry copies: `goosicProtocolVersion` in
+`apps/goosic-swift/Sources/GoosicSwift/Core/Protocol.swift`, and `ServiceProtocol.Version` in
+`apps/goosic-windows/Goosic.Windows/Service/ServiceProtocol.cs`. A change to the protocol version
+changes both in the same commit. A copy left behind does not corrupt anything, because the first
+exchange is refused, but the app it is in cannot start playing. Both copies go when those shells do.
 
-Each future shell will add a third and fourth copy of that constant. That is acceptable only
-because the fixtures make a wrong copy fail a test; a shell that declares a version nobody checks
-is a shell that will one day claim compatibility it does not have.
+## How a shell finds its service
 
-## The pairing gap
+Every package carries the service it was built with, and a shell looks beside its own executable for
+it. `GOOSIC_SERVICE_PATH` is a developer's override, and comes first. The GPUI, WinUI and GTK shells
+never search `PATH`. The SwiftUI shell falls back to `PATH` only when it runs unbundled, with neither
+the override nor a service beside it, which happens in a development checkout and not in the app.
 
-The Swift shell has no bundled package today. It resolves its service from `GOOSIC_SERVICE_PATH`, and
-falls back to whatever `goosic-service` is first on `PATH`. In a development checkout that is the
-service you just built, which is why it has never caused trouble. It also means the shell has no
-idea what it launched, and the manifest cannot honestly say a shell ships with a particular
-service revision, because no shell ships at all.
+The protocol check catches an incompatible *protocol*, not an incompatible *build*: two services
+with the same protocol version and different behaviour are indistinguishable to a shell. Bundling is
+what closes that gap, which is why no shell may ever be shipped without its service.
 
-The protocol check is what stands in for that pairing, and it is weaker in one specific way worth
-being clear about: it catches an incompatible *protocol*, not an incompatible *build*. Two
-services with the same protocol version and different behaviour are indistinguishable to a shell.
-That is tolerable while the service is built from the same commit as the shell, and it stops
-being tolerable the moment packages exist — which is why the plan puts a bundled private service
-inside every package, and why this section will be replaced rather than amended when they do.
+## When the protocol changes
 
-Windows closes this gap with a bundled service resolved beside its executable. The planned GTK shell finds its service by path — `GOOSIC_SERVICE_PATH`
-as a developer's override, otherwise the `goosic-service` installed beside its own executable —
-and never searches `PATH`, so the Flatpak always runs the service it was built with. See
-[LINUX_SHELL.md](LINUX_SHELL.md).
-
-## What a released shell will have to declare
-
-When packaging exists, each published artifact adds a row carrying its platform, its artifact
-revision, the product version it belongs to, the protocol version it speaks, and the exact
-version and checksum of the service binary inside it. A service or protocol change then becomes
-a coordinated release: CI runs every supported shell against the new service, this table changes,
-and the affected packages ship together unless the protocol genuinely did not move.
-
-There is exactly one supported protocol version, demanded by both sides. Windows carries its
-paired service; the unbundled Swift builds continue to require explicit compatible service selection.
+A change to the protocol is a coordinated release. CI runs every shell on `development` against the
+new service, the constants above and this table change with it, and all the packages ship together
+under one tag, as [RELEASING.md](RELEASING.md) describes. There is exactly one supported protocol
+version, demanded by both sides.
