@@ -311,9 +311,10 @@ it means, because copies that learned the old meaning are out of reach.
 
 Settings also offers a way out that does not depend on any comparison being right. Windows has
 Reinstall latest, which installs the newest release of the chosen channel even when the copy already
-reports it. The Mac has Download Latest, which opens the
+reports it. The Mac, and the GPUI shell everywhere, open the
 release page, because Sparkle will not install a build that is not above the running one. None of
-them offers an older release.
+them offers an older release. In the GPUI shell the page is a row of its own, *Trouble updating?*,
+because beside the updater's button people took it for the update.
 
 ## Asking installed copies first
 
