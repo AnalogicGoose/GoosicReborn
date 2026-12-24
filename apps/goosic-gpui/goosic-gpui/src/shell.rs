@@ -1825,6 +1825,22 @@ mod tests {
         assert_eq!(songs, 2);
     }
 
+    #[gpui::test]
+    fn a_page_replaced_behind_another_window_leaves_this_one_its_keys(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let song = stops(cx).into_iter().find(|stop| {
+            cx.update(|window, cx| window.focus(stop, cx));
+            cx.run_until_parked();
+            cx.update(|window, _| song_has_focus(window))
+        });
+        assert_eq!(focused(cx), song);
+        cx.deactivate_window();
+        turn_to(&shell, "second", &[], cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(hears(&shell, cx));
+    }
+
     /// Chooses Full-Screen Player, the last thing in the player's More.
     fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| {
