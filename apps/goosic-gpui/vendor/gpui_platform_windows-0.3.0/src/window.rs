@@ -989,6 +989,16 @@ impl PlatformWindow for WindowsWindow {
         self.state.is_fullscreen()
     }
 
+    // GOOSIC-SPIKE: the vsync thread sleeps until one of these two asks for a frame.
+    fn schedule_frame(&self) {
+        self.state.draw_coordinator.demand.ask();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.state.draw_coordinator.demand.clone();
+        Some(Rc::new(move || demand.ask()))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.state.callbacks.request_frame.set(Some(callback));
     }

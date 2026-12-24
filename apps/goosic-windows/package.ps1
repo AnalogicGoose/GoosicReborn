@@ -5,7 +5,7 @@
 # part of Windows, and what a shell needs beyond it travels in the folder. The service sits beside
 # Goosic.Windows.exe, which is where the app looks for it.
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$')][string]$Version = '0.5.0-beta.1',
+    [ValidatePattern('^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$')][string]$Version = '0.5.0-beta.2',
     [ValidateSet('x64', 'ARM64')][string]$Platform = 'x64',
     # The shell inside: `gpui`, which is what is released, or `winui`, which it replaced
     # (docs/GPUI_SHELL_PLAN.md). Both are the same program to Windows: one name, one folder and one

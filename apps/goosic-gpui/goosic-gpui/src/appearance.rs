@@ -32,6 +32,7 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
         system.reduce_motion || settings.is_some_and(|settings| settings.reduce_motion);
     theme.reduce_transparency = system.reduce_transparency || preferences.reduce_transparency;
     theme.increase_contrast = system.increase_contrast;
+    theme.performance = preferences.performance_mode;
     theme
 }
 
@@ -52,6 +53,7 @@ pub fn changed(cx: &mut App) {
     theme.increase_contrast = old.increase_contrast;
     theme.reduce_transparency =
         System::get(cx).reduce_transparency || Preferences::get(cx).reduce_transparency;
+    theme.performance = Preferences::get(cx).performance_mode;
     cx.set_global(theme);
     cx.refresh_windows();
 }
@@ -125,6 +127,20 @@ mod tests {
             changed(cx);
             let again = cx.global::<Theme>();
             assert!(again.reduce_motion && again.reduce_transparency && again.increase_contrast);
+        });
+    }
+
+    #[gpui::test]
+    fn performance_mode_follows_its_switch(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            let plain = theme(true, None, cx);
+            assert!(!plain.performance);
+            cx.set_global(plain);
+            Preferences::change(cx, |kept| kept.performance_mode = true);
+            changed(cx);
+            assert!(cx.global::<Theme>().performance);
+            assert!(theme(false, None, cx).performance);
         });
     }
 

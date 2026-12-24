@@ -285,6 +285,18 @@ pub fn page(
             theme,
         ),
         row(
+            "Performance mode",
+            Some("Use a simpler material and fewer effects, to save power."),
+            Switch::new(
+                "performance-mode",
+                "Performance mode",
+                preferences.performance_mode,
+            )
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.performance_mode = on)),
+            theme,
+        ),
+        row(
             "Album art background",
             Some("Blur the playing song's artwork behind the window."),
             switch(

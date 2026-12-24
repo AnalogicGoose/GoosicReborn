@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{cell::Cell, rc::Rc, sync::atomic::Ordering, sync::Arc};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -17,6 +17,7 @@ use windows::{
     core::PCWSTR,
 };
 
+use crate::frame_demand::FrameDemand;
 #[cfg(feature = "d3d11")]
 use crate::graphics::GraphicsSession;
 use crate::*;
@@ -45,12 +46,15 @@ pub(crate) struct DrawCoordinator {
     /// nest GPUI draws. Nested draws are wasted work whose output is
     /// immediately redrawn, so we defer them instead.
     drawing: Cell<bool>,
+    /// GOOSIC-SPIKE: shared with the vsync thread, which sleeps until a window wants a frame.
+    pub(crate) demand: Arc<FrameDemand>,
 }
 
 impl DrawCoordinator {
     pub(crate) fn new() -> Self {
         Self {
             drawing: Cell::new(false),
+            demand: Arc::new(FrameDemand::new()),
         }
     }
 
@@ -1367,6 +1371,8 @@ impl WindowsWindowInner {
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
         self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        let demand = &self.state.draw_coordinator.demand;
+        demand.ask_for(crate::frame_demand::TOUCH_LINGER);
         None
     }
 
@@ -1380,15 +1386,20 @@ impl WindowsWindowInner {
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
             // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // re-invalidates every window on each vsync while one wants a
+            // frame (see `begin_vsync_thread`), so the deferred frame still
+            // gets drawn, at most one vsync late.
+            self.state.draw_coordinator.demand.ask();
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();
+        // GOOSIC-SPIKE: a gesture and its inertia go on only as they are polled.
+        if self.state.direct_manipulation.is_moving() {
+            self.state.draw_coordinator.demand.ask();
+        }
 
         let events = self.state.direct_manipulation.drain_events();
         if !events.is_empty() {

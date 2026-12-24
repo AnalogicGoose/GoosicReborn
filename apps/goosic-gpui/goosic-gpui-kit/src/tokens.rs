@@ -25,6 +25,9 @@ pub struct Theme {
     pub reduce_motion: bool,
     /// Glass becomes a solid, readable surface.
     pub reduce_transparency: bool,
+    /// The listener chose Performance mode: glass is a plain tint, with no blur or lens, and
+    /// decoration that only costs power is left out.
+    pub performance: bool,
     /// The Liquid Glass slider, from 0 (clear) to 1 (tinted), as in macOS's Appearance settings
     /// and the GTK shell's. See [`Theme::with_glass_tint`].
     pub glass_tint: f32,
@@ -45,6 +48,7 @@ impl Theme {
             },
             reduce_motion: false,
             reduce_transparency: false,
+            performance: false,
             glass_tint: 0.5,
             increase_contrast: false,
         }
@@ -414,7 +418,16 @@ impl Glass {
         }
     }
 
-    /// The radius a solid stand-in uses under reduced transparency.
+    /// How much a plain tint covers in Performance mode. Text has to stay readable over anything
+    /// that passes beneath it unblurred; a control over artwork holds one glyph and stays light.
+    pub fn plain_opacity(self) -> f32 {
+        match self {
+            Self::ClearCapsule | Self::ClearCircle | Self::Control => 0.6,
+            _ => 0.97,
+        }
+    }
+
+    /// The radius a stand-in uses under reduced transparency and in Performance mode.
     pub fn solid_radius(self) -> Option<Pixels> {
         match self {
             Self::Sidebar | Self::SidePanel => Some(px(0.)),

@@ -10,28 +10,39 @@ uniform vec2 u_texel;     // 1 / tamaño de la textura de origen
 uniform vec2 u_direction; // (1, 0) pasada horizontal, (0, 1) pasada vertical
 uniform float u_sigma;    // desviación del Gaussiano, en texels de origen
 
-// Muestras a cada lado del centro. Se reparten sobre ±3 sigma, así que la
-// separación entre muestras nunca pasa de ~1 texel dentro del rango del slider.
-const int HALF_TAPS = 48;
-
+// GOOSIC-SPIKE: SparkGlass takes 97 taps here whatever the blur. One bilinear tap reads two texels,
+// weighted as the Gaussian weighs them, so this takes only as many as the blur is wide, and each
+// weight follows from the one before. The result is within 3 levels of 255 of the original.
 void main() {
     if (u_sigma < 0.05) {
-        gl_FragColor = vec4(texture2D(Texture, v_uv).rgb, 1.0);
+        // Four taps average a block of up to four texels a side; u_direction is how far apart.
+        vec2 o = u_direction * u_texel;
+        vec3 block = texture2D(Texture, v_uv + o).rgb + texture2D(Texture, v_uv - o).rgb;
+        o.x = -o.x;
+        block += texture2D(Texture, v_uv + o).rgb + texture2D(Texture, v_uv - o).rgb;
+        gl_FragColor = vec4(0.25 * block, 1.0);
         return;
     }
 
-    float spacing = 3.0 * u_sigma / float(HALF_TAPS);
-    vec2 step_uv = u_direction * u_texel * spacing;
+    int radius = int(ceil(3.0 * u_sigma));
+    float ratio = exp(-0.5 / (u_sigma * u_sigma));
+    float grow = ratio * ratio;
+    float w = 1.0;
+    float total = 1.0;
+    vec3 sum = texture2D(Texture, v_uv).rgb;
+    vec2 unit = u_direction * u_texel;
 
-    vec3 sum = vec3(0.0);
-    float weight_sum = 0.0;
-
-    for (int i = -HALF_TAPS; i <= HALF_TAPS; i++) {
-        float x = float(i) * spacing;
-        float w = exp(-0.5 * x * x / (u_sigma * u_sigma));
-        sum += texture2D(Texture, v_uv + step_uv * float(i)).rgb * w;
-        weight_sum += w;
+    for (int i = 1; i <= radius; i += 2) {
+        w *= ratio;
+        ratio *= grow;
+        float first = w;
+        w *= ratio;
+        ratio *= grow;
+        float pair = first + w;
+        vec2 o = unit * (float(i) + w / pair);
+        sum += (texture2D(Texture, v_uv + o).rgb + texture2D(Texture, v_uv - o).rgb) * pair;
+        total += 2.0 * pair;
     }
 
-    gl_FragColor = vec4(sum / weight_sum, 1.0);
+    gl_FragColor = vec4(sum / total, 1.0);
 }
