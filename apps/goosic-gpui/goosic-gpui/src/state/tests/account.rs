@@ -407,6 +407,57 @@ fn nothing_is_done_to_a_row_that_has_gone_and_the_listener_hears_it() {
     assert!(state.queue().entries.is_empty());
 }
 
+/// Plays the row at `place` once `meanwhile` has changed the page, and says where in the list the
+/// queue began.
+fn played(
+    state: &mut ShellState,
+    place: usize,
+    meanwhile: impl FnOnce(&mut ShellState),
+) -> Option<usize> {
+    let track = state.rows()[place].1.clone();
+    let row = state.page_row(place, &track).unwrap();
+    meanwhile(state);
+    state.take_orders();
+    state.play_row(&row);
+    let said = |order: &Order| matches!(order, Order::Say(_));
+    assert!(!state.take_orders().iter().any(said));
+    assert_eq!(state.current_track().unwrap().video_id, track.video_id);
+    state.queue().current
+}
+
+#[test]
+fn a_song_plays_when_another_copy_of_it_has_come_or_its_own_has_gone() {
+    let (mut state, _) = signed_in();
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    // The rest of the page holds the song a second time.
+    answer(&mut state, &["b", "a"], &[], Some(7));
+    let more = |state: &mut ShellState| {
+        state.load_more().unwrap();
+        answer(state, &["c", "a"], &[], None);
+    };
+    assert_eq!(played(&mut state, 1, more), Some(1));
+
+    state.refresh_page();
+    answer(&mut state, &["a", "b", "a"], &["1", "2", "3"], None);
+    // The page is read again without its entries, as the public catalog answers it.
+    let nameless = |state: &mut ShellState| {
+        state.refresh_page();
+        answer(state, &["a", "b", "a"], &[], None);
+    };
+    assert_eq!(played(&mut state, 2, nameless), Some(2));
+
+    state.refresh_page();
+    answer(&mut state, &["a", "b", "a"], &["1", "2", "3"], None);
+    let shorter = |state: &mut ShellState| {
+        state.refresh_page();
+        answer(state, &["a", "b"], &["1", "2"], None);
+    };
+    assert_eq!(played(&mut state, 2, shorter), Some(0));
+}
+
 #[test]
 fn a_row_of_a_sorted_playlist_plays_from_where_it_is_shown() {
     use goosic_shell_support::track_order::TrackOrder;

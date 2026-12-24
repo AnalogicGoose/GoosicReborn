@@ -14,12 +14,10 @@ impl ShellState {
     }
     /// The same for a row that may have moved since it was chosen.
     pub fn play_row(&mut self, row: &PageRow) {
-        self.at_row(row, |state, place| {
-            let shown = state.listed_rows().1;
-            if let Some(index) = shown.iter().position(|one| *one == place) {
-                state.play_from_page(index);
-            }
-        });
+        match self.shown_row(row) {
+            Some(index) => self.play_from_page(index),
+            None => self.say_moved(row),
+        }
     }
     fn surface(&self) -> LaunchSurface {
         Place::parse(&self.route).map_or(LaunchSurface::Shelf, |place| place.surface())

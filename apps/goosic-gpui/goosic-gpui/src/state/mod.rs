@@ -119,6 +119,8 @@ pub struct PageRow {
     /// two copies of a song cannot be told apart once one has come or gone.
     copy: usize,
     copies: usize,
+    /// Where it was when it was chosen.
+    place: usize,
 }
 
 impl ShellState {
@@ -160,6 +162,7 @@ impl ShellState {
             entry: self.row_entries.get(place).cloned().flatten(),
             copy: 0,
             copies: 0,
+            place,
         };
         let places = self.places_like(&row);
         row.copy = places.iter().position(|one| *one == place)?;
@@ -173,24 +176,49 @@ impl ShellState {
         (self.route == row.route && places.len() == row.copies).then(|| places[row.copy])
     }
 
+    /// Every place in the list on screen that answers to its entry, or to its song when it had none.
     fn places_like(&self, row: &PageRow) -> Vec<usize> {
-        let tracks = self.page.as_ref().map(|page| page.listed_tracks());
         let entry = |place| self.row_entries.get(place).cloned().flatten();
+        let mut places = self.copies_of(row);
+        places.retain(|place| row.entry.is_none() || entry(*place) == row.entry);
+        places
+    }
+
+    /// Every place in the list on screen that holds the row's song.
+    fn copies_of(&self, row: &PageRow) -> Vec<usize> {
+        let tracks = self.page.as_ref().map(|page| page.listed_tracks());
         tracks
             .iter()
             .flat_map(|tracks| tracks.iter().enumerate())
             .filter(|(_, track)| track.video_id == row.video_id)
             .map(|(place, _)| place)
-            .filter(|place| row.entry.is_none() || entry(*place) == row.entry)
             .collect()
+    }
+
+    /// Where the row is among those shown. To play it any copy of its song will do, so one that
+    /// cannot be told from another is the nearest to where it was.
+    fn shown_row(&self, row: &PageRow) -> Option<usize> {
+        let shown = self.listed_rows().1;
+        let index = |place: usize| shown.iter().position(|one| *one == place);
+        if let Some(index) = self.place_of(row).and_then(index) {
+            return Some(index);
+        }
+        let mut copies = self.copies_of(row);
+        copies.retain(|_| self.route == row.route);
+        copies.sort_by_key(|place| place.abs_diff(row.place));
+        copies.into_iter().find_map(index)
     }
 
     /// Does what was chosen for a row to wherever it is now, and nothing once it has gone.
     pub fn at_row(&mut self, row: &PageRow, act: impl FnOnce(&mut Self, usize)) {
         match self.place_of(row) {
             Some(place) => act(self, place),
-            None => self.say(format!("The list changed. Choose “{}” again.", row.title)),
+            None => self.say_moved(row),
         }
+    }
+
+    fn say_moved(&mut self, row: &PageRow) {
+        self.say(format!("The list changed. Choose “{}” again.", row.title));
     }
 
     /// A sort or a search hides the list's own order, so it cannot be edited meanwhile.
