@@ -1463,12 +1463,12 @@ impl Shell {
                     .absolute()
                     .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
                     .left(insets.left.max(beside_menu))
-                    .child(themed(
+                    .child(frame::on_band(themed(
                         page_theme,
                         IconButton::new("back", Icon::Back, "Back")
                             .style(ButtonStyle::Glass)
                             .on_click(cx.listener(|shell, _, _, cx| shell.back(cx))),
-                    )),
+                    ))),
             )
         });
 

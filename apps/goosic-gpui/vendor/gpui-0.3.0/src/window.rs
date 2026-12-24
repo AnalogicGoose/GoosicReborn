@@ -1098,6 +1098,8 @@ pub(crate) struct PaintIndex {
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
     painted_images_index: usize,
+    // GOOSIC-SPIKE: a cached view keeps its window control areas.
+    window_controls_index: usize,
 }
 
 impl Frame {
@@ -2595,14 +2597,7 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move || {
                 handle
-                    .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
-                    })
+                    .update(&mut cx, |_, window, _cx| window.window_control_at_pointer())
                     .with_context(|| {
                         format!(
                             "hit-testing window controls for window {:?}",
@@ -4860,6 +4855,7 @@ impl Window {
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
             painted_images_index: self.next_frame.painted_images.len(),
+            window_controls_index: self.next_frame.window_control_hitboxes.len(),
         }
     }
 
@@ -4910,6 +4906,11 @@ impl Window {
         self.next_frame.painted_images.extend_from_slice(
             &self.rendered_frame.painted_images
                 [range.start.painted_images_index..range.end.painted_images_index],
+        );
+        // GOOSIC-SPIKE: without these a cached title bar no longer moves the window on Windows.
+        self.next_frame.window_control_hitboxes.extend_from_slice(
+            &self.rendered_frame.window_control_hitboxes
+                [range.start.window_controls_index..range.end.window_controls_index],
         );
     }
 
@@ -6411,6 +6412,16 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    // GOOSIC-SPIKE: taken out of the platform callback, for tests to ask too.
+    /// The window control area under the pointer, which the platform acts on itself.
+    pub fn window_control_at_pointer(&self) -> Option<WindowControlArea> {
+        self.rendered_frame
+            .window_control_hitboxes
+            .iter()
+            .find(|(_, hitbox)| self.mouse_hit_test.ids.contains(&hitbox.id))
+            .map(|(area, _)| *area)
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
