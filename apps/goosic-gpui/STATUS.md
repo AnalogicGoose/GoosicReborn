@@ -9,16 +9,16 @@ queue is that lead's work in order: a lead takes the first item nothing blocks, 
 resumes from it alone. **Awaiting live check** collects what only a real Windows machine or Linux
 desktop can confirm, for the owner to run in batches.
 
-**Phase:** 0, foundations. **Gate 0** when: `feature/gpui-shell` builds on all three CI runners,
-contracts C1 to C4 are merged, and the Home screen plays a song through `goosic-web-host` from
-`apps/goosic-gpui` on the Mac.
+**Now (2026-12-22):** the shell ships on macOS, Windows and Linux in 0.5.0 beta 1.
+`feature/gpui-shell` is merged into `development` (#436), which is frozen: fixes only, on branches cut
+from `development`. No gate has been claimed, because each needs checks on real machines that have
+not been made. A section dated before today is that lead's last word, not the present state.
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet
 
-**Doing (2026-12-21):** accounts, the library, menus, Settings, lyrics, and the full and mini
-players, on `feature/gpui-accounts`, which stands on #430 and everything that one stands on. The
-owner asked this lead to carry the shell's state and the host as well while Codex was out of usage;
-the handover is below.
+**Doing (2026-12-22):** fixes to 0.5.0 beta 1. Accounts, the library, menus, Settings, lyrics, and
+the full and mini players are merged and shipped in it. The owner asked this lead to carry the
+shell's state and the host as well while Codex was out of usage; the handover is below.
 
 **Works on the Mac, against the real page, as a guest:** every catalog page, Search, Up Next, song,
 card and player menus, sorting and finding in a playlist, timed lyrics, the full and mini players,

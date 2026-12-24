@@ -2,14 +2,16 @@
 
 | Branch | Purpose |
 | --- | --- |
-| `development` | Integrates shared code, documentation, macOS and Windows. |
+| `development` | Integrates everything that ships: shared code, documentation, the GPUI shell, and the SwiftUI and WinUI apps. |
 | `main` | Holds deployed versions and remains the default branch. |
 | `platform/linux` | Keeps the GTK shell, which the GPUI shell on `development` replaced in 0.5.0. |
 
 Start a short-lived `feature/<slug>` or `fix/<slug>` from `development` and open a pull
-request back to it. A change that touches shared playback rules and both native shells can
-land in one pull request. Cut Linux-only work from `platform/linux` and merge it back there.
-Changes to shared contracts go through `development` first.
+request back to it. A change that touches shared playback rules and several shells can
+land in one pull request. The GPUI shell was built on `feature/gpui-shell`, which merged into
+`development` for 0.5.0 beta 1 and takes no more work. `platform/macos` and `platform/windows` are
+retired as well. Work on the superseded GTK shell, if any is ever needed, is cut from
+`platform/linux` and merges back there.
 
 Update a work branch when its pull request needs new dependencies or has a conflict. Releases build
 every platform from `development`, so `platform/linux` no longer takes part in one. Keep
@@ -25,7 +27,7 @@ CI tests GitHub's proposed merge. It compares that tree with the PR base and sel
 from the changed paths. Documentation-only changes skip app builds. A change confined to
 one shell runs that shell's checks, except the personal catalog reader runs both macOS and
 Windows because both ship it. Changes to shared shell rules or the protocol run the Rust
-workspace and all applicable shell suites. When the comparison baseline is unavailable, CI
+workspace and all applicable shell suites, the GPUI shell's among them. When the comparison baseline is unavailable, CI
 runs all applicable suites.
 
 The Rust matrix tests on Linux, macOS and Windows. Two more Rust jobs run on Linux beside
@@ -37,8 +39,9 @@ ordinary suite because a debug build times the wrong thing; `make test-performan
 locally. The coverage job measures line coverage and fails below a floor of 90%, a little
 under today's figure, so that a large untested addition cannot land quietly; its per-file
 table is on the run's summary page, and `make coverage` prints the same. macOS builds and
-tests Swift against AppKit. Windows runs its presentation tests and builds WinUI. Where the GTK source is
-present, Linux checks the native shell and the Flatpak. GitHub records a `ci-passed/` tag
+tests Swift against AppKit. Windows runs its presentation tests and builds WinUI. The GPUI workspace
+is built and tested on Linux, macOS and Windows. On `platform/linux` alone, Linux also checks the GTK
+shell and its Flatpak. GitHub records a `ci-passed/` tag
 when CI ran the complete set of applicable build suites and the workflow's success criteria
 were met. A later run for that exact Git tree can reuse the result. A version freeze, a tree
 whose only change from a passed one is the release version, is stamped `ci-version-only/`

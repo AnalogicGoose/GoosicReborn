@@ -1,6 +1,6 @@
 # GPUI shell parity checklist
 
-Measured against `apps/goosic-windows/` on `feature/gpui-shell`, grouped into the 17 areas from [`docs/GPUI_SHELL_PLAN.md`](../../docs/GPUI_SHELL_PLAN.md).
+Measured against `apps/goosic-windows/` on `development`, grouped into the 17 areas from [`docs/GPUI_SHELL_PLAN.md`](../../docs/GPUI_SHELL_PLAN.md).
 
 **Verification rule:** An item is ticked (`[x]`) only after Gemini (Ultron) has seen it work on a real Windows machine and a real Linux desktop — never from compilation, unit tests, or green CI alone.
 

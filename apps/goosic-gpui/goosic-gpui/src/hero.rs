@@ -90,6 +90,7 @@ pub fn page_theme(window: &Theme, tint: Hsla) -> Theme {
     let mut theme = Theme::new(true);
     theme.reduce_motion = window.reduce_motion;
     theme.reduce_transparency = window.reduce_transparency;
+    theme.performance = window.performance;
     theme.increase_contrast = window.increase_contrast;
     theme.glass_tint = window.glass_tint;
     theme.colors.background = tint;

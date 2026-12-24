@@ -3,6 +3,7 @@ use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{LyricsDocument, LyricsQuery, RequestPayload};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::lyrics::duration_seconds;
+use std::rc::Rc;
 
 pub(super) enum LyricsAnswer {
     Found(LyricsDocument),
@@ -15,7 +16,8 @@ pub enum Words {
     #[default]
     None,
     Loading,
-    Found(LyricsDocument),
+    /// Shared, since what shows the words reads them for every frame.
+    Found(Rc<LyricsDocument>),
     /// The song has none that anyone published.
     Missing,
     Failed,
@@ -146,7 +148,7 @@ impl ShellState {
         // Whatever is still on its way is not wanted any more.
         self.lyrics.ticket += 1;
         self.lyrics.video_id = Some(video_id.to_owned());
-        self.lyrics.words = Words::Found(document);
+        self.lyrics.words = Words::Found(document.into());
         self.lyrics.asked = None;
         true
     }
@@ -179,7 +181,7 @@ impl ShellState {
             return false;
         }
         self.lyrics.words = match answer {
-            LyricsAnswer::Found(document) => Words::Found(document),
+            LyricsAnswer::Found(document) => Words::Found(document.into()),
             LyricsAnswer::Missing => Words::Missing,
             LyricsAnswer::Failed => Words::Failed,
         };
