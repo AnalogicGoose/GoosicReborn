@@ -11,24 +11,23 @@ copies would drift, and the half that drifts is always the one someone forgot to
 If you are about to write code, these things from that file decide what you do before you
 touch anything:
 
-1. **Which branch this belongs on.** Ask whether the change would be wrong to leave out on
-   another platform. Yes means it is cross-platform: cut from `development`. No, because it
-   only exists to satisfy one operating system's API, means it belongs on that
-   `platform/<os>`. When unsure, choose `development`.
+1. **Which branch this belongs on.** Cut a short-lived `feature/<slug>` or `fix/<slug>` from
+   `development` and open the pull request back into it, whatever platform the change is for.
+   `main` is deployment only, and `platform/linux` only keeps the superseded GTK shell.
 2. **What is not yours to change.** `goosic-core` is the single playback authority, the
    service's stdout is protocol-only, catalog reads are anonymous, credentials never cross
    the protocol, advertisements are reported and never bypassed, and code ported from the old
    Goosic keeps its GPL notice.
-3. **Tidy the clone when the branch list gets noisy.** Merges propagate automatically and
-   finished branches are pruned from the remote, so local branches whose upstream is gone pile
+3. **Tidy the clone when the branch list gets noisy.** Finished branches are pruned from the
+   remote every week, so local branches whose upstream is gone pile
    up. `AGENTS.md` has the one-liner; it uses `git branch -d`, which refuses to delete
    anything unmerged.
 4. **No job is done on one platform.** A change a person can see or hear is finished only
-   when both macOS and Windows have it: the shared rule on `development`, then each one's part
-   on its own `platform/<os>` branch. The only exemption is a change that exists solely for one
-   operating system's API. Linux comes with the GPUI shell (`apps/goosic-gpui`), which is
-   becoming the Mac app too and covers
-   Windows and Linux in one codebase. Section 8 of `AGENTS.md` has the steps.
+   when both macOS and Windows have it, in one pull request into `development` when they can be
+   reviewed together. The only exemption is a change that exists solely for one operating
+   system's API. The GPUI shell (`apps/goosic-gpui`) covers macOS, Windows and Linux in one
+   codebase; the SwiftUI and WinUI apps it replaces receive fixes only. Section 8 of `AGENTS.md`
+   has the steps.
 5. **Work in your own checkout.** Run `sh tools/agent-worktree.sh claude <branch>` and work
    from the directory it prints. The main checkout is the user's, and other assistants have
    theirs; section 9 of `AGENTS.md` says what stays shared.

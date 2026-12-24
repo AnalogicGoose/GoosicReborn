@@ -1,5 +1,18 @@
 # The GPUI shell: a plan for three assistants
 
+> **Where this stands, 2026-12-22.** The shell is built and ships on macOS, Windows and Linux in
+> 0.5.0 beta 1, on the experimental channel. Stable releases still ship SwiftUI and WinUI. The
+> integration branch `feature/gpui-shell` is merged into `development`
+> ([pull request 436](https://github.com/AnalogicGoose/GoosicReborn/pull/436)), so work branches are
+> now cut from `development` and return to it, and wherever this plan says `feature/gpui-shell`, read
+> `development`. The release train applies: while the version is a beta, fixes only.
+>
+> What is left before it can be a stable release is parity: [`PARITY.md`](../apps/goosic-gpui/PARITY.md)
+> for Windows and Linux, where nothing has been ticked yet, and
+> [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md) for the Mac. The largest known gaps are in the
+> [0.5.0 beta 1 notes](RELEASE_0.5.0-beta.1.md): on Windows and Linux, no media controls of Goosic's
+> own, no tray icon, and closing the window ends the app. No gate below has been claimed.
+
 On 2026-12-20 the owner committed Goosic to one new shell for Windows and Linux, built in Rust
 on GPUI and drawn with SparkGlass, and a day later to the same shell on the Mac. This document is the plan that Claude, Codex and Gemini
 build it from, in parallel, until it reaches full parity with today's WinUI shell. Read
@@ -32,14 +45,14 @@ These were made by the owner and are not reopened without asking.
 - **Linux is an AppImage** (the owner, 2026-12-21), not a Flatpak. One file replaces itself, as
   the other two systems' copies do, which nothing inside a Flatpak can. It carries WebKitGTK and
   GStreamer, so the distribution's own do not matter.
-- **The milestone is full parity.** The GPUI shell replaces the WinUI shell in a release only
+- **The milestone is full parity.** The GPUI shell replaces the WinUI shell in a stable release only
   when it does everything the WinUI shell does ([FEATURE_PARITY.md](FEATURE_PARITY.md) and the
-  checklist below). Until then, WinUI keeps shipping and receives fixes only. New features land
-  in the Mac and GPUI shells.
-- **The work lands on `feature/gpui-shell`.** That is a long-lived integration branch, cut while
-  `development` is frozen at 0.4.8 beta 7. Every work branch is cut from it and returns to it
-  through a pull request. It merges into `development` after the freeze, and the WinUI shell is
-  removed in the release that replaces it.
+  checklist below). Until then, WinUI keeps shipping on the stable channel and receives fixes only.
+  The betas ship the GPUI shell since 0.5.0 beta 1 (the owner, 2026-12-21). New features land in the
+  GPUI shell.
+- **The work landed on `feature/gpui-shell`,** a long-lived integration branch cut while
+  `development` was frozen at 0.4.8 beta 7. It merged into `development` on 2026-12-21 for 0.5.0
+  beta 1. The WinUI shell is removed in the stable release that replaces it.
 
 ## What we are building
 
@@ -83,7 +96,6 @@ apps/goosic-gpui/                 its own Cargo workspace, like apps/goosic-linu
     goosic-gpui/                  the application: screens, state binding, platform glue
     goosic-gpui-kit/              components and design tokens, no Goosic state
     goosic-web-host/              the web engine process (wry + tao)
-    platform/                     windows/ (SMTC, tray, updater), linux/ (MPRIS, tray)
     vendor/                       the GPUI fork: six crates, every change marked GOOSIC
     packaging/                    the AppImage, and the update rehearsals (Setup is WinUI's own)
 ```
@@ -522,7 +534,10 @@ The rules for every team:
 
 ## Kick-off prompts
 
-Paste these into each assistant to start phase 0. Each one is complete on its own. Claude's
+**These are kept as a record.** They start work that is done, on branches that are merged; do not
+paste them again. A new session reads [`STATUS.md`](../apps/goosic-gpui/STATUS.md) instead.
+
+They were pasted into each assistant to start phase 0. Each one is complete on its own. Claude's
 scaffold lands first; the other two read the plan and plan their teams while they wait.
 
 ### Codex (JARVIS)

@@ -17,6 +17,8 @@ pub struct Preferences {
     pub glass_tint: Option<f32>,
     /// Glass is drawn solid.
     pub reduce_transparency: bool,
+    /// Glass is a plain tint, and decoration that only costs power is left out.
+    pub performance_mode: bool,
     /// Technical detail in Settings and in the player.
     pub debug_mode: bool,
     /// The playing song is shown on the listener's Discord profile.

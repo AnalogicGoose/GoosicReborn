@@ -7,7 +7,7 @@ must read it. The product must have the same information hierarchy, navigation, 
 interaction outcomes and responsive behavior on all three platforms. Native widgets, fonts,
 window decorations and supported materials adapt to the operating system.
 
-The reference is the user's current native macOS UI and corrections through September 30,
+The reference is the user's native macOS UI and corrections, which began with those of September 30,
 2026: artwork-led discovery, grouped navigation, floating playback and search controls,
 capsule-shaped search, a native single-selection search picker, and a volume layer that does
 not resize the player. Apple Music screenshots supplied by the user establish the requested
@@ -20,7 +20,12 @@ where current code differs. A guideline being documented does not mean every she
 implements it. Current user instructions can revise a design choice; update this contract in
 the same change so the other platforms inherit that decision. The ownership, credential,
 advertisement and licensing invariants in [ARCHITECTURE.md](ARCHITECTURE.md) still govern UI
-behavior. [MACOS_UI_GUIDELINES.md](MACOS_UI_GUIDELINES.md) contains only macOS adaptations.
+behavior. [MACOS_UI_GUIDELINES.md](MACOS_UI_GUIDELINES.md) contains only the SwiftUI app's adaptations.
+
+The shell that carries this design forward is the GPUI one, which ships on all three systems since
+0.5.0 beta 1; its own choices are under [The GPUI shell](#the-gpui-shell). The SwiftUI and WinUI
+apps, which stable releases still ship, receive fixes only, and the GTK app is superseded. Text
+below that compares those three describes them, not work that is planned for them.
 
 ## Composition and visual hierarchy
 
@@ -435,17 +440,18 @@ the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
 browser is light. Its backdrop is the cover's own colours at their full depth, never veiled in grey, so a vivid
-cover gives a vivid field. On December 21, 2026 the
-owner chose the layout of Music's full screen on the iPad: the cover has no frame. It starts at the
-window's top leading corner, and past its middle it loses its detail and then itself, into those same
-colours, so no edge of it can be seen. With neither Lyrics nor Up Next open it is in the middle of the
-window and dissolves on both sides. The track's name, the timeline, the transport and the volume
-stand over its foot, on a soft darkening that keeps them readable over a pale cover. A music video's
-frame stays wide and shorter, and the controls move up towards it; a picture taller than it is wide
-is cropped to the square. Where everything goes is the `immersive` module in `goosic-shell-support`,
-which both the Mac and the GPUI shell ask. The cover no longer steps back while playback is paused,
-because a picture that runs off the window has nothing to step back from. The WinUI shell keeps the
-framed cover until the GPUI shell replaces it. Lyrics or Queue occupy the trailing column; the queue
+cover gives a vivid field. The cover has no frame. In GPUI the complete picture fits above the
+transport, centred on the controls and clear of the window buttons. Its colour continues to the
+window edges. A portrait keeps its top and bottom and a video keeps its width. The sharp image
+fades on all four sides, with a little more room for the fade in the corners. Only the soft foot
+can pass under the track name. The background darkens gradually behind Lyrics and Up Next.
+With both closed, the artwork and controls move to the middle of the window. Pausing leaves
+the cover in place.
+
+The shared `immersive` module positions the columns. GPUI uses `fitted_cover` within that layout.
+The native SwiftUI player still starts its cover at the top leading corner and crops portraits
+to a square. The WinUI shell keeps its framed cover until the GPUI shell replaces it.
+Lyrics or Queue occupy the trailing column; the queue
 there has a heading, a line between songs and a handle at each row's end to show it can be dragged.
 On the Mac, Close and mini-player actions are grouped at the top leading edge, and Lyrics/Queue in a
 bottom trailing capsule. Top and bottom chrome share material and
@@ -474,14 +480,17 @@ colour boundaries travel visibly behind the controls over a few seconds. An off-
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
 as it turns. Missing or unreadable artwork leaves the dark fallback.
 
-The artwork and the backdrop are one picture. On December 21, 2026 the owner asked for the moving
-colours to blend with the cover, so the cover carries on past the edges where it dissolves: mirrored,
-further out of focus the further it goes, and giving way to the swirl over six tenths of its own
-width (`Layout::continues`). A red sleeve at the cover's side runs on as red beside it. In the GPUI
-shell what carries on is also stirred slowly in time with the swirl; on the Mac it is drawn once for
-each cover and the swirl moves beneath it. The GPUI shell holds every colour there to a lightness
-that white text stands out from by three to one. Its field is `artwork_field` in
-`goosic-shell-support`, a small picture made again thirty times a second while the song plays.
+The artwork and backdrop read as one picture. GPUI samples the nearest part of each border
+from a softly blurred copy of the full cover. A red sleeve on the left continues as red beside
+it, even when the other side is green. If at least four fifths of each of the four borders are
+nearly black, the whole backdrop stays black and still. A narrow fade keeps bright lettering
+near those edges visible. A single dark side or a pair of letterbox bars keeps the colour field.
+On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
+continue for a full player column beyond the artwork, losing detail close to the edge so that
+stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
+The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
+30 frames per second during playback. The native SwiftUI player mirrors the edges once per
+cover and moves the colours beneath them.
 
 Stop decorative animation when the player is hidden or minimised, or when the effective motion preference suppresses it.
 While playback is paused the backdrop holds still where it is, and
@@ -628,6 +637,8 @@ is not a justification to destroy an authenticated profile or a playing renderer
 
 ## Native adaptation and evidence
 
+This table is for the native apps. The GPUI shell's answers to the same rows follow it.
+
 | Shared requirement | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Shell and window | SwiftUI/AppKit; native titlebar/split view | WinUI; native window integration | GTK 4; native desktop decorations, without libadwaita |
@@ -658,15 +669,16 @@ the WinUI shell at full parity, and the GTK shell. On 2026-12-21 the owner made 
 app too, which ends the rule above against a view runtime shared with the Mac: what the Mac keeps
 is its own system behaviour, not its own screens. There it has AppKit's glass on macOS 26, a menu
 bar, the Mac's keys and window buttons, Now Playing, and a window that closes without stopping the
-music. The SwiftUI app stays the reference and the shipping app until then. For the GPUI shell, the
-Windows and Linux columns of the table above read:
+music. The SwiftUI app stays the design reference, and stays the stable channel's Mac app until the
+GPUI shell reaches parity; the betas ship the GPUI shell on every system. For the GPUI shell, the
+table above reads:
 
 - **Shell and window:** a GPUI window with no title bar of the system's. The page and the sidebar
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
-- **Floating chrome:** SparkGlass presets, drawn as a solid surface under reduced transparency.
-- **Icons:** one set for both systems, drawn for Goosic after the vocabulary the Mac takes from
+- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere, drawn as a solid surface under reduced transparency.
+- **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
   springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
@@ -677,6 +689,14 @@ Windows and Linux columns of the table above read:
   (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
   moves only while its song plays in the active window. Nothing asks for a frame once it has
   settled, and reduced motion settles at once.
+- **Performance mode:** off until the listener turns it on in Settings › General, on every system.
+  Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent
+  opaque; 60 for a round control or a control over artwork), with the same shape and hairline and
+  no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in
+  half as many steps, and go without the softening and the glow. The full player's colours hold
+  still. Layout, controls and page motion do not change; Reduce Motion is a separate choice, and
+  reduced transparency still makes the surface solid. It takes over WinUI's Efficiency mode, whose
+  setting is brought over on the first start.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
   down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
   press opens the menu a right click does.
@@ -706,7 +726,9 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   column of its own, begins it further in.
 - **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
-  its trailing edge over about 80 points. The Liquid Glass slider does not touch it.
+  its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
+  system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
+  and not the regular glass of a control, which is lighter and takes in no colour.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
@@ -716,7 +738,7 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   trailing edge, with the switch between the two at its top. The page and the player make room for
   it. Below 820 points of window width it floats over the page instead and stops above the player,
   whose buttons close it.
-- **Full player:** the Mac's, dark in either appearance. GPUI cannot mask a picture, so the cover's
+- **Full player:** dark in either appearance. GPUI cannot mask a picture, so the cover's
   dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
   the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
   leaves it.
@@ -746,7 +768,12 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
 
 These live in `apps/goosic-gpui/goosic-gpui-kit/src/tokens.rs`.
 
-The audit combines static source review, the user's macOS screenshots and corrections, and
+### Audit of the native apps
+
+This audit covers the SwiftUI, WinUI and GTK apps and is kept as the record of where they differ. It
+is not a work list: those apps receive fixes only, and the GPUI shell's gaps are in
+[`PARITY.md`](../apps/goosic-gpui/PARITY.md) and [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md).
+It combines static source review, the user's macOS screenshots and corrections, and
 synthetic GTK desktop captures from the October 9 parity branch. Earlier Linux observations
 came from origin/platform/linux at fc0a31e. Captures establish fixture rendering, not live
 Windows/Linux playback or the user's visual acceptance; macOS acceptance remains separate.
@@ -758,7 +785,6 @@ Windows/Linux playback or the user's visual acceptance; macOS acceptance remains
 | Volume | Mac corrected overlay; Windows fixed speaker capsule; GTK parity branch uses a homogeneous stack to cover utility icons while More and the speaker remain reachable | Keep geometry fixed; verify native assistive-technology behavior |
 | Player bar | Mac 740-wide capsule; Windows now the same width, with a Like button the Mac bar does not have, and it stays in place beside an opening panel until the panel would reach it; GTK parity branch has the same capsule width and native controls | Decide whether Like belongs in the bar on every platform; verify GTK text scaling |
 | Lyrics | Mac and Windows use contextual opacity/blur, supplied-end rests, interlude dots, per-row following on SwiftUI spring curves, a glow on the sung line, seekable lines with a pointer highlight, and timed-lyrics import; Windows sweeps each character with a feathered edge but has no word lift or held-note swell, which a TextBlock cannot draw; GTK emphasizes synced lines with manual-follow suspension and line seeking | Word lift and swell on Windows need a custom text renderer; adopt native motion on GTK (parity #159); see LYRICS_TIMING.md |
-| Accent | Mac and Windows draw icons and active states in the neutral primary colour; GTK parity branch still uses #FF0552 | Retire the pink on GTK when Linux is back in scope |
 | Density | Mac standard art 158; Windows palette card token 196; GTK artwork/card sizing differs | Compare at equivalent scaling and align perceived density to the current reference |
 | Navigation/inspector | Mac native split regions; Windows adaptive columns/overlays; GTK parity branch adapts navigation and panels down to a 480-pixel window | Preserve native hit areas and verify text scaling and desktop contrast |
 | Full/mini presentation | Mac and Windows immersive players, with the cover at its picture's own shape in the player bar and full player; GTK parity branch has an expanded dark cover/lyrics/queue surface with inspected synthetic captures | GTK mini player and live presentation acceptance remain pending |
@@ -775,9 +801,9 @@ on the platform/linux ref above. [CONTENT_PARITY.md](CONTENT_PARITY.md) and
 ## Required implementation and review practice
 
 Before editing, identify the affected design sections and inspect the corresponding controls
-in the other shells or their platform branch. A current discrepancy is a parity gap to record,
-not a precedent for introducing another interpretation. Keep shared specification changes on
-development-based branches and native implementation work on the correct platform branch.
+in the other shells. A current discrepancy is a parity gap to record,
+not a precedent for introducing another interpretation. Change the specification and the
+implementation together, on a branch cut from `development`.
 Avoid copying presentation constants into several unrelated files; use each shell's existing
 shared theme/layout definitions when applying a token.
 

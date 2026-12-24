@@ -19,7 +19,7 @@
 //! The cover is twisted around its middle, blurred and graded once. Two copies of that lie over one
 //! another, the rear one turned half round, and the front one swings slowly about a point off its
 //! centre, so the same colours keep meeting in new places. Beside the cover the field is the
-//! cover's own edge carried on, mirrored and out of focus, and gives way to the swirl further out.
+//! cover's own edge carried on out of focus, and gives way to the swirl further out.
 //!
 //! macOS draws the swirl with Core Animation. The GPUI shell cannot turn a picture, so it asks
 //! [`compose`] for the whole field, small enough that making it again thirty times a second is
@@ -34,7 +34,7 @@ const SIDE: usize = 128;
 /// The edge of the out-of-focus cover. It holds no detail.
 const SOFT_SIDE: usize = 64;
 /// The reach of its blur, as a part of the edge.
-const SOFT_SIGMA: f32 = 0.08;
+const SOFT_SIGMA: f32 = 0.04;
 /// The same for what the cover carries on as, further from it, where no shape may be left.
 const HAZE_SIGMA: f32 = 0.2;
 /// How far the front copy swings each way, in radians, and how long there and back twice takes.
@@ -47,13 +47,13 @@ const PIVOT: (f64, f64) = (-0.22, -0.19);
 /// three to one. Saturated colours are darker than this already and keep their full depth.
 const LIGHTEST: f32 = 140.;
 
-/// A cover made ready for [`compose`].
-pub struct Texture {
+/// A black surround needs no blur layers, but still participates in track crossfades.
+pub struct Texture(Option<Layers>);
+
+struct Layers {
     swirl: Vec<Color>,
     soft: Vec<Color>,
     haze: Vec<Color>,
-    /// The part of the picture's height that is shown: a tall picture keeps its middle square.
-    shown: f32,
 }
 
 /// Where the field is drawn, in the window's units.
@@ -61,11 +61,11 @@ pub struct Texture {
 pub struct Scene {
     pub width: f64,
     pub height: f64,
-    pub cover_x: f64,
-    pub cover_width: f64,
-    pub cover_height: f64,
-    /// How far past the cover its colours carry on, `Layout::continues`.
+    pub cover: crate::immersive::Cover,
+    /// How far past the cover its colours carry on.
     pub continues: f64,
+    /// The first row that needs full contrast under the transport.
+    pub controls_y: f64,
     /// How strongly they do, from 0 with no cover showing to 1.
     pub strength: f64,
     /// How long the field has moved, not counting pauses.
@@ -200,12 +200,36 @@ fn at(picture: &[Color], side: usize, x: f32, y: f32) -> Color {
     )
 }
 
+/// Inspect the outside strip before blurring. Require black on every side so a letterboxed
+/// video or a single dark edge keeps its colours. Allow for compression and small labels.
+fn black_border(whole: &[Color]) -> bool {
+    let last = SOFT_SIDE - 1;
+    let mut black = [0; 4];
+    for i in 0..SOFT_SIDE {
+        let indices = [i, last * SOFT_SIDE + i, i * SOFT_SIDE, i * SOFT_SIDE + last];
+        for (count, index) in black.iter_mut().zip(indices) {
+            if whole[index].iter().all(|&channel| channel <= 18.) {
+                *count += 1;
+            }
+        }
+    }
+    black.into_iter().all(|n| n * 5 >= SOFT_SIDE * 4)
+}
+
 impl Texture {
+    pub fn is_black(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// Makes a cover ready, or nothing when there are fewer pixels than it claims. This is a few
     /// milliseconds of work, for a background thread.
     pub fn new(pixels: &[u8], width: usize, height: usize) -> Option<Self> {
         if width == 0 || height == 0 || pixels.len() < width.checked_mul(height)?.checked_mul(4)? {
             return None;
+        }
+        let whole = shrunk(pixels, width, (0, 0, width, height), SOFT_SIDE);
+        if black_border(&whole) {
+            return Some(Self(None));
         }
         let edge = width.min(height);
         let middle = ((width - edge) / 2, (height - edge) / 2, edge, edge);
@@ -227,34 +251,37 @@ impl Texture {
             .into_iter()
             .map(graded)
             .collect();
-        let whole = shrunk(pixels, width, (0, 0, width, height), SOFT_SIDE);
-        Some(Self {
+        Some(Self(Some(Layers {
             swirl,
             soft: blurred(&whole, SOFT_SIDE, &bell(SOFT_SIGMA)),
             haze: blurred(&whole, SOFT_SIDE, &bell(HAZE_SIGMA)),
-            shown: edge as f32 / height as f32,
-        })
-    }
-
-    /// The cover out of focus, at a place in the whole picture from 0 to 1 each way.
-    pub fn soft(&self, x: f32, y: f32) -> [f32; 3] {
-        at(&self.soft, SOFT_SIDE, x, y)
+        })))
     }
 
     fn color(&self, place: &Place) -> Color {
-        let front = at(&self.swirl, SIDE, place.front.0, place.front.1);
-        let rear = at(&self.swirl, SIDE, place.rear.0, place.rear.1);
+        let Some(layers) = &self.0 else {
+            return [0.; 3];
+        };
+        let front = at(&layers.swirl, SIDE, place.front.0, place.front.1);
+        let rear = at(&layers.swirl, SIDE, place.rear.0, place.rear.1);
         let swirl = mix(rear, front, FRONT_OPACITY);
         if place.kept <= 0. {
             return swirl;
         }
         let (x, y) = place.cover;
-        let y = 0.5 + (y - 0.5) * self.shown;
-        // Less of a shape and more of a colour with every step.
-        let own = mix(self.soft(x, y), at(&self.haze, SOFT_SIDE, x, y), place.away);
+        // Sample the broader blur a little further inside. Even if the rim is black, it
+        // carries some of the interior colour out instead of repeating a black stripe.
+        let inward = |v: f32| 0.5 + (v - 0.5) * 0.72;
+        let haze = at(&layers.haze, SOFT_SIDE, inward(x), inward(y));
+        let soft = at(&layers.soft, SOFT_SIDE, x, y);
+        // A near-black border otherwise becomes a dark band between two coloured regions.
+        // Ease towards the wider sample sooner, without lifting a genuinely black picture.
+        let dark = 1. - smooth(luma(soft) / 48.);
+        let spread = place.away + dark * place.away * (1. - place.away);
+        let own = mix(soft, haze, spread);
         // Deeper, too, until it is one of the swirl's colours.
-        let own = mix(bounded(own), graded(own), place.away);
-        mix(swirl, own, place.kept)
+        let base = mix(bounded(own), graded(own), place.away);
+        mix(swirl, mix(base, own, place.light), place.kept)
     }
 }
 
@@ -265,6 +292,7 @@ struct Place {
     cover: (f32, f32),
     kept: f32,
     away: f32,
+    light: f32,
 }
 
 /// The field for a window, `columns` by `rows` opaque pixels to be stretched over it. `before` is
@@ -286,38 +314,60 @@ pub fn compose(
         .max(1. + (height * TURN.sin() + travel) / width)
         .max(1. + (width * TURN.sin() + travel) / height);
     let reach = scene.continues.max(1.);
+    let wide = scene.cover.width.max(1.);
+    let tall = scene.cover.height.max(1.);
+    // Begin diffusing inside the perimeter, before the foreground becomes transparent.
+    let short = wide.min(tall);
+    let inset = 0.15 * short;
+    let radius = 0.32 * short;
+    // Where the picture nearly meets the window, carry its edge colours all the way to
+    // the glass. As the player centres, restore the full fade on the newly exposed side.
+    let extend = |gap: f64| radius * (1. - f64::from(smooth((gap / radius) as f32)));
+    let leading = extend(scene.cover.x);
+    let top = extend(scene.cover.y);
+    // A longer gradient should carry colour farther without extending details as streaks.
+    let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
     let mut out = Vec::with_capacity(columns * rows * 4);
     for row in 0..rows {
+        let y = (row as f64 + 0.5) / rows as f64 * height;
+        let foot = smooth(((scene.controls_y - y) / (0.24 * short)) as f32);
         for column in 0..columns {
             let x = (column as f64 + 0.5) / columns as f64 * width;
-            let y = (row as f64 + 0.5) / rows as f64 * height;
             let (mx, my) = (x - width / 2., y - height / 2.);
             let (dx, dy) = (mx - pivot.0, my - pivot.1);
             let turned = (pivot.0 + dx * cos + dy * sin, pivot.1 - dx * sin + dy * cos);
-            let wide = scene.cover_width.max(1.);
-            let past = (scene.cover_x - x).max(x - scene.cover_x - wide).max(0.);
-            let below = (y - scene.cover_height).max(0.);
-            let away = past.hypot(below) / reach;
-            let kept = (1. - smooth(away as f32)) * scene.strength as f32;
-            // Past its edge the cover is mirrored, and stirred more the further out it is, so what
-            // carries on moves with the swirl it runs into.
-            let stir = 0.1 * away.min(1.);
-            let across = (x - scene.cover_x) / wide + stir * (phase + y / reach * 2.).sin();
-            let down = y / scene.cover_height.max(1.) + stir * (phase * 0.7 + x / reach * 2.).cos();
-            let mirrored = |at: f64| {
-                let at = at.rem_euclid(2.);
-                (if at > 1. { 2. - at } else { at }) as f32
-            };
+            let (u, v) = (x - scene.cover.x, y - scene.cover.y);
+            let past = (-u - leading).max(u - wide);
+            let below = (-v - top).max(v - tall);
+            let outside = past.max(below).max(0.);
+            // Round off the corners of the colour field as well as the foreground.
+            let distance = (past + radius).max(0.).hypot((below + radius).max(0.)) - radius;
+            let progress = |length: f64| ((distance + inset) / (length + inset)) as f32;
+            let kept = (1. - smooth(progress(reach))) * scene.strength as f32;
+            // Only stir the continuation. The soft image under the sharp one stays registered.
+            let stir = 0.1 * (outside / reach).min(1.);
+            let across = u / wide + stir * (phase + y / reach * 2.).sin();
+            let down = v / tall + stir * (phase * 0.7 + x / reach * 2.).cos();
+            // Extend the nearest edge instead of reflecting a second copy of a face
+            // or a dark rim into the margin.
+            let edge = |at: f64| at.clamp(0., 1.) as f32;
+            // Carry the original brightness out under the title bar. Bring the contrast
+            // limit back gradually before either the controls or the side pane begins.
+            let side = smooth(((wide - u) / (0.15 * short)) as f32);
             let place = Place {
                 rear: ((0.5 - mx / longest) as f32, (0.5 - my / longest) as f32),
                 front: (
                     (0.5 + turned.0 / longest / scale) as f32,
                     (0.5 + turned.1 / longest / scale) as f32,
                 ),
-                cover: (mirrored(across), mirrored(down)),
+                cover: (edge(across), edge(down)),
                 kept,
-                away: smooth(away as f32 * 2.),
+                // Diffuse the top and leading margins too, so individual stripes in a
+                // busy sleeve cannot stretch all the way to the window edge.
+                away: smooth(progress(blur_reach) * 2.)
+                    .max(0.65 * smooth((-u.min(v) / (0.1 * short)) as f32)),
+                light: foot * side,
             };
             let color = match (before, now) {
                 (Some(before), Some(now)) if part < 1. => {
@@ -342,10 +392,14 @@ mod tests {
         Scene {
             width: 1280.,
             height: 800.,
-            cover_x: 0.,
-            cover_width: 600.,
-            cover_height: 600.,
+            cover: crate::immersive::Cover {
+                x: 0.,
+                y: 0.,
+                width: 600.,
+                height: 600.,
+            },
             continues: 300.,
+            controls_y: 600.,
             strength: 1.,
             seconds,
         }
@@ -388,8 +442,11 @@ mod tests {
     fn white_text_can_be_read_over_any_cover() {
         let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
         let field = compose(Some(&white), None, 1., scene(3.), (96, 60));
-        for at in field.chunks(4) {
-            assert!(at[1] <= LIGHTEST as u8 + 1 && at[3] == 255);
+        for (i, at) in field.chunks(4).enumerate() {
+            assert_eq!(at[3], 255);
+            if i % 96 >= 45 || i / 96 >= 45 {
+                assert!(at[1] <= LIGHTEST as u8 + 1);
+            }
         }
         // A strong colour keeps its depth.
         let red = graded([30., 30., 200.]);
@@ -402,7 +459,7 @@ mod tests {
         let field = compose(Some(&cover), None, 1., scene(4.), (128, 80));
         // Just past its trailing edge, which is blue, the field is that same blue.
         let beside = pixel(&field, 128, 62, 30);
-        let edge = bounded(cover.soft(0.97, 0.5));
+        let edge = bounded([200., 20., 20.]);
         for channel in 0..3 {
             assert!(
                 (beside[channel] - edge[channel]).abs() < 24.,
@@ -417,6 +474,107 @@ mod tests {
         let swirl = compose(Some(&cover), None, 1., alone, (128, 80));
         assert_eq!(pixel(&field, 128, 100, 30), pixel(&swirl, 128, 100, 30));
         assert_ne!(pixel(&field, 128, 62, 30), pixel(&swirl, 128, 62, 30));
+    }
+
+    #[test]
+    fn each_margin_samples_its_nearest_border() {
+        // Four distinct bands around a neutral centre, in BGRA order.
+        let pixels: Vec<u8> = (0..100 * 100)
+            .flat_map(|i| match (i % 100, i / 100) {
+                (0..=14, _) => [0, 0, 180, 255],
+                (85.., _) => [0, 180, 0, 255],
+                (_, 0..=14) => [180, 0, 0, 255],
+                (_, 85..) => [160, 0, 160, 255],
+                _ => [80, 80, 80, 255],
+            })
+            .collect();
+        let cover = Texture::new(&pixels, 100, 100).unwrap();
+        let mut view = scene(0.);
+        view.cover.x = 40.;
+        view.cover.y = 40.;
+        view.controls_y = 640.;
+        let field = compose(Some(&cover), None, 1., view, (128, 80));
+        let left = pixel(&field, 128, 3, 34);
+        let right = pixel(&field, 128, 64, 34);
+        let top = pixel(&field, 128, 34, 3);
+        let bottom = pixel(&field, 128, 34, 64);
+        assert!(left[2] > 150. && left[1] < 25., "{left:?}");
+        assert!(right[1] > 100. && right[2] < 50., "{right:?}");
+        assert!(top[0] > 150. && top[2] < 25., "{top:?}");
+        assert!(
+            bottom[0] > 90. && bottom[2] > 90. && bottom[1] < 50.,
+            "{bottom:?}"
+        );
+    }
+
+    #[test]
+    fn a_black_border_keeps_a_bright_center_out_of_the_entire_backdrop() {
+        let mut pixels = [4, 8, 6, 255].repeat(128 * 128);
+        for y in 4..124 {
+            for x in 4..124 {
+                pixels[(y * 128 + x) * 4..][..4].copy_from_slice(&[40, 150, 240, 255]);
+            }
+        }
+        // A small imprint on the bottom edge should not colour the backdrop.
+        pixels[127 * 128 * 4..][..12 * 4].fill(255);
+        let cover = Texture::new(&pixels, 128, 128).unwrap();
+        assert!(cover.is_black());
+        for seconds in [0., 5.5, 12.] {
+            let field = compose(Some(&cover), None, 1., scene(seconds), (64, 40));
+            assert!(field.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+        }
+        let old = halves();
+        let start = compose(Some(&old), None, 1., scene(0.), (16, 10));
+        let halfway = compose(Some(&cover), Some(&old), 0.5, scene(0.), (16, 10));
+        for (from, to) in start.chunks_exact(4).zip(halfway.chunks_exact(4)) {
+            assert!((0..3).all(|i| to[i].abs_diff(from[i] / 2) <= 1));
+        }
+    }
+
+    #[test]
+    fn two_black_sides_keep_the_inner_colour_without_a_stripe() {
+        let pixels: Vec<u8> = (0..100 * 100)
+            .flat_map(|i| {
+                let x = i % 100;
+                if (18..82).contains(&x) {
+                    [20, 90, 220, 255]
+                } else {
+                    [0, 0, 0, 255]
+                }
+            })
+            .collect();
+        let cover = Texture::new(&pixels, 100, 100).unwrap();
+        let field = compose(Some(&cover), None, 1., scene(0.), (256, 160));
+        // The boundary is at column 120. Neither side should fall back to the black rim.
+        let reds: Vec<_> = (117..126).map(|x| pixel(&field, 256, x, 60)[2]).collect();
+        assert!(reds.iter().all(|red| *red > 25.), "{reds:?}");
+        assert!(
+            reds.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 10.),
+            "{reds:?}"
+        );
+        let black = Texture::new(&[0, 0, 0, 255].repeat(100), 10, 10).unwrap();
+        let dark = compose(Some(&black), None, 1., scene(0.), (32, 20));
+        assert!(dark.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn the_field_follows_a_portrait_below_the_title_bar() {
+        let pixels: Vec<u8> = (0..100 * 300)
+            .flat_map(|i| match i / 100 {
+                0..=74 => [0, 0, 200, 255],
+                225.. => [200, 0, 0, 255],
+                _ => [0, 120, 0, 255],
+            })
+            .collect();
+        let cover = Texture::new(&pixels, 100, 300).unwrap();
+        let mut view = scene(0.);
+        view.cover.x = 200.;
+        view.cover.y = 100.;
+        view.cover.width = 200.;
+        let field = compose(Some(&cover), None, 1., view, (128, 80));
+        assert!(pixel(&field, 128, 30, 15)[2] > 170.);
+        assert!(pixel(&field, 128, 30, 40)[1] > 100.);
+        assert!(pixel(&field, 128, 30, 65)[0] > 170.);
     }
 
     #[test]
