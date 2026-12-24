@@ -2,6 +2,10 @@
 
 ## Authority
 
+This document is about the SwiftUI app in `apps/goosic-swift`, which stable releases ship and which
+receives fixes only. The GPUI shell that replaces it takes its design from this app; its own choices
+on the Mac are under *The GPUI shell* in [UI_DESIGN.md](UI_DESIGN.md#the-gpui-shell).
+
 Read [UI_DESIGN.md](UI_DESIGN.md) first. It contains the required UI philosophy, component
 behavior, layout, visual hierarchy and acceptance cases for every platform. This document
 contains macOS implementation choices only; it must not become a second copy of the shared
@@ -12,7 +16,7 @@ policy. User corrections update the shared contract so Windows and Linux follow 
 Use SwiftUI and AppKit. Search categories use a native segmented Picker and the query field
 uses a capsule shape. Do not substitute custom text tabs, underline selection or hand-drawn
 selected pills for the system selector. If a required native control is not exposed by SwiftUI,
-use an NSViewRepresentable. On macOS 26 use Liquid Glass; on earlier supported releases use
+use an NSViewRepresentable. On macOS 26 and later use Liquid Glass; on macOS 14 and 15 use
 native material and control appearance. Reduced transparency uses a readable native fallback.
 Do not imitate Liquid Glass with an unrelated opaque plate.
 

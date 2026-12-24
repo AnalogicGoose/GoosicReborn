@@ -4,6 +4,7 @@ mod clipboard;
 mod destination_list;
 mod dialog;
 mod direct_manipulation;
+mod frame_demand;
 mod direct_write;
 mod dispatcher;
 mod display;
