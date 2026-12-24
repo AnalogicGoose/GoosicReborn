@@ -141,14 +141,13 @@ pub struct AccountStore {
 impl AccountStore {
     pub fn default_path() -> Result<PathBuf, AccountError> {
         let base = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME")
-                .map(|home| Path::new(&home).join("Library/Application Support"))
+            folder_from(std::env::var_os("HOME"))
+                .map(|home| home.join("Library/Application Support"))
         } else if cfg!(target_os = "windows") {
-            std::env::var_os("APPDATA").map(PathBuf::from)
+            folder_from(std::env::var_os("APPDATA"))
         } else {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+            folder_from(std::env::var_os("XDG_CONFIG_HOME"))
+                .or_else(|| folder_from(std::env::var_os("HOME")).map(|home| home.join(".config")))
         };
         base.map(|base| base.join("goosic").join("accounts.json"))
             .ok_or(AccountError::NoLocation)
@@ -584,9 +583,25 @@ fn clean_avatar(value: Option<String>) -> Result<Option<String>, AccountError> {
     Ok(Some(value))
 }
 
+/// A folder named by the environment, or `None` when the variable is unset, empty or relative. The
+/// XDG base directory rules say to ignore such a value, and a relative one would put the file in
+/// whatever folder the program was started from.
+fn folder_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_relative_folder_in_the_environment_is_ignored() {
+        assert_eq!(folder_from(None), None);
+        assert_eq!(folder_from(Some("".into())), None);
+        assert_eq!(folder_from(Some("config".into())), None);
+        let absolute = std::env::temp_dir();
+        assert_eq!(folder_from(Some(absolute.clone().into())), Some(absolute));
+    }
 
     fn input(id: Option<&str>) -> AccountUpsert {
         AccountUpsert {
