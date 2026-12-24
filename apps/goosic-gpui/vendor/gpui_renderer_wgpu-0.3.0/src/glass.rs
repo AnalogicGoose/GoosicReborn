@@ -3,8 +3,8 @@
 //! SparkGlass v0.2.0 (MIT, github.com/AnalogicGoose/SparkGlass) ships its material as GLSL ES
 //! 1.00 fragment shaders for a host-owned GL context. Its calibration lives in those shaders, so
 //! they are used as shipped (`src/spark_glass/*.frag`, identical to the v0.2.0 tag except for the
-//! `u_detail` uniform and its two uses in `glass.frag`, all marked) and restated here, at load
-//! time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
+//! `u_detail` uniform and its two uses in `glass.frag`, and the taps of `blur.frag`, all marked)
+//! and restated here, at load time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
 //! loose uniforms become one std140 block, each `sampler2D` becomes a texture plus a shared
 //! sampler, and `texture2D` becomes an explicit-LOD sample so it is valid in non-uniform control
 //! flow. What each surface goes through mirrors `GlGlassRenderer::render`: blur what is below it,
@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{DevicePixels, PaintGlass, Size, GLASS_MARGIN};
+use gpui::{DevicePixels, GlassParams, PaintGlass, Size, GLASS_MARGIN};
 
 const GLASS_FRAG: &str = include_str!("spark_glass/glass.frag");
 const BLUR_FRAG: &str = include_str!("spark_glass/blur.frag");
@@ -466,8 +466,8 @@ struct Targets {
     width: u32,
     height: u32,
     scene: Target,
-    blur: Target,
-    blur_tmp: Target,
+    /// The backdrop's blur at half, a quarter and an eighth of the frame.
+    levels: [(Target, Target); 3],
     glow: Target,
     glow_tmp: Target,
     /// Stands for a stack mask with no glass in it.
@@ -478,20 +478,22 @@ struct Targets {
 
 struct MaskTargets {
     mask: Target,
-    blur: Target,
-    blur_tmp: Target,
+    levels: [(Target, Target); 3],
 }
 
 impl Targets {
     fn new(d: &wgpu::Device, f: wgpu::TextureFormat, width: u32, height: u32) -> Self {
-        let (hw, hh) = (width / 2, height / 2);
         let (gw, gh) = (width / GLOW_SHRINK, height / GLOW_SHRINK);
         Self {
             width,
             height,
             scene: Target::new(d, "glass_scene", f, width, height),
-            blur: Target::new(d, "glass_blur", f, hw, hh),
-            blur_tmp: Target::new(d, "glass_blur_tmp", f, hw, hh),
+            levels: [2, 4, 8].map(|by| {
+                (
+                    Target::new(d, "glass_blur", f, width / by, height / by),
+                    Target::new(d, "glass_blur_tmp", f, width / by, height / by),
+                )
+            }),
             glow: Target::new(d, "glass_glow", f, gw, gh),
             glow_tmp: Target::new(d, "glass_glow_tmp", f, gw, gh),
             // A new texture is zeroed, which is an empty mask.
@@ -504,8 +506,12 @@ impl Targets {
         let (w, h) = (self.width, self.height);
         self.mask.get_or_insert_with(|| MaskTargets {
             mask: Target::new(d, "glass_mask", f, w, h),
-            blur: Target::new(d, "glass_mask_blur", f, w / 2, h / 2),
-            blur_tmp: Target::new(d, "glass_mask_blur_tmp", f, w / 2, h / 2),
+            levels: [2, 4, 8].map(|by| {
+                (
+                    Target::new(d, "glass_mask_blur", f, w / by, h / by),
+                    Target::new(d, "glass_mask_blur_tmp", f, w / by, h / by),
+                )
+            }),
         })
     }
 }
@@ -549,10 +555,86 @@ pub(crate) struct GlassRenderer {
     drawn: Vec<Region>,
 }
 
+/// Everything the look of `glass` depends on.
+pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
+    let GlassParams {
+        smoothing,
+        refraction,
+        depth,
+        dispersion,
+        frost,
+        light_intensity,
+        light_angle,
+        splay,
+        dark_tint,
+        tint,
+        shadow,
+        saturation,
+        brightness,
+        contrast,
+        clear_dimming,
+        adaptive_response,
+        ambient_reflection,
+        interaction,
+        detail,
+        sidebar_page,
+        opacity,
+    } = glass.params;
+    let (clip, shape) = (glass.content_mask.bounds, glass.shape);
+    let page = sidebar_page.unwrap_or_default();
+    let measures = [
+        clip.origin.x.0,
+        clip.origin.y.0,
+        clip.size.width.0,
+        clip.size.height.0,
+        shape.origin.x.0,
+        shape.origin.y.0,
+        shape.size.width.0,
+        shape.size.height.0,
+        glass.corner_radius.0,
+        smoothing,
+        refraction,
+        depth,
+        dispersion,
+        frost,
+        light_intensity,
+        light_angle,
+        splay,
+        tint,
+        shadow,
+        saturation,
+        brightness,
+        contrast,
+        clear_dimming,
+        adaptive_response,
+        ambient_reflection,
+        interaction,
+        detail,
+        opacity,
+        page[0],
+        page[1],
+        page[2],
+    ];
+    let flags = [glass.order, dark_tint.into(), sidebar_page.is_some().into()];
+    measures.map(f32::to_bits).into_iter().chain(flags).collect()
+}
+
 /// Every glass of one group goes through the blur together, so they must want the same one.
 fn alike(a: &PaintGlass, b: &PaintGlass) -> bool {
     a.params.frost == b.params.frost
         && a.params.sidebar_page.is_some() == b.params.sidebar_page.is_some()
+}
+
+/// Which of `levels` a blur is drawn at: 0 is half the frame, 1 a quarter, 2 an eighth. A Gaussian
+/// of several texels has nothing left for a finer picture to show.
+fn level(sigma_px: f32) -> usize {
+    if sigma_px >= 40. {
+        2
+    } else if sigma_px >= 16. {
+        1
+    } else {
+        0
+    }
 }
 
 /// How far from a glass its blur takes in the frame.
@@ -616,9 +698,9 @@ impl GlassRenderer {
     /// Prepares for a frame with `glass_count` surfaces.
     pub(crate) fn begin_frame(&mut self, size: Size<DevicePixels>, glass_count: usize) {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
-        // At most eight a surface: two three-draw blurs (backdrop and mask, or a sidebar's near
+        // At most ten a surface: two four-draw blurs (backdrop and mask, or a sidebar's near
         // and glow), the glass and its mask.
-        let needed = (glass_count as u64 * 8).max(8);
+        let needed = (glass_count as u64 * 10).max(10);
         if needed > self.slots {
             self.slots = needed.next_power_of_two();
             self.uniforms = Self::uniform_buffer(&self.device, self.slots);
@@ -719,36 +801,87 @@ impl GlassRenderer {
         Self::draw(&mut pass, program, draws);
     }
 
-    /// `blur_into` from SparkGlass: downsample `source` into `output`, then a horizontal and a
-    /// vertical Gaussian pass through `scratch`. Only `regions` of the result are right: each
-    /// pass covers those and what the next one reads around them. `shrink` is how much smaller
-    /// than the frame the output is.
+    /// Averages `source` down into `output` in one pass, over `regions` grown by `reach`.
     #[allow(clippy::too_many_arguments)]
-    fn blur_into(
+    fn shrink_into(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::TextureView,
+        source: &Target,
+        output: &Target,
+        spread: f32,
+        regions: &[Region],
+        reach: f32,
+        shrink: f32,
+    ) {
+        let (w, h) = output.size();
+        let (sw, sh) = source.size();
+        let mut uniforms = Uniforms::new(&self.blur.layout);
+        uniforms
+            .set("u_rect", &[0.0, 0.0, w, h])
+            .set("u_ndc_size", &[w, h])
+            .set("u_texel", &[1.0 / sw, 1.0 / sh])
+            .set("u_direction", &[spread, spread])
+            .set("u_sigma", &[0.]);
+        let bytes = uniforms.bytes;
+        let at = self.write_slot(&bytes);
+        let draw = Draw {
+            bind_group: self.bind(&self.blur, at, &[&source.view]),
+            scissors: regions
+                .iter()
+                .map(|region| region.grown(reach, reach).scissor(shrink, (w, h)))
+                .collect(),
+        };
+        Self::run(encoder, &self.blur, &output.view, wgpu::LoadOp::Load, &[draw]);
+    }
+
+    /// Blurs `source`, which is the frame's size, by `sigma_px` of its pixels at the coarsest of
+    /// `levels` that still holds it.
+    fn soften(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &Target,
+        levels: &[(Target, Target); 3],
+        sigma_px: f32,
+        regions: &[Region],
+    ) -> usize {
+        let level = level(sigma_px);
+        let by = [2., 4., 8.][level];
+        let sigma = sigma_px / by;
+        let reach = (3. * sigma + 2.) * by;
+        let (output, scratch) = &levels[level];
+        match level {
+            0 => self.shrink_into(encoder, source, output, 0., regions, reach, 2.),
+            1 => self.shrink_into(encoder, source, output, 1., regions, reach, 4.),
+            _ => {
+                self.shrink_into(encoder, source, &levels[1].0, 1., regions, reach + 8., 4.);
+                self.shrink_into(encoder, &levels[1].0, output, 0., regions, reach, 8.);
+            }
+        }
+        self.gauss(encoder, output, scratch, sigma, regions, by);
+        level
+    }
+
+    /// The horizontal and the vertical pass, in place through `scratch`.
+    fn gauss(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         output: &Target,
         scratch: &Target,
         sigma: f32,
         regions: &[Region],
         shrink: f32,
     ) {
-        let (hw, hh) = output.size();
-        // The shader's taps reach three sigma, and linear sampling one texel more.
+        let (w, h) = output.size();
         let reach = (3. * sigma + 2.) * shrink;
-        let steps = [
-            // Nothing outside this pass's own scissors is read before the next frame writes it.
-            (source, &output.view, [1., 0.], 0., (reach, reach)),
-            (&output.view, &scratch.view, [1., 0.], sigma, (0., reach)),
-            (&scratch.view, &output.view, [0., 1.], sigma, (0., 0.)),
-        ];
-        for (from, to, direction, sigma, (x, y)) in steps {
+        for (from, to, direction, y) in [
+            (&output.view, &scratch.view, [1., 0.], reach),
+            (&scratch.view, &output.view, [0., 1.], 0.),
+        ] {
             let mut uniforms = Uniforms::new(&self.blur.layout);
             uniforms
-                .set("u_rect", &[0.0, 0.0, hw, hh])
-                .set("u_ndc_size", &[hw, hh])
-                .set("u_texel", &[1.0 / hw, 1.0 / hh])
+                .set("u_rect", &[0.0, 0.0, w, h])
+                .set("u_ndc_size", &[w, h])
+                .set("u_texel", &[1.0 / w, 1.0 / h])
                 .set("u_direction", &direction)
                 .set("u_sigma", &[sigma]);
             let bytes = uniforms.bytes;
@@ -757,7 +890,7 @@ impl GlassRenderer {
                 bind_group: self.bind(&self.blur, at, &[from]),
                 scissors: regions
                     .iter()
-                    .map(|region| region.grown(x, y).scissor(shrink, (hw, hh)))
+                    .map(|region| region.grown(0., y).scissor(shrink, (w, h)))
                     .collect(),
             };
             Self::run(encoder, &self.blur, to, wgpu::LoadOp::Load, &[draw]);
@@ -818,7 +951,6 @@ impl GlassRenderer {
             .collect();
         let params = shown.first()?.0.params;
         let sidebar = params.sidebar_page.is_some();
-        let sigma = params.frost * 0.5;
         let reads = blur_reach(params.frost);
         // A sidebar's glow is a blur of this blur, and reaches much further.
         let glow = if sidebar {
@@ -846,29 +978,25 @@ impl GlassRenderer {
                 },
             );
         }
-        self.blur_into(
-            encoder,
-            &targets.scene.view,
-            &targets.blur,
-            &targets.blur_tmp,
-            sigma,
-            &near,
-            2.,
-        );
+        let near_level = self.soften(encoder, &targets.scene, &targets.levels, params.frost, &near);
         if sidebar {
             // The near blur is smooth enough to shrink without aliasing.
-            self.blur_into(
+            let glow_sigma = GLOW_SIGMA * params.frost / SIDEBAR_BLUR / GLOW_SHRINK as f32;
+            let by = GLOW_SHRINK as f32;
+            // From a half-size blur one tap in four is enough: it holds no detail.
+            self.shrink_into(
                 encoder,
-                &targets.blur.view,
+                &targets.levels[near_level].0,
                 &targets.glow,
-                &targets.glow_tmp,
-                GLOW_SIGMA * params.frost / SIDEBAR_BLUR / GLOW_SHRINK as f32,
+                0.,
                 &regions,
-                GLOW_SHRINK as f32,
+                (3. * glow_sigma + 2.) * by,
+                by,
             );
+            self.gauss(encoder, &targets.glow, &targets.glow_tmp, glow_sigma, &regions, by);
             let draws = shown
                 .iter()
-                .map(|(glass, reach)| self.sidebar_draw(targets, glass, reach.painted))
+                .map(|(glass, reach)| self.sidebar_draw(targets, glass, reach.painted, near_level))
                 .collect();
             return Some(Prepared { sidebar, draws });
         }
@@ -883,15 +1011,7 @@ impl GlassRenderer {
             .filter_map(|(region, stacked)| stacked.then_some(*region))
             .collect();
         if let Some(mask) = targets.mask.as_ref().filter(|_| !under.is_empty()) {
-            self.blur_into(
-                encoder,
-                &mask.mask.view,
-                &mask.blur,
-                &mask.blur_tmp,
-                sigma,
-                &under,
-                2.,
-            );
+            self.soften(encoder, &mask.mask, &mask.levels, params.frost, &under);
         }
         let draws = shown
             .iter()
@@ -940,7 +1060,13 @@ impl GlassRenderer {
     }
 
     /// The sidebar's own material, over a near blur and a glow that are already in `targets`.
-    fn sidebar_draw(&mut self, targets: &Targets, glass: &PaintGlass, painted: Region) -> Draw {
+    fn sidebar_draw(
+        &mut self,
+        targets: &Targets,
+        glass: &PaintGlass,
+        painted: Region,
+        near: usize,
+    ) -> Draw {
         let params = glass.params;
         let page = params.sidebar_page.unwrap_or_default();
         let size = (targets.width as f32, targets.height as f32);
@@ -960,7 +1086,7 @@ impl GlassRenderer {
         let bytes = uniforms.bytes;
         let at = self.write_slot(&bytes);
         Draw {
-            bind_group: self.bind(&self.sidebar, at, &[&targets.blur.view, &targets.glow.view]),
+            bind_group: self.bind(&self.sidebar, at, &[&targets.levels[near].0.view, &targets.glow.view]),
             scissors: vec![painted.scissor(1., size)],
         }
     }
@@ -1025,10 +1151,11 @@ impl GlassRenderer {
         let bytes = uniforms.bytes;
         let at = self.write_slot(&bytes);
         let mask = match &targets.mask {
-            Some(mask) if stacked => &mask.blur,
+            Some(mask) if stacked => &mask.levels[level(params.frost)].0,
             _ => &targets.no_mask,
         };
-        let textures = [&targets.scene.view, &targets.blur.view, &mask.view];
+        let blurred = &targets.levels[level(params.frost)].0;
+        let textures = [&targets.scene.view, &blurred.view, &mask.view];
         Draw {
             bind_group: self.bind(&self.glass, at, &textures),
             scissors: vec![painted.scissor(1., (width, height))],

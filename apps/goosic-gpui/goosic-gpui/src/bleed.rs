@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui_kit::{Motion, Theme};
-use goosic_shell_support::artwork::cover_aspect;
 use goosic_shell_support::artwork_field::{compose, Scene, Texture};
-use goosic_shell_support::immersive::{DISSOLVES_ACROSS, DISSOLVES_ALONE, DISSOLVES_DOWN};
 use gpui::{
     div, img, prelude::*, relative, AnyElement, Context, ImgResourceLoader, ObjectFit, Pixels,
     RenderImage, Resource, Task, Window,
@@ -17,20 +15,15 @@ use gpui::{
 
 use crate::artwork::sized_artwork_url;
 
-/// The widest copy, in pixels.
-const WIDEST: usize = 960;
-/// The edge asked of the image host.
-const ASKED: u32 = 1080;
+/// Request and retain at most this many pixels along the longest edge.
+const LONGEST: u32 = 1080;
 /// How many pixels across the moving colours are made. They hold no detail.
 const FIELD: usize = 112;
 /// How often they are made again: they are soft and slow, and more could not be seen.
 pub const FIELD_FRAME: Duration = Duration::from_millis(33);
 
 struct Pictures {
-    /// Whole at the leading edge, for the window's corner.
-    corner: Arc<RenderImage>,
-    /// Dissolving on both sides, for the middle of the window.
-    middle: Arc<RenderImage>,
+    cover: Arc<RenderImage>,
     colors: Texture,
 }
 
@@ -39,6 +32,7 @@ struct Field {
     made: Instant,
     scene: Scene,
     part: f32,
+    cover_id: gpui::ImageId,
 }
 
 #[derive(Default)]
@@ -56,6 +50,13 @@ pub struct Bleed {
 }
 
 impl Bleed {
+    pub fn has_motion(&self) -> bool {
+        self.now
+            .iter()
+            .chain(&self.before)
+            .any(|pictures| !pictures.colors.is_black())
+    }
+
     /// Width over height, square until the picture is known.
     pub fn aspect(&self) -> f64 {
         if self.aspect > 0. {
@@ -73,7 +74,7 @@ impl Bleed {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let wanted = url.and_then(|url| sized_artwork_url(url, ASKED));
+        let wanted = url.and_then(|url| sized_artwork_url(url, LONGEST));
         if self.url != wanted {
             let old = self.now.take();
             if let Some(old) = old {
@@ -151,9 +152,25 @@ impl Bleed {
             (None, Some(_)) if self.url.is_none() => 1. - self.part,
             _ => 1.,
         };
+        if !self.has_motion() {
+            if let Some(field) = self.field.take() {
+                cx.drop_image(field.picture, Some(window));
+            }
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::black())
+                    .opacity(shown)
+                    .into_any_element(),
+            );
+        }
+        // A new cover of the same size still needs new colours, even with motion off.
+        let cover_id = now.or(before)?.cover.id;
         let fresh = self.field.as_ref().is_some_and(|field| {
-            (moving && field.made.elapsed() < FIELD_FRAME)
-                || (field.scene == scene && field.part == self.part)
+            field.cover_id == cover_id
+                && ((moving && field.made.elapsed() < FIELD_FRAME)
+                    || (field.scene == scene && field.part == self.part))
         });
         if !fresh {
             let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
@@ -170,6 +187,7 @@ impl Bleed {
             let field = Field {
                 picture,
                 made: Instant::now(),
+                cover_id,
                 scene,
                 part: self.part,
             };
@@ -202,29 +220,15 @@ impl Bleed {
         )
     }
 
-    /// The cover, `cornered` from 0 in the middle of the window to 1 in its corner.
-    pub fn picture(&self, (width, height): (Pixels, Pixels), cornered: f32) -> AnyElement {
+    /// Keep the outgoing picture in proportion even when the next cover has a different shape.
+    pub fn picture(&self, (width, height): (Pixels, Pixels)) -> AnyElement {
         let draw = |pictures: &Pictures| {
-            let layer = |image: &Arc<RenderImage>, opacity: f32| {
-                img(image.clone())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill)
-                    .opacity(opacity)
-            };
-            div()
+            img(pictures.cover.clone())
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .when(cornered < 1., |cover| {
-                    cover.child(layer(&pictures.middle, 1.))
-                })
-                .when(cornered > 0., |cover| {
-                    cover.child(layer(&pictures.corner, cornered))
-                })
+                .object_fit(ObjectFit::Contain)
         };
         let leaving = if self.now.is_some() || self.url.is_none() {
             1. - self.part
@@ -243,8 +247,7 @@ impl Bleed {
 
 fn release(pictures: Option<Pictures>, window: &mut Window, cx: &mut gpui::App) {
     if let Some(pictures) = pictures {
-        cx.drop_image(pictures.corner, Some(window));
-        cx.drop_image(pictures.middle, Some(window));
+        cx.drop_image(pictures.cover, Some(window));
     }
 }
 
@@ -252,141 +255,124 @@ fn bake(cover: &RenderImage) -> Option<(Pictures, f64)> {
     let size = cover.size(0);
     let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
     let pixels = cover.as_bytes(0)?;
-    let aspect = cover_aspect(width as f64, height as f64);
     let colors = Texture::new(pixels, width, height)?;
-    let picture = |both| {
-        let (pixels, width, height) = dissolved(pixels, &colors, width, height, both)?;
-        let picture = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
-    };
-    Some((
-        Pictures {
-            corner: picture(false)?,
-            middle: picture(true)?,
-            colors,
-        },
-        aspect,
-    ))
+    let aspect = width as f64 / height as f64;
+    let picture = dissolved(pixels, width as u32, height as u32, colors.is_black())?;
+    let cover = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
+    Some((Pictures { cover, colors }, aspect))
 }
 
-fn smooth(from: f32, to: f32, at: f32) -> f32 {
-    let part = ((at - from) / (to - from)).clamp(0., 1.);
-    part * part * (3. - 2. * part)
-}
-
-/// A colour of a picture `width` across, between its pixels.
-fn between(pixels: &[u8], width: usize, height: usize, x: f32, y: f32) -> [f32; 3] {
-    let (x, y) = (
-        x.clamp(0., (width - 1) as f32),
-        y.clamp(0., (height - 1) as f32),
-    );
-    let (left, top) = (x as usize, y as usize);
-    let (right, bottom) = ((left + 1).min(width - 1), (top + 1).min(height - 1));
-    let (across, down) = (x - left as f32, y - top as f32);
-    let one = |x: usize, y: usize, channel: usize| pixels[(y * width + x) * 4 + channel] as f32;
-    std::array::from_fn(|channel| {
-        let upper = one(left, top, channel) * (1. - across) + one(right, top, channel) * across;
-        let lower =
-            one(left, bottom, channel) * (1. - across) + one(right, bottom, channel) * across;
-        upper * (1. - down) + lower * down
-    })
-}
-
-/// The picture with its trailing side and its foot dissolved, and its leading side too for `both`:
-/// first into a blurred copy of itself, then into nothing. A picture taller than it is wide keeps
-/// its middle square.
+/// Only soften the perimeter. Measure both axes in pixels so that a wide frame and a portrait
+/// fade equally on all four sides. Start earlier in the corners to avoid a square outline.
 fn dissolved(
     pixels: &[u8],
-    colors: &Texture,
-    width: usize,
-    height: usize,
-    both: bool,
-) -> Option<(Vec<u8>, usize, usize)> {
-    let shown = height.min(width);
-    let above = (height - shown) / 2;
-    let wide = width.min(WIDEST);
-    let tall = (shown * wide / width).max(1);
-    let step = width as f32 / wide as f32;
-    let mut out = Vec::with_capacity(wide * tall * 4);
-    let side = if both {
-        DISSOLVES_ALONE
+    width: u32,
+    height: u32,
+    black_border: bool,
+) -> Option<image::RgbaImage> {
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
+    let mut picture = if width.max(height) > LONGEST {
+        let scale = LONGEST as f32 / width.max(height) as f32;
+        let resized = |edge: u32| ((edge as f32 * scale).round() as u32).max(1);
+        image::imageops::resize(
+            &source,
+            resized(width),
+            resized(height),
+            image::imageops::FilterType::Triangle,
+        )
     } else {
-        DISSOLVES_ACROSS
-    } as f32;
-    let foot = DISSOLVES_DOWN as f32;
-    // A picture alone in the middle has an edge on either hand.
-    let edge = |from: f32, at: f32| ((at - from) / (1. - from)).max(0.);
-    for y in 0..tall {
-        let down = (y as f32 + 0.5) / tall as f32;
-        for x in 0..wide {
-            let across = (x as f32 + 0.5) / wide as f32;
-            let mut near = edge(side, across);
-            if both {
-                near = near.max(edge(side, 1. - across));
-            }
-            // Rounded where the two meet, so no corner shows.
-            let near = near.hypot(edge(foot, down)).min(1.);
-            let (from_x, from_y) = (
-                (x as f32 + 0.5) * step - 0.5,
-                (y as f32 + 0.5) * step - 0.5 + above as f32,
-            );
-            let mut color = between(pixels, width, height, from_x, from_y);
-            let blur = smooth(0., 0.5, near);
-            if blur > 0. {
-                let gone = colors.soft(
-                    (from_x + 0.5) / width as f32,
-                    (from_y + 0.5) / height as f32,
-                );
-                for (color, gone) in color.iter_mut().zip(gone) {
-                    *color += (gone - *color) * blur;
-                }
-            }
-            let alpha = 1. - smooth(0.12, 1., near);
-            out.extend(color.map(|channel| channel.round() as u8));
-            out.push((alpha * 255.).round() as u8);
+        image::RgbaImage::from_raw(width, height, pixels.to_vec())?
+    };
+    let (width, height) = picture.dimensions();
+    let short = width.min(height) as f32;
+    // Black artwork already matches the entire backdrop. A narrow blend keeps lettering
+    // near the perimeter legible while hiding compression noise at the edge.
+    let radius = if black_border { 0.08 } else { 0.28 } * short;
+    let edge = |i: u32, size: u32| (radius - i.min(size - 1 - i) as f32).max(0.);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let dx = edge(x, width);
+        let dy = edge(y, height);
+        if dx == 0. && dy == 0. {
+            continue;
         }
+        let distance = radius - dx.hypot(dy);
+        // Let the backdrop through a little earlier on black paper, while retaining
+        // light details such as lettering printed close to the edge.
+        let brightest = pixel[0].max(pixel[1]).max(pixel[2]);
+        let dark = (1. - f32::from(brightest) / 64.).max(0.);
+        let fade = if black_border {
+            0.05
+        } else {
+            0.20 + 0.075 * dark
+        };
+        let feather = (short * fade).max(1.);
+        let t = (distance / feather).clamp(0., 1.);
+        let alpha = t * t * (3. - 2. * t);
+        pixel[3] = (pixel[3] as f32 * alpha).round() as u8;
     }
-    Some((out, wide, tall))
+    Some(picture)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn dissolved(
-        pixels: &[u8],
-        width: usize,
-        height: usize,
-        both: bool,
-    ) -> Option<(Vec<u8>, usize, usize)> {
-        let colors = Texture::new(pixels, width, height)?;
-        super::dissolved(pixels, &colors, width, height, both)
-    }
-
     #[test]
-    fn a_cover_is_whole_in_its_corner_and_gone_at_its_edges() {
+    fn the_center_stays_sharp_and_only_the_perimeter_dissolves() {
         let cover = [40, 80, 120, 255].repeat(200 * 200);
-        let (out, width, height) = dissolved(&cover, 200, 200, false).unwrap();
+        let out = dissolved(&cover, 200, 200, false).unwrap();
+        let (width, height) = out.dimensions();
         assert_eq!((width, height), (200, 200));
-        let at = |x: usize, y: usize| &out[(y * width + x) * 4..][..4];
-        assert_eq!(at(0, 0), [40, 80, 120, 255]);
-        assert_eq!(at(0, 100)[3], 255);
-        assert_eq!(at(100, 100)[3], 255);
-        assert!(at(199, 100)[3] < 4 && at(100, 199)[3] < 4 && at(199, 199)[3] == 0);
-
-        let (out, ..) = dissolved(&cover, 200, 200, true).unwrap();
-        assert!(out[(100 * 200) * 4 + 3] < 4, "its leading side goes too");
-        assert_eq!(out[(100 * 200 + 100) * 4 + 3], 255);
+        let at = |x, y| out.get_pixel(x, y).0;
+        for i in 0..width {
+            assert_eq!(at(i, 0)[3], 0);
+            assert_eq!(at(199, i)[3], 0);
+            assert_eq!(at(i, 199)[3], 0);
+            assert_eq!(at(0, i)[3], 0);
+        }
+        for i in 0..100 {
+            assert_eq!(at(i, 100), at(199 - i, 100));
+            assert_eq!(at(i, 100), at(100, i));
+            assert!(at(i, 100)[3] <= at(i + 1, 100)[3]);
+        }
+        assert!(at(30, 100)[3] < 230, "the gradient reaches past 15 percent");
+        assert_eq!(at(45, 154), [40, 80, 120, 255]);
+        assert!(at(10, 10)[3] < at(10, 100)[3]);
     }
 
     #[test]
-    fn a_large_cover_is_made_smaller_and_a_wide_one_keeps_its_shape() {
-        let cover = [9, 9, 9, 255].repeat(1920 * 1080);
-        let (out, width, height) = dissolved(&cover, 1920, 1080, false).unwrap();
-        assert_eq!((width, height), (960, 540));
-        assert_eq!(out.len(), 960 * 540 * 4);
-        let tall = [9, 9, 9, 255].repeat(100 * 300);
-        assert_eq!(dissolved(&tall, 100, 300, false).unwrap().2, 100);
+    fn black_edges_fade_before_the_lettering_and_preserve_source_transparency() {
+        let mut data = [0, 0, 0, 255].repeat(100 * 100);
+        data[(50 * 100 + 20) * 4] = 200;
+        data[(50 * 100 + 50) * 4 + 3] = 120;
+        let out = dissolved(&data, 100, 100, false).unwrap();
+        assert!(out.get_pixel(79, 50)[3] < 220);
+        assert_eq!(out.get_pixel(20, 50)[3], 255);
+        assert_eq!(out.get_pixel(50, 50)[3], 120);
+        data[(50 * 100 + 6) * 4] = 200;
+        let black = dissolved(&data, 100, 100, true).unwrap();
+        assert_eq!(black.get_pixel(6, 50)[3], 255);
+        assert_eq!(black.get_pixel(0, 50)[3], 0);
         assert!(dissolved(&[0; 4], 9, 9, false).is_none());
+    }
+
+    #[test]
+    fn portraits_keep_their_top_and_bottom_and_large_images_are_bounded() {
+        let mut tall = [9, 9, 9, 255].repeat(100 * 300);
+        tall[(12 * 100 + 50) * 4] = 200;
+        tall[(287 * 100 + 50) * 4] = 230;
+        let out = dissolved(&tall, 100, 300, false).unwrap();
+        let (width, height) = out.dimensions();
+        assert_eq!((width, height), (100, 300));
+        assert_eq!(out.get_pixel(50, 12)[0], 200);
+        assert_eq!(out.get_pixel(50, 287)[0], 230);
+        let cover = [9, 9, 9, 255].repeat(1920 * 1080);
+        for (w, h) in [(1920, 1080), (1080, 1920)] {
+            let out = dissolved(&cover, w, h, false).unwrap();
+            let (width, height) = out.dimensions();
+            assert_eq!(width.max(height), LONGEST);
+            assert_eq!(width.min(height), 608);
+            assert_eq!(out.len(), (width * height * 4) as usize);
+        }
     }
 }
