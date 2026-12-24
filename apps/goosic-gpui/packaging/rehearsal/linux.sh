@@ -101,5 +101,8 @@ if [ -f "$image" ]; then
     pkill -x goosic; sleep 2
 fi
 kill $screen
+for png in "$shots"/*.png; do
+    echo "== shot $(basename "$png") $( (magick "$png" -resize 70% -quality 72 jpg:- 2>/dev/null || convert "$png" -resize 70% -quality 72 jpg:-) | base64 -w0)"
+done
 for log in "$shots"/*.log; do echo "== $log"; tail -40 "$log"; done
 [ "$failures" -eq 0 ] || { echo "$failures checks failed"; exit 1; }
