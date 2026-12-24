@@ -33,6 +33,10 @@ impl OfficialSeek {
         if event.state != "playing" || event.buffering.unwrap_or(false) {
             return None;
         }
+        if self.resume? >= self.content_duration? {
+            self.resume = None;
+            return None;
+        }
         self.request(&event.video_id, self.resume?)
     }
 
@@ -89,6 +93,15 @@ mod tests {
         event.is_advertisement = true;
         assert!(seek.observe(&event).is_none());
         assert!(seek.request(&event.video_id, 55.).is_none());
+    }
+
+    /// The page can put another version of the song in its place, and a seek to the end of a shorter
+    /// one would end it at once.
+    #[test]
+    fn a_resume_past_the_end_starts_the_song_over() {
+        let mut seek = OfficialSeek::new(130.);
+        assert!(seek.observe(&sample()).is_none());
+        assert_eq!(seek.pending(), 0.);
     }
 
     #[test]
