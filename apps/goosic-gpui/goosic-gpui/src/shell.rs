@@ -1831,4 +1831,21 @@ mod tests {
             assert!(shell.state.read(cx).queue().entries.is_empty());
         });
     }
+
+    #[gpui::test]
+    fn escape_closes_a_menu_and_leaves_the_full_player(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        play(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        for full in [true, false] {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(shell.read_with(cx, |shell, _| shell.full_open), full);
+        }
+    }
 }

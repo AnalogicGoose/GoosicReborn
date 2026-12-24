@@ -185,6 +185,8 @@ impl RenderOnce for Popover {
                 if event.keystroke.key == "escape" {
                     if let Some(dismiss) = &dismiss_key {
                         dismiss(window, cx);
+                        // One Escape closes one thing: what is under this hears it no more.
+                        cx.stop_propagation();
                     }
                 }
             });
@@ -498,8 +500,10 @@ impl RenderOnce for Menu {
                             }
                         }
                     }
-                    _ => {}
+                    _ => return,
                 }
+                // It was the menu's: what is under it, such as the full player, hears it no more.
+                cx.stop_propagation();
             });
         deferred(
             anchored()

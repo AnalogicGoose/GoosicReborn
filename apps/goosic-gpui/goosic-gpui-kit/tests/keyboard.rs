@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use goosic_gpui_kit::{Artwork, Button, Lead, ListRow, Theme, TrackRow};
+use goosic_gpui_kit::{Artwork, Button, Lead, ListRow, Menu, MenuItem, Popover, Theme, TrackRow};
 use gpui::{
     div, prelude::*, Context, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window,
 };
@@ -58,5 +58,65 @@ fn enter_plays_a_row_and_space_only_presses_buttons(cx: &mut TestAppContext) {
         assert_eq!(counts[place].get(), by_space, "space, {place}");
         press(cx, "enter");
         assert_eq!(counts[place].get(), by_space + 1, "enter, {place}");
+    }
+}
+
+/// A window that counts the keys that reach it from what floats over it.
+struct Under {
+    popover: bool,
+    heard: Count,
+    chosen: Count,
+    dismissed: Count,
+}
+
+impl Render for Under {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (heard, chosen) = (self.heard.clone(), self.chosen.clone());
+        let dismissed = self.dismissed.clone();
+        let dismiss = move |_: &mut Window, _: &mut gpui::App| dismissed.set(dismissed.get() + 1);
+        div()
+            .size_full()
+            .on_key_down(move |_, _, _| heard.set(heard.get() + 1))
+            .child(if self.popover {
+                Popover::new("popover", "Popover")
+                    .on_dismiss(dismiss)
+                    .into_any_element()
+            } else {
+                Menu::new("menu", "Menu")
+                    .item(
+                        MenuItem::new("item", "Item")
+                            .on_click(move |_, _| chosen.set(chosen.get() + 1)),
+                    )
+                    .on_dismiss(dismiss)
+                    .into_any_element()
+            })
+    }
+}
+
+#[gpui::test]
+fn what_a_menu_or_a_popover_answers_goes_no_further(cx: &mut TestAppContext) {
+    ready(cx);
+    for popover in [false, true] {
+        let counts: [Count; 3] = Default::default();
+        let [heard, chosen, dismissed] = counts.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Under {
+            popover,
+            heard,
+            chosen,
+            dismissed,
+        });
+        cx.run_until_parked();
+        let counted = || counts.clone().map(|count| count.get());
+        if !popover {
+            cx.simulate_keystrokes("down up enter");
+            assert_eq!(counted(), [0, 1, 1]);
+            counts[2].set(0);
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(counted()[0], 0, "popover: {popover}");
+        assert_eq!(counted()[2], 1);
+        // What it has no use for is still the window's.
+        cx.simulate_keystrokes("f11");
+        assert_eq!(counted()[0], 1);
     }
 }
