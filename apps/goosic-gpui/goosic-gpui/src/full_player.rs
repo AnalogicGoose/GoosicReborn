@@ -312,6 +312,7 @@ impl Render for FullPlayer {
             theme.glass_tint = outer.glass_tint;
             theme.reduce_motion = outer.reduce_motion;
             theme.reduce_transparency = outer.reduce_transparency;
+            theme.performance = outer.performance;
             theme.increase_contrast = outer.increase_contrast;
         }
         // Over a picture grey is lost; white that lets a little of it through is not.
@@ -321,7 +322,8 @@ impl Render for FullPlayer {
         let url = song.as_ref().and_then(|song| song.thumbnail.clone());
         self.cover
             .show(url.as_deref(), |full| &mut full.cover, window, cx);
-        let moving = self.wander(theme.reduce_motion || !window.is_window_active(), cx);
+        let still = theme.reduce_motion || theme.performance || !window.is_window_active();
+        let moving = self.wander(still, cx);
 
         let view = window.viewport_size();
         let (width, height) = (view.width, view.height);

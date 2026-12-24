@@ -118,12 +118,14 @@ fn from_windows(bytes: &[u8]) -> crate::preferences::Preferences {
         recent_searches: Vec<String>,
         discord_status: bool,
         debug_mode: bool,
+        efficiency_mode: bool,
     }
     let theirs: Theirs = serde_json::from_slice(bytes).unwrap_or_default();
     crate::preferences::Preferences {
         recent_searches: theirs.recent_searches,
         discord_status: theirs.discord_status,
         debug_mode: theirs.debug_mode,
+        performance_mode: theirs.efficiency_mode,
         ..Default::default()
     }
 }
@@ -164,6 +166,8 @@ mod tests {
         let kept = from_windows(kept);
         assert_eq!(kept.recent_searches, ["one"]);
         assert!(kept.discord_status && !kept.debug_mode);
+        assert!(!kept.performance_mode);
+        assert!(from_windows(br#"{"efficiencyMode":true}"#).performance_mode);
         assert_eq!(from_windows(b"{"), Default::default());
     }
 }

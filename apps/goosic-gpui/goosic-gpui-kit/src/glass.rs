@@ -5,7 +5,8 @@
 //! The glass is SparkGlass, drawn by the GPUI fork's glass pass (vendor/gpui_renderer_wgpu-0.3.0
 //! /src/glass.rs) from SparkGlass's own presets, built at the display's scale the way the GTK
 //! shell builds them. Under reduced transparency it is a solid surface instead, as UI_DESIGN.md
-//! asks: the content stays readable and nothing shows through.
+//! asks: the content stays readable and nothing shows through. In Performance mode it is a tint
+//! that lets a little through, which costs no more than any other rectangle.
 
 use gpui::{canvas, div, prelude::*, px, AnyElement, GlassParams};
 use spark_glass::{glam::vec2, interaction_energy};
@@ -110,7 +111,11 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
-    if theme.reduce_transparency {
+    if theme.reduce_transparency || theme.performance {
+        let mut fill = theme.colors.glass_solid;
+        if !theme.reduce_transparency {
+            fill.a *= surface.plain_opacity();
+        }
         // An absolute child with no offsets sits at its static position, inside the parent's
         // padding; pin it to the corner so the surface covers the whole element.
         let solid = div()
@@ -118,7 +123,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             .top_0()
             .left_0()
             .size_full()
-            .bg(theme.colors.glass_solid)
+            .bg(fill)
             .border_1()
             .border_color(theme.colors.glass_border);
         return match surface.solid_radius() {

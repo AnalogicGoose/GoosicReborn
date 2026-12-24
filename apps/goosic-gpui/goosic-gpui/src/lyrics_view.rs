@@ -24,6 +24,8 @@ use crate::player::Player;
 
 /// How often a line sung word by word is drawn.
 const SWEEP: Duration = Duration::from_millis(16);
+/// The same in Performance mode: the light still crosses the line, in half as many steps.
+const PLAIN_SWEEP: Duration = Duration::from_millis(33);
 /// The softest a line far from the one being sung is drawn, in points.
 const MAX_BLUR: f32 = 3.;
 /// Lines further away than this are out of sight, and are not worth softening.
@@ -285,7 +287,11 @@ impl LyricsView {
         self.tick = None;
         if synced && !self.clock.frozen {
             let wait = if (sweeping || interlude) && !still {
-                Some(SWEEP)
+                Some(if theme.performance {
+                    PLAIN_SWEEP
+                } else {
+                    SWEEP
+                })
             } else {
                 motion::upcoming_changes(lines, synced, whole, self.clock.rate)
                     .first()
@@ -309,6 +315,8 @@ impl LyricsView {
             px(22.)
         };
         let idle = resting || active.is_none();
+        // Softening and light are many copies of each letter, which Performance mode goes without.
+        let effects = !theme.increase_contrast && !theme.performance;
         let softened = synced && self.follows && !theme.increase_contrast;
         let count = lines.len();
         let hover = theme.colors.fill_hover;
@@ -337,9 +345,12 @@ impl LyricsView {
                 follow_after(id, to, Motion::LyricsLine, beat(offset), window, cx)
             };
             let shade = eased("lyric-shade", shade);
-            let radius = eased("lyric-blur", blur(offset, idle, soften && near, resting));
+            let radius = eased(
+                "lyric-blur",
+                blur(offset, idle, soften && near && effects, resting),
+            );
             // White light needs something darker than itself to be seen on.
-            let lit = current && synced && theme.dark && !theme.increase_contrast;
+            let lit = current && synced && theme.dark && effects;
             let glow = eased("lyric-glow", if lit { 1. } else { 0. });
             let swept = current
                 && self.follows
