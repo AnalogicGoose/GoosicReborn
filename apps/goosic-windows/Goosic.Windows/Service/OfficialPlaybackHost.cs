@@ -262,6 +262,7 @@ internal sealed class OfficialPlaybackHost
     /// <summary>The volume and mute the listener last chose, or null before they chose one.</summary>
     private double? _preferredVolume;
     private bool _preferredMuted;
+    private bool _lastMuted;
     private string? _volumePrimerId;
     private DateTime _lastVolumeFix = DateTime.MinValue;
     private bool _movedOnHandled;
@@ -1193,33 +1194,14 @@ internal sealed class OfficialPlaybackHost
                   // level and unmuting cut a playing song to silence and back on every step of
                   // the slider, which was heard as crackling while the volume moved. Muting
                   // goes first and unmuting last, so the old level is never heard at the new state.
-                  // Apply every new preference exactly once per element. Use the tolerance only
-                  // for sink feedback at the same preference, not for changes to the slider.
-                  const applied = new WeakMap();
-                  const applying = new WeakSet();
                   function apply(media) {
-                    if (applying.has(media)) return;
-                    applying.add(media);
-                    try {
-                      // Some sinks report a tiny offset even at zero. Mute before setting zero
-                      // so that tolerating the offset cannot leak sound; unmute after setting gain.
-                      const shouldMute = intendedMute || preferred === 0;
-                      const isMuted = muted.get.call(media);
-                      if (shouldMute && !isMuted) muted.set.call(media, true);
-                      const current = volume.get.call(media);
-                      const previous = applied.get(media);
-                      const changed = previous?.requested !== preferred;
-                      if (current !== preferred && (changed ||
-                          (current !== previous.reflected && Math.abs(current - preferred) > TOLERANCE))) {
-                        volume.set.call(media, preferred);
-                        applied.set(media, { requested: preferred, reflected: volume.get.call(media) });
-                      } else if (changed) {
-                        applied.set(media, { requested: preferred, reflected: current });
-                      }
-                      if (!shouldMute && isMuted) muted.set.call(media, false);
-                    } finally {
-                      applying.delete(media);
+                    const isMuted = muted.get.call(media);
+                    if (intendedMute && !isMuted) muted.set.call(media, true);
+                    const currentVolume = volume.get.call(media);
+                    if (preferred === 0 ? currentVolume !== 0 : Math.abs(currentVolume - preferred) > TOLERANCE) {
+                      volume.set.call(media, preferred);
                     }
+                    if (!intendedMute && isMuted) muted.set.call(media, false);
                   }
                   Object.defineProperty(proto, 'volume', {
                     ...volume,
@@ -1335,12 +1317,12 @@ internal sealed class OfficialPlaybackHost
                   const player = document.getElementById('movie_player');
                   if (player && typeof player.setVolume === 'function') {
                     player.setVolume(Math.round(level * 100));
-                    if (muted || level === 0) player.mute(); else player.unMute();
+                    if (muted) player.mute(); else player.unMute();
                     return 'volume-requested';
                   }
                   const media = document.querySelector('audio,video');
                   if (!media) return 'no-media';
-                  media.volume = level; media.muted = muted || level === 0; return 'volume-requested';
+                  media.volume = level; media.muted = muted; return 'volume-requested';
                 })();
                 """);
         }
@@ -1354,7 +1336,7 @@ internal sealed class OfficialPlaybackHost
     internal async Task ToggleMutedAsync()
     {
         _preferredVolume ??= 1;
-        _preferredMuted = !_preferredMuted;
+        _preferredMuted = !_lastMuted;
         await ApplyPreferredVolumeAsync();
     }
 
@@ -1442,6 +1424,7 @@ internal sealed class OfficialPlaybackHost
 
         _lastState = verdict.Event.State;
         _lastSequence = verdict.Event.Sequence;
+        _lastMuted = verdict.Event.Muted;
         KeepPreferredVolume(verdict.Event);
         Sampled?.Invoke(verdict.Event);
         _ = ReportSampleAsync(verdict.Event);
@@ -1590,7 +1573,7 @@ internal sealed class OfficialPlaybackHost
     {
         // Loudness follows the listener's choice for both advertisements and content.
         if (_preferredVolume is not { } volume
-            || (Math.Abs(sample.Volume - volume) < 0.02 && sample.Muted == (_preferredMuted || volume == 0))
+            || (Math.Abs(sample.Volume - volume) < 0.02 && sample.Muted == _preferredMuted)
             || DateTime.UtcNow - _lastVolumeFix < TimeSpan.FromMilliseconds(900))
         {
             return;

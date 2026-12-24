@@ -180,8 +180,7 @@ jobs:
         needs: guard
         if: >-
             needs.guard.outputs.known-good == 'false'
-            && (needs.guard.outputs.rust == 'true' || needs.guard.outputs.swift == 'true'
-                || needs.guard.outputs.windows == 'true')
+            && (needs.guard.outputs.rust == 'true' || needs.guard.outputs.gpui == 'true')
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7

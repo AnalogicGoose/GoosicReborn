@@ -3589,8 +3589,6 @@ final class GoosicAppModel: Combine.ObservableObject {
             presentationChanged = true
         }
         do {
-            // Zero gain is physically muted even when the listener did not toggle mute.
-            let rendererMuted = isMuted || volume == 0
             if volumeAppliedForLoad {
                 switch VolumeSync.reconcileOfficialRenderer(
                     reported: event.volume, preferred: volume, requested: requestedVolume
@@ -3607,12 +3605,12 @@ final class GoosicAppModel: Combine.ObservableObject {
                     officialPlaybackHost.setVolume(preferred)
                 }
                 if let requestedMuted {
-                    if (requestedMuted || volume == 0) == event.isMuted { self.requestedMuted = nil }
-                } else if rendererMuted != event.isMuted {
+                    if requestedMuted == event.isMuted { self.requestedMuted = nil }
+                } else if isMuted != event.isMuted {
                     requestedMuted = isMuted
                     officialPlaybackHost.setMuted(isMuted)
                 }
-            } else if abs(event.volume - volume) > 0.01 || event.isMuted != rendererMuted {
+            } else if abs(event.volume - volume) > 0.01 || event.isMuted != isMuted {
                 // A fresh content page starts at its own volume. Push the stored preference once,
                 // then follow what the player reports, including advertisement media elements.
                 volumeAppliedForLoad = true
