@@ -66,14 +66,19 @@ pub struct Scene {
     pub native_views: Vec<PaintNativeView>,
     /// GOOSIC-SPIKE: SparkGlass surfaces, drawn over whatever was painted before them.
     pub glasses: Vec<PaintGlass>,
+    glass_layers: Vec<usize>,
     animations: Vec<SpriteAnimation>,
 }
 
 #[expect(missing_docs)]
 impl Scene {
     /// GOOSIC-SPIKE: for each of `glasses`, the layer above it: 1 or more where the platform draws
-    /// it, 0 where the renderer does. The scene must be finished.
-    pub fn glass_layers(&self) -> Vec<usize> {
+    /// it, 0 where the renderer does. Worked out as the scene is finished.
+    pub fn glass_layers(&self) -> &[usize] {
+        &self.glass_layers
+    }
+
+    fn find_glass_layers(&self) -> Vec<usize> {
         let mut layer = 0;
         let mut since: DrawOrder = 0;
         self.glasses
@@ -97,11 +102,13 @@ impl Scene {
     fn covers(&self, area: Bounds<ScaledPixels>, from: DrawOrder, to: DrawOrder) -> bool {
         macro_rules! any {
             ($($list:ident),*) => {
-                $(self.$list.iter().any(|item| {
-                    item.order > from
-                        && item.order <= to
-                        && item.bounds.intersect(&item.content_mask.bounds).intersects(&area)
-                }))||*
+                // A finished scene is sorted, so only what lies between the two is looked at.
+                $(self.$list[self.$list.partition_point(|item| item.order <= from)..]
+                    .iter()
+                    .take_while(|item| item.order <= to)
+                    .any(|item| {
+                        item.bounds.intersect(&item.content_mask.bounds).intersects(&area)
+                    }))||*
             };
         }
         any!(shadows, quads, underlines, monochrome_sprites, subpixel_sprites, polychrome_sprites)
@@ -122,6 +129,7 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.glasses.clear();
+        self.glass_layers.clear();
         self.animations.clear();
     }
 
@@ -364,6 +372,7 @@ impl Scene {
             .sort_by_key(|native_view| native_view.order);
         self.glasses.sort_by_key(|glass| glass.order);
         self.keep_first_painted_native_views();
+        self.glass_layers = self.find_glass_layers();
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -522,6 +531,9 @@ impl PrimitiveKind {
             Self::MonochromeSprite => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
+            // GOOSIC-SPIKE: overlapping glasses must keep distinct draw orders so each samples the
+            // glass painted beneath it instead of sharing one blur pass.
+            Self::Glass => Self::NativeView,
             kind => kind,
         }
     }

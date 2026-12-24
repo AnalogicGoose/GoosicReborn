@@ -469,13 +469,19 @@ impl WindowsPlatform {
         *self.vsync_stop.borrow_mut() = Some(stop.clone());
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
+        let demand = self.inner.state.draw_coordinator.demand.clone();
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
                 loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
+                    // GOOSIC-SPIKE: with nothing to draw, only one look now and then.
+                    let signal_source = if demand.wait() {
+                        vsync_provider.wait_for_vsync()
+                    } else {
+                        FrameRequestSource::LocalSchedule
+                    };
                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
