@@ -20,7 +20,7 @@ use goosic_shell_support::media::{CommandAvailability, MediaSnapshot, NowPlaying
 use goosic_shell_support::navigation::PlaybackTransition;
 use goosic_shell_support::playback::{
     EndGuard, PendingSeek, PlaybackInterruption, PlaybackWatch, SleepHold, StallRecovery,
-    StallStep, StartWatchAction, WatchChange, WatchSample,
+    StallStep, StartWatch, StartWatchAction, WatchChange, WatchSample,
 };
 use goosic_shell_support::{media, playback, player_text, ServiceClient};
 use gpui::{Context, Entity, SharedString};
@@ -100,6 +100,8 @@ pub struct Player {
     reviving: bool,
     /// Counts the waits for a start, so that only the last one is watched.
     starts: u64,
+    /// The page has said it is playing since the start watch last looked.
+    says_playing: bool,
     listener_paused: bool,
     /// The gain the listener asked for; the slider works in positions.
     gain: f64,
@@ -201,6 +203,7 @@ impl Player {
             awaiting_start: false,
             reviving: false,
             starts: 0,
+            says_playing: false,
             listener_paused: false,
             gain: 1.,
             muted: false,
@@ -566,14 +569,15 @@ impl Player {
         )
     }
 
-    /// A page that loads and never plays is asked once, then given up on, so "loading" can never
+    /// A page that loads and never plays is asked to, then given up on, so "loading" can never
     /// become a permanent spinner.
     fn watch_start(&mut self, cx: &mut Context<Self>) {
         self.starts += 1;
+        self.says_playing = false;
         let (request, start) = (self.request, self.starts);
         cx.spawn(async move |this, cx| {
             let started = cx.background_executor().now();
-            let mut nudged = false;
+            let mut watch = StartWatch::default();
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let watching = this.update(cx, |player, cx| {
@@ -581,15 +585,14 @@ impl Player {
                         return false;
                     }
                     let waited = cx.background_executor().now() - started;
-                    match playback::start_watch(
+                    match watch.step(
                         waited.as_secs_f64(),
+                        std::mem::take(&mut player.says_playing),
                         !player.awaiting_start,
                         player.listener_paused,
-                        nudged,
                     ) {
                         StartWatchAction::Wait => true,
                         StartWatchAction::Nudge => {
-                            nudged = true;
                             if let Some(generation) = player.generation {
                                 player.send(Command::Play { generation });
                             }
@@ -928,7 +931,13 @@ impl Player {
                 if !current {
                     return;
                 }
-                if progress.playing() {
+                self.says_playing |= progress.playing();
+                if playback::has_started(
+                    progress.state,
+                    progress.position,
+                    progress.buffering,
+                    progress.advertisement,
+                ) {
                     self.awaiting_start = false;
                     self.restarts = 0;
                     self.problem = None;
@@ -1006,7 +1015,9 @@ impl Player {
                 self.watch_start(cx);
                 return;
             }
-            StallStep::Wait | StallStep::GiveUp => {}
+            // Said below, and no longer shown as loading.
+            StallStep::GiveUp => self.awaiting_start = false,
+            StallStep::Wait => {}
         }
         match interruption {
             Some(kind) if !self.recovery.recovering() => {
@@ -1086,6 +1097,16 @@ impl Player {
                     let _ = updates.unbounded_send(update);
                 });
             }
+            // A page still loading answers a request to play like one that refuses it, or not at
+            // all. The start watch tells them apart, and gives up on the one that refuses.
+            Event::PlayOutcome {
+                outcome: Outcome::Failed,
+                ..
+            }
+            | Event::Error {
+                code: Code::Timeout,
+                request_id: None,
+            } if self.awaiting_start => {}
             Event::PlayOutcome {
                 generation,
                 outcome: Outcome::Blocked | Outcome::Failed,
@@ -1103,7 +1124,7 @@ impl Player {
                 Moved::Ended => {}
             },
             Event::Error {
-                code: Code::NoProfile | Code::Timeout,
+                code: Code::NoProfile,
                 request_id: None,
             } if self.awaiting_start => {
                 self.stop("The official player could not open", cx);
@@ -1320,6 +1341,24 @@ mod tests {
         });
     }
 
+    /// A page whose document has not arrived yet answers nothing, and the host says so.
+    #[gpui::test]
+    fn a_page_too_slow_to_answer_is_still_watched(cx: &mut gpui::TestAppContext) {
+        let (state, player) = starting_one(cx);
+        pass(&player, 9, None, cx);
+        let timeout = Event::Error {
+            code: Code::Timeout,
+            request_id: None,
+        };
+        player.update(cx, |player, cx| player.hear(Heard::Event(timeout), cx));
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.problem, None, "it is only slow");
+            assert!(player.is_loading());
+        });
+        pass(&player, 15, None, cx);
+        assert!(passed_over(&state, cx));
+    }
+
     #[gpui::test]
     fn a_song_that_never_starts_is_given_up_on_after_a_failed_nudge(cx: &mut gpui::TestAppContext) {
         let (state, player) = starting_one(cx);
@@ -1412,6 +1451,66 @@ mod tests {
         player.read_with(cx, |player, _| {
             assert!(player.is_playing() && !player.is_loading());
         });
+    }
+
+    /// The deadline counts from the pause, and what the page said before it does not end the help.
+    #[gpui::test]
+    fn a_pause_after_long_buffering_is_asked_again_and_then_given_up_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, player) = starting_one(cx);
+        let slow = Progress {
+            buffering: true,
+            ..at("playing", 0.)
+        };
+        pass(&player, 30, Some(slow), cx);
+        assert_eq!(told(&player, cx), []);
+        pass(&player, 18, Some(at("paused", 0.)), cx);
+        assert_eq!(told(&player, cx), [Command::Play { generation: 1 }]);
+        assert!(!passed_over(&state, cx), "20 s from the pause");
+        pass(&player, 5, Some(at("paused", 0.)), cx);
+        assert!(passed_over(&state, cx));
+    }
+
+    /// A page that died while it said it was playing is silent, whatever it said last.
+    #[gpui::test]
+    fn a_page_that_said_it_was_playing_and_fell_silent_is_given_up_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, player) = starting_one(cx);
+        pass(&player, 1, Some(at("playing", 0.)), cx);
+        pass(&player, 25, None, cx);
+        assert!(passed_over(&state, cx));
+    }
+
+    /// Buffering for good is a stall. Once recovery has said so, nothing is loading any more.
+    #[gpui::test]
+    fn a_start_that_stalls_for_good_stops_showing_as_loading(cx: &mut gpui::TestAppContext) {
+        let (state, player) = starting_one(cx);
+        player.update(cx, |player, _| {
+            let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+            for seconds in [50, 40, 30] {
+                // A seek, the reload, and the reload's own seek.
+                player.recovery.step(true, false, 0., ago(seconds));
+            }
+            let still = WatchSample {
+                state: "playing",
+                position: 0.,
+                duration: 200.,
+                is_advertisement: false,
+                listener_paused: false,
+                pause_requested: false,
+            };
+            player.watch.observe(&still, ago(20));
+        });
+        report(&player, at("playing", 0.), cx);
+        player.read_with(cx, |player, _| {
+            let stalled = PlaybackInterruption::Stalled.message(false);
+            assert_eq!(player.problem.as_deref(), Some(stalled));
+            assert!(!player.is_loading());
+        });
+        pass(&player, 25, Some(at("paused", 0.)), cx);
+        assert!(!passed_over(&state, cx), "the song is kept");
     }
 
     /// The page is working, and the song follows it however long it takes.

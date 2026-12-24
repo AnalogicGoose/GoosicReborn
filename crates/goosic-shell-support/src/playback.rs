@@ -792,7 +792,8 @@ pub const START_GIVE_UP_AFTER_SECONDS: f64 = 20.0;
 /// stops behind something only the page can show. The page reports "paused" for all of those,
 /// exactly as it does for a track the listener paused, so without a deadline the player sat on
 /// a silent track and the click looked like it did nothing. A page that is merely slow reports
-/// "playing" while it buffers, which ends the watch.
+/// "playing" while it buffers. [`StartWatch`] counts none of that time and [`has_started`] says
+/// when the watch is over; the SwiftUI and WinUI shells still end it at the first "playing".
 ///
 /// `heard_playing` counts an advertisement: the page is working and the track follows it. A
 /// listener who pressed Play or Pause since the load has taken over, and their choice is theirs
@@ -813,6 +814,61 @@ pub fn start_watch(
         return StartWatchAction::Nudge;
     }
     StartWatchAction::Wait
+}
+
+/// Whether a sample shows that the page has started, so nothing need ask it to play again.
+///
+/// `play()` makes an element report "playing" at once, before it has any data, and the page can
+/// still swap the element's source, which leaves it paused at the start. So the song counts once
+/// its clock has moved. An advertisement that plays counts as it is: the track follows it.
+pub fn has_started(state: &str, position: f64, buffering: bool, is_advertisement: bool) -> bool {
+    state == "playing" && (is_advertisement || (!buffering && position > 0.0))
+}
+
+/// How long one load may be silent in all, however often it says "playing" in between. Every ask
+/// can bring out another moment of "playing", so without this the asking would never end.
+pub const START_SILENCE_LIMIT_SECONDS: f64 = 2.0 * START_GIVE_UP_AFTER_SECONDS;
+
+/// Asks [`start_watch`] about one load, whose page may say it is playing before it has started.
+///
+/// Time the page spends saying so is not silence, however long it buffers: a page that does it for
+/// good has stalled, which is [`PlaybackWatch`]'s to answer. A pause after it is a new silence,
+/// with its own ask and its own deadline.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StartWatch {
+    silent_since: Option<f64>,
+    /// Seconds of silence before the present one.
+    silent_before: f64,
+    nudged: bool,
+}
+
+impl StartWatch {
+    /// Called about once a second. `now` is seconds on any clock that only moves forward, and
+    /// `says_playing` is whether the page has said so since the last call.
+    pub fn step(
+        &mut self,
+        now: f64,
+        says_playing: bool,
+        started: bool,
+        listener_took_over: bool,
+    ) -> StartWatchAction {
+        if says_playing && !started && !listener_took_over {
+            if let Some(since) = self.silent_since.take() {
+                self.silent_before += now - since;
+            }
+            self.nudged = false;
+            return StartWatchAction::Wait;
+        }
+        let silent = now - *self.silent_since.get_or_insert(now);
+        let action = start_watch(silent, started, listener_took_over, self.nudged);
+        if action != StartWatchAction::Done
+            && self.silent_before + silent >= START_SILENCE_LIMIT_SECONDS
+        {
+            return StartWatchAction::GiveUp;
+        }
+        self.nudged |= action == StartWatchAction::Nudge;
+        action
+    }
 }
 
 /// Whether the player shows that it is loading instead of a Play or Pause it cannot honour yet.
@@ -1039,6 +1095,56 @@ mod start_watch_tests {
     fn a_pause_the_listener_chose_is_left_alone() {
         assert_eq!(start_watch(5.0, false, true, false), Done);
         assert_eq!(start_watch(60.0, false, true, false), Done);
+    }
+
+    #[test]
+    fn a_song_has_started_once_its_clock_moves() {
+        use super::has_started;
+        assert!(has_started("playing", 0.4, false, false));
+        assert!(!has_started("playing", 0.0, false, false), "only said so");
+        assert!(!has_started("playing", 0.0, true, false), "no data yet");
+        assert!(!has_started("playing", 90.0, true, false), "seeking back");
+        assert!(!has_started("paused", 0.4, false, false));
+        assert!(has_started("playing", 0.0, true, true), "an advertisement");
+        assert!(!has_started("paused", 0.0, false, true));
+    }
+
+    /// What the watch decides second by second, for a page that `says` playing or is silent.
+    fn watch(says: impl IntoIterator<Item = bool>) -> Vec<(usize, super::StartWatchAction)> {
+        let mut watch = super::StartWatch::default();
+        says.into_iter()
+            .enumerate()
+            .map(|(second, says)| (second, watch.step(second as f64, says, false, false)))
+            .filter(|(_, action)| *action != Wait)
+            .collect()
+    }
+
+    #[test]
+    fn a_silent_page_is_asked_once_and_then_given_up_on() {
+        assert_eq!(watch([false; 21]), [(4, Nudge), (20, GiveUp)]);
+    }
+
+    #[test]
+    fn a_pause_after_buffering_has_its_own_ask_and_deadline() {
+        // Silent for 6 s, buffering for 60 s, then silent from second 66.
+        let says = (0..87).map(|second| (6..66).contains(&second));
+        assert_eq!(watch(says), [(4, Nudge), (70, Nudge), (86, GiveUp)]);
+    }
+
+    #[test]
+    fn a_page_that_only_ever_says_it_is_playing_is_given_up_on() {
+        // Each ask is answered with one moment of "playing".
+        let acts = watch((0..120).map(|second| second % 6 == 5));
+        let gave_up = acts.iter().find(|(_, action)| *action == GiveUp);
+        assert!(gave_up.is_some_and(|(second, _)| *second < 60), "{acts:?}");
+    }
+
+    #[test]
+    fn the_watch_ends_with_a_start_or_with_the_listener() {
+        let mut watch = super::StartWatch::default();
+        assert_eq!(watch.step(0.0, true, false, false), Wait);
+        assert_eq!(watch.step(1.0, true, true, false), Done);
+        assert_eq!(watch.step(1.0, true, false, true), Done);
     }
 
     #[test]
