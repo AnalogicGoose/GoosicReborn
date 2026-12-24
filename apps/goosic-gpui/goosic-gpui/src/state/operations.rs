@@ -1,7 +1,7 @@
 use super::navigation::Direction;
 use super::place::Section;
 use super::playing::{queued, Order};
-use super::{Place, ShellState, Unavailable};
+use super::{PageRow, Place, ShellState, Unavailable};
 use goosic_protocol::{PlaybackState, PreferencesPatch};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
@@ -11,6 +11,15 @@ impl ShellState {
     /// ShellViewModel.Queue.cs:596 PlayFromPage. `index` is the row's place among the page's songs.
     pub fn play_from_page(&mut self, index: usize) {
         self.launch(Some(index), launch_kind_for(self.surface()), None);
+    }
+    /// The same for a row that may have moved since it was chosen.
+    pub fn play_row(&mut self, row: &PageRow) {
+        self.at_row(row, |state, place| {
+            let shown = state.listed_rows().1;
+            if let Some(index) = shown.iter().position(|one| *one == place) {
+                state.play_from_page(index);
+            }
+        });
     }
     fn surface(&self) -> LaunchSurface {
         Place::parse(&self.route).map_or(LaunchSurface::Shelf, |place| place.surface())

@@ -326,6 +326,103 @@ fn an_edit_shows_once_the_account_has_made_it() {
     assert_eq!(shown(&state), ["b", "a"], "a refused move shows nothing");
 }
 
+/// Names the row at `place`, reads the page again as these songs and entries, and says where that
+/// row is then.
+fn after_reading(
+    state: &mut ShellState,
+    place: usize,
+    songs: &[&str],
+    entries: &[&str],
+) -> Option<usize> {
+    let track = state.rows()[place].1.clone();
+    let row = state.page_row(place, &track).unwrap();
+    state.refresh_page();
+    answer(state, songs, entries, None);
+    state.place_of(&row)
+}
+
+#[test]
+fn a_row_is_found_by_its_own_entry_or_not_at_all() {
+    let (mut state, _) = signed_in();
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    answer(&mut state, &["a", "b", "a"], &["1", "2", "3"], None);
+    let read = after_reading;
+    let songs = ["z", "a", "b", "a"];
+    assert_eq!(read(&mut state, 2, &songs, &["9", "1", "2", "3"]), Some(3));
+    // The other copy of the song is not the one that was chosen.
+    assert_eq!(read(&mut state, 3, &["a", "b"], &["1", "2"]), None);
+
+    // What is on screen is another song than the one that was pressed.
+    let other = state.rows()[1].1.clone();
+    assert!(state.page_row(0, &other).is_none());
+
+    // Playlists use the same ids for their entries.
+    let row = state.page_row(1, &other).unwrap();
+    let _ = state.browse(
+        playlist("PL2").key(),
+        super::super::navigation::Direction::Push,
+    );
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert_eq!(state.place_of(&row), None);
+}
+
+#[test]
+fn copies_without_entries_are_told_apart_only_while_all_are_there() {
+    let (mut state, _) = signed_in();
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    answer(&mut state, &["a", "b", "a"], &[], None);
+    let read = after_reading;
+    assert_eq!(read(&mut state, 2, &["z", "a", "b", "a"], &[]), Some(3));
+    assert_eq!(read(&mut state, 2, &["b", "a"], &[]), Some(0));
+    assert_eq!(read(&mut state, 1, &["a", "b", "a"], &[]), None);
+    assert_eq!(read(&mut state, 0, &["b", "a"], &[]), None);
+}
+
+#[test]
+fn nothing_is_done_to_a_row_that_has_gone_and_the_listener_hears_it() {
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    let track = state.rows()[0].1.clone();
+    let row = state.page_row(0, &track).unwrap();
+    state.refresh_page();
+    answer(&mut state, &["b"], &["2"], None);
+    let said = [Order::Say("The list changed. Choose “A” again.".into())];
+    state.play_row(&row);
+    assert_eq!(state.take_orders(), said);
+    state.at_row(&row, |state, place| {
+        let _ = state.remove_from_page_playlist(place);
+    });
+    assert_eq!(state.take_orders(), said);
+    assert!(state.queue().entries.is_empty());
+}
+
+#[test]
+fn a_row_of_a_sorted_playlist_plays_from_where_it_is_shown() {
+    use goosic_shell_support::track_order::TrackOrder;
+    let (mut state, _) = signed_in();
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    answer(&mut state, &["c", "a", "b"], &["1", "2", "3"], None);
+    state.track_order = TrackOrder::Title;
+    let (place, track) = state.rows()[2].clone();
+    let row = state.page_row(place, &track).unwrap();
+    state.play_row(&row);
+    assert_eq!(state.current_track().unwrap().video_id, "c");
+}
+
 #[test]
 fn a_song_taken_out_of_liked_music_leaves_the_page() {
     let (mut state, _) = signed_in();

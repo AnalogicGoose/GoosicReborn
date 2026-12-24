@@ -106,6 +106,21 @@ pub struct ShellState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable(pub &'static str);
 
+/// One row of a page by the song it holds, for what is chosen after the rows may have moved.
+#[derive(Debug, Clone)]
+pub struct PageRow {
+    /// An entry's id means something only in its own playlist.
+    route: String,
+    video_id: String,
+    title: String,
+    /// The playlist entry the row is, when the page names them.
+    entry: Option<String>,
+    /// Which of the rows that answer to these it is, and how many there were: without entries,
+    /// two copies of a song cannot be told apart once one has come or gone.
+    copy: usize,
+    copies: usize,
+}
+
 impl ShellState {
     /// The count shown for ShellViewModel.LoadMoreAsync and the current page.
     pub fn song_count(&self) -> Option<String> {
@@ -134,6 +149,48 @@ impl ShellState {
         let tracks = page.listed_tracks();
         let rows = self.track_order.rows(&tracks, &self.track_filter);
         (tracks, rows)
+    }
+
+    /// The row at this place in the page's own list, if `track` is what it holds.
+    pub fn page_row(&self, place: usize, track: &Track) -> Option<PageRow> {
+        let mut row = PageRow {
+            route: self.route.clone(),
+            video_id: track.video_id.clone(),
+            title: track.title.clone(),
+            entry: self.row_entries.get(place).cloned().flatten(),
+            copy: 0,
+            copies: 0,
+        };
+        let places = self.places_like(&row);
+        row.copy = places.iter().position(|one| *one == place)?;
+        row.copies = places.len();
+        Some(row)
+    }
+
+    /// Where the row is in the page's own list now, or nothing once that is not certain.
+    pub fn place_of(&self, row: &PageRow) -> Option<usize> {
+        let places = self.places_like(row);
+        (self.route == row.route && places.len() == row.copies).then(|| places[row.copy])
+    }
+
+    fn places_like(&self, row: &PageRow) -> Vec<usize> {
+        let tracks = self.page.as_ref().map(|page| page.listed_tracks());
+        let entry = |place| self.row_entries.get(place).cloned().flatten();
+        tracks
+            .iter()
+            .flat_map(|tracks| tracks.iter().enumerate())
+            .filter(|(_, track)| track.video_id == row.video_id)
+            .map(|(place, _)| place)
+            .filter(|place| row.entry.is_none() || entry(*place) == row.entry)
+            .collect()
+    }
+
+    /// Does what was chosen for a row to wherever it is now, and nothing once it has gone.
+    pub fn at_row(&mut self, row: &PageRow, act: impl FnOnce(&mut Self, usize)) {
+        match self.place_of(row) {
+            Some(place) => act(self, place),
+            None => self.say(format!("The list changed. Choose “{}” again.", row.title)),
+        }
     }
 
     /// A sort or a search hides the list's own order, so it cannot be edited meanwhile.
