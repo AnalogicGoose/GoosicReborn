@@ -531,6 +531,9 @@ impl PrimitiveKind {
             Self::MonochromeSprite => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
+            // GOOSIC-SPIKE: overlapping glasses must keep distinct draw orders so each samples the
+            // glass painted beneath it instead of sharing one blur pass.
+            Self::Glass => Self::NativeView,
             kind => kind,
         }
     }

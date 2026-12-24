@@ -75,6 +75,7 @@ pub fn format_tooltip(track: Option<&Track>) -> String {
 
 /// Truncates `text` to at most `max_units` UTF-16 code units (appending `'…'` when truncated) and
 /// appends a trailing NUL so it fits in a fixed Win32 `WCHAR` buffer without splitting surrogates.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn truncate_utf16(text: &str, max_units: usize) -> Vec<u16> {
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max_units {
@@ -677,10 +678,39 @@ mod linux {
     const ITEM_PATH: &str = "/StatusNotifierItem";
     const MENU_PATH: &str = "/MenuBar";
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    const ICON_PNG: &[u8] =
+        include_bytes!("../../../goosic-windows/Goosic.Windows/Assets/Goosic.png");
+
+    /// Decodes the embedded PNG icon into ARGB32 network-byte-order pixmaps for StatusNotifierItem.
+    pub(super) fn build_icon_pixmaps() -> Vec<(i32, i32, Vec<u8>)> {
+        let Ok(decoded) = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        else {
+            return Vec::new();
+        };
+        let rgba = decoded.into_rgba8();
+        [32u32, 64u32]
+            .into_iter()
+            .map(|size| {
+                let resized = image::imageops::resize(
+                    &rgba,
+                    size,
+                    size,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                let mut argb = Vec::with_capacity((size * size * 4) as usize);
+                for px in resized.pixels() {
+                    let [r, g, b, a] = px.0;
+                    argb.extend_from_slice(&[a, r, g, b]);
+                }
+                (size as i32, size as i32, argb)
+            })
+            .collect()
+    }
 
     struct StatusNotifierItem {
         events: UnboundedSender<TrayEvent>,
         state: Arc<Mutex<Shown>>,
+        icon_pixmap: Vec<(i32, i32, Vec<u8>)>,
     }
 
     #[interface(name = "org.kde.StatusNotifierItem")]
@@ -692,6 +722,12 @@ mod linux {
         fn secondary_activate(&self, _x: i32, _y: i32) {
             let _ = self.events.unbounded_send(TrayEvent::TogglePause);
         }
+
+        #[zbus(signal)]
+        async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
         #[zbus(property)]
         fn category(&self) -> &'static str {
@@ -717,8 +753,37 @@ mod linux {
         }
 
         #[zbus(property)]
+        fn window_id(&self) -> i32 {
+            0
+        }
+
+        #[zbus(property)]
+        fn icon_theme_path(&self) -> &'static str {
+            ""
+        }
+
+        #[zbus(property)]
         fn icon_name(&self) -> &'static str {
-            "io.github.analogicgoose.Goosic"
+            if self.icon_pixmap.is_empty() {
+                "io.github.analogicgoose.Goosic"
+            } else {
+                ""
+            }
+        }
+
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+            self.icon_pixmap.clone()
+        }
+
+        #[zbus(property)]
+        fn tool_tip(&self) -> (String, Vec<(i32, i32, Vec<u8>)>, String, String) {
+            let subtitle = self
+                .state
+                .lock()
+                .map(|s| s.tooltip.clone())
+                .unwrap_or_else(|_| "Goosic".into());
+            ("".into(), Vec::new(), "Goosic".into(), subtitle)
         }
 
         #[zbus(property)]
@@ -904,6 +969,13 @@ mod linux {
                 0,
             ));
         }
+        if let Ok(iface) = connection
+            .object_server()
+            .interface::<_, StatusNotifierItem>(ITEM_PATH)
+        {
+            let _ = zbus::block_on(StatusNotifierItem::new_title(iface.signal_emitter()));
+            let _ = zbus::block_on(StatusNotifierItem::new_tool_tip(iface.signal_emitter()));
+        }
     }
 
     fn register_with_watcher(connection: &Connection, bus_name: &str) {
@@ -936,6 +1008,7 @@ mod linux {
         let item = StatusNotifierItem {
             events: events.clone(),
             state: Arc::clone(&state),
+            icon_pixmap: build_icon_pixmaps(),
         };
         let menu = DbusMenu {
             events,
@@ -1063,6 +1136,21 @@ mod tests {
         assert!(
             !waiting.playing && waiting.can_toggle && !waiting.can_next && !waiting.can_previous
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tray_icon_pixmaps_are_valid_argb32() {
+        let pixmaps = linux::build_icon_pixmaps();
+        assert_eq!(pixmaps.len(), 2);
+        assert_eq!(pixmaps[0].0, 32);
+        assert_eq!(pixmaps[0].1, 32);
+        assert_eq!(pixmaps[0].2.len(), 32 * 32 * 4);
+        assert!(pixmaps[0].2.chunks_exact(4).any(|px| px[0] > 0));
+        assert_eq!(pixmaps[1].0, 64);
+        assert_eq!(pixmaps[1].1, 64);
+        assert_eq!(pixmaps[1].2.len(), 64 * 64 * 4);
+        assert!(pixmaps[1].2.chunks_exact(4).any(|px| px[0] > 0));
     }
 
     #[cfg(windows)]
