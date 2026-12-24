@@ -41,6 +41,10 @@ objc2-foundation = { version = "0.3", features = [
     "NSUserDefaults", "block2",
 ] }
 
+# The desktop's UI font on Linux (typeface.rs). The font-kit GPUI already loads fonts with there.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+font-kit = { package = "zed-font-kit", version = "=0.3.0", default-features = false, features = ["source"] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 

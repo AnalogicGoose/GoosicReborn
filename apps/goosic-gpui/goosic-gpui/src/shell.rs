@@ -1763,7 +1763,7 @@ impl Render for Shell {
         .overflow_hidden()
         .bg(theme.colors.background)
         .text_color(theme.colors.text_primary)
-        .font_family(".SystemUIFont")
+        .font_family(crate::typeface::ui())
         .child(
             div()
                 .absolute()

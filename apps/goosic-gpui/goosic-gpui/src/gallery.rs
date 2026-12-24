@@ -430,7 +430,7 @@ impl Render for Gallery {
             .relative()
             .bg(theme.colors.background)
             .text_color(theme.colors.text_primary)
-            .font_family(".SystemUIFont")
+            .font_family(crate::typeface::ui())
             .child(
                 ScrollView::new("gallery-scroll", "Gallery")
                     .child(div().flex().child(left).child(right)),
