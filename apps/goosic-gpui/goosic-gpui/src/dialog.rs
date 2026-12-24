@@ -90,8 +90,8 @@ fn channel_badge(channel: ReleaseChannel, theme: &Theme) -> impl IntoElement {
 }
 
 fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
-    let heading = theme.text(TextRole::CardTitle);
     let body = theme.text(TextRole::Body);
+    let line = px(20.);
     notes
         .sections
         .iter()
@@ -102,92 +102,99 @@ fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
                 .gap(Space::XS)
                 .child(
                     div()
-                        .text_size(heading.size)
-                        .line_height(heading.line_height)
+                        .text_size(body.size)
+                        .line_height(line)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.text_primary)
                         .child(section.title.clone()),
                 )
                 .children(section.blocks.iter().map(|block| {
+                    let text = div()
+                        .text_size(body.size)
+                        .line_height(line)
+                        .text_color(theme.colors.text_secondary);
                     match block {
-                        Block::Paragraph(text) => div()
-                            .text_size(body.size)
-                            .line_height(px(19.))
-                            .text_color(theme.colors.text_secondary)
-                            .child(text.clone()),
-                        Block::Bullet(text) => div()
-                            .pl(Space::S)
-                            .text_size(body.size)
-                            .line_height(px(19.))
-                            .text_color(theme.colors.text_secondary)
-                            .child(format!("• {text}")),
+                        Block::Paragraph(paragraph) => text.child(paragraph.clone()),
+                        // A hanging bullet, so a wrapped line lines up with the words above it.
+                        Block::Bullet(item) => div()
+                            .flex()
+                            .gap(Space::S)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(10.))
+                                    .text_size(body.size)
+                                    .line_height(line)
+                                    .text_color(theme.colors.text_tertiary)
+                                    .child("•"),
+                            )
+                            .child(text.flex_1().min_w_0().child(item.clone())),
                     }
                 }))
         })
         .collect()
 }
 
-fn render_release_card(notes: &ReleaseNotes, theme: &Theme) -> impl IntoElement {
-    let large = theme.text(TextRole::ShelfTitle);
+/// One release in the Changelog: a section of the sheet, ruled off from the one above it. Every
+/// release is a direct child of the list, so the sidebar can scroll to it by index.
+fn render_release(notes: &ReleaseNotes, first: bool, theme: &Theme) -> impl IntoElement {
+    let title = theme.text(TextRole::PageTitle);
     let secondary = theme.text(TextRole::Secondary);
     let is_current = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
     let sections = release_sections(notes, theme);
 
     div()
-        .relative()
         .flex_none()
         .w_full()
-        .p(px(20.))
         .flex()
         .flex_col()
-        .gap(Space::M)
-        .rounded(Radius::POPOVER)
-        .text_color(theme.colors.text_primary)
-        .child(glass_surface(Glass::Card, theme))
+        .gap(Space::L)
+        .when(!first, |release| {
+            release
+                .mt(Space::XL)
+                .pt(Space::XL)
+                .border_t_1()
+                .border_color(theme.colors.hairline)
+        })
         .child(
             div()
-                .relative()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(Space::S)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(Space::S)
                         .child(channel_badge(notes.channel, theme))
-                        .when(is_current, |row| {
-                            row.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.colors.text_tertiary)
-                                    .child("Current"),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .text_size(secondary.size)
+                                .text_color(theme.colors.text_tertiary)
+                                .child(if is_current {
+                                    format!("Version {} · Installed", notes.version)
+                                } else {
+                                    format!("Version {}", notes.version)
+                                }),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(large.size)
-                        .line_height(large.line_height)
-                        .font_weight(large.weight)
+                        .text_size(px(22.))
+                        .line_height(px(28.))
+                        .font_weight(title.weight)
                         .child(notes.headline.clone()),
                 )
                 .children(notes.intro.iter().map(|paragraph| {
                     div()
-                        .text_size(secondary.size)
-                        .line_height(px(18.))
-                        .text_color(secondary.color)
+                        .text_size(px(14.))
+                        .line_height(px(21.))
+                        .text_color(theme.colors.text_secondary)
                         .child(paragraph.clone())
                 })),
         )
-        .when(!sections.is_empty(), |card| {
-            card.child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::M)
-                    .children(sections),
-            )
+        .when(!sections.is_empty(), |release| {
+            release.child(div().flex().flex_col().gap(Space::L).children(sections))
         })
 }
 
@@ -371,12 +378,9 @@ impl Render for Dialog {
                 .size_full()
                 .occlude()
                 .flex()
-                .when(is_changelog, |scrim| {
-                    scrim.items_start().bg(gpui::black().opacity(0.45))
-                })
-                .when(!is_changelog, |scrim| {
-                    scrim.items_center().bg(gpui::black().opacity(0.28))
-                })
+                .items_center()
+                // The Changelog covers most of the page, so the page steps further back.
+                .bg(gpui::black().opacity(if is_changelog { 0.4 } else { 0.28 }))
                 .justify_center()
                 .opacity(shown)
                 .on_key_down(
@@ -633,12 +637,13 @@ impl Dialog {
             .iter()
             .position(|item| *item == self.changelog_filter)
             .unwrap_or(0);
-        let large = theme.text(TextRole::ShelfTitle);
+        let heading = theme.text(TextRole::ShelfTitle);
         let secondary = theme.text(TextRole::Secondary);
         let dialog = cx.entity().downgrade();
+        // One sheet, like the system's own: a margin all round, never wider than reads well.
         let viewport = window.viewport_size();
-        let width = (viewport.width - px(48.)).clamp(px(560.), px(940.));
-        let height = viewport.height;
+        let width = (viewport.width - px(96.)).clamp(px(560.), px(920.));
+        let height = (viewport.height - px(96.)).clamp(px(360.), px(760.));
         let count_label = if visible.len() == 1 {
             "1 release".to_owned()
         } else {
@@ -652,8 +657,8 @@ impl Dialog {
             .flex()
             .items_center()
             .gap(px(2.))
-            .p(px(3.))
-            .rounded_full()
+            .p(px(2.))
+            .rounded(Radius::CONTROL)
             .bg(theme.colors.fill)
             .children(
                 ChangelogFilter::ALL
@@ -668,13 +673,15 @@ impl Dialog {
                             .aria_label(item.label())
                             .aria_selected(active)
                             .px(Space::M)
-                            .py(px(5.))
-                            .rounded_full()
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .text_size(px(13.))
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .when(active, |pill| {
                                 pill.bg(theme.colors.fill_strong)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.colors.text_primary)
                             })
                             .when(!active, |pill| {
@@ -695,6 +702,7 @@ impl Dialog {
                     }),
             );
 
+        let show_channel = self.changelog_filter == ChangelogFilter::All;
         let nav_items: Vec<_> = visible
             .iter()
             .enumerate()
@@ -704,21 +712,17 @@ impl Dialog {
                 div()
                     .id(SharedString::from(format!("changelog-nav-{index}")))
                     .flex_none()
-                    .px(Space::M)
-                    .py(px(7.))
-                    .rounded(Radius::CONTROL)
+                    .px(Space::S)
+                    .py(px(6.))
+                    .rounded(Radius::SIDEBAR_ROW)
                     .cursor_pointer()
-                    .when(active, |item| {
-                        item.bg(theme.colors.fill_strong)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.colors.text_primary)
-                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .when(active, |item| item.bg(theme.colors.selection))
                     .when(!active, |item| {
-                        item.text_color(theme.colors.text_secondary)
-                            .hover(|style| style.bg(theme.colors.fill))
+                        item.hover(|style| style.bg(theme.colors.fill_hover))
                     })
-                    .text_size(px(13.))
-                    .truncate()
                     .on_click(move |_, window, cx| {
                         let _ = dialog.update(cx, |dialog, cx| {
                             dialog.selected_release = index;
@@ -726,13 +730,35 @@ impl Dialog {
                             cx.notify();
                         });
                     })
-                    .child(release.headline.clone())
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .text_color(theme.colors.text_primary)
+                            .when(active, |label| {
+                                label.font_weight(gpui::FontWeight::SEMIBOLD)
+                            })
+                            .truncate()
+                            .child(release.headline.clone()),
+                    )
+                    // The filter already says which kind every release is, unless it shows all.
+                    .when(show_channel, |item| {
+                        item.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(theme.colors.text_tertiary)
+                                .truncate()
+                                .child(release.channel.label()),
+                        )
+                    })
             })
             .collect();
 
-        let cards = visible
+        let releases = visible
             .iter()
-            .map(|release| render_release_card(release, theme));
+            .enumerate()
+            .map(|(index, release)| render_release(release, index == 0, theme));
 
         div()
             .id("dialog")
@@ -744,48 +770,50 @@ impl Dialog {
             .occlude()
             .w(width)
             .h(height)
-            .pt(px(24.))
+            .rounded(Radius::POPOVER)
             .flex()
             .flex_col()
-            .gap(Space::M)
             .text_color(theme.colors.text_primary)
+            // The sheet is the only glass: a glass for every part would stack, and let the page
+            // underneath show through each one.
+            .child(glass_surface(Glass::Card, theme))
             .child(
                 div()
                     .relative()
                     .flex_none()
-                    .px(px(20.))
-                    .py(px(14.))
-                    .rounded(Radius::POPOVER)
+                    .h(px(56.))
+                    .px(Space::L)
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(Space::M)
-                    .child(glass_surface(Glass::Card, theme))
+                    .border_b_1()
+                    .border_color(theme.colors.hairline)
                     .child(
                         div()
-                            .relative()
                             .flex()
                             .items_baseline()
                             .gap(Space::S)
+                            .min_w_0()
                             .child(
                                 div()
-                                    .text_size(large.size)
-                                    .line_height(large.line_height)
-                                    .font_weight(large.weight)
+                                    .text_size(heading.size)
+                                    .line_height(heading.line_height)
+                                    .font_weight(gpui::FontWeight::BOLD)
                                     .child("Changelog"),
                             )
                             .child(
                                 div()
                                     .text_size(secondary.size)
-                                    .text_color(secondary.color)
+                                    .text_color(theme.colors.text_tertiary)
+                                    .truncate()
                                     .child(count_label),
                             ),
                     )
                     .child(
                         div()
-                            .relative()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(Space::S)
                             .child(filter_strip)
@@ -804,43 +832,28 @@ impl Dialog {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .gap(Space::XS)
                     .child(
                         div()
-                            .relative()
-                            .w(px(220.))
-                            .mb(px(24.))
+                            .id("changelog-nav")
+                            .w(px(208.))
                             .flex_none()
-                            .rounded(Radius::POPOVER)
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.nav_scroll)
+                            .p(Space::S)
+                            .border_r_1()
+                            .border_color(theme.colors.hairline)
+                            .bg(theme.colors.fill)
+                            .rounded_bl(Radius::POPOVER)
                             .flex()
                             .flex_col()
-                            .child(glass_surface(Glass::Card, theme))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .py(Space::S)
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .id("changelog-nav")
-                                            .flex_1()
-                                            .min_h_0()
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.nav_scroll)
-                                            .px(Space::S)
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .children(nav_items),
-                                    ),
-                            ),
+                            .gap(px(2.))
+                            .children(nav_items),
                     )
                     .child(
                         div()
@@ -850,13 +863,12 @@ impl Dialog {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .px(Space::M)
-                            .pt(px(4.))
-                            .pb(px(36.))
+                            .px(px(32.))
+                            .pt(px(28.))
+                            .pb(px(40.))
                             .flex()
                             .flex_col()
-                            .gap(Space::M)
-                            .children(cards),
+                            .children(releases),
                     ),
             )
     }
