@@ -16,6 +16,7 @@ mod bleed;
 mod covers;
 mod dialog;
 mod discord;
+mod files;
 mod fonts;
 mod former;
 mod frame;

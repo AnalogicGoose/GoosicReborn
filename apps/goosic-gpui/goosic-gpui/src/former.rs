@@ -71,6 +71,7 @@ fn bring(theirs: &Path, ours: &Path) -> std::io::Result<()> {
         // Whole or not at all: half an account file would read as a broken one.
         let partial = to.with_extension("partial");
         std::fs::copy(&from, &partial)?;
+        crate::files::sync(&std::fs::File::options().write(true).open(&partial)?)?;
         std::fs::rename(partial, to)?;
     }
     Ok(())

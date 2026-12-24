@@ -10,6 +10,7 @@
 
 pub mod legacy;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,9 @@ impl SettingsStore {
     /// Opens the store at `path`, creating nothing until something is saved.
     pub fn open(path: PathBuf) -> Result<Self, SettingsError> {
         let document = match std::fs::read(&path) {
+            // What a power cut can leave of a file that never reached the disk: nothing, or on
+            // NTFS its length in zeros. There is nothing in it to protect or to misread.
+            Ok(bytes) if bytes.iter().all(|byte| *byte == 0) => SettingsDocument::default(),
             Ok(bytes) => {
                 // The version is read from a permissive envelope first. A document from a newer
                 // build may have a shape this one cannot decode at all, and "too new" is a far
@@ -355,7 +359,8 @@ impl SettingsStore {
         Ok(&self.document.preferences)
     }
 
-    /// Writes the document atomically, so an interrupted write cannot truncate the settings.
+    /// Writes the document atomically, so an interrupted write cannot truncate the settings. It is
+    /// on the disk before it takes the old one's place, or a power cut could leave it empty there.
     fn save(&self) -> Result<(), SettingsError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(SettingsError::Unwritable)?;
@@ -363,9 +368,23 @@ impl SettingsStore {
         let encoded = serde_json::to_vec_pretty(&self.document)
             .map_err(|error| SettingsError::Unwritable(std::io::Error::other(error)))?;
         let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, &encoded).map_err(SettingsError::Unwritable)?;
+        let mut file = std::fs::File::create(&temporary).map_err(SettingsError::Unwritable)?;
+        file.write_all(&encoded)
+            .and_then(|()| sync(&file))
+            .map_err(SettingsError::Unwritable)?;
+        drop(file);
         std::fs::rename(&temporary, &self.path).map_err(SettingsError::Unwritable)?;
         Ok(())
+    }
+}
+
+/// Waits until the disk has the file. A file system that has no such thing still keeps settings.
+/// The GPUI shell's `files.rs` does the same for its own.
+fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    match file.sync_all() {
+        Err(error) if matches!(error.kind(), Unsupported | InvalidInput) => Ok(()),
+        result => result,
     }
 }
 
@@ -542,6 +561,14 @@ mod tests {
                 .unwrap();
             assert_eq!(store(directory.path()).preferences().volume, 0.25);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_system_that_cannot_sync_still_keeps_settings() {
+        let cannot = std::fs::File::open("/dev/null").unwrap();
+        assert!(cannot.sync_all().is_err());
+        assert!(sync(&cannot).is_ok());
     }
 
     fn legacy_database(directory: &Path) -> PathBuf {

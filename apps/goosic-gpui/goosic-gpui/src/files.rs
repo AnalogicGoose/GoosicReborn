@@ -1,0 +1,116 @@
+//! How this shell's small files reach the disk. Each is whole or not there at all: a crash in the
+//! middle, or a power cut just after, leaves the last one.
+//!
+//! Waiting for a disk can take longer than a frame, and the glass slider saves at every step, so
+//! one thread writes them all, in order, and quitting waits for it.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+/// How long quitting waits for a disk that does not answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+enum Order {
+    Write(PathBuf, Vec<u8>),
+    Tell(Sender<()>),
+}
+
+static WRITER: LazyLock<Sender<Order>> = LazyLock::new(|| {
+    let (sender, orders) = channel();
+    std::thread::spawn(move || write_all(&orders));
+    sender
+});
+
+/// Has `path` hold `bytes` soon, without waiting for the disk.
+pub fn save(path: PathBuf, bytes: Vec<u8>) {
+    let _ = WRITER.send(Order::Write(path, bytes));
+}
+
+/// Waits until everything asked for so far is on the disk.
+pub fn finish() {
+    let (tell, told) = channel();
+    let _ = WRITER.send(Order::Tell(tell));
+    if told.recv_timeout(PATIENCE).is_err() {
+        log::warn!("the disk did not answer, so the last changes may be lost");
+    }
+}
+
+fn write_all(orders: &Receiver<Order>) {
+    while let Ok(first) = orders.recv() {
+        // Of what piled up behind a slow disk, only the last of each file counts.
+        let (mut files, mut waiting) = (Vec::<(PathBuf, Vec<u8>)>::new(), Vec::new());
+        for order in std::iter::once(first).chain(orders.try_iter()) {
+            match order {
+                Order::Write(path, bytes) => {
+                    files.retain(|(other, _)| *other != path);
+                    files.push((path, bytes));
+                }
+                Order::Tell(tell) => waiting.push(tell),
+            }
+        }
+        for (path, bytes) in files {
+            if let Err(error) = replace(&path, &bytes) {
+                log::warn!("{} was not saved: {error}", path.display());
+            }
+        }
+        for tell in waiting {
+            let _ = tell.send(());
+        }
+    }
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let partial = path.with_extension("partial");
+    let mut file = File::create(&partial)?;
+    file.write_all(bytes)?;
+    // A rename can reach the disk before what the file holds, which would leave it empty.
+    sync(&file)?;
+    drop(file);
+    std::fs::rename(partial, path)
+}
+
+/// Waits until the disk has the file. A file system that has no such thing still keeps files, as
+/// it does for `goosic-settings`.
+pub fn sync(file: &File) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    match file.sync_all() {
+        Err(error) if matches!(error.kind(), Unsupported | InvalidInput) => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_of_many_changes_is_on_the_disk_once_finished() {
+        let folder = std::env::temp_dir().join(format!("goosic-files-{}", uuid::Uuid::new_v4()));
+        let (one, two) = (folder.join("one.json"), folder.join("two.json"));
+        for step in 0..200 {
+            save(one.clone(), format!("one {step}").into_bytes());
+            save(two.clone(), format!("two {step}").into_bytes());
+        }
+        finish();
+        let read = [&one, &two].map(|path| std::fs::read_to_string(path).unwrap());
+        let files = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(read, ["one 199", "two 199"]);
+        assert_eq!(files, 2, "nothing half written is left behind");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_system_that_cannot_sync_still_keeps_files() {
+        let cannot = File::open("/dev/null").unwrap();
+        assert!(cannot.sync_all().is_err());
+        assert!(sync(&cannot).is_ok());
+    }
+}
