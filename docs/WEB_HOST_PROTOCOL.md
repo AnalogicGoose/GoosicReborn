@@ -49,15 +49,24 @@ The private token changes on every load. Page sequence resets on reload, lease s
 starts at one and strictly increases across loads of the same generation. Never wrap.
 Only playing, paused and ended are states. The shell forwards samples to the service and
 uses its acknowledged state. A playOutcome of started, blocked or failed describes the
-page's play attempt and grants no authority.
+page's play attempt and grants no authority. `failed` also covers a page still loading: one
+with no media element yet, or with a request not settled after 2.5 seconds, and a document that
+has not arrived answers nothing, which is a `timeout` error. So before a song has started the
+shell takes neither for a refusal; its start watch decides, by the samples. A load that sends no
+sample at all has no player in it to refuse the song, so it is taken for a page that never
+arrived. After a `playback.play` for a song not yet heard, the host asks the page again when it reports `paused`, a few times at most.
+
+A page whose process died or hangs says nothing, and the host does not notice either. While a song
+should be sounding the shell therefore takes 15 seconds without a sample for a dead page, and loads
+the song again at its place, once. An advertisement is only said to have stalled.
 
 `playback.load` may carry `title`, the song's catalog title. The official page can leave
 the granted song for a video of its own. Two reports in a row about another video, from the
 document and lease of the current load, are the page having moved. The host pauses it at
 once, because Rust granted one song. If the song had been heard, that was its end:
 `movedOn` with outcome `ended`. If not, the host compares the page's title with `title`.
-Another version of the same song is loaded in its place, under the same generation and at
-most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
+Another version of the same song is loaded in its place, under the same generation, from any
+`startPosition` not yet taken up and at most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
 `refused`, and the shell passes over the song. Neither event names the page's video or
 title. A later `playback.play` for that generation loads the granted song again from its
 beginning, because the document holds the page's own choice by then. After each load the host

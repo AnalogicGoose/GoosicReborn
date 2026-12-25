@@ -32,7 +32,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use goosic_shell_support::page_swap::{self, EarlySwitchDecision};
-use goosic_shell_support::{bridge, official_seek::OfficialSeek};
+use goosic_shell_support::{bridge, official_seek::OfficialSeek, playback};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Moved, Rejection, State};
 use profile::Profile;
 use tao::event::{Event, StartCause};
@@ -146,6 +146,28 @@ impl Load {
     /// Whether the document holds some other video by now, so that Play has to load the song again.
     fn play_needs_reload(&self, generation: u64) -> bool {
         self.moved_on && self.generation == generation
+    }
+
+    /// Play was pressed, or the shell asks a silent page. A song heard before needs only that. One
+    /// that was not may have no media element yet, so the host goes on asking once it has.
+    fn asked_to_play(&mut self) {
+        self.paused = false;
+        self.play_requests = if self.heard_playing {
+            bridge::PLAY_ATTEMPTS
+        } else {
+            0
+        };
+    }
+
+    /// Whether to ask the page to play after this report, until it is heard playing. Never while an
+    /// answer is awaited: a new request takes the place of the one before it in the page.
+    fn asks_again(&mut self, state: &str) -> bool {
+        let asks = !self.heard_playing
+            && state == "paused"
+            && self.listener.is_none()
+            && self.play_requests < bridge::PLAY_ATTEMPTS;
+        self.play_requests += u32::from(asks);
+        asks
     }
 }
 
@@ -529,7 +551,7 @@ fn main() {
                         let song = Song {
                             video_id,
                             generation: current.generation,
-                            start_position: 0.,
+                            start_position: current.seek.pending(),
                             gain: current.gain,
                             title: current.title.clone(),
                             adoptions: current.adoptions + 1,
@@ -612,8 +634,7 @@ fn main() {
                 let is_play = matches!(command, Command::Play { .. });
                 let script = match command {
                     Command::Play { generation } if generation == current.generation => {
-                        current.play_requests = bridge::PLAY_ATTEMPTS;
-                        current.paused = false;
+                        current.asked_to_play();
                         let pending = play::Pending::new(Instant::now());
                         let script = pending.script();
                         current.listener = Some(pending);
@@ -703,11 +724,7 @@ fn main() {
                         }
                         // Ask the page to play until it is heard playing, as the Mac host does
                         // after a load. An advertisement plays too: it is reported, never skipped.
-                        if !current.heard_playing
-                            && event.state == "paused"
-                            && current.play_requests < bridge::PLAY_ATTEMPTS
-                        {
-                            current.play_requests += 1;
+                        if current.asks_again(&event.state) {
                             if let Some(view) = &web_view {
                                 let _ = view.evaluate_script(&bridge::play_script(false));
                             }
@@ -855,9 +872,12 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
     load.stray = 0;
     load.heard_song |=
         page_swap::heard_playing(&event.state, event.duration, event.is_advertisement);
-    if event.state == "playing" {
-        load.heard_playing = true;
-    }
+    load.heard_playing |= playback::has_started(
+        &event.state,
+        event.current_time,
+        event.buffering.unwrap_or(false),
+        event.is_advertisement,
+    );
     Ok(event)
 }
 
@@ -1171,6 +1191,54 @@ mod tests {
             accept(&mut load, URL, &sample("zyxwvutsrqp", 4, false)),
             Err(Refusal::Invalid)
         ));
+    }
+
+    /// `play()` makes an element say it is playing before it has any data, and the page may still
+    /// swap its source. Asking it to play must not end there.
+    #[test]
+    fn a_page_that_has_no_data_yet_is_not_heard_playing() {
+        let mut load = loaded();
+        let mut body: serde_json::Value =
+            serde_json::from_str(&sample("abcdefghijk", 1, false)).unwrap();
+        body["buffering"] = true.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(!load.heard_playing, "nothing has played");
+        body["sequence"] = 2.into();
+        body["buffering"] = false.into();
+        body["currentTime"] = 1.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(load.heard_playing);
+    }
+
+    #[test]
+    fn an_advertisement_is_heard_playing() {
+        let mut load = loaded();
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 1, true)).is_ok());
+        assert!(load.heard_playing);
+    }
+
+    /// The shell asks after four seconds, and the media element may only come later.
+    #[test]
+    fn a_play_leaves_the_host_asking_until_the_song_is_heard() {
+        let mut load = loaded();
+        load.play_requests = bridge::PLAY_ATTEMPTS;
+        load.asked_to_play();
+        load.listener = Some(play::Pending::new(Instant::now()));
+        assert!(!load.asks_again("paused"), "the answer is still to come");
+        load.listener = None;
+        assert!(!load.asks_again("playing"));
+        for _ in 0..bridge::PLAY_ATTEMPTS {
+            assert!(load.asks_again("paused"));
+        }
+        assert!(!load.asks_again("paused"), "it does not ask for ever");
+    }
+
+    #[test]
+    fn a_play_in_a_song_already_heard_is_asked_once() {
+        let mut load = loaded();
+        load.heard_playing = true;
+        load.asked_to_play();
+        assert!(!load.asks_again("paused"));
     }
 
     #[test]
