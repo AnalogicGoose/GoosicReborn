@@ -577,6 +577,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        button: _,
         sidebar_page,
         opacity,
     } = glass.params;

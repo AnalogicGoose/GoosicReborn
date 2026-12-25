@@ -711,7 +711,11 @@ table above reads:
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
-- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere, drawn as a solid surface under reduced transparency.
+- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
+  drawn as a solid surface under reduced transparency. Where AppKit draws it, a button that scrolls
+  with the page is a translucent fill with a hairline instead, whatever its width. AppKit's glass
+  stands between layers of the window, and with some of it in the page the player's changed layers as
+  songs passed beneath it, was put up anew each time and flickered.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
