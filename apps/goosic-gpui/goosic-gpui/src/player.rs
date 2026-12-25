@@ -296,14 +296,26 @@ impl Player {
         self.host.is_some()
     }
 
+    /// An open sign-in window is not an account transition. But once an account change begins,
+    /// the previous queue must not claim the lease while it is being handed back.
+    fn account_transition_in_progress(&self, cx: &gpui::App) -> bool {
+        self.quieting || self.state.read(cx).changing_account()
+    }
+
     /// Plays a song from its beginning.
     pub fn play(&mut self, song: Track, cx: &mut Context<Self>) {
+        if self.account_transition_in_progress(cx) {
+            return;
+        }
         self.place.reset();
         self.claim(song, cx);
     }
 
     /// Asks Rust for the lease at the generation it reports. Nothing loads until it is granted.
     fn claim(&mut self, song: Track, cx: &mut Context<Self>) {
+        if self.account_transition_in_progress(cx) {
+            return;
+        }
         let client = self.client.clone();
         let has_service = client.is_some();
         #[cfg(test)]
@@ -450,6 +462,13 @@ impl Player {
 
     /// A song the queue is on that has not been asked for, such as one put back at launch.
     pub fn show(&mut self, song: Option<&Track>, cx: &mut Context<Self>) {
+        // The old queue remains in ShellState until the account change answers; do not present
+        // it as a playable restored song after Quiet.
+        let song = if self.account_transition_in_progress(cx) {
+            None
+        } else {
+            song
+        };
         if self.generation.is_none() && !self.awaiting_start && self.song.as_ref() != song {
             self.song = song.cloned();
             self.place.reset();
@@ -525,6 +544,8 @@ impl Player {
     /// grant will load the official page under the existing pause latch, and any unsolicited
     /// playing sample after it loads is repaused by the normal sleep hold.
     fn mark_sleep(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         let pending = self.generation.is_none() && self.awaiting_start && self.song.is_some();
         self.hold.sleeping(self.generation.is_some() || pending);
         if pending {
@@ -548,6 +569,51 @@ impl Player {
     }
 
     // ---- The system's media controls ------------------------------------------------------------
+
+    /// Only an acknowledged sample from the current lease and active account can leave the
+    /// app as a local On Air caption. The Session separately checks the WebView profile scope.
+    pub fn on_air_caption(&self, cx: &gpui::App) -> String {
+        let state = self.state.read(cx);
+        let account = state
+            .accounts
+            .as_ref()
+            .and_then(|a| a.active_account_id.as_deref());
+        if !goosic_shell_support::on_air::accepted_sample(
+            self.generation,
+            state.player.as_ref(),
+            account,
+            self.leasing || self.quieting,
+        ) {
+            return String::new();
+        }
+        let Some(progress) = self.progress else {
+            return String::new();
+        };
+        goosic_shell_support::on_air::caption(
+            self.song.as_ref(),
+            self.is_playing() && !self.is_loading(),
+            progress.advertisement,
+            progress.buffering,
+        )
+    }
+
+    /// A borrowed recording for local presentation, not optimistic queue metadata.
+    /// Keep this projection cheap enough for existing playback position observers.
+    pub fn acknowledged_song(&self, cx: &gpui::App) -> Option<&Track> {
+        let generation = self.generation?;
+        let sample = self.state.read(cx).player.as_ref()?;
+        if self.leasing
+            || !self
+                .progress
+                .is_some_and(|progress| !progress.advertisement)
+            || sample.owner != Owner::OfficialWebView
+            || sample.generation != generation
+            || sample.sample_sequence == 0
+        {
+            return None;
+        }
+        self.song.as_ref()
+    }
 
     pub fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
         let state = self.state.read(cx);
@@ -573,11 +639,28 @@ impl Player {
         }
     }
 
+    /// A new explicit playback request can retry failed presentation artwork, even
+    /// when its album shares the old cover URL. Position samples never change this.
+    pub fn artwork_request(&self) -> u64 {
+        self.request
+    }
+
     /// A sample Rust has accepted, for a test with no service or host behind the player.
     #[cfg(test)]
     pub fn accept(&mut self, sequence: u64, progress: Progress, cx: &mut Context<Self>) {
+        self.accept_for_account(None, sequence, progress, cx);
+    }
+
+    #[cfg(test)]
+    pub fn accept_for_account(
+        &mut self,
+        account_id: Option<String>,
+        sequence: u64,
+        progress: Progress,
+        cx: &mut Context<Self>,
+    ) {
         let state = PlaybackState {
-            account_id: None,
+            account_id,
             owner: Owner::OfficialWebView,
             generation: *self.generation.get_or_insert(1),
             sample_sequence: sequence,
@@ -710,12 +793,16 @@ impl Player {
                 Some(media::TransportAction::Play) => {
                     let now = self.now();
                     if self.hold.allows_system_play(now) {
+                        self.state
+                            .update(cx, |state, _| state.cancel_pending_transport());
                         self.listener_paused = false;
                         self.ask_to_play(generation, cx);
                         cx.notify();
                     }
                 }
                 Some(media::TransportAction::Pause) => {
+                    self.state
+                        .update(cx, |state, _| state.cancel_pending_transport());
                     self.listener_paused = true;
                     self.asked = false;
                     self.send(Command::Pause { generation });
@@ -960,6 +1047,25 @@ impl Player {
     }
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        // During a transition, allow only an explicit pause of the existing hearing. In
+        // particular, a stopped-but-still-loading page would otherwise enter recovery below
+        // rather than pause. Never make a new lease or resume one being handed back.
+        if self.account_transition_in_progress(cx) {
+            if !self.quieting && (self.is_playing() || self.is_loading()) {
+                self.state
+                    .update(cx, |state, _| state.cancel_pending_transport());
+                self.listener_paused = true;
+                self.asked = false;
+                if let Some(generation) = self.generation {
+                    self.send(Command::Pause { generation });
+                }
+                cx.notify();
+            }
+            return;
+        }
+        // Play/Pause is a newer listener intent than an unfulfilled page or radio move.
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         let Some(generation) = self.generation else {
             // Put back at launch, or stopped: it is asked for as a chosen song is, and goes on
             // from where it was. While its lease is on the way, the press is about what happens
@@ -1107,6 +1213,11 @@ impl Player {
         // A song that stopped has nothing to seek in, and still starts over at the next Play.
         self.place.reset();
         self.seek(0., cx);
+        // A Previous order may have been queued before the account change began. Its seek
+        // must not release a pause while the old lease is waiting to be handed back.
+        if self.account_transition_in_progress(cx) {
+            return;
+        }
         if let (Some(generation), true) = (self.generation, self.listener_paused) {
             self.listener_paused = false;
             self.ask_to_play(generation, cx);
@@ -1116,6 +1227,9 @@ impl Player {
 
     /// The sleep timer's "end of this song".
     pub fn pause(&mut self, cx: &mut Context<Self>) {
+        // A timer may fire while the current song has already ended and a read is pending.
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         // A page that stalled for good may still find its stream again, and must stay quiet then.
         let stalled = self.stopped() && self.progress.is_some_and(|last| last.playing());
         if let Some(generation) = self.generation.filter(|_| stalled) {
@@ -2011,6 +2125,266 @@ mod tests {
     }
 
     #[gpui::test]
+    fn in_app_controls_cannot_restart_the_previous_queue_while_accounts_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use goosic_gpui::state::Order;
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        for release_pending in [false, true] {
+            let (state, player) = playing_one(cx);
+            let old = song("old-account-song");
+            state.update(cx, |state, _| {
+                let id = "11111111-1111-4111-8111-111111111111";
+                state.accounts = Some(AccountsSnapshot {
+                    active_account_id: Some(id.into()),
+                    epoch: 1,
+                    accounts: vec![AccountSummary {
+                        id: id.into(),
+                        webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
+                        display_name: "Example".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                state.enqueue(old.clone(), false);
+                state.take_orders();
+                assert!(state.switch_account(None).is_ok());
+                assert!(state.account_busy());
+                assert_eq!(state.take_orders(), [Order::Quiet]);
+                assert_eq!(state.current_track().unwrap().video_id, old.video_id);
+            });
+            player.update(cx, |player, cx| {
+                player.manual_lease = true;
+                // Quiet has taken the generation and cleared its presentation. Hold the
+                // release/account reply deliberately so neither needs a service thread.
+                player.generation = None;
+                player.song = None;
+                player.progress = None;
+                player.quieting = release_pending;
+                player.leasing = release_pending;
+                let request = player.request;
+                // The real Session shows the still-existing old queue just after Quiet.
+                let current = player.state.read(cx).current_track().cloned();
+                player.show(current.as_ref(), cx);
+                // A stale click must still be harmless, even if the control was previously drawn.
+                player.toggle(cx);
+                assert_eq!(player.request, request, "toggle cannot ask for a new lease");
+                assert!(!player.awaiting_start);
+                assert!(
+                    player.song.is_none(),
+                    "do not present the old queue during Quiet"
+                );
+
+                // A play order delivered from the previous interface is no safer than a click.
+                player.play(old.clone(), cx);
+                assert_eq!(player.request, request);
+                assert!(!player.awaiting_start);
+
+                // Refused account change: restore the old queue without playing, and allow a new
+                // deliberate Play after the transition has ended.
+                player.quieting = false;
+                player.leasing = false;
+                player.state.update(cx, |state, _| state.quieted(None));
+                assert!(!player.state.read(cx).account_busy());
+                player.show(current.as_ref(), cx);
+                assert_eq!(player.song.as_ref(), Some(&old));
+                player.toggle(cx);
+                assert_eq!(player.request, request + 1);
+                assert!(player.awaiting_start && player.leasing);
+            });
+            assert!(!told(&player, cx)
+                .iter()
+                .any(|command| matches!(command, Command::Load { .. })));
+        }
+    }
+
+    #[gpui::test]
+    fn account_transition_only_blocks_starting_not_existing_pause_or_sign_in_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        for signing_in in [false, true] {
+            let (state, player) = playing_one(cx);
+            state.update(cx, |state, _| {
+                if signing_in {
+                    state.accounts = Some(AccountsSnapshot::default());
+                    state.hear(Event::Ready {
+                        engine: Engine::WKWebView,
+                    });
+                    state.sign_in().unwrap();
+                    assert!(state.account_busy());
+                } else {
+                    // A failed metadata read alone is not a mutation.
+                    state.accounts_failed = true;
+                }
+            });
+            player.update(cx, |player, cx| {
+                player.progress = Some(at("paused", 20.));
+                player.listener_paused = true;
+                player.toggle(cx);
+                assert!(!player.listener_paused);
+            });
+            assert_eq!(told(&player, cx), [Command::Play { generation: 1 }]);
+        }
+
+        // A separate guest session switches to another account; it can still pause the hearing
+        // which has not yet been quieted, including if the host reported an advertisement.
+        let (state, player) = playing_one(cx);
+        state.update(cx, |state, _| {
+            let id = "33333333-3333-4333-8333-333333333333";
+            state.accounts = Some(AccountsSnapshot {
+                accounts: vec![AccountSummary {
+                    id: id.into(),
+                    webkit_profile_id: "44444444-4444-4444-8444-444444444444".into(),
+                    display_name: "Example".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+                ..Default::default()
+            });
+            state.switch_account(Some(id.into())).unwrap();
+            assert!(state.account_busy());
+        });
+        player.update(cx, |player, cx| {
+            player.progress = Some(Progress {
+                advertisement: true,
+                ..at("playing", 2.)
+            });
+            player.listener_paused = false;
+            player.toggle(cx);
+            assert!(player.listener_paused);
+            // A second click must not reverse that pause while the profile changes.
+            player.toggle(cx);
+            assert!(player.listener_paused);
+        });
+        assert_eq!(told(&player, cx), [Command::Pause { generation: 1 }]);
+    }
+
+    #[gpui::test]
+    fn queued_previous_seeks_but_never_resumes_during_account_transition(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use goosic_gpui::state::Order;
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        for changing in [false, true] {
+            let (state, player) = playing_one(cx);
+            state.update(cx, |state, _| {
+                let id = "11111111-1111-4111-8111-111111111111";
+                state.accounts = Some(AccountsSnapshot {
+                    active_account_id: Some(id.into()),
+                    epoch: 1,
+                    accounts: vec![AccountSummary {
+                        id: id.into(),
+                        webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
+                        display_name: "Example".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                state.enqueue(song("seed"), false);
+                state.take_orders();
+                state.move_track(false, false, 30.);
+                if changing {
+                    state.switch_account(None).unwrap();
+                    assert_eq!(state.take_orders(), [Order::SeekToStart, Order::Quiet]);
+                } else {
+                    assert_eq!(state.take_orders(), [Order::SeekToStart]);
+                }
+            });
+            player.update(cx, |player, cx| {
+                player.progress = Some(at("paused", 30.));
+                player.listener_paused = true;
+                // Session receives and carries out this queued Previous before Quiet.
+                player.restart(cx);
+                assert_eq!(player.listener_paused, changing);
+            });
+            let mut expected = vec![Command::Seek {
+                generation: 1,
+                position: 0.,
+            }];
+            if !changing {
+                expected.push(Command::Play { generation: 1 });
+            }
+            assert_eq!(told(&player, cx), expected);
+        }
+    }
+
+    #[gpui::test]
+    fn stopped_but_loading_can_only_pause_during_account_transition(cx: &mut gpui::TestAppContext) {
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        let (state, player) = playing_one(cx);
+        player.update(cx, |player, _| player.awaiting_start = true);
+        // The buffering progress makes the page count as heard by the playback watch, while the
+        // start watch still considers it loading. A subsequent unrequested pause interrupts it.
+        report(
+            &player,
+            Progress {
+                buffering: true,
+                ..at("playing", 1.)
+            },
+            cx,
+        );
+        report(&player, at("paused", 1.), cx);
+        player.update(cx, |player, _| {
+            let now = Instant::now();
+            let sample = WatchSample {
+                state: "paused",
+                position: 1.,
+                duration: 200.,
+                is_advertisement: false,
+                listener_paused: false,
+                pause_requested: false,
+            };
+            for seconds in [0, 6] {
+                player
+                    .watch
+                    .observe(&sample, now + Duration::from_secs(seconds));
+            }
+            assert!(player.stopped() && player.is_loading());
+        });
+        state.update(cx, |state, _| {
+            let id = "33333333-3333-4333-8333-333333333333";
+            state.accounts = Some(AccountsSnapshot {
+                accounts: vec![AccountSummary {
+                    id: id.into(),
+                    webkit_profile_id: "44444444-4444-4444-8444-444444444444".into(),
+                    display_name: "Example".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+                ..Default::default()
+            });
+            state.switch_account(Some(id.into())).unwrap();
+        });
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.toggle(cx);
+            assert!(player.listener_paused && !player.is_loading());
+        });
+        assert_eq!(told(&player, cx), [Command::Pause { generation: 1 }]);
+
+        // If a lease request is still in flight, pause its intention without inventing a
+        // generation or sending a command for the previous one.
+        player.update(cx, |player, cx| {
+            player.generation = None;
+            player.awaiting_start = true;
+            player.listener_paused = false;
+            player.progress = None;
+            player.toggle(cx);
+            assert!(player.listener_paused && !player.is_loading());
+            assert!(player.generation.is_none());
+        });
+        assert!(told(&player, cx).is_empty());
+    }
+
+    #[gpui::test]
     fn manual_service_fixture_waits_for_the_explicit_lease_answer(cx: &mut gpui::TestAppContext) {
         let (_, player) = playing_one(cx);
         player.update(cx, |player, cx| {
@@ -2903,6 +3277,122 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[gpui::test]
+    fn pause_sleep_and_toggle_revoke_a_waiting_page_play(cx: &mut gpui::TestAppContext) {
+        use goosic_gpui::state::Order;
+        use goosic_gpui::web_host::protocol::Reader;
+        use goosic_protocol::{
+            AccountSummary, AccountsSnapshot, CatalogItem, CatalogItemKind, CatalogPage,
+        };
+        use goosic_shell_support::navigation::EntityReference;
+
+        for control in 0..5 {
+            let (state, player) = playing_one(cx);
+            let request_id = state.update(cx, |state, _| {
+                let id = "11111111-1111-4111-8111-111111111111";
+                state.accounts = Some(AccountsSnapshot {
+                    active_account_id: Some(id.into()),
+                    epoch: 1,
+                    accounts: vec![AccountSummary {
+                        id: id.into(),
+                        webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
+                        display_name: "Example".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                state.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                state.take_orders();
+                state.play_entity(
+                    EntityReference::Playlist("PL1".into()),
+                    "Example".into(),
+                    false,
+                );
+                state
+                    .take_orders()
+                    .into_iter()
+                    .find_map(|order| match order {
+                        Order::Host(Command::Read {
+                            request_id,
+                            reader: Reader::Browse { .. },
+                            ..
+                        }) => Some(request_id),
+                        _ => None,
+                    })
+                    .expect("a delayed page request")
+            });
+            player.update(cx, |player, cx| match control {
+                // The minute timer may fire after the previous song stopped, before a read arrives.
+                0 => player.pause(cx),
+                // The non-Mac sleep detector calls mark_sleep without pausing a loading page.
+                1 => player.mark_sleep(cx),
+                2 => {
+                    player.progress = Some(at("playing", 5.));
+                    player.toggle(cx);
+                    assert!(player.listener_paused);
+                }
+                // Accepted native commands are direct transport now, not a toggle.
+                _ => {
+                    let pause = control == 3;
+                    player.progress = Some(at(if pause { "playing" } else { "paused" }, 5.));
+                    player.listener_paused = !pause;
+                    player.state.update(cx, |state, _| {
+                        state.player = Some(PlaybackState {
+                            account_id: state.accounts.as_ref().unwrap().active_account_id.clone(),
+                            owner: Owner::OfficialWebView,
+                            generation: 1,
+                            sample_sequence: 1,
+                        });
+                    });
+                    player.pressed(
+                        1,
+                        if pause {
+                            MediaCommand::Pause {}
+                        } else {
+                            MediaCommand::Play {}
+                        },
+                        cx,
+                    );
+                    assert_eq!(player.listener_paused, pause, "native command was accepted");
+                }
+            });
+            state.update(cx, |state, _| {
+                state.hear(Event::Page {
+                    request_id,
+                    page: Box::new(CatalogPage {
+                        tracks: vec![CatalogItem {
+                            kind: CatalogItemKind::Song,
+                            id: "delayed".into(),
+                            title: "Delayed".into(),
+                            subtitle: String::new(),
+                            artist: None,
+                            artist_id: None,
+                            album: None,
+                            album_id: None,
+                            duration: None,
+                            thumbnail: None,
+                            video_id: Some("delayed".into()),
+                            explicit: false,
+                            color: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    entries: vec![Some("1".into())],
+                    cursor: None,
+                });
+                assert_eq!(state.rows().len(), 1, "navigation may still finish");
+                assert!(state.queue().entries.is_empty());
+                assert!(!state
+                    .take_orders()
+                    .iter()
+                    .any(|order| matches!(order, Order::Play(_))));
+            });
         }
     }
 

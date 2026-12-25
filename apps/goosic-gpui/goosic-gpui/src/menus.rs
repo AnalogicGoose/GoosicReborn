@@ -193,6 +193,10 @@ impl Menus {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     pub fn open(
         &mut self,
         kind: Kind,
@@ -226,6 +230,16 @@ impl Menus {
         });
         self.opened += 1;
         cx.notify();
+    }
+
+    /// A dialog opened by a menu item must return to the menu's original trigger, not to the
+    /// menu's own keyboard handle (the menu disappears when that item is chosen).
+    pub fn focus_before_dialog(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        if self.open.is_some() && self.keyboard.is_focused(window) {
+            self.focus.clone()
+        } else {
+            window.focused(cx)
+        }
     }
 
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,9 +397,8 @@ impl Menus {
             if let From::Row(row) = from {
                 if state.can_edit_page() {
                     if !state.is_reordered() {
-                        let count = state.page.as_ref().map_or(0, |page| page.tracks.len());
-                        // A row that has gone is after the last.
-                        let place = state.place_of(row).unwrap_or(count);
+                        // A vanished row, missing target identity or incomplete end cannot be moved.
+                        let place = state.place_of(row);
                         let shift = |up: bool| {
                             let row = row.clone();
                             asks(&self.state, move |state| {
@@ -397,11 +410,15 @@ impl Menus {
                         menu = menu
                             .item(
                                 item("row-up", "Move Up", Icon::ChevronUpDown, shift(true))
-                                    .disabled(place == 0),
+                                    .disabled(!place.is_some_and(|place| {
+                                        state.can_move_in_page_playlist(place, true)
+                                    })),
                             )
                             .item(
                                 item("row-down", "Move Down", Icon::ChevronDown, shift(false))
-                                    .disabled(place + 1 >= count),
+                                    .disabled(!place.is_some_and(|place| {
+                                        state.can_move_in_page_playlist(place, false)
+                                    })),
                             );
                     }
                     let row = row.clone();
@@ -419,11 +436,25 @@ impl Menus {
             }
         }
         menu = self.navigation(menu.item(MenuItem::separator()), track);
+        let link = ShellState::link_for(track);
+        if let (Some(scope), Some(kept)) = (
+            state.inbox_profile(),
+            goosic_shell_support::listening_inbox::link(&link),
+        ) {
+            menu = menu.item(item(
+                "save-to-inbox",
+                "Save to Listening Inbox…",
+                Icon::Library,
+                chooses(&self.choose, move || {
+                    Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
+                }),
+            ));
+        }
         menu.item(item(
             "copy-link",
             "Copy Link",
             Icon::Link,
-            copies(&self.state, ShellState::link_for(track)),
+            copies(&self.state, link),
         ))
     }
 
@@ -498,12 +529,27 @@ impl Menus {
             _ => {}
         }
         match ShellState::link_for_entity(entity) {
-            Some(link) => menu.item(item(
-                "copy-link",
-                "Copy Link",
-                Icon::Link,
-                copies(&self.state, link),
-            )),
+            Some(link) => {
+                if let (Some(scope), Some(kept)) = (
+                    state.inbox_profile(),
+                    goosic_shell_support::listening_inbox::link(&link),
+                ) {
+                    menu = menu.item(item(
+                        "save-to-inbox",
+                        "Save to Listening Inbox…",
+                        Icon::Library,
+                        chooses(&self.choose, move || {
+                            Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
+                        }),
+                    ));
+                }
+                menu.item(item(
+                    "copy-link",
+                    "Copy Link",
+                    Icon::Link,
+                    copies(&self.state, link),
+                ))
+            }
             None => menu,
         }
     }
@@ -621,7 +667,16 @@ impl Menus {
                 panel(|| Choice::ImportLyrics),
             ));
         }
-        menu.item(item(
+        menu.item(
+            item(
+                "quick-actions",
+                "Quick Actions…",
+                Icon::Search,
+                panel(|| Choice::Shortcut(crate::shortcuts::Shortcut::QuickActions)),
+            )
+            .shortcut(crate::shortcuts::hint("K")),
+        )
+        .item(item(
             "show-lyrics",
             "Lyrics",
             Icon::Lyrics,
@@ -748,6 +803,14 @@ impl Menus {
                 );
             }
         }
+        if let Some(scope) = state.inbox_profile() {
+            menu = menu.item(item(
+                "listening-inbox",
+                "Listening Inbox…",
+                Icon::Library,
+                chooses(&self.choose, move || Choice::Ask(Ask::Inbox(scope, None))),
+            ));
+        }
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut menu = menu.item(
             item(
@@ -870,11 +933,12 @@ impl Menus {
         let set = |minutes: Option<u64>, at_end: bool| -> Act {
             let (state, player) = (self.state.clone(), self.player.clone());
             Rc::new(move |_, cx| {
-                state.update(cx, |state, cx| {
-                    state.set_sleep_at_end_of_song(at_end);
-                    cx.notify();
-                });
-                player.update(cx, |player, cx| player.set_sleep_timer(minutes, cx));
+                crate::quick_actions::set_sleep(
+                    crate::quick_actions::Sleep::from_parts(minutes, at_end),
+                    &state,
+                    &player,
+                    cx,
+                );
             })
         };
         let mut menu = menu;

@@ -1,22 +1,42 @@
-//! Whether this computer is running on external power or battery.
+//! Power policy: the battery source on Windows/Linux, and the native system Low Power Mode on Mac.
 //!
-//! Used by Auto performance mode (live) and Auto graphics selection (at startup). When a platform
-//! cannot report its power state, it defaults to [`PowerSource::Ac`] so desktop machines and
-//! unsupported environments never lose visual quality or hardware acceleration.
+//! Auto graphics uses a launch-time power source on Windows/Linux and Intel Macs only.
+//! Unknown power state defaults to normal visual quality.
 
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
 use gpui::{App, Global};
 
 /// How often the shell polls power state in the background.
+#[cfg(not(target_os = "macos"))]
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// External power versus running on battery.
+/// The platform power signal used for automatic performance.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum PowerSource {
     #[default]
     Ac,
     Battery,
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    SystemLowPower,
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    SystemNormal,
+}
+
+impl PowerSource {
+    pub fn auto_performance(self) -> bool {
+        matches!(self, Self::Battery | Self::SystemLowPower)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn source_for_system_mode(mode: gpui::PowerMode) -> PowerSource {
+    if mode == gpui::PowerMode::LowPower {
+        PowerSource::SystemLowPower
+    } else {
+        PowerSource::SystemNormal
+    }
 }
 
 /// The current power source kept as a GPUI global so views update only when it changes.
@@ -32,8 +52,8 @@ impl Power {
         cx.try_global().copied().unwrap_or_default()
     }
 
-    pub fn on_battery(cx: &App) -> bool {
-        Self::get(cx).source == PowerSource::Battery
+    pub fn auto_performance(cx: &App) -> bool {
+        Self::get(cx).source.auto_performance()
     }
 
     fn take(self, cx: &mut App) {
@@ -44,6 +64,7 @@ impl Power {
 }
 
 /// Installs the initial power source and begins watching for changes in the background.
+#[cfg(not(target_os = "macos"))]
 pub fn start(cx: &mut App, initial: PowerSource) {
     cx.set_global(Power { source: initial });
     cx.spawn(async move |cx| loop {
@@ -54,7 +75,67 @@ pub fn start(cx: &mut App, initial: PowerSource) {
     .detach();
 }
 
+/// macOS already observes NSProcessInfoPowerStateDidChangeNotification inside GPUI.
+/// No second observer, subprocess or timer. The power signal is independent of transport.
+#[cfg(target_os = "macos")]
+pub fn start(cx: &mut App, _initial: PowerSource) {
+    cx.refresh_power_mode();
+    cx.set_global(Power {
+        source: source_for_system_mode(cx.power_mode()),
+    });
+    cx.on_power_mode_change(apply_native_mode).detach();
+    cx.on_system_wake(again).detach();
+}
+
+#[cfg(target_os = "macos")]
+pub fn again(cx: &mut App) {
+    cx.refresh_power_mode();
+    apply_native_mode(cx);
+}
+
+#[cfg(target_os = "macos")]
+fn apply_native_mode(cx: &mut App) {
+    apply_visual_source(source_for_system_mode(cx.power_mode()), cx);
+}
+
+// The mini player can outlive the main Shell on Mac. Apply the theme at app scope,
+// so power events do not depend on a main-window observer being alive.
+#[cfg(any(target_os = "macos", test))]
+fn apply_visual_source(source: PowerSource, cx: &mut App) {
+    let next = Power { source };
+    if next != Power::get(cx) {
+        next.take(cx);
+        if cx.try_global::<goosic_gpui_kit::Theme>().is_some() {
+            crate::appearance::changed(cx);
+        }
+    }
+}
+
+/// Injects a synthetic platform power signal through the production theme path.
+#[cfg(test)]
+pub(crate) fn simulate_auto_power(active: bool, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    apply_visual_source(
+        if active {
+            PowerSource::SystemLowPower
+        } else {
+            PowerSource::SystemNormal
+        },
+        cx,
+    );
+    #[cfg(not(target_os = "macos"))]
+    Power {
+        source: if active {
+            PowerSource::Battery
+        } else {
+            PowerSource::Ac
+        },
+    }
+    .take(cx);
+}
+
 /// Reads the power source again in the background (for example when a window becomes active).
+#[cfg(not(target_os = "macos"))]
 pub fn again(cx: &mut App) {
     let read_task = cx.background_executor().spawn(async { read() });
     cx.spawn(async move |cx| {
@@ -85,7 +166,9 @@ pub fn read() -> PowerSource {
             let status = std::fs::read_to_string(path.join("status"))
                 .ok()
                 .map(|text| text.trim().to_owned());
+            let scope = std::fs::read_to_string(path.join("scope")).ok();
             Some(LinuxSupply {
+                device_scoped: scope.as_deref().is_some_and(|s| s.trim() == "Device"),
                 kind: kind.trim().to_owned(),
                 online,
                 status,
@@ -128,7 +211,15 @@ pub fn read() -> PowerSource {
     }
 }
 
-#[cfg(target_os = "macos")]
+// Apple Silicon uses the platform's default renderer and needs no launch-time battery lookup.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn read() -> PowerSource {
+    PowerSource::SystemNormal
+}
+
+// Intel dual-GPU launch selection keeps its existing startup semantics. This runs only once,
+// not on power change or activation; the live Mac theme follows the native OS mode.
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
 pub fn read() -> PowerSource {
     let output = std::process::Command::new("/usr/bin/pmset")
         .args(["-g", "batt"])
@@ -142,6 +233,7 @@ pub fn read() -> PowerSource {
 
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 struct LinuxSupply {
+    device_scoped: bool,
     kind: String,
     online: Option<bool>,
     status: Option<String>,
@@ -149,24 +241,36 @@ struct LinuxSupply {
 
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 fn classify_linux_supplies(supplies: &[LinuxSupply]) -> PowerSource {
-    let has_battery = supplies.iter().any(|supply| supply.kind == "Battery");
-    if !has_battery {
+    // Peripheral batteries and ports describe their own device, not the host.
+    let system = || supplies.iter().filter(|s| !s.device_scoped);
+    let batteries = || system().filter(|s| s.kind == "Battery");
+    if batteries().next().is_none() {
         return PowerSource::Ac;
     }
-    let has_mains = supplies.iter().any(|supply| supply.kind == "Mains");
-    if has_mains {
-        return if supplies
-            .iter()
-            .any(|supply| supply.kind == "Mains" && supply.online == Some(true))
-        {
-            PowerSource::Ac
-        } else {
-            PowerSource::Battery
-        };
+    let inputs = || {
+        system().filter(|s| {
+            matches!(
+                s.kind.as_str(),
+                "Mains"
+                    | "USB"
+                    | "USB_C"
+                    | "USB_PD"
+                    | "USB_PD_DRP"
+                    | "USB_DCP"
+                    | "USB_CDP"
+                    | "USB_ACA"
+                    | "Wireless"
+            )
+        })
+    };
+    if inputs().any(|s| s.online == Some(true))
+        || batteries().any(|s| s.status.as_deref() == Some("Charging"))
+    {
+        return PowerSource::Ac;
     }
-    if supplies
-        .iter()
-        .any(|supply| supply.kind == "Battery" && supply.status.as_deref() == Some("Discharging"))
+    // A missing or unreadable online attribute is unknown, not evidence of disconnection.
+    if batteries().any(|s| s.status.as_deref() == Some("Discharging"))
+        || (inputs().next().is_some() && inputs().all(|s| s.online == Some(false)))
     {
         PowerSource::Battery
     } else {
@@ -174,7 +278,7 @@ fn classify_linux_supplies(supplies: &[LinuxSupply]) -> PowerSource {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(test, all(target_os = "macos", not(target_arch = "aarch64"))))]
 fn parse_pmset(output: &str) -> PowerSource {
     if output.contains("'Battery Power'") {
         PowerSource::Battery
@@ -189,6 +293,7 @@ mod tests {
 
     fn supply(kind: &str, online: Option<bool>, status: Option<&str>) -> LinuxSupply {
         LinuxSupply {
+            device_scoped: false,
             kind: kind.to_owned(),
             online,
             status: status.map(str::to_owned),
@@ -224,6 +329,101 @@ mod tests {
             classify_linux_supplies(&[supply("Battery", None, Some("Charging"))]),
             PowerSource::Ac
         );
+    }
+
+    #[test]
+    fn usb_c_power_beats_an_offline_barrel_jack() {
+        for kind in ["USB_C", "USB_PD", "USB_PD_DRP", "USB"] {
+            assert_eq!(
+                classify_linux_supplies(&[
+                    supply("Mains", Some(false), None),
+                    supply(kind, Some(true), None),
+                    supply("Battery", None, Some("Charging")),
+                ]),
+                PowerSource::Ac,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_mains_falls_back_to_battery_evidence_or_ac() {
+        for (status, expected) in [
+            (Some("Full"), PowerSource::Ac),
+            (Some("Charging"), PowerSource::Ac),
+            (Some("Discharging"), PowerSource::Battery),
+            (None, PowerSource::Ac),
+        ] {
+            assert_eq!(
+                classify_linux_supplies(&[
+                    supply("Mains", None, None),
+                    supply("Battery", None, status),
+                ]),
+                expected,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discharge_ignores_online_peripheral_input_and_unknown_input_types() {
+        let mut peripheral = supply("USB_C", Some(true), None);
+        peripheral.device_scoped = true;
+        assert_eq!(
+            classify_linux_supplies(&[
+                peripheral,
+                supply("Unrecognized", Some(true), None),
+                supply("Battery", None, Some("Discharging")),
+            ]),
+            PowerSource::Battery
+        );
+    }
+
+    #[test]
+    fn native_system_mode_maps_to_visual_policy_only() {
+        assert_eq!(
+            source_for_system_mode(gpui::PowerMode::LowPower),
+            PowerSource::SystemLowPower
+        );
+        assert_eq!(
+            source_for_system_mode(gpui::PowerMode::Unknown),
+            PowerSource::SystemNormal
+        );
+        assert_eq!(
+            source_for_system_mode(gpui::PowerMode::HighPower),
+            PowerSource::SystemNormal
+        );
+        assert_eq!(
+            source_for_system_mode(gpui::PowerMode::Balanced),
+            PowerSource::SystemNormal
+        );
+        use crate::preferences::PerformanceMode;
+        for source in [PowerSource::SystemLowPower, PowerSource::SystemNormal] {
+            assert_eq!(
+                PerformanceMode::Auto.is_active(source),
+                source == PowerSource::SystemLowPower
+            );
+            assert!(PerformanceMode::On.is_active(source));
+            assert!(!PerformanceMode::Off.is_active(source));
+        }
+    }
+
+    #[gpui::test]
+    fn native_visual_change_does_not_require_a_main_window(cx: &mut gpui::TestAppContext) {
+        use crate::preferences::Preferences;
+        use goosic_gpui_kit::Theme;
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            cx.set_global(Power {
+                source: PowerSource::SystemNormal,
+            });
+            cx.set_global(crate::appearance::theme(true, None, cx));
+            assert!(!cx.global::<Theme>().performance);
+            apply_visual_source(PowerSource::SystemLowPower, cx);
+            assert!(cx.global::<Theme>().performance);
+            apply_visual_source(PowerSource::SystemNormal, cx);
+            assert!(!cx.global::<Theme>().performance);
+        });
     }
 
     #[test]
