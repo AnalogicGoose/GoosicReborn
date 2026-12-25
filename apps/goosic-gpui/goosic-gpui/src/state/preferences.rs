@@ -50,8 +50,7 @@ impl ShellState {
         let place = match settings.start_page.as_str() {
             "library" => Place::parse(Route::Library.raw_value()),
             "liked" => Some(liked_music_place()),
-            "last" => Place::parse(&settings.last_route)
-                .filter(|place| *place != Place::Route(Route::Search)),
+            "last" => reopened(&settings.last_route),
             _ => None,
         };
         place
@@ -66,13 +65,14 @@ impl ShellState {
 
     /// The service remembers which of the sidebar's own pages was last on screen.
     pub(super) fn remember_route(&mut self) {
-        let route = self.route.clone();
-        let known = Route::from_raw(&route).is_some_and(|route| route != Route::Settings);
+        let Some(route) = Place::parse(&self.route).as_ref().and_then(remembered) else {
+            return;
+        };
         let new = self
             .settings
             .as_ref()
             .is_some_and(|settings| settings.last_route != route);
-        if self.started && known && new {
+        if self.started && new {
             self.set(PreferencesPatch {
                 last_route: Some(route),
                 ..Default::default()
@@ -190,6 +190,28 @@ impl ShellState {
     }
 }
 
+/// How `lastRoute` keeps Liked Music: the word 0.4 wrote for it, which an upgrade still holds.
+const LIKED: &str = "liked";
+
+/// What `lastRoute` keeps for `place`, when it is one of the sidebar's own pages. Search and
+/// Settings are left out, so leaving either reopens the page before it, as in 0.4.
+fn remembered(place: &Place) -> Option<String> {
+    match place {
+        Place::Route(Route::Search | Route::Settings) => None,
+        Place::Route(_) | Place::Library(_) | Place::History => Some(place.key()),
+        _ if place.is_liked_music() => Some(LIKED.into()),
+        _ => None,
+    }
+}
+
+/// The page `lastRoute` reopens, if it is one Goosic remembers.
+fn reopened(raw: &str) -> Option<Place> {
+    if raw == LIKED {
+        return Some(liked_music_place());
+    }
+    Place::parse(raw).filter(|place| remembered(place).is_some())
+}
+
 fn hold(settings: &mut SettingsSnapshot, patch: &PreferencesPatch) {
     macro_rules! take {
         ($($name:ident),+) => {
@@ -211,4 +233,64 @@ fn hold(settings: &mut SettingsSnapshot, patch: &PreferencesPatch) {
         reduce_motion,
         update_channel
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Section;
+    use super::*;
+    use goosic_shell_support::navigation::{EntityReference, SearchFilter};
+
+    #[test]
+    fn every_page_of_the_sidebar_reopens_where_it_was_left() {
+        let mut pages: Vec<Place> = [
+            Route::Home,
+            Route::Explore,
+            Route::Charts,
+            Route::MoodsAndGenres,
+            Route::NewReleases,
+        ]
+        .into_iter()
+        .map(Place::Route)
+        .collect();
+        pages.extend(Section::ALL.map(Place::Library));
+        pages.push(Place::History);
+        pages.push(liked_music_place());
+        for page in pages {
+            let kept = remembered(&page).expect("a sidebar page is remembered");
+            assert_eq!(reopened(&kept), Some(page));
+        }
+    }
+
+    #[test]
+    fn liked_music_is_kept_as_04_kept_it() {
+        assert_eq!(remembered(&liked_music_place()).as_deref(), Some("liked"));
+        assert_eq!(reopened("liked"), Some(liked_music_place()));
+        assert_eq!(reopened("history"), Some(Place::History));
+        assert_eq!(
+            reopened("library"),
+            Some(Place::Library(Section::Playlists))
+        );
+    }
+
+    #[test]
+    fn search_settings_and_what_a_card_opened_are_not_remembered() {
+        let passing = [
+            Place::Route(Route::Search),
+            Place::Route(Route::Settings),
+            Place::Search {
+                query: "abba".into(),
+                filter: SearchFilter::ALL[0],
+            },
+            Place::Entity {
+                entity: EntityReference::Album("MPREb_1".into()),
+                title: "Arrival".into(),
+            },
+        ];
+        for place in passing {
+            assert_eq!(remembered(&place), None, "{place:?}");
+            assert_eq!(reopened(&place.key()), None, "{place:?}");
+        }
+        assert_eq!(reopened(""), None);
+    }
 }
