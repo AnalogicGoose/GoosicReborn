@@ -34,11 +34,13 @@ use crate::page_art::{self, Behind, Room};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
 use crate::queue_panel::QueuePanel;
+use crate::quick_actions::{self, QuickActions};
 use crate::search::{self, Search};
 use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
 use crate::sidebar::{self, Destination, Form, Sidebar, Who};
+use crate::workspace_layout::WorkspaceLayout;
 
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -60,6 +62,7 @@ pub enum Panel {
 #[derive(PartialEq, Eq)]
 struct Playing {
     song: Option<(String, Option<String>)>,
+    artwork_request: u64,
     playing: bool,
     can_toggle: bool,
 }
@@ -69,6 +72,7 @@ impl Playing {
         let song = player.song.as_ref();
         Self {
             song: song.map(|song| (song.video_id.clone(), song.thumbnail.clone())),
+            artwork_request: player.artwork_request(),
             playing: player.is_playing(),
             can_toggle: player.can_toggle(),
         }
@@ -81,6 +85,8 @@ pub struct Shell {
     player: Entity<Player>,
     /// What the page was last built from.
     playing: Playing,
+    /// Album pages only rebuild when their visible ordinal or minutes change.
+    album_spine_stamp: Option<(Option<usize>, Option<u64>)>,
     /// The page the scroll position belongs to.
     shown: String,
     /// The picture of the album, playlist or artist on screen.
@@ -88,6 +94,7 @@ pub struct Shell {
     about_open: bool,
     docked: bool,
     expanded: bool,
+    workspace_layout: WorkspaceLayout,
     volume_open: Entity<bool>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
@@ -95,11 +102,15 @@ pub struct Shell {
     search: Entity<Search>,
     menus: Entity<Menus>,
     dialog: Option<Entity<Dialog>>,
+    quick: Option<Entity<QuickActions>>,
+    quick_return: Option<FocusHandle>,
     full: Entity<FullPlayer>,
     full_open: bool,
     /// What the side panel last showed, drawn while it closes.
     last_panel: Panel,
     backdrop: Backdrop,
+    backgrounds: Entity<crate::backgrounds::Backgrounds>,
+    song_photos: Entity<crate::backgrounds::Backgrounds>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// What the theme was last made from: the system's own appearance and the settings.
@@ -194,14 +205,19 @@ impl Render for Layer {
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
 /// docking width, which restores that side's default.
 /// TODO(contract C2): the shared window layout rule, with the side panel, replaces this.
-fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool) {
+fn after_resize(
+    width: Pixels,
+    was_docked: bool,
+    expanded: bool,
+    layout: WorkspaceLayout,
+) -> (bool, bool) {
     let docked = width >= Size::SIDEBAR_DOCKS_FROM;
     (
         docked,
         if docked == was_docked {
             expanded
         } else {
-            docked
+            layout.sidebar_default(docked)
         },
     )
 }
@@ -226,6 +242,9 @@ impl Shell {
         let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
         let full = cx.new(|cx| FullPlayer::new(state.clone(), player.clone(), choose, cx));
         let find = cx.new(|cx| TextField::new(cx, "Find in playlist", "Find in playlist"));
+        let backgrounds = crate::backgrounds::Backgrounds::shared(cx);
+        let song_photos = crate::backgrounds::Backgrounds::song_shared(cx);
+        song_photos.update(cx, |photos, cx| photos.sync_song(&state, &player, cx));
 
         let system_dark = appearance::system_dark(window);
         let initial_settings = state.read(cx).settings.clone();
@@ -237,12 +256,27 @@ impl Shell {
         cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
+            cx.observe(&backgrounds, |_, _, cx| cx.notify()),
+            cx.observe(&song_photos, |_, _, cx| cx.notify()),
+            cx.observe_global::<crate::preferences::Kept>(|shell, cx| {
+                if shell.workspace_layout
+                    != crate::preferences::Preferences::get(cx).workspace_layout
+                {
+                    cx.notify();
+                }
+            }),
             cx.observe(&player, |shell, player, cx| {
+                shell
+                    .song_photos
+                    .update(cx, |photos, cx| photos.sync_song(&shell.state, &player, cx));
                 let playing = Playing::of(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
                     && shell.at(cx) == Route::Settings.raw_value();
-                if shell.playing != playing || counted {
+                let stamp = shell.album_spine(cx).map(|spine| spine.display_stamp());
+                let changed_spine = shell.album_spine_stamp != stamp;
+                shell.album_spine_stamp = stamp;
+                if shell.playing != playing || counted || changed_spine {
                     shell.playing = playing;
                     cx.notify();
                 }
@@ -296,6 +330,7 @@ impl Shell {
             cx.on_focus_lost(window, Self::focus_lost),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
+        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bar_layer = Layer::new(Self::player_bar, Some(&player), cx);
@@ -305,11 +340,13 @@ impl Shell {
             state,
             player,
             playing,
+            album_spine_stamp: None,
             shown,
             art: Bleed::default(),
             about_open: false,
             docked,
-            expanded: docked,
+            expanded: workspace_layout.sidebar_default(docked),
+            workspace_layout,
             volume_open,
             panel: None,
             queue,
@@ -317,10 +354,14 @@ impl Shell {
             search,
             menus,
             dialog: None,
+            quick: None,
+            quick_return: None,
             full,
             full_open: false,
             last_panel: Panel::Lyrics,
             backdrop: Backdrop::default(),
+            backgrounds,
+            song_photos,
             find,
             system_dark,
             themed_by,
@@ -345,7 +386,8 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         #[cfg(target_os = "macos")]
-        window.on_window_should_close(cx, |window, _| {
+        window.on_window_should_close(cx, |window, cx| {
+            crate::backgrounds::Backgrounds::dismiss_hidden_previews(cx);
             crate::mac::put_away(window);
             false
         });
@@ -479,9 +521,19 @@ impl Shell {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        self.song_photos.update(cx, |photos, cx| {
+            photos.sync_song(&self.state, &self.player, cx)
+        });
+        if self.shown == Route::Settings.raw_value() && self.at(cx) != Route::Settings.raw_value() {
+            // A requested new route already hides Settings, even if it has not loaded.
+            self.backgrounds
+                .update(cx, |backgrounds, cx| backgrounds.dismiss_preview(cx));
+            self.song_photos
+                .update(cx, |photos, cx| photos.dismiss_preview(cx));
+        }
         let state = self.state.read(cx);
         if state.route != self.shown {
-            self.shown = state.route.clone();
+            self.shown = self.state.read(cx).route.clone();
             self.about_open = false;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.find.update(cx, |field, cx| field.set_text("", cx));
@@ -640,11 +692,31 @@ impl Shell {
         if matches!(ask, Ask::NewPlaylist(_)) && !self.state.read(cx).signed_in() {
             return self.say("Sign in to make playlists.".into(), cx);
         }
+        self.finish_quick(None, window, cx);
+        let opener = self
+            .menus
+            .read(cx)
+            .focus_before_dialog(window, cx)
+            .map(|focus| focus.downgrade());
+        let owner = window.window_handle();
+        let was_full = self.full_open;
         let shell = cx.entity().downgrade();
         let close = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |shell, cx| {
                 shell.dialog = None;
-                shell.take_focus(window, cx);
+                if window.window_handle() == owner {
+                    if let Some(opener) = opener
+                        .as_ref()
+                        .and_then(|focus| focus.upgrade())
+                        .filter(|focus| shell.full_open == was_full && focus.is_rendered(window))
+                    {
+                        window.focus(&opener, cx);
+                    } else {
+                        shell.take_focus(window, cx);
+                    }
+                }
+                // Never put this shell's focus into another window. If the owner is still
+                // present, its ordinary focus-lost handler restores its visible face on redraw.
                 cx.notify();
             });
         });
@@ -668,7 +740,10 @@ impl Shell {
     fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.dialog {
             Some(dialog) => dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx)),
-            None => self.take_focus(window, cx),
+            None => match &self.quick {
+                Some(quick) => quick.update(cx, |quick, cx| quick.take_focus(window, cx)),
+                None => self.take_focus(window, cx),
+            },
         }
     }
 
@@ -734,7 +809,61 @@ impl Shell {
         .detach();
     }
 
+    fn open_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.menus.read(cx).is_open() || self.quick.is_some() {
+            return;
+        }
+        self.quick_return = window.focused(cx);
+        let shell = cx.entity().downgrade();
+        let finish = Rc::new(move |action, window: &mut Window, cx: &mut gpui::App| {
+            let _ = shell.update(cx, |shell, cx| shell.finish_quick(action, window, cx));
+        });
+        let state = self.state.clone();
+        let player = self.player.clone();
+        self.quick = Some(cx.new(|cx| QuickActions::new(state, player, finish, window, cx)));
+        cx.notify();
+    }
+
+    fn finish_quick(
+        &mut self,
+        action: Option<quick_actions::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick.take().is_none() {
+            return;
+        }
+        if let Some(before) = self.quick_return.take() {
+            window.focus(&before, cx);
+        } else {
+            self.take_focus(window, cx);
+        }
+        cx.notify();
+        // Recheck the live model, then take the same path as the player's own menu and keys.
+        if let Some(action) =
+            action.filter(|a| a.available(&self.state.read(cx), &self.player.read(cx), cx))
+        {
+            match action {
+                quick_actions::Action::Key(key) => self.press(key, window, cx),
+                quick_actions::Action::Sleep(sleep) => {
+                    quick_actions::set_sleep(sleep, &self.state, &self.player, cx)
+                }
+            }
+        }
+    }
+
     pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        // Native menu-bar actions must not operate the window under a question or palette.
+        // System media controls have a separate, intentional path.
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.quick.is_some() {
+            if pressed == Shortcut::QuickActions {
+                self.finish_quick(None, window, cx);
+            }
+            return;
+        }
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -766,6 +895,10 @@ impl Shell {
                             .toggle_rating(&song, goosic_gpui::web_host::protocol::Rating::Like);
                     });
                 }
+            }
+            Shortcut::QuickActions => {
+                // From More, the menu has to return its focus before the palette takes it.
+                cx.defer_in(window, |shell, window, cx| shell.open_quick(window, cx));
             }
             Shortcut::Search => {
                 self.leave_full(window, cx);
@@ -812,6 +945,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Both overlays own the keyboard; unhandled text still needs the platform input method.
+        if self.dialog.is_some() || self.quick.is_some() {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             if self.full_open {
@@ -931,6 +1068,53 @@ impl Shell {
         .collect()
     }
 
+    /// A read-only map from canonical album rows and the last accepted progress.
+    /// This is also called on player samples, but only on an album page and it only
+    /// invalidates the page when the displayed ordinal or minute actually changes.
+    fn album_spine(&self, cx: &gpui::App) -> Option<goosic_shell_support::album_spine::AlbumSpine> {
+        let state = self.state.read(cx);
+        let place = Place::parse(&state.route)?;
+        if !matches!(
+            place,
+            Place::Entity {
+                entity: EntityReference::Album(_),
+                ..
+            }
+        ) {
+            return None;
+        }
+        let page = state.page.as_ref()?;
+        let player = self.player.read(cx);
+        let queue = state.queue();
+        let ids: Vec<_> = queue
+            .entries
+            .iter()
+            .map(|entry| {
+                state
+                    .queue_track(*entry)
+                    .map(|track| track.video_id.as_str())
+            })
+            .collect();
+        let album_queue = goosic_shell_support::album_spine::AlbumQueue {
+            snapshot: &queue,
+            video_ids: &ids,
+            route: &state.route,
+        };
+        let mut media = player.snapshot(cx);
+        // The normal seek thumb is optimistic. Only use accepted sample position here.
+        if let Some(progress) = player.progress.as_ref() {
+            media.current_time = progress.position;
+        }
+        let confirmed =
+            !(player.problem.is_some() || state.account_busy() || state.session_expired);
+        Some(goosic_shell_support::album_spine::project(
+            &page.tracks,
+            !page.truncated && state.next_cursor.is_none() && page.all_tracks_id.is_none(),
+            Some(&album_queue),
+            confirmed.then_some(&media),
+        ))
+    }
+
     /// The page, with what floats over its top.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
@@ -976,17 +1160,53 @@ impl Shell {
 
         let key = self.at(cx);
         let settings_page = if key == Route::Settings.raw_value() {
-            settings::page(&self.state, insets, &choose, &theme, window, cx)
+            settings::page(
+                &self.state,
+                &self.backgrounds,
+                &self.song_photos,
+                insets,
+                &choose,
+                &theme,
+                window,
+                cx,
+            )
         } else {
             Vec::new()
         };
-        let artwork = {
-            let settings = self.state.read(cx).settings.as_ref();
-            let wanted = settings.is_none_or(|settings| settings.artwork_background);
-            let song = self.player.read(cx).song.as_ref().filter(|_| wanted);
-            song.and_then(|song| song.thumbnail.clone())
+        let (artwork, scope, request) = {
+            let state = self.state.read(cx);
+            let wanted = state
+                .settings
+                .as_ref()
+                .is_none_or(|settings| settings.artwork_background);
+            let player = self.player.read(cx);
+            let artwork = player
+                .song
+                .as_ref()
+                .filter(|_| wanted)
+                .and_then(|song| song.thumbnail.clone());
+            (
+                artwork,
+                crate::artwork::visual_scope(state),
+                player.artwork_request(),
+            )
         };
-        self.backdrop.show(artwork.as_deref(), window, cx);
+        let photos = if self.song_photos.read(cx).custom() {
+            self.song_photos.clone()
+        } else {
+            self.backgrounds.clone()
+        };
+        let custom_browsing = crate::backgrounds::browsing_route(&key) && photos.read(cx).custom();
+        // A custom photo is already a static appearance-specific RenderImage. Do not
+        // request a cover to hide behind it or schedule any extra animation.
+        self.backdrop.show_browsing(
+            scope.clone(),
+            crate::artwork_attempt::Request::Track(request),
+            artwork.as_deref(),
+            custom_browsing,
+            window,
+            cx,
+        );
         // An album, a playlist and an artist are drawn over their own picture's colours, from the
         // moment they are asked for. A collection with no cover, or whose cover never comes, is an
         // ordinary page.
@@ -1002,7 +1222,13 @@ impl Shell {
             Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
                 let cover = state.page.as_ref().filter(|_| settled);
                 let cover = cover.and_then(|page| page.cover()).map(str::to_owned);
-                let art = cover.as_deref();
+                let allowed = self.art.context(
+                    scope.clone(),
+                    crate::artwork_attempt::Request::Page(key.clone()),
+                    window,
+                    cx,
+                );
+                let art = cover.as_deref().filter(|_| allowed);
                 self.art
                     .show(art, Cut::Whole, |shell| &mut shell.art, window, cx);
             }
@@ -1010,7 +1236,19 @@ impl Shell {
                 let header = header.as_ref().filter(|_| settled);
                 let art = header.and_then(artist_hero::picture);
                 let (url, cut) = art.map_or((None, self.art.cut()), |(url, cut)| (Some(url), cut));
-                self.art.show(url, cut, |shell| &mut shell.art, window, cx);
+                let allowed = self.art.context(
+                    scope,
+                    crate::artwork_attempt::Request::Page(key.clone()),
+                    window,
+                    cx,
+                );
+                self.art.show(
+                    url.filter(|_| allowed),
+                    cut,
+                    |shell| &mut shell.art,
+                    window,
+                    cx,
+                );
             }
             _ => self.art.rest(window, cx),
         }
@@ -1104,6 +1342,8 @@ impl Shell {
             .song
             .as_ref()
             .map(|song| (song.video_id.as_str(), player.is_playing()));
+        let album_spine = self.album_spine(cx);
+        self.album_spine_stamp = album_spine.as_ref().map(|spine| spine.display_stamp());
         let showing = place
             .as_ref()
             .zip(state.page.as_ref())
@@ -1112,6 +1352,8 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: &rows,
+                album_spine: album_spine.as_ref(),
+                workspace_layout: self.workspace_layout,
                 sight: &self.sight,
                 kept,
                 busy,
@@ -1315,7 +1557,11 @@ impl Shell {
         let art_behind = (!over_art)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
-                self.backdrop.layer(tint)
+                if custom_browsing {
+                    photos.read(cx).layer(&theme)
+                } else {
+                    self.backdrop.layer(tint)
+                }
             })
             .flatten();
         scroller = if over_art || art_behind.is_some() {
@@ -1532,7 +1778,18 @@ impl Render for Shell {
         }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
-        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
+        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
+        if workspace_layout != self.workspace_layout {
+            self.workspace_layout = workspace_layout;
+            self.docked = width >= Size::SIDEBAR_DOCKS_FROM;
+            self.expanded = workspace_layout.sidebar_default(self.docked);
+            // Preserve route, queue, panel and scroll handles. Only old measured
+            // card positions are stale when the density changes.
+            self.sight.invalidate_measurements();
+        } else {
+            (self.docked, self.expanded) =
+                after_resize(width, self.docked, self.expanded, workspace_layout);
+        }
         let form = match (self.docked, self.expanded) {
             (true, true) => Form::Docked,
             (false, true) => Form::Overlay,
@@ -1716,6 +1973,7 @@ impl Render for Shell {
         )
         .children(full)
         .child(self.menus.clone())
+        .children(self.quick.clone())
         .children(self.dialog.clone())
         .children(
             self.notice
@@ -1744,11 +2002,39 @@ mod tests {
     #[test]
     fn the_sidebar_choice_holds_until_the_window_crosses_the_docking_width() {
         // Widening past the breakpoint expands; narrowing past it returns to the rail.
-        assert_eq!(after_resize(px(1008.), false, false), (true, true));
-        assert_eq!(after_resize(px(1007.), true, true), (false, false));
+        assert_eq!(
+            after_resize(px(1008.), false, false, WorkspaceLayout::Standard),
+            (true, true)
+        );
+        assert_eq!(
+            after_resize(px(1007.), true, true, WorkspaceLayout::Standard),
+            (false, false)
+        );
         // On one side of it, a collapse and an open overlay are both kept.
-        assert_eq!(after_resize(px(1300.), true, false), (true, false));
-        assert_eq!(after_resize(px(700.), false, true), (false, true));
+        assert_eq!(
+            after_resize(px(1300.), true, false, WorkspaceLayout::Standard),
+            (true, false)
+        );
+        assert_eq!(
+            after_resize(px(700.), false, true, WorkspaceLayout::Standard),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn compact_workspace_layout_defaults_to_the_rail_at_width_crossings() {
+        assert_eq!(
+            after_resize(px(1200.), false, true, WorkspaceLayout::Compact),
+            (true, false)
+        );
+        assert_eq!(
+            after_resize(px(800.), true, true, WorkspaceLayout::Compact),
+            (false, false)
+        );
+        assert_eq!(
+            after_resize(px(1300.), true, true, WorkspaceLayout::Compact),
+            (true, true)
+        );
     }
 
     fn song(name: &str) -> CatalogItem {
@@ -1798,6 +2084,7 @@ mod tests {
             crate::artwork::install(cx);
             crate::updater::install(cx);
             goosic_gpui_kit::init(cx);
+            quick_actions::init(cx);
             crate::preferences::Preferences::hold(cx);
             cx.set_global(Theme::new(false));
         });
@@ -1813,6 +2100,164 @@ mod tests {
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn personal_song_photo_observer_only_exposes_acknowledged_recording(cx: &mut TestAppContext) {
+        use crate::player::Progress;
+        use goosic_protocol::AccountsSnapshot;
+        let (shell, cx) = open(cx);
+        let (state, player, photos) = shell.read_with(cx, |shell, _| {
+            (
+                shell.state.clone(),
+                shell.player.clone(),
+                shell.song_photos.clone(),
+            )
+        });
+        state.update(cx, |state, cx| {
+            state.accounts = Some(AccountsSnapshot::default());
+            state.accounts_failed = false;
+            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
+                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
+            });
+            state.route = Route::Settings.raw_value().into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let track = Track::from_catalog(&song("Synthetic recording")).unwrap();
+        player.update(cx, |player, cx| player.show(Some(&track), cx));
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+        player.update(cx, |player, cx| {
+            player.accept(1, Progress::at("playing", 3.), cx)
+        });
+        cx.run_until_parked();
+        let revision = photos.read_with(cx, |photos, _| {
+            assert_eq!(photos.song_title(), Some("Synthetic recording"));
+            photos.revision()
+        });
+        let prior_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        player.update(cx, |player, cx| {
+            player.accept(2, Progress::at("playing", 4.), cx)
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert_eq!(revision, photos.revision()));
+        let after_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        // The known, matching profile must not cause new browsing or sidebar builds
+        // just because the song's position moved.
+        assert_eq!(prior_builds[0..2], after_builds[0..2]);
+
+        let mut ad = Progress::at("playing", 1.);
+        ad.advertisement = true;
+        player.update(cx, |player, cx| player.accept(3, ad, cx));
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+        player.update(cx, |player, cx| {
+            player.accept(4, Progress::at("playing", 5.), cx)
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| {
+            assert_eq!(photos.song_title(), Some("Synthetic recording"))
+        });
+        state.update(cx, |state, cx| {
+            state.accounts_failed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+    }
+
+    #[gpui::test]
+    fn workspace_layout_switch_preserves_route_queue_and_existing_player(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        let (state, player) =
+            shell.read_with(cx, |shell, _| (shell.state.clone(), shell.player.clone()));
+        state.update(cx, |state, cx| {
+            state.play_page(false);
+            // Synthetic queue fixture: discard the play order rather than involving a web host.
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (route, queue) = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
+        assert!(!queue.entries.is_empty());
+        for preset in [WorkspaceLayout::Compact, WorkspaceLayout::Standard] {
+            cx.update(|_, cx| {
+                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |s, _| {
+                assert_eq!(s.workspace_layout, preset);
+                assert_eq!(s.expanded, preset == WorkspaceLayout::Standard);
+                assert_eq!(s.player, player);
+                assert_eq!(s.state, state);
+            });
+            state.read_with(cx, |s, _| {
+                assert_eq!(s.route, route);
+                assert_eq!(s.queue(), queue);
+            });
+        }
+        cx.simulate_resize(gpui::size(px(700.), px(680.)));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| assert!(!s.docked && !s.expanded));
+    }
+
+    #[gpui::test]
+    fn workspace_layout_renders_distinct_density_and_keeps_the_card_accessible(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let title = "A long synthetic album title remains readable to a screen reader";
+        let mut album = song(title);
+        album.kind = CatalogItemKind::Album;
+        album.id = "MPREb_synthetic".into();
+        album.video_id = None;
+        let page = CatalogPage {
+            id: "home".into(),
+            title: "Home".into(),
+            shelves: vec![CatalogShelf {
+                id: "fixture".into(),
+                title: "Albums".into(),
+                items: vec![album],
+                layout: ShelfLayout::Cards,
+            }],
+            ..Default::default()
+        };
+        state.update(cx, |state, cx| {
+            state.route = Route::Home.raw_value().into();
+            state.page = Some(PageView::from_wire(&page));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (preset, expected) in [
+            (WorkspaceLayout::Standard, Size::CARD),
+            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
+        ] {
+            cx.update(|_, cx| {
+                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
+            });
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("catalog-card")
+                .expect("the album card is rendered");
+            assert_eq!(bounds.size.width, expected);
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert!(
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "ListItem" && node["aria"]["label"] == title
+                }),
+                "full title accessible in {preset:?}"
+            );
+        }
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.route, Route::Home.raw_value())
+        });
     }
 
     #[gpui::test]
@@ -1937,6 +2382,246 @@ mod tests {
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
         assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn keyboard_dialog_restores_the_settings_opener_or_falls_back_after_its_removal(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Settings, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let mut opener = None;
+        // Find the actual Settings button by keyboard navigation and the rendered AX name.
+        for _ in 0..128 {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let Some(focus) = tree["gpui_focus"].as_str() else {
+                continue;
+            };
+            if tree["nodes"][focus]["aria"]["label"] == "View Changelog" {
+                opener = focused(cx);
+                break;
+            }
+        }
+        let opener = opener.expect("the Changelog button is reachable by Tab");
+        let open_changelog = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_some()));
+        };
+        open_changelog(cx);
+        assert_ne!(focused(cx).as_ref(), Some(&opener));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(focused(cx), Some(opener.clone()));
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+
+        // The originating button is gone if a different page replaces Settings while the modal
+        // is open. Closing must choose the visible shell root, not a detached focus handle.
+        open_changelog(cx);
+        turn_to(&shell, "second", &[], cx);
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| opener.is_rendered(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        assert_eq!(
+            focused(cx),
+            Some(shell.read_with(cx, |shell, _| shell.focus.clone()))
+        );
+        assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn dialog_opener_is_the_menu_trigger_and_not_its_disappearing_keyboard_handle(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        let opener = stops(cx).pop().unwrap();
+        cx.update(|window, cx| window.focus(&opener, cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.choose(
+                Choice::Menu(Kind::Player, gpui::point(px(100.), px(100.)), false),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_ne!(focused(cx).as_ref(), Some(&opener));
+        // Menu action callbacks open the dialog before the menu's dismissal callback runs.
+        // Verify the capture is its real underlying trigger, rather than the temporary menu.
+        assert_eq!(
+            cx.update(|window, cx| shell
+                .read(cx)
+                .menus
+                .read(cx)
+                .focus_before_dialog(window, cx)),
+            Some(opener)
+        );
+    }
+
+    #[gpui::test]
+    fn closing_dialog_after_a_face_change_uses_the_visible_full_player(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        // Keep a real current entry in the synthetic queue: opening Search notifies ShellState,
+        // and Session::state_changed would otherwise clear a track shown only by play().
+        let (state, player) =
+            shell.read_with(cx, |shell, _| (shell.state.clone(), shell.player.clone()));
+        state.update(cx, |state, cx| {
+            state.enqueue(Track::from_catalog(&song("face-fixture")).unwrap(), false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state.read_with(cx, |state, _| state
+                .current_track()
+                .unwrap()
+                .video_id
+                .clone()),
+            "face-fixture"
+        );
+        player.update(cx, |player, cx| {
+            player.accept(1, crate::player::Progress::at("paused", 10.), cx);
+        });
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| shell.open_search(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            player.read_with(cx, |player, _| player
+                .song
+                .as_ref()
+                .unwrap()
+                .video_id
+                .clone()),
+            "face-fixture"
+        );
+        assert_eq!(player.read_with(cx, |player, _| player.position()), 10.);
+        assert!(cx.update(|window, cx| shell.read(cx).search.read(cx).is_typing(window, cx)));
+        let search = focused(cx).unwrap();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Delete("PLfixture".into(), "Mix".into()), window, cx)
+        });
+        cx.run_until_parked();
+        // Another shell event changed the face while the question was open.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            let dialog = shell.dialog.clone().unwrap();
+            dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _| shell.full_open),
+            "the synthetic track permits the face change"
+        );
+        assert!(
+            cx.update(|window, cx| shell
+                .read(cx)
+                .dialog
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .contains_focus(window, cx)),
+            "the dialog owns the keyboard before Escape"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _| shell.dialog.is_none()),
+            "Escape closed the dialog"
+        );
+        assert!(
+            shell.read_with(cx, |shell, _| shell.full_open),
+            "the full player stayed open"
+        );
+        assert_ne!(focused(cx), Some(search));
+        assert!(cx.update(|window, cx| shell.read(cx).full.read(cx).is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn modal_name_field_receives_typing_without_window_shortcuts(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(
+                Ask::Rename("PLfixture".into(), "Old name".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let expanded = shell.read_with(cx, |shell, _| shell.expanded);
+        // Paste/selection are handled by the field and ordinary characters by the input method.
+        cx.simulate_keystrokes("secondary-a n e w space n a m e");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "TextInput"
+                    && aria["label"] == "Name"
+                    && aria["value"] == "new name"
+            }),
+            "{json}"
+        );
+        // Also imitate the native menu-bar's already-dispatched shortcut.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Sidebar, window, cx)
+        });
+        assert_eq!(shell.read_with(cx, |shell, _| shell.expanded), expanded);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn tab_and_reverse_tab_cannot_leave_a_modal(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        for ask in [
+            Ask::Rename("PLfixture".into(), "Mix".into()),
+            Ask::Delete("PLfixture".into(), "Mix".into()),
+            Ask::WhatsNew,
+        ] {
+            shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+            cx.run_until_parked();
+            let inside = |cx: &mut VisualTestContext| {
+                let dialog = shell
+                    .read_with(cx, |shell, _| shell.dialog.clone())
+                    .expect("dialog stays open");
+                cx.update(|window, cx| dialog.read(cx).contains_focus(window, cx))
+            };
+            assert!(inside(cx));
+            let mut visited = Vec::new();
+            for key in ["tab", "shift-tab"] {
+                for _ in 0..8 {
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    assert!(inside(cx), "focus left the modal on {key}");
+                    let at = focused(cx);
+                    if !visited.contains(&at) {
+                        visited.push(at);
+                    }
+                }
+            }
+            assert!(
+                visited.len() >= 2,
+                "keyboard must still reach the modal's controls"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        }
     }
 
     #[gpui::test]
@@ -2104,6 +2789,83 @@ mod tests {
                 assert!(shell.search.read(cx).is_typing(window, cx), "full: {full}");
             });
         }
+    }
+
+    #[gpui::test]
+    fn quick_actions_opens_from_search_and_returns_focus_on_escape(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Search, window, cx)
+        });
+        cx.run_until_parked();
+        let before = focused(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        assert_ne!(focused(cx), before);
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(json.contains("Quick Actions"));
+        assert!(json.contains("Find an action"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
+        assert_eq!(focused(cx), before);
+    }
+
+    #[gpui::test]
+    fn quick_actions_keyboard_runs_only_the_selected_available_action(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("u p space n e x t enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.panel),
+            Some(Panel::UpNext)
+        );
+
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("n o n s e n s e enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.panel),
+            Some(Panel::UpNext)
+        );
+    }
+
+    #[gpui::test]
+    fn quick_actions_replaces_end_timer_and_keeps_other_windows_unchanged(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        play(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            quick_actions::set_sleep(quick_actions::Sleep::End, &shell.state, &shell.player, cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.full_open));
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s l e e p space 3 0 enter");
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, _, cx| {
+            assert!(shell.full_open);
+            assert!(shell.quick.is_none());
+            assert!(!shell.state.read(cx).queue().sleep_at_end);
+            assert!(shell.player.read(cx).sleep_timer(cx).1);
+        });
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s l e e p space o f f enter");
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, _, cx| {
+            assert!(shell.full_open);
+            assert!(!shell.player.read(cx).sleep_timer(cx).1);
+        });
     }
 
     #[gpui::test]

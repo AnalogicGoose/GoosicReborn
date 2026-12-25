@@ -85,7 +85,9 @@ pub fn read() -> PowerSource {
             let status = std::fs::read_to_string(path.join("status"))
                 .ok()
                 .map(|text| text.trim().to_owned());
+            let scope = std::fs::read_to_string(path.join("scope")).ok();
             Some(LinuxSupply {
+                device_scoped: scope.as_deref().is_some_and(|s| s.trim() == "Device"),
                 kind: kind.trim().to_owned(),
                 online,
                 status,
@@ -142,6 +144,7 @@ pub fn read() -> PowerSource {
 
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 struct LinuxSupply {
+    device_scoped: bool,
     kind: String,
     online: Option<bool>,
     status: Option<String>,
@@ -149,24 +152,36 @@ struct LinuxSupply {
 
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 fn classify_linux_supplies(supplies: &[LinuxSupply]) -> PowerSource {
-    let has_battery = supplies.iter().any(|supply| supply.kind == "Battery");
-    if !has_battery {
+    // Peripheral batteries and ports describe their own device, not the host.
+    let system = || supplies.iter().filter(|s| !s.device_scoped);
+    let batteries = || system().filter(|s| s.kind == "Battery");
+    if batteries().next().is_none() {
         return PowerSource::Ac;
     }
-    let has_mains = supplies.iter().any(|supply| supply.kind == "Mains");
-    if has_mains {
-        return if supplies
-            .iter()
-            .any(|supply| supply.kind == "Mains" && supply.online == Some(true))
-        {
-            PowerSource::Ac
-        } else {
-            PowerSource::Battery
-        };
+    let inputs = || {
+        system().filter(|s| {
+            matches!(
+                s.kind.as_str(),
+                "Mains"
+                    | "USB"
+                    | "USB_C"
+                    | "USB_PD"
+                    | "USB_PD_DRP"
+                    | "USB_DCP"
+                    | "USB_CDP"
+                    | "USB_ACA"
+                    | "Wireless"
+            )
+        })
+    };
+    if inputs().any(|s| s.online == Some(true))
+        || batteries().any(|s| s.status.as_deref() == Some("Charging"))
+    {
+        return PowerSource::Ac;
     }
-    if supplies
-        .iter()
-        .any(|supply| supply.kind == "Battery" && supply.status.as_deref() == Some("Discharging"))
+    // A missing or unreadable online attribute is unknown, not evidence of disconnection.
+    if batteries().any(|s| s.status.as_deref() == Some("Discharging"))
+        || (inputs().next().is_some() && inputs().all(|s| s.online == Some(false)))
     {
         PowerSource::Battery
     } else {
@@ -189,6 +204,7 @@ mod tests {
 
     fn supply(kind: &str, online: Option<bool>, status: Option<&str>) -> LinuxSupply {
         LinuxSupply {
+            device_scoped: false,
             kind: kind.to_owned(),
             online,
             status: status.map(str::to_owned),
@@ -223,6 +239,54 @@ mod tests {
         assert_eq!(
             classify_linux_supplies(&[supply("Battery", None, Some("Charging"))]),
             PowerSource::Ac
+        );
+    }
+
+    #[test]
+    fn usb_c_power_beats_an_offline_barrel_jack() {
+        for kind in ["USB_C", "USB_PD", "USB_PD_DRP", "USB"] {
+            assert_eq!(
+                classify_linux_supplies(&[
+                    supply("Mains", Some(false), None),
+                    supply(kind, Some(true), None),
+                    supply("Battery", None, Some("Charging")),
+                ]),
+                PowerSource::Ac,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_mains_falls_back_to_battery_evidence_or_ac() {
+        for (status, expected) in [
+            (Some("Full"), PowerSource::Ac),
+            (Some("Charging"), PowerSource::Ac),
+            (Some("Discharging"), PowerSource::Battery),
+            (None, PowerSource::Ac),
+        ] {
+            assert_eq!(
+                classify_linux_supplies(&[
+                    supply("Mains", None, None),
+                    supply("Battery", None, status),
+                ]),
+                expected,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discharge_ignores_online_peripheral_input_and_unknown_input_types() {
+        let mut peripheral = supply("USB_C", Some(true), None);
+        peripheral.device_scoped = true;
+        assert_eq!(
+            classify_linux_supplies(&[
+                peripheral,
+                supply("Unrecognized", Some(true), None),
+                supply("Battery", None, Some("Discharging")),
+            ]),
+            PowerSource::Battery
         );
     }
 
