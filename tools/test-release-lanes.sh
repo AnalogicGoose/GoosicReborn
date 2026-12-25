@@ -21,7 +21,13 @@ value() { want=$1; shift; while [ $# -gt 0 ]; do [ "$1" != "$want" ] || { echo "
 head_of() { git --git-dir="$BOX/origin" rev-parse "refs/heads/$(cut -d' ' -f1 "$BOX/prs/$1")"; }
 echo "$*" >> "$BOX/calls"
 case "$1 $2" in
-    "auth status" | "pr checks") ;;
+    "auth status") ;;
+    # Every check has passed, unless "checks" says otherwise. "checks-next" is the look after it.
+    "pr checks")
+        [ -f "$BOX/checks" ] || exit 0
+        shown=$(cat "$BOX/checks"); printf '%s\n' "$shown"
+        [ ! -f "$BOX/checks-next" ] || mv "$BOX/checks-next" "$BOX/checks"
+        case $shown in *"	fail"*) exit 1 ;; *"	pending"*) exit 8 ;; esac ;;
     "release list") case "$*" in *publishedAt*) cat "$RELEASES" ;; *) cut -d' ' -f1 "$RELEASES" ;; esac ;;
     "pr list") grep -lx "$(value --head "$@") $(value --base "$@")" "$BOX"/prs/* 2>/dev/null | sed 's:.*/::' | head -n 1 ;;
     "pr create")
@@ -122,7 +128,17 @@ no "a second beta of a patch within a day" "at least 24h" train release 0.5.1-be
 no "a stable patch within three days" "Stable follows" train release 0.5.1
 echo "v0.5.0-beta.3 80" > "$RELEASES"
 
+# The carry's own job is among the checks it waits for. It waits for every other one.
+export GOOSIC_OWN_CHECK="Merge it"
+printf 'Merge it\tpending\t0\nLane\tpass\t5s\nCI\tpending\t0\n' > "$box/checks"
+printf 'Merge it\tpending\t0\nLane\tpass\t5s\nCI\tfail\t9s\n' > "$box/checks-next"
+no "a carry before the other checks are done" "CI failed" release carry 0.5
+printf 'Merge it\tpending\t0\n' > "$box/checks"
+printf 'Merge it\tpending\t0\nCI\tfail\t9s\n' > "$box/checks-next"
+no "a carry before any other check is reported" "CI failed" release carry 0.5
+printf 'Merge it\tpending\t0\nCI\tpass\t9s\n' > "$box/checks"
 ok "a release branch is carried into development" release carry 0.5
+rm "$box/checks"; unset GOOSIC_OWN_CHECK
 has "development has the fix" development crates/app fixed
 has "development still has the feature" development crates/feature feature
 git reset -q --hard origin/development

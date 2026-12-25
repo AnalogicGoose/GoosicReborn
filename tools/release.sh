@@ -103,6 +103,15 @@ merge_when_green() {
     while :; do
         code=0
         output=$(gh pr checks "$number" 2>&1) || code=$?
+        # The carry workflow runs on the very commit it merges, so its own job is one of these
+        # checks and would be waited for until it timed out. When nothing else is pending and
+        # another check has passed, the rest are what it waited for.
+        if [ "$code" -eq 8 ] && [ -n "${GOOSIC_OWN_CHECK:-}" ]; then
+            others=$(printf '%s\n' "$output" | awk -F'\t' -v own="$GOOSIC_OWN_CHECK" '$1 != own { print $2 }')
+            if printf '%s\n' "$others" | grep -qx pass && ! printf '%s\n' "$others" | grep -qx pending; then
+                code=0
+            fi
+        fi
         case $code in
             0)
                 passed=$((passed + 1))
