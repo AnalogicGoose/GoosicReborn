@@ -73,16 +73,28 @@ impl Output {
             let (reports, received) = mpsc::unbounded::<Report>();
             // Writes (including clears) are ordered, and disk work never blocks the UI.
             std::thread::spawn(move || {
+                // A second Goosic copy must not clear or replace the active copy's file.
+                // Keep the empty lock for the whole lifetime of this writer, even while Off.
+                let mut owner = None;
                 while let Ok(first) = jobs.recv() {
                     // If the disk fell behind a burst of skips, only write the most recent state.
                     let job = jobs.try_iter().last().unwrap_or(first);
-                    let result = write_caption(&path, &job.caption, job.create);
+                    let result = if owner.is_some() {
+                        write_caption(&path, &job.caption, job.create)
+                    } else {
+                        lock_output(&path).and_then(|lock| {
+                            owner = Some(lock);
+                            write_caption(&path, &job.caption, job.create)
+                        })
+                    };
                     let _ = reports.unbounded_send(Report {
                         revision: job.revision,
                         caption: job.caption,
                         ok: result.is_ok(),
                     });
                     if let Some(finish) = job.finish {
+                        // Release ownership before telling a quitting copy the file is clear.
+                        drop(owner.take());
                         let _ = finish.send(result.is_ok());
                         break;
                     }
@@ -207,9 +219,94 @@ fn apply_report(report: Report, cx: &mut App) {
     }
 }
 
+/// The output has one owner even when a Mac/development copy shares the same settings folder.
+/// Never remove the lock file: a second process would otherwise lock a replacement inode.
+fn lock_output(path: &Path) -> io::Result<fs::File> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output folder missing"))?;
+    fs::create_dir_all(folder)?;
+    let lock = folder.join(".on-air.lock");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(&lock) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(&lock)?.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid output lock",
+                ));
+            }
+            OpenOptions::new().write(true).open(lock)?
+        }
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another Goosic copy owns the output",
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// A crashed process may leave a caption in its uniquely named partial file. Remove only the
+/// exact names this feature creates, not settings or Inbox files. The worker owns the lock so
+/// no other participating writer can be using one. Unlink a symlink; never recurse.
+fn remove_crash_fragments(path: &Path) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output folder missing"))?;
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut first_error = None;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".on-air-")?.strip_suffix(".partial"));
+        if !id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
+        {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(entry.path()) {
+            if error.kind() != io::ErrorKind::NotFound {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Always check for interrupted writes, even when a startup clear was coalesced with a new
+/// caption, when no canonical file exists, or when replacing it failed. Both errors are visible
+/// through the existing write-failure state. Called by the lock-owning serial worker.
+fn write_caption(path: &Path, caption: &str, create: bool) -> io::Result<()> {
+    let replacement = replace_caption(path, caption, create);
+    let fragments = remove_crash_fragments(path);
+    replacement.and(fragments)
+}
+
 /// Replace a small, private, UTF-8 text file atomically. A unique temporary file avoids following
 /// an existing output-file symlink and prevents interleaved writes. Never include a title in logs.
-fn write_caption(path: &Path, caption: &str, create: bool) -> io::Result<()> {
+fn replace_caption(path: &Path, caption: &str, create: bool) -> io::Result<()> {
     if !create && caption.is_empty() {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -248,6 +345,147 @@ mod tests {
 
     fn folder() -> PathBuf {
         std::env::temp_dir().join(format!("goosic-on-air-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn crash_fragment(folder: &Path) -> PathBuf {
+        folder.join(format!(".on-air-{}.partial", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn disabled_start_cleans_exact_fragments_without_creating_output() {
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        let stale = crash_fragment(&folder);
+        let malformed = folder.join(".on-air-not-a-uuid.partial");
+        let unrelated = folder.join(format!(
+            "{}.{}.partial",
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4()
+        ));
+        for path in [&stale, &malformed, &unrelated] {
+            fs::write(path, "Synthetic private caption").unwrap();
+        }
+        let result = write_caption(&file, "", false);
+        let removed = !stale.exists() && !file.exists();
+        let preserved = malformed.exists() && unrelated.exists();
+        fs::remove_dir_all(&folder).unwrap();
+        result.unwrap();
+        assert!(removed);
+        assert!(preserved);
+    }
+
+    #[test]
+    fn a_coalesced_start_directly_to_playback_still_cleans_old_fragments() {
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        let stale = crash_fragment(&folder);
+        fs::write(&stale, "Synthetic old session caption").unwrap();
+        let result = write_caption(&file, "Evening Water · The Harbor Lights", true);
+        let removed = !stale.exists();
+        let text = fs::read_to_string(&file).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        result.unwrap();
+        assert!(removed);
+        assert_eq!(text, "Evening Water · The Harbor Lights");
+    }
+
+    #[test]
+    fn clear_cleans_fragments_even_if_the_main_file_cannot_be_replaced() {
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        fs::create_dir(&file).unwrap();
+        let stale = crash_fragment(&folder);
+        fs::write(&stale, "Synthetic stale caption").unwrap();
+        let result = write_caption(&file, "", false);
+        let removed = !stale.exists();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(result.is_err());
+        assert!(removed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_fragment_symlink_is_unlinked_not_traversed() {
+        use std::os::unix::fs::symlink;
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        let outside = folder.join("unrelated");
+        let stale = crash_fragment(&folder);
+        fs::write(&outside, "Synthetic unrelated content").unwrap();
+        symlink(&outside, &stale).unwrap();
+        let result = write_caption(&file, "", false);
+        let unlinked = fs::symlink_metadata(&stale).is_err();
+        let preserved = fs::read_to_string(&outside).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        result.unwrap();
+        assert!(unlinked);
+        assert_eq!(preserved, "Synthetic unrelated content");
+    }
+
+    #[test]
+    fn cleanup_failure_is_reported_without_recursing_and_output_is_blank() {
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        fs::write(&file, "Synthetic old session caption").unwrap();
+        let stale = crash_fragment(&folder);
+        fs::create_dir(&stale).unwrap();
+        let nested = stale.join("unrelated");
+        fs::write(&nested, "Synthetic unrelated content").unwrap();
+        let result = write_caption(&file, "", false);
+        let blank = fs::read_to_string(&file).unwrap();
+        let preserved = fs::read_to_string(&nested).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(result.is_err());
+        assert_eq!(blank, "");
+        assert_eq!(preserved, "Synthetic unrelated content");
+    }
+
+    #[test]
+    fn a_second_copy_cannot_clear_the_active_writers_output() {
+        let folder = folder();
+        let file = folder.join(OUTPUT_FILE);
+        let owner = lock_output(&file).unwrap();
+        write_caption(&file, "Evening Water · The Harbor Lights", true).unwrap();
+        let fragment = crash_fragment(&folder);
+        fs::write(&fragment, "Synthetic active write").unwrap();
+        assert_eq!(
+            lock_output(&file).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "Evening Water · The Harbor Lights"
+        );
+        assert!(fragment.exists());
+        drop(owner);
+        let next = lock_output(&file).unwrap();
+        write_caption(&file, "", false).unwrap();
+        assert!(!fragment.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        drop(next);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_symlink_is_not_opened() {
+        use std::os::unix::fs::symlink;
+        let folder = folder();
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(OUTPUT_FILE);
+        let other = folder.join("unrelated");
+        fs::write(&other, "Synthetic unrelated file").unwrap();
+        symlink(&other, folder.join(".on-air.lock")).unwrap();
+        let result = lock_output(&file);
+        let preserved = fs::read_to_string(&other).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(result.is_err());
+        assert_eq!(preserved, "Synthetic unrelated file");
     }
 
     #[test]

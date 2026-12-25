@@ -51,16 +51,24 @@ struct Running(Entity<Session>);
 
 impl Global for Running {}
 
+/// A request that only the main window can carry out.
+enum Asked {
+    Choice(Choice),
+    Shortcut(Shortcut),
+}
+
 pub struct Session {
     pub state: Entity<ShellState>,
     pub player: Entity<Player>,
     discord: Presence,
     on_air: crate::on_air::Output,
-    on_air_account: Option<Option<String>>,
+    on_air_account: Option<uuid::Uuid>,
     queue_saved: (u64, Option<u64>),
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,
+    /// What was asked of the main window while there was none, for the one that is opening.
+    asked_of_main: Option<Asked>,
     mini: Option<WindowHandle<MiniPlayer>>,
     mini_opening: bool,
     last_bounds: Option<WindowBounds>,
@@ -187,6 +195,7 @@ impl Session {
                 saving: None,
                 main: None,
                 opening_main: false,
+                asked_of_main: None,
                 mini: None,
                 mini_opening: false,
                 last_bounds: None,
@@ -274,6 +283,7 @@ impl Session {
                 }
             });
             if shown.is_ok() {
+                self.asked_of_main = None;
                 return;
             }
             self.main = None;
@@ -326,12 +336,19 @@ impl Session {
                             let _ = window.update(cx, |_, window, _| window.activate_window());
                             cx.activate(true);
                         }
+                        if let Some(asked) = session.asked_of_main.take() {
+                            let _ = window.update(cx, |shell, window, cx| match asked {
+                                Asked::Choice(choice) => shell.choose(choice, window, cx),
+                                Asked::Shortcut(pressed) => shell.press(pressed, window, cx),
+                            });
+                        }
                         if start_demo {
                             session.start_demo_song(cx);
                         }
                     }
                     Err(error) => {
                         log::error!("the window did not open: {error}");
+                        session.asked_of_main = None;
                         if session.main.is_none() {
                             session.quit(cx);
                         }
@@ -444,17 +461,8 @@ impl Session {
                 if !pressed.shows_the_window() && self.handle_playback_shortcut(pressed, cx) {
                     return;
                 }
+                self.asked_of_main = Some(Asked::Shortcut(pressed));
                 self.open_or_focus_main(cx);
-                let session = cx.entity().downgrade();
-                cx.defer(move |cx| {
-                    let _ = session.update(cx, |session, cx| {
-                        if let Some(main) = &session.main {
-                            let _ = main.update(cx, |shell, window, cx| {
-                                shell.press(pressed, window, cx);
-                            });
-                        }
-                    });
-                });
             }
             other => {
                 let needs_main = !matches!(
@@ -467,6 +475,7 @@ impl Session {
                         | Choice::Save(_)
                         | Choice::Subscribe(_)
                 );
+                let mut other = Some(other);
                 if let Some(main) = &self.main {
                     let ok = main.update(cx, |shell, window, cx| {
                         if needs_main {
@@ -478,13 +487,16 @@ impl Session {
                                 cx.activate(true);
                             }
                         }
-                        shell.choose(other, window, cx);
+                        if let Some(other) = other.take() {
+                            shell.choose(other, window, cx);
+                        }
                     });
                     if ok.is_ok() {
                         return;
                     }
                 }
                 if needs_main {
+                    self.asked_of_main = other.map(Asked::Choice);
                     self.open_or_focus_main(cx);
                 }
             }
@@ -621,50 +633,36 @@ impl Session {
         self.discord.show(playing);
     }
 
-    fn on_air_allowed(&self, cx: &App) -> bool {
-        let state = self.state.read(cx);
-        !self.quitting
-            && !state.account_busy()
-            && state.account_metadata_available()
-            && !state.session_expired
+    /// Session-only permission belongs to the currently confirmed WebView profile, not the
+    /// reusable local account slot. A missing or refreshing scope grants no permission.
+    fn on_air_scope(&self, cx: &App) -> Option<uuid::Uuid> {
+        if self.quitting {
+            return None;
+        }
+        self.state.read(cx).inbox_profile()
     }
 
     fn on_air_caption(&self, cx: &App) -> String {
-        let player = self.player.read(cx);
-        let Some(progress) = player.progress else {
-            return String::new();
-        };
-        goosic_shell_support::on_air::caption(
-            player.song.as_ref(),
-            player.is_playing() && !player.is_loading(),
-            progress.advertisement,
-            progress.buffering,
-        )
+        self.player.read(cx).on_air_caption(cx)
     }
 
     pub fn set_on_air(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let allowed = self.on_air_allowed(cx);
-        let caption = self.on_air_caption(cx);
-        let enabled = enabled && allowed;
-        self.on_air_account = enabled.then(|| {
-            self.state
-                .read(cx)
-                .account()
-                .map(|account| account.id.clone())
-        });
-        self.on_air.set_enabled(enabled, caption, cx);
+        let scope = enabled.then(|| self.on_air_scope(cx)).flatten();
+        self.on_air_account = scope;
+        let caption = if scope.is_some() {
+            self.on_air_caption(cx)
+        } else {
+            String::new()
+        };
+        self.on_air.set_enabled(scope.is_some(), caption, cx);
     }
 
     fn refresh_on_air(&mut self, cx: &mut Context<Self>) {
-        let allowed = self.on_air_allowed(cx)
-            && self.on_air_account.as_ref().is_some_and(|account| {
-                *account
-                    == self
-                        .state
-                        .read(cx)
-                        .account()
-                        .map(|active| active.id.clone())
-            });
+        let scope = self.on_air_scope(cx);
+        let allowed = scope.is_some() && scope == self.on_air_account;
+        if !allowed {
+            self.on_air_account = None;
+        }
         let caption = if allowed && cx.global::<crate::on_air::View>().enabled {
             self.on_air_caption(cx)
         } else {
@@ -869,6 +867,7 @@ mod tests {
 
     #[gpui::test]
     fn on_air_follows_accepted_playback_and_does_not_follow_an_account(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::{Engine, Event};
         use goosic_protocol::{AccountSummary, AccountsSnapshot};
         use std::{fs, thread, time::Instant};
 
@@ -907,6 +906,16 @@ mod tests {
             state.accounts_failed = false;
             cx.notify();
         });
+        // Known account metadata alone is not a confirmed WebView scope.
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        state.update(cx, |state, cx| {
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            cx.notify();
+        });
         let mut track = song("synthetic-id");
         track.title = "Evening Water".into();
         track.artist = "The Harbor Lights".into();
@@ -936,27 +945,61 @@ mod tests {
         wait_for(cx, "");
         send(cx, 5, Progress::at("playing", 5.));
         wait_for(cx, "Evening Water · The Harbor Lights");
+        // The Player may still hold a progress sample when ShellState has invalidated the lease.
+        state.update(cx, |state, cx| {
+            state.player = None;
+            cx.notify();
+        });
+        wait_for(cx, "");
+        assert!(cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        send(cx, 6, Progress::at("playing", 6.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
         session.update(cx, |session, cx| session.set_on_air(false, cx));
         wait_for(cx, "");
         session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "Evening Water · The Harbor Lights");
-        // Simulate a new account snapshot even if no preceding busy state was observable.
-        state.update(cx, |state, cx| {
-            state.accounts = Some(AccountsSnapshot {
-                active_account_id: Some("test-account".into()),
-                accounts: vec![AccountSummary {
-                    id: "test-account".into(),
-                    webkit_profile_id: "test-profile".into(),
-                    display_name: "Test Account".into(),
-                    email: None,
-                    channel: None,
-                    avatar_url: None,
-                }],
-                epoch: 1,
+        // Simulate a different account snapshot even if no preceding busy state was observable.
+        let slot = "test-account";
+        let snapshot = |profile: uuid::Uuid, epoch| AccountsSnapshot {
+            active_account_id: Some(slot.into()),
+            accounts: vec![AccountSummary {
+                id: slot.into(),
+                webkit_profile_id: profile.to_string(),
+                display_name: "Synthetic Account".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+            epoch,
+        };
+        let set_profile = |cx: &mut TestAppContext, profile, epoch| {
+            state.update(cx, |state, cx| {
+                state.accounts = Some(snapshot(profile, epoch));
+                state.player = None;
+                state.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                cx.notify();
             });
+            cx.run_until_parked();
+        };
+        set_profile(cx, uuid::Uuid::from_u128(10), 1);
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        player.update(cx, |player, cx| {
+            player.accept_for_account(Some(slot.into()), 7, Progress::at("playing", 7.), cx);
+        });
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        // A renewal performed by another copy may replace the WebView UUID under the same id.
+        set_profile(cx, uuid::Uuid::from_u128(11), 2);
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        state.update(cx, |state, cx| {
+            state.host_gone();
             cx.notify();
         });
-        cx.run_until_parked();
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "");
         assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
         session.update(cx, |session, cx| session.on_air.finish(cx));
@@ -1200,6 +1243,41 @@ mod tests {
                 assert_eq!(shell.player_entity(), &player);
             })
             .unwrap();
+    }
+
+    /// The mini player outlives the main window, and its song menu still leads somewhere.
+    #[gpui::test]
+    fn what_is_asked_without_the_main_window_is_done_in_the_new_one(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
+        let session = start(cx);
+        let state = session.read_with(cx, |s, _| s.state.clone());
+        let artist = EntityReference::Artist("UCfixture".into());
+        let place = Place::Entity {
+            entity: artist.clone(),
+            title: "Example Artist".into(),
+        };
+        // Without a service the artist's page is refused, but it is the page that was asked for.
+        // Settings needs none.
+        for (choice, page) in [
+            (Choice::Open(artist, "Example Artist".into()), place.key()),
+            (Choice::Shortcut(Shortcut::Settings), "settings".into()),
+        ] {
+            let at = |cx: &mut TestAppContext| {
+                state.read_with(cx, |s, _| s.failed().unwrap_or(&s.route).to_owned())
+            };
+            assert_ne!(at(cx), page);
+            session.update(cx, |s, cx| s.choose_from_mini(choice, cx));
+            cx.run_until_parked();
+            assert_eq!(at(cx), page);
+            assert_eq!(cx.windows().len(), 1);
+            let main = session.read_with(cx, |s, _| {
+                assert!(s.asked_of_main.is_none(), "it is asked once");
+                s.main.expect("the new window")
+            });
+            main.update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     // A synthetic acknowledged sample is not proof that WebKit produces audio while hidden.

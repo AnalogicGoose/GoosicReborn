@@ -126,6 +126,61 @@ fn a_renewed_account_keeps_what_the_host_does_not_say() {
     assert_eq!(changed.channel, old.channel);
 }
 
+#[test]
+fn a_renewed_sign_in_does_not_overwrite_a_local_inbox_erase_warning() {
+    let old = AccountSummary {
+        id: "synthetic-slot".into(),
+        webkit_profile_id: uuid::Uuid::from_u128(13).to_string(),
+        display_name: "Synthetic old".into(),
+        email: None,
+        channel: None,
+        avatar_url: None,
+    };
+    let new = AccountSummary {
+        webkit_profile_id: uuid::Uuid::from_u128(14).to_string(),
+        display_name: "Synthetic new".into(),
+        ..old.clone()
+    };
+    let snapshot = AccountsSnapshot {
+        active_account_id: Some(new.id.clone()),
+        accounts: vec![new],
+        epoch: 2,
+    };
+    let mut state = ShellState::default();
+    state.accounts = Some(AccountsSnapshot {
+        active_account_id: Some(old.id.clone()),
+        accounts: vec![old.clone()],
+        epoch: 1,
+    });
+    state.work = Some(Work::Keeping(
+        SignedIn {
+            request: NonZeroU64::new(1).unwrap(),
+            id: old.id.clone(),
+            name: "Synthetic new".into(),
+            previous: Some(old.clone()),
+        },
+        snapshot,
+    ));
+    let warning = "The old local Listening Inbox could not be erased. Check storage access.";
+    state.kept_with(|state, profile| {
+        assert_eq!(profile, old.webkit_profile_id);
+        // A contended or unavailable synthetic store, without touching settings or real profiles.
+        state.say(warning);
+    });
+    let notices: Vec<String> = state
+        .take_orders()
+        .into_iter()
+        .filter_map(|order| match order {
+            Order::Say(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(notices
+        .iter()
+        .any(|notice| notice == "Signed in as Synthetic new."));
+    assert_eq!(notices.last().map(String::as_str), Some(warning));
+}
+
 impl ShellState {
     pub fn account(&self) -> Option<&AccountSummary> {
         self.accounts.as_ref().and_then(login::active_account)
@@ -392,14 +447,20 @@ impl ShellState {
 
     /// The host has kept the new profile, so the sign-in is done and an old one can go.
     fn kept(&mut self) {
+        self.kept_with(Self::erase);
+    }
+
+    fn kept_with(&mut self, erase: impl FnOnce(&mut Self, String)) {
         let Some(Work::Keeping(signed_in, snapshot)) = self.work.take() else {
             return;
         };
         self.move_to(snapshot);
-        if let Some(old) = signed_in.previous {
-            self.erase(old.webkit_profile_id);
-        }
         self.say(format!("Signed in as {}.", signed_in.name));
+        // The last notice is the one visible. Never replace a privacy-cleanup warning with
+        // the successful sign-in toast when a retained old Inbox could not be erased.
+        if let Some(old) = signed_in.previous {
+            erase(self, old.webkit_profile_id);
+        }
     }
 
     /// The host could not keep the new profile, which is gone. Rust has it active already.

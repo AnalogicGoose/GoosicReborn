@@ -491,6 +491,33 @@ impl Player {
 
     // ---- The system's media controls ------------------------------------------------------------
 
+    /// Only an acknowledged sample from the current lease and active account can leave the
+    /// app as a local On Air caption. The Session separately checks the WebView profile scope.
+    pub fn on_air_caption(&self, cx: &gpui::App) -> String {
+        let state = self.state.read(cx);
+        let account = state
+            .accounts
+            .as_ref()
+            .and_then(|a| a.active_account_id.as_deref());
+        if !goosic_shell_support::on_air::accepted_sample(
+            self.generation,
+            state.player.as_ref(),
+            account,
+            self.leasing || self.quieting,
+        ) {
+            return String::new();
+        }
+        let Some(progress) = self.progress else {
+            return String::new();
+        };
+        goosic_shell_support::on_air::caption(
+            self.song.as_ref(),
+            self.is_playing() && !self.is_loading(),
+            progress.advertisement,
+            progress.buffering,
+        )
+    }
+
     pub fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
         let state = self.state.read(cx);
         MediaSnapshot {
@@ -518,8 +545,19 @@ impl Player {
     /// A sample Rust has accepted, for a test with no service or host behind the player.
     #[cfg(test)]
     pub fn accept(&mut self, sequence: u64, progress: Progress, cx: &mut Context<Self>) {
+        self.accept_for_account(None, sequence, progress, cx);
+    }
+
+    #[cfg(test)]
+    pub fn accept_for_account(
+        &mut self,
+        account_id: Option<String>,
+        sequence: u64,
+        progress: Progress,
+        cx: &mut Context<Self>,
+    ) {
         let state = PlaybackState {
-            account_id: None,
+            account_id,
             owner: Owner::OfficialWebView,
             generation: *self.generation.get_or_insert(1),
             sample_sequence: sequence,

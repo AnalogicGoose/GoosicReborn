@@ -1,5 +1,8 @@
 //! The local inbox is a small form, not a read of the remote library.
-use goosic_gpui::{local_inbox::Store, state::ShellState};
+use goosic_gpui::{
+    local_inbox::{EditError, Store},
+    state::ShellState,
+};
 use goosic_gpui_kit::{Button, ButtonStyle, Space, TextField, TextRole, Theme};
 use goosic_shell_support::listening_inbox::{Bookmark, Inbox};
 use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Subscription, Window};
@@ -91,22 +94,29 @@ impl Pane {
         let Some(store) = &self.store else {
             return false;
         };
-        let Ok(mut next) = store.load() else {
-            self.message = "Listening Inbox storage could not be read.";
-            self.inbox = None;
-            cx.notify();
-            return false;
+        let next = match store.edit(edit) {
+            Ok(next) => next,
+            Err(EditError::Read(error)) => {
+                self.message = if error.kind() == std::io::ErrorKind::WouldBlock {
+                    "Another Goosic copy is using the inbox. Close and reopen to retry."
+                } else {
+                    "Listening Inbox storage could not be read."
+                };
+                self.inbox = None;
+                cx.notify();
+                return false;
+            }
+            Err(EditError::Rejected(message)) => {
+                self.message = message;
+                cx.notify();
+                return false;
+            }
+            Err(EditError::Write(_)) => {
+                self.message = "Listening Inbox could not be saved.";
+                cx.notify();
+                return false;
+            }
         };
-        if let Err(message) = edit(&mut next) {
-            self.message = message;
-            cx.notify();
-            return false;
-        }
-        if store.save(&next).is_err() {
-            self.message = "Listening Inbox could not be saved.";
-            cx.notify();
-            return false;
-        }
         self.inbox = Some(next);
         self.message = "";
         cx.notify();

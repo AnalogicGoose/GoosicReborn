@@ -1,6 +1,7 @@
 //! Plain-text, user-enabled local sharing metadata. No media, links or account data.
 
 use crate::catalog::Track;
+use goosic_protocol::{Owner, PlaybackState};
 
 /// Keep one readable line, preserve Unicode, and bound arbitrary catalog text.
 fn field(text: &str) -> String {
@@ -10,6 +11,24 @@ fn field(text: &str) -> String {
         .take(512)
         .collect();
     clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// An optimistic player or a previous lease cannot provide a caption, even if it still has
+/// a playing progress sample. The accepted sample must match this generation and account.
+pub fn accepted_sample(
+    current_generation: Option<u64>,
+    sample: Option<&PlaybackState>,
+    active_account: Option<&str>,
+    transitioning: bool,
+) -> bool {
+    !transitioning
+        && current_generation.is_some()
+        && sample.is_some_and(|sample| {
+            sample.owner == Owner::OfficialWebView
+                && Some(sample.generation) == current_generation
+                && sample.sample_sequence > 0
+                && sample.account_id.as_deref() == active_account
+        })
 }
 
 /// Only acknowledged, non-advertisement, uninterrupted playback has a caption.
@@ -47,6 +66,70 @@ mod tests {
             is_video: false,
             thumbnail: Some("https://example.invalid/never-shared".into()),
         }
+    }
+
+    #[test]
+    fn only_current_acknowledged_generation_and_account_can_share() {
+        let mut sample = PlaybackState {
+            account_id: Some("synthetic-slot".into()),
+            owner: Owner::OfficialWebView,
+            generation: 7,
+            sample_sequence: 1,
+        };
+        assert!(accepted_sample(
+            Some(7),
+            Some(&sample),
+            Some("synthetic-slot"),
+            false
+        ));
+        assert!(!accepted_sample(
+            None,
+            Some(&sample),
+            Some("synthetic-slot"),
+            false
+        ));
+        assert!(!accepted_sample(
+            Some(7),
+            None,
+            Some("synthetic-slot"),
+            false
+        ));
+        assert!(!accepted_sample(
+            Some(8),
+            Some(&sample),
+            Some("synthetic-slot"),
+            false
+        ));
+        assert!(!accepted_sample(
+            Some(7),
+            Some(&sample),
+            Some("another-slot"),
+            false
+        ));
+        assert!(!accepted_sample(
+            Some(7),
+            Some(&sample),
+            Some("synthetic-slot"),
+            true
+        ));
+        sample.sample_sequence = 0;
+        assert!(!accepted_sample(
+            Some(7),
+            Some(&sample),
+            Some("synthetic-slot"),
+            false
+        ));
+        sample.sample_sequence = 1;
+        sample.owner = Owner::None;
+        assert!(!accepted_sample(
+            Some(7),
+            Some(&sample),
+            Some("synthetic-slot"),
+            false
+        ));
+        sample.owner = Owner::OfficialWebView;
+        sample.account_id = None;
+        assert!(accepted_sample(Some(7), Some(&sample), None, false));
     }
 
     #[test]

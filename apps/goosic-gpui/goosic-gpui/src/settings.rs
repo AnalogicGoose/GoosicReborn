@@ -456,10 +456,7 @@ pub fn page(
         theme,
     )];
     if let Some(air) = cx.try_global::<crate::on_air::View>() {
-        let available = air.path.is_some()
-            && state.account_metadata_available()
-            && !state.account_busy()
-            && !state.session_expired;
+        let available = air.path.is_some() && state.inbox_profile().is_some();
         sharing.push(row(
             "On Air",
             Some("Share the current title and artist with local text-file readers for this session only."),
