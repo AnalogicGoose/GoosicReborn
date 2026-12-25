@@ -51,6 +51,12 @@ struct Running(Entity<Session>);
 
 impl Global for Running {}
 
+/// A request that only the main window can carry out.
+enum Asked {
+    Choice(Choice),
+    Shortcut(Shortcut),
+}
+
 pub struct Session {
     pub state: Entity<ShellState>,
     pub player: Entity<Player>,
@@ -59,6 +65,8 @@ pub struct Session {
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,
+    /// What was asked of the main window while there was none, for the one that is opening.
+    asked_of_main: Option<Asked>,
     mini: Option<WindowHandle<MiniPlayer>>,
     mini_opening: bool,
     last_bounds: Option<WindowBounds>,
@@ -181,6 +189,7 @@ impl Session {
                 saving: None,
                 main: None,
                 opening_main: false,
+                asked_of_main: None,
                 mini: None,
                 mini_opening: false,
                 last_bounds: None,
@@ -268,6 +277,7 @@ impl Session {
                 }
             });
             if shown.is_ok() {
+                self.asked_of_main = None;
                 return;
             }
             self.main = None;
@@ -320,12 +330,19 @@ impl Session {
                             let _ = window.update(cx, |_, window, _| window.activate_window());
                             cx.activate(true);
                         }
+                        if let Some(asked) = session.asked_of_main.take() {
+                            let _ = window.update(cx, |shell, window, cx| match asked {
+                                Asked::Choice(choice) => shell.choose(choice, window, cx),
+                                Asked::Shortcut(pressed) => shell.press(pressed, window, cx),
+                            });
+                        }
                         if start_demo {
                             session.start_demo_song(cx);
                         }
                     }
                     Err(error) => {
                         log::error!("the window did not open: {error}");
+                        session.asked_of_main = None;
                         if session.main.is_none() {
                             session.quit(cx);
                         }
@@ -438,17 +455,8 @@ impl Session {
                 if !pressed.shows_the_window() && self.handle_playback_shortcut(pressed, cx) {
                     return;
                 }
+                self.asked_of_main = Some(Asked::Shortcut(pressed));
                 self.open_or_focus_main(cx);
-                let session = cx.entity().downgrade();
-                cx.defer(move |cx| {
-                    let _ = session.update(cx, |session, cx| {
-                        if let Some(main) = &session.main {
-                            let _ = main.update(cx, |shell, window, cx| {
-                                shell.press(pressed, window, cx);
-                            });
-                        }
-                    });
-                });
             }
             other => {
                 let needs_main = !matches!(
@@ -461,6 +469,7 @@ impl Session {
                         | Choice::Save(_)
                         | Choice::Subscribe(_)
                 );
+                let mut other = Some(other);
                 if let Some(main) = &self.main {
                     let ok = main.update(cx, |shell, window, cx| {
                         if needs_main {
@@ -472,13 +481,16 @@ impl Session {
                                 cx.activate(true);
                             }
                         }
-                        shell.choose(other, window, cx);
+                        if let Some(other) = other.take() {
+                            shell.choose(other, window, cx);
+                        }
                     });
                     if ok.is_ok() {
                         return;
                     }
                 }
                 if needs_main {
+                    self.asked_of_main = other.map(Asked::Choice);
                     self.open_or_focus_main(cx);
                 }
             }
@@ -1044,6 +1056,41 @@ mod tests {
                 assert_eq!(shell.player_entity(), &player);
             })
             .unwrap();
+    }
+
+    /// The mini player outlives the main window, and its song menu still leads somewhere.
+    #[gpui::test]
+    fn what_is_asked_without_the_main_window_is_done_in_the_new_one(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
+        let session = start(cx);
+        let state = session.read_with(cx, |s, _| s.state.clone());
+        let artist = EntityReference::Artist("UCfixture".into());
+        let place = Place::Entity {
+            entity: artist.clone(),
+            title: "Example Artist".into(),
+        };
+        // Without a service the artist's page is refused, but it is the page that was asked for.
+        // Settings needs none.
+        for (choice, page) in [
+            (Choice::Open(artist, "Example Artist".into()), place.key()),
+            (Choice::Shortcut(Shortcut::Settings), "settings".into()),
+        ] {
+            let at = |cx: &mut TestAppContext| {
+                state.read_with(cx, |s, _| s.failed().unwrap_or(&s.route).to_owned())
+            };
+            assert_ne!(at(cx), page);
+            session.update(cx, |s, cx| s.choose_from_mini(choice, cx));
+            cx.run_until_parked();
+            assert_eq!(at(cx), page);
+            assert_eq!(cx.windows().len(), 1);
+            let main = session.read_with(cx, |s, _| {
+                assert!(s.asked_of_main.is_none(), "it is asked once");
+                s.main.expect("the new window")
+            });
+            main.update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     // A synthetic acknowledged sample is not proof that WebKit produces audio while hidden.
