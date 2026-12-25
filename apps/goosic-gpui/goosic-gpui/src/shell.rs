@@ -735,6 +735,11 @@ impl Shell {
     }
 
     pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        // Native menu-bar actions can arrive without a raw key event. Do not operate the window
+        // underneath a question; the system media controls have a separate, intentional path.
+        if self.dialog.is_some() {
+            return;
+        }
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -812,6 +817,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The modal owns the keyboard; unhandled text still needs the platform input method.
+        if self.dialog.is_some() {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             if self.full_open {
@@ -1937,6 +1946,82 @@ mod tests {
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
         assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn modal_name_field_receives_typing_without_window_shortcuts(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(
+                Ask::Rename("PLfixture".into(), "Old name".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let expanded = shell.read_with(cx, |shell, _| shell.expanded);
+        // Paste/selection are handled by the field and ordinary characters by the input method.
+        cx.simulate_keystrokes("secondary-a n e w space n a m e");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "TextInput"
+                    && aria["label"] == "Name"
+                    && aria["value"] == "new name"
+            }),
+            "{json}"
+        );
+        // Also imitate the native menu-bar's already-dispatched shortcut.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Sidebar, window, cx)
+        });
+        assert_eq!(shell.read_with(cx, |shell, _| shell.expanded), expanded);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn tab_and_reverse_tab_cannot_leave_a_modal(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        for ask in [
+            Ask::Rename("PLfixture".into(), "Mix".into()),
+            Ask::Delete("PLfixture".into(), "Mix".into()),
+            Ask::WhatsNew,
+        ] {
+            shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+            cx.run_until_parked();
+            let inside = |cx: &mut VisualTestContext| {
+                let dialog = shell
+                    .read_with(cx, |shell, _| shell.dialog.clone())
+                    .expect("dialog stays open");
+                cx.update(|window, cx| dialog.read(cx).contains_focus(window, cx))
+            };
+            assert!(inside(cx));
+            let mut visited = Vec::new();
+            for key in ["tab", "shift-tab"] {
+                for _ in 0..8 {
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    assert!(inside(cx), "focus left the modal on {key}");
+                    let at = focused(cx);
+                    if !visited.contains(&at) {
+                        visited.push(at);
+                    }
+                }
+            }
+            assert!(
+                visited.len() >= 2,
+                "keyboard must still reach the modal's controls"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        }
     }
 
     #[gpui::test]
