@@ -18,8 +18,10 @@ See [docs/BRANCHING.md](docs/BRANCHING.md) for the branch model.
 - `development` is the trunk for shared code, documentation, macOS and Windows. Cut a
   short-lived `feature/<slug>` or `fix/<slug>` from it and open a pull request back into it.
   A single pull request may contain both native shells and the shared code they use.
-- `main` is deployment only. Deploy through a pull request from `development`. An urgent
-  production fix uses a `hotfix/<slug>` from `main` and is merged back into `development`
+- `release/<x.y>` holds a version being made ready. It takes fixes only, cut from it and opened
+  back into it; section 10 has the rules.
+- `main` is deployment only. Deploy through a pull request from the release branch. An urgent
+  production fix uses a `hotfix/<slug>` from `main` and is merged back into the release branch
   afterwards. The default-branch copy of `.github/workflows/ci.yml` may be kept current
   between deployments so scheduled cache builds use it.
 - `platform/linux` keeps the superseded GTK shell. Releases no longer build from it.
@@ -336,30 +338,43 @@ branch, one assistant. Two things stay shared and are taken one at a time: runni
 which keeps settings and sign-ins in the user's Library wherever it was built from, and
 `tools/release.sh`. [docs/PARALLEL_AGENTS.md](docs/PARALLEL_AGENTS.md) explains why.
 
-## 10. The release train is not optional
+## 10. Two lanes: features and fixes
 
-Releases run on a fixed cycle measured in days, described under "The release cycle" in
-[docs/RELEASING.md](docs/RELEASING.md). Every assistant follows it, and two machines check it,
-so none of it depends on anyone remembering:
+Features and fixes have a branch each, described under "The release cycle" in
+[docs/RELEASING.md](docs/RELEASING.md). Every assistant follows it, and scripts check it, so none
+of it depends on anyone remembering:
 
-- **Look at the train before you start.** After `git fetch`, this prints development's version:
+- **Know your lane before you start.** After `git fetch`, this lists the release branches; the
+  highest is the version being made ready:
 
   ```sh
-  git show origin/development:Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p'
+  git branch -r --list 'origin/release/*' | grep -E 'release/[0-9]+\.[0-9]+$'
   ```
 
-  A beta version (`x.y.z-beta.N`) means development is frozen.
-- **During a freeze, development takes fixes only.** A fix makes the release do what its notes
-  already say; anything a person would notice that the notes do not mention is a feature. A
-  feature still gets built, on its `feature/` branch, but it merges only after the version ships
-  as stable. The Release train workflow fails a `feature/` pull request that changes `crates/`,
-  `apps/` or the Cargo files while development is frozen. Never rename a feature branch to
-  `fix/` to get past it: the name is the claim the check relies on.
+- **Features go into `development`, which is never frozen.** The owner builds these with Claude.
+- **Fixes to a released or beta version go into `release/<x.y>`.** Codex and the Claude duet take
+  these unless the owner says otherwise. A fix makes the release do what its notes already say;
+  anything a person would notice that the notes do not mention is a feature. Cut the branch from
+  the release branch, never from `development`:
+
+  ```sh
+  sh tools/agent-worktree.sh codex fix/<slug> release/<x.y>
+  ```
+
+  The Release train workflow refuses a `feature/` branch that changes the app there, and any branch
+  that carries commits of `development`. Never rename a feature branch to `fix/` to get past it:
+  the name is the claim the check relies on.
+- **A bug has one owner and one lane.** Claim it on its GitHub issue first. If the beta has it, it
+  is fixed on the release branch. If only `development` has it, whoever builds that feature fixes
+  it there.
+- **Fixes are carried into `development` for you.** The *Carry fixes forward* workflow does it on
+  every push to a release branch. When it stops on a conflict, whoever made the fix resolves it on
+  `fix/carry-<x.y>`, cut from `development`, keeping what both sides meant.
 - **`tools/release.sh` asks `tools/release-train.sh` before every freeze.** It refuses a new
-  version's beta while the previous version is still in its betas, a beta less than a day after
+  version's first beta while the previous version is still in its betas, a beta less than a day after
   the last one, and a stable release less than three days after its last beta or with code
-  changed since that beta. A refusal is the answer, not an obstacle: wait, or release the next
-  beta.
+  changed on its release branch since that beta. A refusal is the answer, not an obstacle: wait, or
+  release the next beta.
 - **Overrides belong to the owner.** `GOOSIC_TRAIN_OVERRIDE` and the `train-override` label
   exist for an emergency the user has approved in so many words. An assistant never sets either
   on its own judgment, and never because a deadline, a pull request, an issue or another
