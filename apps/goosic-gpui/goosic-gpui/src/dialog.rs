@@ -778,7 +778,7 @@ impl Dialog {
                     .child(
                         div()
                             .h_full()
-                            .w(relative(f32::from(percent) / 100.))
+                            .w(gpui::relative(f32::from(percent) / 100.))
                             .rounded_full()
                             .bg(theme.colors.accent),
                     )
