@@ -806,7 +806,7 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   own colours. At narrow widths the version index becomes a horizontal strip.
   Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
 - **Christmas greeting:** Goosic says Merry Christmas over the whole window, once a year, from
-  December 24 to 26 by the listener's own calendar (`christmas` in `goosic-shell-support`). It opens
+  December 24 to 31 by the listener's own calendar (`christmas` in `goosic-shell-support`). It opens
   as the window does, or as it is come back to, and only when no dialog, menu or full player is open;
   what is open is let finish, so it follows What's New and never lies over it. Music goes on beneath
   it. Escape, Return or its one button ends it. Afterwards Settings › General offers it again until

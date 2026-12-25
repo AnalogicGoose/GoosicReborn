@@ -1,8 +1,9 @@
 //! When Goosic says Merry Christmas.
 //!
-//! The greeting opens by itself once a year, on Christmas Eve, Christmas Day or the day after, by
-//! the listener's own calendar. Afterwards it can be opened again on purpose. A shell brings the
-//! date and remembers the year; what follows from them is decided here.
+//! The greeting opens by itself once a year, from Christmas Eve to the end of December, by the
+//! listener's own calendar: someone who was away on the day, or whose copy updated after it, is
+//! still wished well. Afterwards it can be opened again on purpose. A shell brings the date and
+//! remembers the year; what follows from them is decided here.
 
 /// A day on the listener's calendar, with the month and the day counted from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub struct Day {
 /// Any year but this one counts as not greeted, a later one included: that is what a clock that was
 /// once wrong leaves behind, and it must not cost the listener every greeting until then.
 pub fn greeting_due(today: Day, last_greeted: Option<i32>) -> Option<i32> {
-    let christmas = today.month == 12 && (24..=26).contains(&today.day);
+    let christmas = today.month == 12 && today.day >= 24;
     (christmas && last_greeted != Some(today.year)).then_some(today.year)
 }
 
@@ -36,12 +37,13 @@ mod tests {
     }
 
     #[test]
-    fn it_opens_from_christmas_eve_to_the_day_after() {
-        for (date, due) in [(23, false), (24, true), (25, true), (26, true), (27, false)] {
+    fn it_opens_from_christmas_eve_to_the_end_of_december() {
+        for (date, due) in [(23, false), (24, true), (25, true), (28, true), (31, true)] {
             let expected = due.then_some(2026);
             assert_eq!(greeting_due(day(2026, 12, date), None), expected, "{date}");
         }
         assert_eq!(greeting_due(day(2026, 11, 25), None), None);
+        assert_eq!(greeting_due(day(2027, 1, 1), None), None);
         assert_eq!(greeting_due(day(2026, 1, 25), None), None);
     }
 
