@@ -36,6 +36,10 @@ const QUEUE_SETTLES: Duration = Duration::from_secs(3);
 /// How far one press of a key moves the song.
 const SKIP: f64 = 10.;
 
+/// The desktop file's name, which is how a Linux desktop finds the icon, groups the windows under
+/// one app, and lets one of them be brought to the front. Every window of Goosic carries it.
+pub const APP_ID: &str = "io.github.analogicgoose.Goosic";
+
 /// A message `Session` wants the open window's toast to show.
 #[derive(Clone, Debug)]
 pub struct Notice(pub String);
@@ -293,8 +297,7 @@ impl Session {
                     appears_transparent: true,
                     traffic_light_position: Some(gpui::point(px(19.), px(19.))),
                 }),
-                // The desktop file's name, which is how a Linux desktop finds the icon.
-                app_id: Some("io.github.analogicgoose.Goosic".into()),
+                app_id: Some(APP_ID.into()),
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
@@ -384,19 +387,7 @@ impl Session {
         } else {
             Bounds::centered(None, mini_size, cx)
         };
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Goosic Mini Player".into()),
-                appears_transparent: true,
-                // Out of sight: it has a Close of its own among its controls.
-                traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
-            }),
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
-            kind: WindowKind::Floating,
-            ..Default::default()
-        };
+        let options = mini_window(bounds);
 
         let (state, player) = (self.state.clone(), self.player.clone());
         let opening = cx.open_window(options, |window, cx| {
@@ -747,6 +738,26 @@ impl Session {
     }
 }
 
+/// How the mini player's window opens, over `bounds`.
+fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Goosic Mini Player".into()),
+            appears_transparent: true,
+            // Out of sight: it has a Close of its own among its controls.
+            traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
+        }),
+        // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
+        // and on Wayland pressing the mini player's button again cannot bring it to the front.
+        app_id: Some(APP_ID.into()),
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
+        kind: WindowKind::Floating,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -801,5 +812,16 @@ mod tests {
                 assert_eq!(shell.player_entity(), &player);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_mini_player_is_one_of_goosics_windows() {
+        let bounds = Bounds::new(
+            gpui::point(px(100.), px(50.)),
+            gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT),
+        );
+        let options = mini_window(bounds);
+        assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(at)) if at == bounds));
     }
 }
