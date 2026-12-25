@@ -673,7 +673,7 @@ impl Player {
         let (Some(generation), true) = (self.generation, self.presents) else {
             return;
         };
-        let snapshot = self.system_snapshot(cx);
+        let snapshot = self.system_snapshot(cx, false);
         let (now, can) = (
             NowPlaying::from_snapshot(&snapshot),
             CommandAvailability::from_snapshot(&snapshot),
@@ -721,7 +721,7 @@ impl Player {
 
     /// The system can act only on the current acknowledged lease and an available profile.
     /// No native media command may reverse an in-flight listener or recovery intention.
-    fn system_ready(&self, generation: u64, cx: &gpui::App) -> bool {
+    fn system_ready(&self, generation: u64, cx: &gpui::App, pause_during_seek: bool) -> bool {
         let state = self.state.read(cx);
         self.generation == Some(generation)
             && self.profile_open
@@ -742,7 +742,7 @@ impl Player {
             && !self.is_loading()
             && !self.awaiting_start
             && !self.asked
-            && self.seeking.is_none()
+            && (pause_during_seek || self.seeking.is_none())
             && self
                 .progress
                 .is_some_and(|p| matches!(p.state, "playing" | "paused") && !p.buffering)
@@ -750,11 +750,14 @@ impl Player {
 
     /// System controls see accepted position; an optimistic slider value is not a media-clock
     /// sample. Preserve the UI/tray snapshot's existing behavior.
-    fn system_snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
+    fn system_snapshot(&self, cx: &gpui::App, pause_during_seek: bool) -> MediaSnapshot {
         let mut snapshot = self.snapshot(cx);
         snapshot.current_time = self.progress.map_or(0., |p| p.position);
         snapshot.is_paused = !self.progress.is_some_and(|p| p.playing());
-        if !self.generation.is_some_and(|g| self.system_ready(g, cx)) {
+        if !self
+            .generation
+            .is_some_and(|g| self.system_ready(g, cx, pause_during_seek))
+        {
             snapshot.transition = PlaybackTransition::Releasing;
         }
         snapshot
@@ -763,10 +766,14 @@ impl Player {
     /// A media key, a headset, or a button of the system's own. It asks; what the app itself would
     /// refuse is refused here. A generation-tagged native request is checked again here.
     fn pressed(&mut self, generation: u64, press: MediaCommand, cx: &mut Context<Self>) {
-        if !self.system_ready(generation, cx) {
+        // An explicit Pause/Stop can stop the current acknowledged hearing even while its
+        // seek settles. It does not initiate playback or change tracks. All other commands
+        // still wait for the position to be acknowledged.
+        let pause_during_seek = matches!(&press, MediaCommand::Pause {} | MediaCommand::Stop {});
+        if !self.system_ready(generation, cx, pause_during_seek) {
             return;
         }
-        let snapshot = self.system_snapshot(cx);
+        let snapshot = self.system_snapshot(cx, pause_during_seek);
         let can = CommandAvailability::from_snapshot(&snapshot);
         let Some(progress) = self.progress else {
             return;
@@ -1734,6 +1741,51 @@ mod tests {
             assert!(player.listener_paused && player.hold.held);
         });
         assert_eq!(told(&player, cx), []);
+    }
+
+    #[gpui::test]
+    fn native_pause_and_stop_honour_the_current_lease_during_a_seek(cx: &mut gpui::TestAppContext) {
+        for press in [MediaCommand::Pause {}, MediaCommand::Stop {}] {
+            let (state, player) = queue_of(&["s0", "s1"], cx);
+            report(&player, at("playing", 30.), cx);
+            told(&player, cx);
+            let generation = player.update(cx, |player, cx| {
+                player.seek(90., cx);
+                player.generation.unwrap()
+            });
+            assert_eq!(
+                told(&player, cx),
+                [Command::Seek {
+                    generation,
+                    position: 90.
+                }]
+            );
+
+            player.update(cx, |player, cx| {
+                // No broader permission to play, change tracks or replace the pending seek.
+                player.pressed(generation + 1, MediaCommand::Pause {}, cx);
+                player.pressed(generation, MediaCommand::Play {}, cx);
+                player.pressed(generation, MediaCommand::Next {}, cx);
+                player.pressed(generation, MediaCommand::Previous {}, cx);
+                player.pressed(generation, MediaCommand::SeekTo { position: 120. }, cx);
+                assert!(!player.listener_paused);
+                assert_eq!(player.seeking.unwrap().position, 90.);
+
+                player.pressed(generation, press, cx);
+                assert!(player.listener_paused);
+                assert_eq!(player.seeking.unwrap().position, 90.);
+                // Duplicate native Pause/Stop must not toggle playback back on.
+                player.pressed(generation, press, cx);
+            });
+            assert_eq!(told(&player, cx), [Command::Pause { generation }]);
+            state.read_with(cx, |state, _| {
+                assert_eq!(state.current_track().unwrap().video_id, "s0");
+            });
+            report(&player, at("paused", 90.), cx);
+            player.read_with(cx, |player, _| {
+                assert!(player.seeking.is_none() && !player.is_playing());
+            });
+        }
     }
 
     /// A player with a song under generation 1, and a host that writes down what it is told.
