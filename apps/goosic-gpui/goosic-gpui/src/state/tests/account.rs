@@ -121,6 +121,44 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn local_inbox_uses_only_the_confirmed_canonical_active_profile() {
+    let mut state = ShellState::default();
+    assert!(state.inbox_profile().is_none());
+    state.hear(Event::Ready {
+        engine: Engine::WKWebView,
+    });
+    assert!(state.inbox_profile().is_none());
+    state.take_snapshot(snapshot(1, false));
+    assert_eq!(state.inbox_profile(), Some(GUEST_PROFILE_ID));
+    state.take_snapshot(snapshot(2, true));
+    assert_eq!(state.inbox_profile().unwrap().to_string(), PROFILE);
+    let mut renewed = snapshot(3, true);
+    let other = "33333333-3333-4333-8333-333333333333";
+    renewed.accounts[0].webkit_profile_id = other.into();
+    state.take_snapshot(renewed);
+    assert_eq!(
+        state.inbox_profile().unwrap().to_string(),
+        other,
+        "account ID is unchanged, profile is not"
+    );
+    state.session_expired = true;
+    assert!(state.inbox_profile().is_none());
+    state.session_expired = false;
+    state.accounts_failed = true;
+    assert!(state.inbox_profile().is_none());
+    state.accounts_failed = false;
+    state.open_profile = Some(GUEST_PROFILE_ID.to_string());
+    assert!(
+        state.inbox_profile().is_none(),
+        "no guest fallback from a signed-in scope"
+    );
+    state.take_snapshot(snapshot(4, false));
+    assert_eq!(state.inbox_profile(), Some(GUEST_PROFILE_ID));
+    state.host_gone();
+    assert!(state.inbox_profile().is_none());
+}
+
+#[test]
 fn no_profile_opens_until_it_is_known_whose() {
     let mut state = ShellState::default();
     state.hear(Event::Ready {
@@ -324,6 +362,80 @@ fn an_edit_shows_once_the_account_has_made_it() {
         request_id: Some(request_id),
     });
     assert_eq!(shown(&state), ["b", "a"], "a refused move shows nothing");
+}
+
+fn playlist_for_move(entries: &[Option<&str>], truncated: bool, cursor: Option<u64>) -> ShellState {
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    let request_id = asked(&mut state);
+    state.hear(Event::Page {
+        request_id,
+        page: Box::new(CatalogPage {
+            title: "Mine".into(),
+            truncated,
+            tracks: (0..entries.len())
+                .map(|i| song(&format!("song-{i}")))
+                .collect(),
+            ..Default::default()
+        }),
+        entries: entries.iter().map(|id| id.map(str::to_owned)).collect(),
+        cursor: cursor.and_then(NonZeroU64::new),
+    });
+    state.take_orders();
+    state
+}
+
+#[test]
+fn moving_a_playlist_row_never_turns_a_missing_target_into_the_end() {
+    for (entries, row, up) in [
+        ([Some("one"), None, Some("three")], 2, true),
+        ([Some("one"), Some("two"), None], 0, false),
+    ] {
+        let mut state = playlist_for_move(&entries, false, None);
+        assert!(!state.can_move_in_page_playlist(row, up));
+        assert!(state.move_in_page_playlist(row, up).is_err());
+        assert!(
+            commands(&mut state).is_empty(),
+            "no remote edit was requested"
+        );
+    }
+    for (truncated, cursor) in [(true, None), (false, Some(7))] {
+        let mut state = playlist_for_move(&[Some("one"), Some("two")], truncated, cursor);
+        assert!(!state.can_move_in_page_playlist(0, false));
+        assert!(state.move_in_page_playlist(0, false).is_err());
+        assert!(
+            commands(&mut state).is_empty(),
+            "loaded end is not playlist end"
+        );
+    }
+    let mut complete = playlist_for_move(&[Some("one"), Some("two")], false, None);
+    assert!(complete.can_move_in_page_playlist(0, false));
+    complete.move_in_page_playlist(0, false).unwrap();
+    assert!(matches!(
+        commands(&mut complete).as_slice(),
+        [Command::Change {
+            change: Change::MovePlaylistItem {
+                successor_set_video_id: None,
+                ..
+            },
+            ..
+        }]
+    ));
+
+    let mut changed_view =
+        playlist_for_move(&[Some("one"), Some("two"), Some("three")], false, None);
+    assert!(changed_view.can_move_in_page_playlist(0, false));
+    changed_view.track_order = goosic_shell_support::track_order::TrackOrder::Title;
+    assert!(!changed_view.can_move_in_page_playlist(0, false));
+    assert!(changed_view.move_in_page_playlist(0, false).is_err());
+    assert!(
+        commands(&mut changed_view).is_empty(),
+        "stale menu cannot edit sorted rows"
+    );
 }
 
 /// Names the row at `place`, reads the page again as these songs and entries, and says where that
@@ -727,4 +839,460 @@ fn a_cursor_the_host_let_go_has_the_page_read_again() {
         request_id: Some(request_id),
     });
     assert!(state.more_failed() && !state.refreshing());
+}
+
+#[test]
+fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(shown(&state), ["a"]);
+    assert!(state.refreshing());
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert_eq!(
+        shown(&state),
+        ["a"],
+        "the earlier response must not resurrect the removed song"
+    );
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a"]);
+    assert!(!state.refreshing());
+    assert_eq!(state.route, route);
+}
+
+#[test]
+fn a_removal_during_continuation_restarts_the_affected_page_without_appending_stale_rows() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], Some(7));
+    state.load_more().unwrap();
+    let stale = asked(&mut state);
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert!(state.refreshing() && !state.loading_more());
+    assert!(state.next_cursor.is_none());
+    assert_eq!(state.song_count().as_deref(), Some("1+ songs"));
+    let fresh = asked(&mut state);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a"]);
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "c"]);
+    assert_eq!(state.song_count().as_deref(), Some("2 songs"));
+    assert_eq!(state.route, route);
+}
+
+#[test]
+fn acknowledging_a_removal_does_not_replace_an_unrelated_pending_destination() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    state
+        .browse(playlist("PL1").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], Some(7));
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    let next = playlist("PL2").key();
+    state.browse(next.clone(), Direction::Push).unwrap();
+    let navigation = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(state.loading(), Some(next.as_str()));
+    assert!(commands(&mut state).is_empty());
+    assert_eq!(shown(&state), ["a"]);
+    state.hear(Event::Page {
+        request_id: navigation,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("other")],
+            ..Default::default()
+        }),
+        entries: vec![Some("5".into())],
+        cursor: None,
+    });
+    assert_eq!(state.route, next);
+    assert_eq!(shown(&state), ["other"]);
+}
+
+#[test]
+fn acknowledged_move_cannot_be_reverted_by_old_playlist_refresh() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b", "c"], &["1", "2", "3"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    state.move_in_page_playlist(0, false).unwrap();
+    let movement = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: movement,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("b"), song("a"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("2".into()), Some("1".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    assert_eq!(state.route, route);
+    assert!(!state.refreshing());
+}
+
+#[test]
+fn move_acknowledgement_respects_unrelated_navigation_and_refusal_keeps_the_old_read() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    state
+        .browse(playlist("PL1").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["a", "b", "c"], &["1", "2", "3"], None);
+    state.refresh_page();
+    let still_current = asked(&mut state);
+    state.move_in_page_playlist(0, false).unwrap();
+    let failed = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(failed),
+        code: Code::Unavailable,
+    });
+    assert!(state.refreshing());
+    assert!(commands(&mut state).is_empty());
+    state.hear(Event::Page {
+        request_id: still_current,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+    state.move_in_page_playlist(0, false).unwrap();
+    let movement = asked(&mut state);
+    let next = playlist("PL2").key();
+    state.browse(next.clone(), Direction::Push).unwrap();
+    let pending = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: movement,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(state.loading(), Some(next.as_str()));
+    assert!(commands(&mut state).is_empty());
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    state.hear(Event::Page {
+        request_id: pending,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("other")],
+            ..Default::default()
+        }),
+        entries: vec![Some("4".into())],
+        cursor: None,
+    });
+    assert_eq!(state.route, next);
+}
+
+#[test]
+fn acknowledged_add_replaces_a_pre_edit_refresh_and_waits_for_the_authoritative_new_row() {
+    use super::super::navigation::Direction;
+    use goosic_shell_support::catalog::Track;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    let target = state.own_playlist("PL1").unwrap().clone();
+    let new_song = Track::from_catalog(&song("c")).unwrap();
+    state.add_to_playlist(&target, &new_song).unwrap();
+    let addition = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: addition,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(
+        shown(&state),
+        ["a", "b"],
+        "entry ID must come from the fresh read"
+    );
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b"]);
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+    assert_eq!(state.route, route);
+    assert!(!state.refreshing());
+}
+
+fn deferred_play_fixture() -> (ShellState, EntityReference) {
+    use super::super::navigation::Direction;
+    let (mut state, _) = signed_in();
+    state
+        .browse(playlist("PL0").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["current"], &["0"], None);
+    (state, EntityReference::Playlist("PL1".into()))
+}
+
+#[test]
+fn ordinary_open_of_the_same_target_does_not_inherit_deferred_play() {
+    for cancellation in [0, 1, 2] {
+        let (mut state, target) = deferred_play_fixture();
+        state.play_entity(target.clone(), "Mine".into(), true);
+        let old = asked(&mut state);
+        match cancellation {
+            1 => assert!(state.stay_here()),
+            2 => state.cancel_pending_navigation_except_search().unwrap(),
+            _ => {}
+        }
+        state.open_entity(target, "Mine".into()).unwrap();
+        let new = asked(&mut state);
+        assert_ne!(old, new);
+        state.hear(Event::Page {
+            request_id: old,
+            page: Box::new(CatalogPage {
+                tracks: vec![song("target")],
+                ..Default::default()
+            }),
+            entries: vec![Some("1".into())],
+            cursor: None,
+        });
+        state.hear(Event::Page {
+            request_id: new,
+            page: Box::new(CatalogPage {
+                tracks: vec![song("target")],
+                ..Default::default()
+            }),
+            entries: vec![Some("1".into())],
+            cursor: None,
+        });
+        assert_eq!(shown(&state), ["target"]);
+        assert!(state.queue().entries.is_empty());
+        assert!(!state
+            .take_orders()
+            .iter()
+            .any(|order| matches!(order, Order::Play(_))));
+    }
+}
+
+#[test]
+fn deferred_play_cannot_cross_an_account_or_webview_profile() {
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target.clone(), "Mine".into(), true);
+    let _old = asked(&mut state);
+    state.started = true;
+    // A renewal can keep the account slot ID while replacing its WebView profile UUID.
+    let mut next = snapshot(2, true);
+    next.accounts[0].webkit_profile_id = NEW_PROFILE.into();
+    assert!(state.take_snapshot(next));
+    state.open_entity(target, "Mine".into()).unwrap();
+    answer(&mut state, &["target"], &["1"], None);
+    assert_eq!(shown(&state), ["target"]);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+}
+
+#[test]
+fn explicit_play_and_its_retry_keep_only_their_own_play_intent() {
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target.clone(), "Mine".into(), false);
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert_eq!(
+        state
+            .take_orders()
+            .iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target, "Mine".into(), false);
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    assert!(state.failed().is_some());
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert_eq!(
+        state
+            .take_orders()
+            .iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target, "Mine".into(), true);
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    state.cancel_pending_navigation_except_search().unwrap();
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert!(
+        state.queue().entries.is_empty(),
+        "cancelled failed play is only a page retry"
+    );
+}
+
+#[test]
+fn explicit_play_from_cache_is_consumed_once_and_ordinary_retry_never_arms_it() {
+    let (mut state, target) = deferred_play_fixture();
+    state.open_entity(target.clone(), "Mine".into()).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state
+        .open_entity(EntityReference::Playlist("PL2".into()), "Mine".into())
+        .unwrap();
+    answer(&mut state, &["other"], &["9"], None);
+    state.play_entity(target, "Mine".into(), false);
+    let sent = state.take_orders();
+    assert_eq!(
+        sent.iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let refresh = sent
+        .iter()
+        .find_map(|order| match order {
+            Order::Host(Command::Read { request_id, .. }) => Some(*request_id),
+            _ => None,
+        })
+        .unwrap();
+    state.hear(Event::Page {
+        request_id: refresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+
+    let (mut state, target) = deferred_play_fixture();
+    state.open_entity(target, "Mine".into()).unwrap();
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
 }

@@ -250,3 +250,50 @@ fn a_moved_song_keeps_the_playing_one_and_stops_at_the_ends() {
     state.move_in_queue(u64::MAX, 0);
     assert_eq!(state.queue().entries, before);
 }
+
+#[test]
+fn undo_does_not_resurrect_entries_whose_metadata_was_discarded() {
+    let mut state = album(&["a", "b", "c", "d"]);
+    state.play_from_page(1);
+    state.take_orders();
+    let old = state.queue();
+    let removed = old.entries[2..].to_vec();
+    state.clear_upcoming(10.0);
+    assert!(removed.iter().all(|id| state.queue_track(*id).is_some()));
+    state.move_track(false, false, 1.0);
+    assert!(removed.iter().all(|id| state.queue_track(*id).is_none()));
+    state.move_track(true, false, 0.0);
+    state.take_orders();
+
+    // Once GPUI prunes the old metadata, the engine must never offer the old
+    // Undo again even if the listener goes back to the original playing entry.
+    assert_eq!(state.queue().undo_deadline, None);
+    state.undo_clear(13.0);
+    assert_eq!(state.queue().entries, old.entries[..2]);
+    assert!(state
+        .queue()
+        .entries
+        .iter()
+        .all(|id| state.queue_track(*id).is_some()));
+    assert!(played(&mut state).is_empty());
+}
+
+#[test]
+fn a_pin_shuffle_preview_applies_once_without_a_play_order() {
+    use goosic_shell_support::queue_engine::PinnedShuffleDraft;
+    let mut state = album(&["a", "b", "c", "d"]);
+    state.play_from_page(0);
+    state.take_orders();
+    let before = state.queue();
+    let mut draft = PinnedShuffleDraft::new(&before, 19).unwrap();
+    draft.toggle_pin(before.entries[3]);
+    draft.make_preview();
+    let expected = draft.preview().unwrap().to_vec();
+    assert!(state.apply_pinned_shuffle(&draft));
+    assert_eq!(state.queue().entries, expected);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert!(played(&mut state).is_empty());
+    assert!(!state.apply_pinned_shuffle(&draft));
+    assert_eq!(state.queue().entries, expected);
+    assert!(played(&mut state).is_empty());
+}

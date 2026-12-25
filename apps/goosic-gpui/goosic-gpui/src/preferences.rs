@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::workspace_layout::WorkspaceLayout;
 use gpui::{App, Global};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -79,6 +80,8 @@ fn default_close_to_tray() -> bool {
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
+    /// Presentation only. Missing or unrecognized values return to Standard.
+    pub workspace_layout: WorkspaceLayout,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
     pub glass_tint: Option<f32>,
     /// Glass is drawn solid.
@@ -102,6 +105,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             recent_searches: Vec::new(),
+            workspace_layout: WorkspaceLayout::Standard,
             glass_tint: None,
             reduce_transparency: false,
             performance_mode: PerformanceMode::Auto,
@@ -202,6 +206,7 @@ mod tests {
         let path = folder.join("shell.json");
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
+            workspace_layout: WorkspaceLayout::Compact,
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
@@ -215,6 +220,7 @@ mod tests {
         std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
         let legacy = Preferences::load(Some(&path));
         assert!(legacy.debug_mode && legacy.close_to_tray);
+        assert_eq!(legacy.workspace_layout, WorkspaceLayout::Standard);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -230,7 +236,7 @@ mod tests {
         std::fs::write(
             &path,
             br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
-                "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
+                "performanceMode":"auto","graphics":"auto","workspaceLayout":"unknown","debugMode":true,"discordStatus":true,
                 "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
         )
         .unwrap();
@@ -246,6 +252,7 @@ mod tests {
             read,
             Preferences {
                 recent_searches: vec!["one".into()],
+                workspace_layout: WorkspaceLayout::Standard,
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
                 performance_mode: PerformanceMode::Auto,
@@ -258,6 +265,59 @@ mod tests {
         );
         assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);
         assert!(bad_mode.debug_mode && !bad_mode.close_to_tray);
+    }
+
+    #[test]
+    fn compact_layout_and_pinned_gpu_survive_legacy_performance_migration() {
+        let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("shell.json");
+        let gpu = serde_json::json!({"mode":"device", "vendorId":4318, "deviceId":10336});
+        for (legacy, canonical, mode) in [
+            (serde_json::json!(false), "off", PerformanceMode::Off),
+            (serde_json::json!(true), "on", PerformanceMode::On),
+            (serde_json::json!("Auto"), "auto", PerformanceMode::Auto),
+        ] {
+            let original = serde_json::json!({
+                "workspaceLayout":"compact", "performanceMode":legacy, "graphics":gpu
+            });
+            std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+            let prefs = Preferences::load(Some(&path));
+            assert_eq!(prefs.workspace_layout, WorkspaceLayout::Compact);
+            assert_eq!(prefs.performance_mode, mode);
+            assert_eq!(
+                prefs.graphics,
+                GpuChoice::Device {
+                    vendor_id: 4318,
+                    device_id: 10336
+                }
+            );
+            prefs.save(Some(&path));
+            crate::files::finish();
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["workspaceLayout"], "compact");
+            assert_eq!(saved["performanceMode"], canonical);
+            assert_eq!(saved["graphics"], gpu);
+            assert_eq!(Preferences::load(Some(&path)), prefs);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unknown_layout_preserves_pinned_gpu_and_explicit_performance_choice() {
+        let prefs = Preferences::read(
+            br#"{"workspaceLayout":"future","performanceMode":false,
+                 "graphics":{"mode":"device","vendorId":32902,"deviceId":1234}}"#,
+        );
+        assert_eq!(prefs.workspace_layout, WorkspaceLayout::Standard);
+        assert_eq!(prefs.performance_mode, PerformanceMode::Off);
+        assert_eq!(
+            prefs.graphics,
+            GpuChoice::Device {
+                vendor_id: 32902,
+                device_id: 1234
+            }
+        );
     }
 
     #[test]
