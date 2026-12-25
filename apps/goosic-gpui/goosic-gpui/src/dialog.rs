@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Privacy;
+use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
     glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
@@ -258,6 +259,36 @@ impl Dialog {
         window.focus(&self.focus, cx);
     }
 
+    /// A modal shares the window's tab map, but only its own live controls may receive Tab.
+    /// Step within the map until a descendant is found; if there are none, keep the dialog root.
+    /// GPUI renders after this dispatch, so no underlying control is acted upon en route.
+    fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut seen = Vec::new();
+        loop {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if self.focus.contains_focused(window, cx) {
+                return;
+            }
+            let Some(at) = window.focused(cx) else {
+                break;
+            };
+            if seen.contains(&at) {
+                break;
+            }
+            seen.push(at);
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Whether Return with nothing in focus answers yes. What takes something away stops
     /// listening for it once the keyboard was handed back: that Return may have been meant for
     /// what is gone. Its buttons and Escape still answer.
@@ -382,15 +413,24 @@ impl Render for Dialog {
                 .bg(gpui::black().opacity(if is_changelog { 0.4 } else { 0.28 }))
                 .justify_center()
                 .opacity(shown)
+                .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
+                    dialog.move_focus(true, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_action(cx.listener(|dialog, _: &FocusPrevious, window, cx| {
+                    dialog.move_focus(false, window, cx);
+                    cx.stop_propagation();
+                }))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
-                        // Nothing under a question hears the keyboard.
                         match event.keystroke.key.as_str() {
                             "escape" => dialog.dismiss(window, cx),
                             "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
                                 dialog.accept(window, cx)
                             }
-                            _ => {}
+                            // Ordinary character events must reach GPUI's input handler. The
+                            // underlying shell declines window shortcuts while the modal is open.
+                            _ => return,
                         }
                         cx.stop_propagation();
                     }),
