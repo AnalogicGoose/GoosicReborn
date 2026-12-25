@@ -727,6 +727,17 @@ impl QueueEngine {
 
     /// Makes the entry at `index` the playing one and asks for it to be loaded.
     fn point(&mut self, out: &mut Output, index: usize) {
+        // Leaving the entry a Clear belongs to ends its undo permanently. Moving
+        // through history does not change the queue revision, so merely hiding
+        // Undo could let it reappear after coming back to that entry. The shell
+        // may already have dropped those removed tracks' metadata.
+        if self
+            .cleared
+            .as_ref()
+            .is_some_and(|cleared| cleared.playing != self.entries[index].id)
+        {
+            self.cleared = None;
+        }
         self.current = Some(index);
         self.play_sequence += 1;
         self.awaiting_more = None;
