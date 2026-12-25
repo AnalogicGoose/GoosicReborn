@@ -33,6 +33,7 @@ mod menu_bar;
 mod menus;
 mod mini_player;
 mod page;
+mod page_art;
 mod paths;
 mod player;
 mod player_bar;

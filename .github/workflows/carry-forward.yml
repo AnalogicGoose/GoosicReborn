@@ -1,0 +1,33 @@
+name: Carry fixes forward
+
+# Every push to a release branch opens a pull request that brings it into development, and merges
+# it once CI passes, so a bug fixed for one release does not return in the next. A conflict fails
+# this run and leaves the pull request open for whoever made the fix.
+on:
+    push:
+        branches: ["release/[0-9]+.[0-9]+"]
+
+permissions:
+    contents: read
+
+# One at a time. A push made meanwhile updates the same open pull request.
+concurrency:
+    group: carry-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    carry:
+        name: Merge the release branch into development
+        runs-on: ubuntu-latest
+        timeout-minutes: 240
+        steps:
+            # The repository's CI token: a pull request opened with GITHUB_TOKEN starts no CI.
+            -   uses: actions/checkout@v7
+                with:
+                    fetch-depth: 0
+                    token: ${{ secrets.PROPAGATE_TOKEN }}
+            -   name: Carry it
+                env:
+                    GH_TOKEN: ${{ secrets.PROPAGATE_TOKEN }}
+                    LANE: ${{ github.ref_name }}
+                run: sh tools/release.sh carry "${LANE#release/}"

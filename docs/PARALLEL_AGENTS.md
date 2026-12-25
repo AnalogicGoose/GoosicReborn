@@ -31,6 +31,7 @@ So each assistant has a checkout of its own, a git worktree beside the main one:
 
 ```sh
 sh tools/agent-worktree.sh codex fix/queue-undo           # new branch from development
+sh tools/agent-worktree.sh codex fix/queue-undo release/0.5  # new branch from a release branch
 sh tools/agent-worktree.sh gemini fix/queue-undo           # refused: Codex has it
 sh tools/agent-worktree.sh claude hotfix/crash main        # a hotfix, cut from main
 ```
@@ -61,8 +62,8 @@ location configurable per checkout would lift this, but it reaches into account 
 is a change of its own.
 
 A release is shared too. `tools/release.sh` works in a temporary worktree of its own, so it
-does not disturb anyone's checkout, but it merges pull requests and moves `development`.
-**One assistant runs a release at a time**, and the others leave `development` alone until it
+does not disturb anyone's checkout, but it merges pull requests and moves the release branch.
+**One assistant runs a release at a time**, and the others leave that branch alone until it
 says the deploy pull request is merged.
 
 The main checkout belongs to the person. An assistant does not switch its branch, commit in

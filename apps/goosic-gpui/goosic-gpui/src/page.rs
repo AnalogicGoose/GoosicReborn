@@ -22,8 +22,10 @@ use gpui::{
 };
 
 use crate::artwork::{pixels_for, sized_artwork_url};
+use crate::bleed::Bleed;
 use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
+use crate::page_art;
 use crate::shortcuts::Shortcut;
 
 #[derive(Clone, Copy)]
@@ -98,6 +100,8 @@ pub struct Showing<'a> {
     pub insets: Insets,
     pub width: Pixels,
     pub scale: f32,
+    /// The cover with no frame, for a page over its colours (`page_art`).
+    pub art: Option<&'a Bleed>,
 }
 
 impl Showing<'_> {
@@ -693,13 +697,18 @@ fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
 /// it, a line of facts that says "100+" while more rows are to come, then Shuffle and Play.
 fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
     let page = showing.page;
+    let frameless = showing.art.is_some();
     let (left, right) = (
         showing.insets.left + Space::S,
         showing.insets.right + Space::XL,
     );
     // The side by side form needs its cover, the gap and room for a title.
-    let stacked = showing.width - left - right < px(270. + 34. + 280.);
-    let size = if stacked { Size::CARD } else { px(270.) };
+    let (size, stacked) = if frameless {
+        page_art::cover_side(showing.insets, showing.width)
+    } else {
+        let stacked = showing.width - left - right < px(270. + 34. + 280.);
+        (if stacked { Size::CARD } else { px(270.) }, stacked)
+    };
     let lines = catalog::CollectionLines::new(&page.subtitle, kind);
 
     let title = theme.text(TextRole::CollectionTitle);
@@ -726,7 +735,12 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             .text_size(px(24.))
             .line_height(px(29.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.colors.accent)
+            // The accent is not readable over every cover's colours.
+            .text_color(if frameless {
+                gpui::white().opacity(0.85)
+            } else {
+                theme.colors.accent
+            })
             .truncate();
         match artist {
             Some(id) => {
@@ -807,31 +821,47 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .child(facts.join(" · ")),
         )
         .child(actions);
-    let art = div()
-        .size(size)
-        .flex_none()
-        .rounded(px(10.))
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::black().opacity(0.22),
-            offset: gpui::point(px(0.), px(10.)),
-            blur_radius: px(18.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .child(picture(
-            cover(page.cover(), size, showing.scale),
-            (size, size),
-            px(10.),
-            theme,
-        ));
+    let framed = || {
+        div()
+            .size(size)
+            .flex_none()
+            .rounded(px(10.))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.22),
+                offset: gpui::point(px(0.), px(10.)),
+                blur_radius: px(18.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(picture(
+                cover(page.cover(), size, showing.scale),
+                (size, size),
+                px(10.),
+                theme,
+            ))
+    };
+    let art = match showing.art {
+        Some(art) => page_art::slot(size, stacked).child(art.picture((size, size))),
+        None => framed(),
+    };
     div()
         .pl(left)
         .pr(right)
         .pt(Space::S)
-        .pb(Space::S)
+        .pb(if frameless {
+            page_art::below(stacked)
+        } else {
+            Space::S
+        })
         .flex()
         .when(stacked, |header| header.flex_col().gap(px(20.)))
-        .when(!stacked, |header| header.items_end().gap(px(34.)))
+        .when(!stacked && !frameless, |header| {
+            header.items_end().gap(px(34.))
+        })
+        // Centred on a cover whose foot has faded away.
+        .when(!stacked && frameless, |header| {
+            header.items_center().gap(page_art::GAP)
+        })
         .child(art)
         .child(words)
         .into_any_element()
@@ -1110,8 +1140,18 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
     sections
 }
 
+/// Where a collection's title and maker will stand.
+fn loading_words() -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::M)
+        .child(Skeleton::text(px(260.)).id("loading-title"))
+        .child(Skeleton::text(px(160.)).id("loading-byline"))
+}
+
 /// Placeholders in the shape of what is coming.
-pub fn loading(place: Option<&Place>, insets: Insets) -> Vec<AnyElement> {
+pub fn loading(place: Option<&Place>, insets: Insets, width: Pixels) -> Vec<AnyElement> {
     let entity = match place {
         Some(Place::Entity { entity, .. }) => Some(entity),
         _ => None,
@@ -1127,24 +1167,23 @@ pub fn loading(place: Option<&Place>, insets: Insets) -> Vec<AnyElement> {
             .into_any_element()
     };
     match entity {
-        Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => vec![
-            div()
-                .pl(insets.left + Space::S)
-                .flex()
-                .items_end()
-                .gap(px(34.))
-                .child(Skeleton::cover(px(270.)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(Space::M)
-                        .child(Skeleton::text(px(260.)).id("loading-title"))
-                        .child(Skeleton::text(px(160.)).id("loading-byline")),
-                )
-                .into_any_element(),
-            list(8),
-        ],
+        // The cover comes in behind the page, with no block standing in for it.
+        Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
+            let (side, stacked) = page_art::cover_side(insets, width);
+            vec![
+                div()
+                    .pl(insets.left + Space::S)
+                    .pt(Space::S)
+                    .pb(page_art::below(stacked))
+                    .flex()
+                    .when(stacked, |header| header.flex_col().gap(px(20.)))
+                    .when(!stacked, |header| header.items_center().gap(page_art::GAP))
+                    .child(page_art::slot(side, stacked))
+                    .child(loading_words())
+                    .into_any_element(),
+                list(8),
+            ]
+        }
         Some(EntityReference::Artist(_)) => vec![list(6)],
         None if matches!(place, Some(Place::Search { .. })) => vec![list(9)],
         _ => (0..3)

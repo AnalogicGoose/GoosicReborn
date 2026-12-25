@@ -35,6 +35,9 @@ jobs:
                     while read -r SHA BRANCH; do
                         case "$BRANCH" in
                             feature/gpui-shell) continue ;;
+                            # release/<x.y> is long-lived: its version may still need a fix.
+                            release/*.*.*) ;;
+                            release/[0-9]*.[0-9]*) continue ;;
                             feature/*|fix/*|docs/*|refactor/*|release/*|hotfix/*|propagate-*) ;;
                             *) continue ;;
                         esac
