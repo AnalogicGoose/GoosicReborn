@@ -146,6 +146,9 @@ pub struct Player {
     /// What a test's host was told. A test has no program to start, so this stands in for one.
     #[cfg(test)]
     sent: Option<Vec<Command>>,
+    /// Unit tests that inject lease replies must not start a real service/deadline thread.
+    #[cfg(test)]
+    manual_lease: bool,
 }
 
 /// Whether the media controls, which count the seconds themselves, still show the truth.
@@ -242,6 +245,8 @@ impl Player {
             progress: None,
             #[cfg(test)]
             sent: None,
+            #[cfg(test)]
+            manual_lease: false,
         }
     }
 
@@ -261,10 +266,14 @@ impl Player {
 
     /// Asks Rust for the lease at the generation it reports. Nothing loads until it is granted.
     fn claim(&mut self, song: Track, cx: &mut Context<Self>) {
-        let (Some(client), true) = (self.client.clone(), self.has_host()) else {
+        let client = self.client.clone();
+        let has_service = client.is_some();
+        #[cfg(test)]
+        let has_service = has_service || self.manual_lease;
+        if !has_service || !self.has_host() {
             self.stop("Playback is not available", cx);
             return;
-        };
+        }
         // The old song stops now, not when the new one loads: if the claim is refused, nothing
         // else would ever stop it.
         if let Some(generation) = self.generation {
@@ -287,7 +296,14 @@ impl Player {
         self.reviving = self.place.is_kept();
         cx.notify();
 
-        self.take_lease(client);
+        match client {
+            Some(client) => self.take_lease(client),
+            // The fixture answers with a real Update::Granted or Refused on GPUI's test
+            // scheduler. Keep the normal pending-lease/watch state until that answer.
+            #[cfg(test)]
+            None if self.manual_lease => self.leasing = true,
+            None => unreachable!("service availability was checked"),
+        }
         self.watch_start(cx);
     }
 
@@ -1894,10 +1910,40 @@ mod tests {
         );
     }
 
-    /// Stands in for the service, which it never answers.
-    fn silent_service() -> Arc<ServiceClient> {
-        let service = goosic_shell_support::ServiceClientBuilder::new("sort").spawn();
-        Arc::new(service.expect("a program that waits"))
+    #[gpui::test]
+    fn manual_service_fixture_waits_for_the_explicit_lease_answer(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        player.update(cx, |player, cx| {
+            player.manual_lease = true;
+            player.play(song("synthetic"), cx);
+            assert!(player.client.is_none());
+            assert!(player.leasing && player.awaiting_start && player.generation.is_none());
+        });
+        assert_eq!(
+            loaded_at(&told(&player, cx)),
+            None,
+            "no load before a lease"
+        );
+        player.update(cx, |player, cx| {
+            let request = player.request;
+            player.apply(Update::Refused { request }, cx);
+            assert!(!player.leasing && !player.is_loading() && player.generation.is_none());
+        });
+        assert_eq!(loaded_at(&told(&player, cx)), None, "no load after refusal");
+        player.update(cx, |player, cx| {
+            player.play(song("synthetic"), cx);
+            assert!(player.leasing && player.generation.is_none());
+            let request = player.request;
+            player.apply(
+                Update::Granted {
+                    request,
+                    generation: 2,
+                },
+                cx,
+            );
+            assert!(!player.leasing && player.generation == Some(2));
+        });
+        assert_eq!(loaded_at(&told(&player, cx)), Some(0.));
     }
 
     /// Does what `session.rs` does with the queue's orders, and Rust grants every lease. Answers
@@ -1914,6 +1960,7 @@ mod tests {
             loaded.push(track.video_id.clone());
             player.update(cx, |player, cx| {
                 player.play(track, cx);
+                assert!(player.leasing && player.generation.is_none());
                 let (request, generation) = (player.request, player.request + 1);
                 player.apply(
                     Update::Granted {
@@ -1934,7 +1981,7 @@ mod tests {
     ) -> (Entity<ShellState>, Entity<Player>) {
         let (state, player) = playing_one(cx);
         player.update(cx, |player, _| {
-            player.client = Some(silent_service());
+            player.manual_lease = true;
             player.generation = None;
         });
         state.update(cx, |state, _| {
@@ -2501,9 +2548,10 @@ mod tests {
     /// Play is pressed, and Rust grants a lease if one was asked for.
     fn press_play(player: &Entity<Player>, cx: &mut gpui::TestAppContext) -> Vec<Command> {
         player.update(cx, |player, cx| {
-            player.client = Some(silent_service());
+            player.manual_lease = true;
             player.toggle(cx);
             if player.generation.is_none() {
+                assert!(player.leasing, "Play must have asked for the lease");
                 let request = player.request;
                 let granted = Update::Granted {
                     request,
@@ -2778,8 +2826,9 @@ mod tests {
             report(&player, at("playing", 90.), cx);
             player.update(cx, |player, cx| {
                 player.keep(PlaybackInterruption::Stalled.message(false), cx);
-                player.client = Some(silent_service());
+                player.manual_lease = true;
                 player.play(song(chosen), cx);
+                assert!(player.leasing && player.generation.is_none());
                 let request = player.request;
                 let granted = Update::Granted {
                     request,
