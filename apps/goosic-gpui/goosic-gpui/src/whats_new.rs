@@ -1,5 +1,7 @@
 //! Bundled release notes for the What's New dialog and the full Changelog viewer.
 
+pub(crate) mod showcase;
+
 use goosic_shell_support::updates::UpdateChannel;
 
 include!(concat!(env!("OUT_DIR"), "/release_notes.rs"));
@@ -74,25 +76,29 @@ pub enum Block {
     Bullet(String),
 }
 
-pub fn all() -> Vec<ReleaseNotes> {
-    BUNDLED_RELEASES
-        .iter()
-        .map(|(version, is_experimental, markdown)| {
-            let channel = if *is_experimental {
-                ReleaseChannel::Experimental
-            } else {
-                ReleaseChannel::Stable
-            };
-            parse(version, channel, markdown)
-        })
-        .collect()
+/// Release text is bundled with the app. Parse it once rather than redoing Markdown layout data
+/// on every frame of the archive's arrival, or whenever the player underneath it updates.
+pub fn all() -> &'static [ReleaseNotes] {
+    static RELEASES: std::sync::LazyLock<Vec<ReleaseNotes>> = std::sync::LazyLock::new(|| {
+        BUNDLED_RELEASES
+            .iter()
+            .map(|(version, experimental, markdown)| {
+                let channel = if *experimental {
+                    ReleaseChannel::Experimental
+                } else {
+                    ReleaseChannel::Stable
+                };
+                parse(version, channel, markdown)
+            })
+            .collect()
+    });
+    &RELEASES
 }
 
-pub fn filter(releases: &[ReleaseNotes], filter: ChangelogFilter) -> Vec<ReleaseNotes> {
+pub fn filter(releases: &[ReleaseNotes], filter: ChangelogFilter) -> Vec<&ReleaseNotes> {
     releases
         .iter()
         .filter(|release| filter.matches(release.channel))
-        .cloned()
         .collect()
 }
 
@@ -335,7 +341,7 @@ Download here.
         assert_eq!(releases[stable_idx].channel, ReleaseChannel::Stable);
         assert_eq!(releases[beta_idx].channel, ReleaseChannel::Experimental);
 
-        for release in &releases {
+        for release in releases {
             assert!(!release.headline.is_empty(), "{}", release.version);
             assert!(
                 !release.intro.is_empty() || !release.sections.is_empty(),
@@ -357,8 +363,8 @@ Download here.
         );
 
         let releases = all();
-        let stable = filter(&releases, ChangelogFilter::Stable);
-        let experimental = filter(&releases, ChangelogFilter::Experimental);
+        let stable = filter(releases, ChangelogFilter::Stable);
+        let experimental = filter(releases, ChangelogFilter::Experimental);
         assert!(!stable.is_empty() && !experimental.is_empty());
         assert_eq!(stable.len() + experimental.len(), releases.len());
         assert!(stable.iter().all(|r| r.channel == ReleaseChannel::Stable));
