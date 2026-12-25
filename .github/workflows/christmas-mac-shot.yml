@@ -37,9 +37,32 @@ jobs:
           for old in ("      - path: Host\n", "        SWIFT_ACTIVE_COMPILATION_CONDITIONS: GOOSIC_UI_TEST_HOST\n"):
               assert txt.count(old) == 1
               txt = txt.replace(old, "")
+          before = "    resources:\n      - path: ../../apps/goosic-swift/Sources/GoosicSwift/Resources\n"
+          assert txt.count(before) == 1
+          txt = txt.replace(before, "      - path: ../../apps/goosic-swift/Sources/GoosicSwift/Resources/Christmas.heic\n        buildPhase: resources\n")
           p.write_text(txt)
+          # Capture actual foreground/power/clock facts in this throwaway host only.
+          source = Path("../../apps/goosic-swift/Sources/GoosicSwift/Platform/macOS/NativeMacChristmasGreeting.swift")
+          code = source.read_text()
+          old = '        .accessibilityIdentifier("christmas.greeting")'
+          assert code.count(old) == 1
+          diag = r'''
+                  .task {
+                      guard ProcessInfo.processInfo.environment["GOOSIC_GREETING_QA"] == "1" else { return }
+                      var lines = ""
+                      for _ in 0..<3 {
+                          let key = NSApp.keyWindow
+                          lines += "activity=\(activity) reduce=\(reduceMotion) moving=\(moving) lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) appActive=\(NSApp.isActive) sheetKey=\(key?.sheetParent != nil) art=\(Self.picture != nil) elapsed=\(clock.evidenceSeconds)\n"
+                          try? lines.write(toFile: "/tmp/goosic-qa-foreground.log", atomically: true, encoding: .utf8)
+                          try? await Task.sleep(for: .milliseconds(450))
+                          if Task.isCancelled { break }
+                      }
+                  }'''
+          code = code.replace(old, old + diag).replace("    private var last: Date?", "    var evidenceSeconds: Double { passed }\n    private var last: Date?")
+          source.write_text(code)
           PY
           xcodegen generate
+          grep -q 'Christmas.heic in Resources' GoosicMacUITests.xcodeproj/project.pbxproj
       - name: Exercise the foreground native app without signing in or playing music
         run: |
           set -o pipefail

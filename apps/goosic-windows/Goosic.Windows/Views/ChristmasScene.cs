@@ -80,17 +80,33 @@ internal sealed partial class ChristmasScene : UserControl
     {
         IsHitTestVisible = false;
         IsTabStop = false;
+        HorizontalContentAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Stretch;
+        VerticalContentAlignment = Microsoft.UI.Xaml.VerticalAlignment.Stretch;
         Content = _canvas;
         _canvas.CreateResources += OnCreateResources;
         _canvas.Draw += OnDraw;
-        Unloaded += (_, _) =>
-        {
-            Move(false);
-            // Win2D's control holds a reference cycle that only this lets go.
-            _canvas.RemoveFromVisualTree();
-            _picture?.Dispose();
-            _picture = null;
-        };
+    }
+
+    // A CanvasControl has no wanted size of its own. Give it the dialog's actual drawing area,
+    // including when the dialog is measured in an unconstrained ContentPresenter.
+    internal void Fit(double width, double height)
+    {
+        Width = _canvas.Width = width;
+        Height = _canvas.Height = height;
+    }
+
+    // ContentDialog can unload and reload its content during presentation. Only permanently
+    // detach the Win2D control once ShowAsync ends, never in the middle of that transition.
+    internal void Close()
+    {
+        Move(false);
+        _canvas.RemoveFromVisualTree();
+        _picture?.Dispose();
+        _picture = null;
+        foreach (var disc in _discs) { disc.Dispose(); }
+        _glow?.Dispose();
+        _flake?.Dispose();
+        _shade?.Dispose();
     }
 
     /// <summary>How tall the bough is in a scene of this size.</summary>

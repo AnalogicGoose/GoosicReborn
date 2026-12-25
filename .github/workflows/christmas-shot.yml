@@ -2,6 +2,7 @@ name: Christmas screenshots
 on:
     push:
         branches: ['test-build/christmas-winui']
+        paths: ['.github/workflows/christmas-shot.yml', 'apps/goosic-windows/**']
 permissions:
     contents: read
 jobs:
@@ -17,6 +18,16 @@ jobs:
             -   uses: actions/setup-dotnet@v6
                 with:
                     dotnet-version: '9.0.x'
+            -   name: Trace the real native drawing callbacks in the isolated package
+                shell: pwsh
+                run: |
+                    $f='apps/goosic-windows/Goosic.Windows/Views/ChristmasScene.cs'
+                    $s=Get-Content $f -Raw
+                    $s=$s.Replace('    private bool _moving;', '    private int _tracedDraw; private bool _moving;')
+                    $s=$s.Replace('        _moving = moving;', '        BridgeLog.Write($"christmas QA move={moving} size={_canvas.ActualWidth}x{_canvas.ActualHeight}"); _moving = moving;')
+                    $s=$s.Replace('        CanvasRadialGradientBrush Light(', '        BridgeLog.Write($"christmas QA resource draw area={sender.ActualWidth}x{sender.ActualHeight} asset={File.Exists(Path.Combine(AppContext.BaseDirectory, ""Assets"", ""Christmas.png""))}"); CanvasRadialGradientBrush Light('.Replace('""','"'))
+                    $s=$s.Replace('        var to = args.DrawingSession;', '        if (_tracedDraw++ < 2) { BridgeLog.Write($"christmas QA draw={_tracedDraw} canvas={sender.Size} art={_picture is not null} moving={_moving}"); } var to = args.DrawingSession;')
+                    Set-Content -NoNewline $f $s
             -   name: Build the same self-contained folder as the Windows download
                 run: ./apps/goosic-windows/package.ps1 -Version 0.4.9-beta.1 -Platform x64
             -   run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
@@ -125,12 +136,22 @@ jobs:
                         Snap "$name-later"
                         Snap "$name-later-sky" $roi
                         $changed = (Get-FileHash "shots/$name-sky.png").Hash -ne (Get-FileHash "shots/$name-later-sky.png").Hash
+                        $sample = [Drawing.Bitmap]::new((Resolve-Path "shots/$name-sky.png").Path)
+                        $distinct = [Collections.Generic.HashSet[int]]::new()
+                        try {
+                            for ($y=0;$y -lt $sample.Height;$y+=8) { for ($x=0;$x -lt $sample.Width;$x+=8) { [void]$distinct.Add($sample.GetPixel($x,$y).ToArgb()) } }
+                        } finally { $sample.Dispose() }
+                        if ($distinct.Count -lt 12) { $script:issues += "${name}: picture is blank ($($distinct.Count) sky colours)" }
                         Write-Host "${name}: sky changed = $changed; expected $motion"
                         if ($changed -ne $motion) { $script:issues += "${name}: unexpected sky motion" }
                     }
                     function Stop-Goosic { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit(10000) | Out-Null }; Start-Sleep -Seconds 1 }
                     $script:issues = @()
                     try {
+                        # Wide but wholly on the actual desktop. No greeted-year or music preferences are set.
+                        $bounds=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+                        $w=[Math]::Min(1080,$bounds.Width-24); $h=[Math]::Min(800,$bounds.Height-24)
+                        @{window=@{X=8;Y=8;Width=$w;Height=$h;Maximized=$false;SidebarHidden=$false}} | ConvertTo-Json | Set-Content $prefs
                         Open-Goosic Light
                         Pair first $true
                         [Windows.Forms.SendKeys]::SendWait('{ESC}')
