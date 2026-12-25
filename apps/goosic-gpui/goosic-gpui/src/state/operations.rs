@@ -71,6 +71,10 @@ impl ShellState {
     }
     /// ShellViewModel.Queue.cs:625 Enqueue
     pub fn enqueue(&mut self, track: Track, next: bool) {
+        // With no current song this command starts playback; an ordinary queue edit does not.
+        if self.queue().current.is_none() && !self.may_change_track() {
+            return;
+        }
         let song = queued(&track);
         let command = if next {
             Command::PlayNext { track: song }

@@ -892,6 +892,9 @@ impl QueueEngine {
         if self.sleep_at_end {
             // "End of this song" is honoured exactly where a natural end would otherwise advance.
             self.sleep_at_end = false;
+            // A pending Next predates this stop. Keep the recommendations for a later
+            // explicit choice, but don't let their arrival restart playback.
+            self.awaiting_more = None;
             out.effects.push(Effect::StopForSleep);
             out.notice("Sleep timer stopped the music at the end of the song.");
             return;
@@ -962,6 +965,12 @@ impl QueueEngine {
             });
         }
         self.request_radio(out);
+    }
+
+    /// Cancel a pending transport move, without throwing away its recommendation page.
+    /// Pause, sleep, account quiet and a newer explicit playback choice supersede it.
+    pub fn cancel_waiting_move(&mut self) {
+        self.awaiting_more = None;
     }
 
     /// A recommendation page may still arrive and populate Up Next, but it

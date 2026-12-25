@@ -537,6 +537,33 @@ fn turning_autoplay_off_while_radio_is_loading_does_not_start_another_song() {
 }
 
 #[test]
+fn explicit_cancellation_keeps_radio_rows_without_auto_advancing() {
+    for action in [Command::Next, Command::Ended] {
+        let mut engine = engine();
+        let start = engine.handle(Command::StartRadio {
+            track: track("seed"),
+        });
+        let (request, ..) = radio_request(&start).unwrap();
+        let waiting = engine.handle(action);
+        assert!(played_video(&engine, &waiting).is_none());
+        engine.cancel_waiting_move();
+        let late = engine.handle(Command::RadioLoaded {
+            request,
+            tracks: tracks(&["recommendation"]),
+            next_cursor: None,
+        });
+        assert!(played_video(&engine, &late).is_none());
+        assert_eq!(playing(&engine).as_deref(), Some("seed"));
+        assert_eq!(video_ids(&engine), ["seed", "recommendation"]);
+        let next = engine.handle(Command::Next);
+        assert_eq!(
+            played_video(&engine, &next).as_deref(),
+            Some("recommendation")
+        );
+    }
+}
+
+#[test]
 fn an_explicit_next_stays_waiting_when_autoplay_is_turned_off() {
     // A listener may skip before a natural end arrives, or press Next while
     // the engine is already waiting on recommendations from a natural end.
@@ -1427,4 +1454,36 @@ fn pinned_shuffle_requires_two_unlocked_upcoming_entries_and_valid_revision() {
         entry: before.entries[3],
     });
     assert!(draft.reorder_for(&e.snapshot()).is_none());
+}
+
+#[test]
+fn a_radio_reply_cannot_restart_playback_after_the_sleep_timer_stops_it() {
+    let mut engine = engine();
+    let start = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&start).unwrap();
+    engine.handle(Command::SetSleepAtEnd { enabled: true });
+
+    // Next is waiting for radio when the last song actually ends.
+    let waiting = engine.handle(Command::Next);
+    assert!(waiting.snapshot.radio_loading);
+    assert!(played_video(&engine, &waiting).is_none());
+    let ended = engine.handle(Command::Ended);
+    assert!(ended.effects.contains(&Effect::StopForSleep));
+
+    // The page can still populate Up Next, but cannot start it.
+    let late = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: tracks(&["recommendation"]),
+        next_cursor: None,
+    });
+    assert_eq!(played_video(&engine, &late), None);
+    assert_eq!(playing(&engine).as_deref(), Some("seed"));
+    assert_eq!(video_ids(&engine), ["seed", "recommendation"]);
+    let explicit = engine.handle(Command::Next);
+    assert_eq!(
+        played_video(&engine, &explicit).as_deref(),
+        Some("recommendation")
+    );
 }

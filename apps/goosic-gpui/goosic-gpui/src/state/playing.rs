@@ -62,8 +62,16 @@ impl ShellState {
             self.orders.push(Order::Say(
                 "Track changes wait until the advertisement finishes.".into(),
             ));
+            return false;
         }
-        !self.advertisement
+        self.cancel_pending_transport();
+        true
+    }
+
+    /// Revoke only delayed playback, leaving navigation and recommendation data intact.
+    pub fn cancel_pending_transport(&mut self) {
+        self.cancel_deferred_play();
+        self.queue.cancel_waiting_move();
     }
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.

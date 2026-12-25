@@ -334,6 +334,7 @@ impl ShellState {
 
     fn quiet(&mut self, change: Change) {
         self.work = Some(Work::Changing(change));
+        self.cancel_pending_transport();
         self.orders.retain(|order| !matches!(order, Order::Play(_)));
         self.orders.push(Order::Quiet);
     }

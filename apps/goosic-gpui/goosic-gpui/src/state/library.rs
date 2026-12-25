@@ -325,7 +325,7 @@ impl ShellState {
                 self.after_playlist_edit(&playlist_id, false);
             }
             Change::CreatePlaylist { title, .. } => {
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
                 if let Some(id) = playlist_id {
                     self.created = Some((id, title));
@@ -337,12 +337,12 @@ impl ShellState {
                         page.title = title;
                     }
                 }
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
             }
             Change::DeletePlaylist { playlist_id } => {
                 self.library.playlists.retain(|one| one.id != playlist_id);
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
                 self.history.retain(|key| !is_playlist(key, &playlist_id));
                 if on_page(&playlist_id) {
@@ -392,6 +392,14 @@ impl ShellState {
             .unwrap_or(self.row_entries.len());
         page.tracks.insert(to, track);
         self.row_entries.insert(to, entry);
+    }
+
+    /// A listing started before an acknowledged create, rename or delete can return the old
+    /// snapshot after the edit. Only the fresh request may change these playlists or their status.
+    fn refresh_user_playlists_after_edit(&mut self) {
+        self.asked.retain(|_, job| !matches!(job, Asked::Playlists));
+        self.library.playlists_are = Playlists::Unknown;
+        self.load_user_playlists();
     }
 
     /// ShellViewModel.Account.cs:830 LoadUserPlaylistsAsync

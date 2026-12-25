@@ -555,26 +555,34 @@ pub fn page(
     let channel = text(|settings| &settings.update_channel, "stable");
     let mut groups = Vec::new();
 
-    if settings.is_none() {
-        let retry = entity.clone();
-        groups.push(group(
-            "Preferences",
-            vec![row(
-                if state.settings_failed {
-                    "Your preferences didn't load"
-                } else {
-                    "Loading your preferences…"
-                },
-                Some("Changes made now may not be kept."),
-                Button::new("retry-settings", "Try Again").on_click(move |_, _, cx| {
-                    ask(&retry, cx, |state| {
-                        let _ = state.load_settings();
-                    })
-                }),
-                theme,
-            )],
+    let mut preference_rows = Vec::new();
+    if Preferences::storage_unavailable(cx) {
+        preference_rows.push(row(
+            "Device preferences unavailable",
+            Some("Your saved device preferences could not load. Changes to them are session-only. Restart Goosic to reload them, then check Discord status and recent searches again; saved values may differ."),
+            div(),
             theme,
         ));
+    }
+    if settings.is_none() {
+        let retry = entity.clone();
+        preference_rows.push(row(
+            if state.settings_failed {
+                "Your preferences didn't load"
+            } else {
+                "Loading your preferences…"
+            },
+            Some("Changes made now may not be kept."),
+            Button::new("retry-settings", "Try Again").on_click(move |_, _, cx| {
+                ask(&retry, cx, |state| {
+                    let _ = state.load_settings();
+                })
+            }),
+            theme,
+        ));
+    }
+    if !preference_rows.is_empty() {
+        groups.push(group("Preferences", preference_rows, theme));
     }
 
     let tint = appearance::glass_tint(cx);

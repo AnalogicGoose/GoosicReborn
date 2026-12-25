@@ -40,14 +40,27 @@ impl Render for Dragged {
     }
 }
 
+/// Undo is queue-wide, even when the user switches windows. The timer that hides
+/// it and the code that applies it must use the same monotonic clock.
+struct QueueEpoch(Instant);
+impl gpui::Global for QueueEpoch {}
+
+fn queue_now(cx: &mut gpui::App) -> f64 {
+    let now = cx.background_executor().now();
+    if let Some(epoch) = cx.try_global::<QueueEpoch>() {
+        (now - epoch.0).as_secs_f64()
+    } else {
+        cx.set_global(QueueEpoch(now));
+        0.
+    }
+}
+
 pub struct QueuePanel {
     state: Entity<ShellState>,
     choose: OnChoose,
     /// In the full player: larger, with a line between songs and a handle to drag each by.
     immersive: bool,
     scroll: UniformListScrollHandle,
-    /// The clock Clear and Undo are timed by.
-    started: Instant,
     shuffle_draft: Option<PinnedShuffleDraft>,
     shuffle_changed: bool,
 }
@@ -59,7 +72,6 @@ impl QueuePanel {
             choose,
             immersive: false,
             scroll: UniformListScrollHandle::new(),
-            started: Instant::now(),
             shuffle_draft: None,
             shuffle_changed: false,
         }
@@ -75,10 +87,6 @@ impl QueuePanel {
         if let Some(current) = self.state.read(cx).queue().current {
             self.scroll.scroll_to_item(current, ScrollStrategy::Top);
         }
-    }
-
-    fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
     }
 
     fn ask(&self, cx: &mut Context<Self>, ask: impl FnOnce(&mut ShellState)) {
@@ -106,14 +114,16 @@ impl QueuePanel {
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
-        let now = self.now();
+        let now = queue_now(cx);
         self.ask(cx, |state| state.clear_upcoming(now));
-        // Undo leaves on its own once it no longer works.
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs_f64(UNDO_WINDOW_SECONDS))
-                .await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+        // The initiating panel can already be closed at expiry. Wake the remaining
+        // queue views once, even when playback is paused and nothing else redraws them.
+        let timer = cx
+            .background_executor()
+            .timer(Duration::from_secs_f64(UNDO_WINDOW_SECONDS));
+        cx.spawn(async move |_, cx| {
+            timer.await;
+            cx.refresh();
         })
         .detach();
     }
@@ -282,7 +292,7 @@ impl Render for QueuePanel {
         }
         let undo = queue
             .undo_deadline
-            .is_some_and(|deadline| self.now() < deadline);
+            .is_some_and(|deadline| queue_now(cx) < deadline);
         if self
             .shuffle_draft
             .as_ref()
@@ -417,7 +427,7 @@ impl Render for QueuePanel {
                                     .when(undo, |actions| {
                                         actions.child(Button::new("undo-clear", "Undo").on_click(
                                             cx.listener(|panel, _, _, cx| {
-                                                let now = panel.now();
+                                                let now = queue_now(cx);
                                                 panel.ask(cx, |state| state.undo_clear(now));
                                             }),
                                         ))
@@ -449,6 +459,76 @@ mod tests {
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn undo_expires_in_a_later_window_after_the_originator_closes(cx: &mut TestAppContext) {
+        let button_visible = |cx: &mut VisualTestContext| {
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == "Undo")
+        };
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for id in ["first", "next"] {
+                state.enqueue(
+                    Track {
+                        id: id.into(),
+                        video_id: id.into(),
+                        title: id.into(),
+                        subtitle: String::new(),
+                        artist: String::new(),
+                        artist_id: None,
+                        album: String::new(),
+                        album_id: None,
+                        duration: String::new(),
+                        explicit: false,
+                        is_video: false,
+                        thumbnail: None,
+                    },
+                    false,
+                );
+            }
+            state.take_orders();
+        });
+        let mut other_app = cx.clone();
+        let (main, main_cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        main_cx
+            .background_executor
+            .advance_clock(Duration::from_secs(60));
+        main.update(main_cx, |panel, cx| panel.clear(cx));
+        main_cx.run_until_parked();
+        main_cx
+            .background_executor
+            .advance_clock(Duration::from_secs(9));
+        let (_mini, mini_cx) =
+            other_app.add_window_view(|_, _| QueuePanel::new(state, Rc::new(|_, _, _| {})));
+        mini_cx.simulate_accessibility_activation();
+        assert!(
+            button_visible(mini_cx),
+            "still usable nine seconds after Clear"
+        );
+        main_cx.update(|window, _| window.remove_window());
+        drop(main);
+        mini_cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        mini_cx.run_until_parked();
+        assert!(
+            !button_visible(mini_cx),
+            "must disappear at the shared deadline"
+        );
     }
 
     #[gpui::test]

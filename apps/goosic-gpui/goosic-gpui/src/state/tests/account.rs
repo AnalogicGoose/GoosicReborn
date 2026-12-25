@@ -1296,3 +1296,204 @@ fn explicit_play_from_cache_is_consumed_once_and_ordinary_retry_never_arms_it() 
         .iter()
         .any(|order| matches!(order, Order::Play(_))));
 }
+
+#[test]
+fn old_playlist_listing_cannot_undo_acknowledged_create_rename_or_delete() {
+    fn listing(commands: &[Command]) -> NonZeroU64 {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Change {
+                    request_id,
+                    change: Change::ListUserPlaylists {},
+                } => Some(*request_id),
+                _ => None,
+            })
+            .expect("an authoritative playlist listing")
+    }
+
+    for edit in ["create", "rename", "delete"] {
+        let (mut state, first) = signed_in();
+        own(&mut state, &first, "PL1");
+        let original = state.library.playlists.clone();
+        state.load_user_playlists();
+        let before_edit = listing(&commands(&mut state));
+        match edit {
+            "create" => {
+                state.create_playlist("New", crate::web_host::protocol::Privacy::Private, None)
+            }
+            "rename" => state.rename_playlist("PL1", "Renamed"),
+            _ => state.delete_playlist("PL1", "Mine"),
+        }
+        .unwrap();
+        let mutation = asked(&mut state);
+        state.hear(Event::Changed {
+            request_id: mutation,
+            playlist_id: (edit == "create").then(|| "PL2".to_owned()),
+            playlists: Vec::new(),
+        });
+        let after_edit = commands(&mut state);
+        state.hear(Event::Changed {
+            request_id: before_edit,
+            playlist_id: None,
+            playlists: original.clone(),
+        });
+        assert_eq!(state.library.playlists_are, Playlists::Loading, "{edit}");
+        let mut expected = original.clone();
+        match edit {
+            "create" => expected.push(OwnPlaylist {
+                id: "PL2".into(),
+                title: "New".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            }),
+            "rename" => expected[0].title = "Renamed".into(),
+            _ => {
+                assert!(state.own_playlist("PL1").is_none());
+                expected.clear();
+            }
+        }
+        state.hear(Event::Changed {
+            request_id: listing(&after_edit),
+            playlist_id: None,
+            playlists: expected.clone(),
+        });
+        assert_eq!(state.library.playlists_are, Playlists::Known);
+        assert_eq!(state.library.playlists, expected);
+    }
+}
+
+#[test]
+fn a_direct_row_choice_revokes_an_older_deferred_album_or_playlist_play() {
+    for failure in [false, true] {
+        let (mut state, target) = deferred_play_fixture();
+        state.play_entity(target, "Mine".into(), false);
+        let request_id = asked(&mut state);
+
+        if failure {
+            state.hear(Event::Error {
+                request_id: Some(request_id),
+                code: Code::Unavailable,
+            });
+            assert!(state.failed().is_some());
+        }
+        state.play_from_page(0);
+        assert_eq!(state.current_track().unwrap().video_id, "current");
+        assert!(state
+            .take_orders()
+            .iter()
+            .any(|order| matches!(order, Order::Play(_))));
+
+        let request_id = if failure {
+            state.retry_page().unwrap();
+            asked(&mut state)
+        } else {
+            request_id
+        };
+        state.hear(Event::Page {
+            request_id,
+            page: Box::new(CatalogPage {
+                tracks: vec![song("obsolete")],
+                ..Default::default()
+            }),
+            entries: vec![Some("1".into())],
+            cursor: None,
+        });
+        assert_eq!(shown(&state), ["obsolete"]);
+        assert_eq!(state.current_track().unwrap().video_id, "current");
+        assert!(!state
+            .take_orders()
+            .iter()
+            .any(|order| matches!(order, Order::Play(_))));
+    }
+}
+
+#[test]
+fn an_account_quiet_disarms_a_pending_radio_move_before_the_account_changes() {
+    let (mut state, _) = deferred_play_fixture();
+    let track = state.rows()[0].1.clone();
+    state.start_station(track);
+    let request_id = asked(&mut state);
+    state.move_track(true, false, 0.);
+    assert!(state.queue().radio_loading);
+    assert!(state.switch_account(None).is_ok());
+    assert_eq!(state.take_orders(), [Order::Quiet]);
+
+    // The old reader can answer before the lease release and account-change acknowledgement.
+    state.hear(Event::Page {
+        request_id,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("recommendation")],
+            ..Default::default()
+        }),
+        entries: vec![],
+        cursor: None,
+    });
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+    assert_eq!(state.current_track().unwrap().video_id, "current");
+}
+
+#[test]
+fn a_refused_account_change_does_not_rearm_the_previous_deferred_play() {
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target, "Mine".into(), false);
+    let request_id = asked(&mut state);
+    state.switch_account(None).unwrap();
+    assert_eq!(state.take_orders(), [Order::Quiet]);
+    state.quieted(None);
+    assert!(!state.account_busy());
+    state.take_orders();
+    state.hear(Event::Page {
+        request_id,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("obsolete")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["obsolete"]);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+}
+
+#[test]
+fn enqueue_on_an_empty_queue_is_a_new_play_choice_and_waits_for_account_quiet() {
+    let (mut state, target) = deferred_play_fixture();
+    let track = state.rows()[0].1.clone();
+    state.play_entity(target, "Mine".into(), false);
+    let request_id = asked(&mut state);
+    state.enqueue(track, false);
+    assert_eq!(state.current_track().unwrap().video_id, "current");
+    state.take_orders();
+    state.hear(Event::Page {
+        request_id,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("obsolete")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into())],
+        cursor: None,
+    });
+    assert_eq!(state.current_track().unwrap().video_id, "current");
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+
+    let (mut state, _) = deferred_play_fixture();
+    let track = state.rows()[0].1.clone();
+    state.switch_account(None).unwrap();
+    state.enqueue(track, false);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+}
