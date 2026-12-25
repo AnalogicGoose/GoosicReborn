@@ -544,6 +544,11 @@
                                                       IsOn="{x:Bind Model.ReduceMotion, Mode=OneWay}"
                                                       Toggled="OnReduceMotionToggled" />
                                     </views:SettingsRow>
+                                    <Rectangle x:Name="ChristmasSeparator" Style="{StaticResource SettingsSeparatorStyle}" />
+                                    <views:SettingsRow x:Name="ChristmasRow" Glyph="&#xE734;" Tile="#FF30A46C" Title="Christmas greeting"
+                                                       Description="See Goosic’s Christmas greeting again">
+                                        <Button Content="View Greeting" Click="OnViewChristmas" />
+                                    </views:SettingsRow>
                                 </StackPanel>
                             </Border>
                             <TextBlock x:Name="MaterialTransparencyFooter" Style="{StaticResource SettingsGroupFooterStyle}"

@@ -79,6 +79,7 @@ private struct NativeMacSettingsOption: SwiftUI.View {
 
 private struct NativeMacGeneralSettings: SwiftUI.View {
     @ObservedObject var store: NativeMacModelStore
+    @SwiftUI.Environment(\.openWindow) private var openWindow
     private var model: GoosicAppModel { store.model }
 
     var body: some SwiftUI.View {
@@ -153,7 +154,27 @@ private struct NativeMacGeneralSettings: SwiftUI.View {
                     }
                 }
             }
+
+            if model.debugMode || ChristmasGreeting.today().isOffered {
+                SwiftUI.LabeledContent("Christmas:") {
+                    SwiftUI.Button("View Greeting", action: showGreeting)
+                        .help("See Goosic’s Christmas greeting again")
+                        .accessibilityIdentifier("settings.christmasGreeting")
+                }
+                .padding(.top, 8)
+            }
         }
+    }
+
+    /// The greeting belongs to the main window, so that one comes forward for it.
+    private func showGreeting() {
+        let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+        if let main {
+            main.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+        store.christmasGreetingShown = true
     }
 }
 

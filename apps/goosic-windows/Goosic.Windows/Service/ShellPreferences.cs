@@ -49,6 +49,27 @@ internal static class ShellPreferences
     /// </summary>
     internal static bool DebugMode { get => Read("debugMode", false); set => Write("debugMode", value); }
 
+    /// <summary>The last year whose Christmas greeting opened by itself, or 0.</summary>
+    internal static int GreetedChristmas
+    {
+        get
+        {
+            try
+            {
+                return Store.Value["greetedChristmas"]?.GetValue<int>() ?? 0;
+            }
+            catch (Exception error) when (error is InvalidOperationException or FormatException)
+            {
+                return 0;
+            }
+        }
+        set
+        {
+            Store.Value["greetedChristmas"] = value;
+            Save();
+        }
+    }
+
     /// <summary>
     /// How see-through the sidebar, floating bars and menus are, 0 (solid) to 100. See
     /// <see cref="Presentation.MaterialTransparency"/>; the default is the material as designed.
