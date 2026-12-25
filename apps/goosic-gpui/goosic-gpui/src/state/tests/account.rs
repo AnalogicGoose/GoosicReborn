@@ -326,6 +326,80 @@ fn an_edit_shows_once_the_account_has_made_it() {
     assert_eq!(shown(&state), ["b", "a"], "a refused move shows nothing");
 }
 
+fn playlist_for_move(entries: &[Option<&str>], truncated: bool, cursor: Option<u64>) -> ShellState {
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let _ = state.browse(
+        playlist("PL1").key(),
+        super::super::navigation::Direction::Push,
+    );
+    let request_id = asked(&mut state);
+    state.hear(Event::Page {
+        request_id,
+        page: Box::new(CatalogPage {
+            title: "Mine".into(),
+            truncated,
+            tracks: (0..entries.len())
+                .map(|i| song(&format!("song-{i}")))
+                .collect(),
+            ..Default::default()
+        }),
+        entries: entries.iter().map(|id| id.map(str::to_owned)).collect(),
+        cursor: cursor.and_then(NonZeroU64::new),
+    });
+    state.take_orders();
+    state
+}
+
+#[test]
+fn moving_a_playlist_row_never_turns_a_missing_target_into_the_end() {
+    for (entries, row, up) in [
+        ([Some("one"), None, Some("three")], 2, true),
+        ([Some("one"), Some("two"), None], 0, false),
+    ] {
+        let mut state = playlist_for_move(&entries, false, None);
+        assert!(!state.can_move_in_page_playlist(row, up));
+        assert!(state.move_in_page_playlist(row, up).is_err());
+        assert!(
+            commands(&mut state).is_empty(),
+            "no remote edit was requested"
+        );
+    }
+    for (truncated, cursor) in [(true, None), (false, Some(7))] {
+        let mut state = playlist_for_move(&[Some("one"), Some("two")], truncated, cursor);
+        assert!(!state.can_move_in_page_playlist(0, false));
+        assert!(state.move_in_page_playlist(0, false).is_err());
+        assert!(
+            commands(&mut state).is_empty(),
+            "loaded end is not playlist end"
+        );
+    }
+    let mut complete = playlist_for_move(&[Some("one"), Some("two")], false, None);
+    assert!(complete.can_move_in_page_playlist(0, false));
+    complete.move_in_page_playlist(0, false).unwrap();
+    assert!(matches!(
+        commands(&mut complete).as_slice(),
+        [Command::Change {
+            change: Change::MovePlaylistItem {
+                successor_set_video_id: None,
+                ..
+            },
+            ..
+        }]
+    ));
+
+    let mut changed_view =
+        playlist_for_move(&[Some("one"), Some("two"), Some("three")], false, None);
+    assert!(changed_view.can_move_in_page_playlist(0, false));
+    changed_view.track_order = goosic_shell_support::track_order::TrackOrder::Title;
+    assert!(!changed_view.can_move_in_page_playlist(0, false));
+    assert!(changed_view.move_in_page_playlist(0, false).is_err());
+    assert!(
+        commands(&mut changed_view).is_empty(),
+        "stale menu cannot edit sorted rows"
+    );
+}
+
 /// Names the row at `place`, reads the page again as these songs and entries, and says where that
 /// row is then.
 fn after_reading(
@@ -727,4 +801,285 @@ fn a_cursor_the_host_let_go_has_the_page_read_again() {
         request_id: Some(request_id),
     });
     assert!(state.more_failed() && !state.refreshing());
+}
+
+#[test]
+fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(shown(&state), ["a"]);
+    assert!(state.refreshing());
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert_eq!(
+        shown(&state),
+        ["a"],
+        "the earlier response must not resurrect the removed song"
+    );
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a"]);
+    assert!(!state.refreshing());
+    assert_eq!(state.route, route);
+}
+
+#[test]
+fn a_removal_during_continuation_restarts_the_affected_page_without_appending_stale_rows() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], Some(7));
+    state.load_more().unwrap();
+    let stale = asked(&mut state);
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert!(state.refreshing() && !state.loading_more());
+    assert!(state.next_cursor.is_none());
+    assert_eq!(state.song_count().as_deref(), Some("1+ songs"));
+    let fresh = asked(&mut state);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a"]);
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "c"]);
+    assert_eq!(state.song_count().as_deref(), Some("2 songs"));
+    assert_eq!(state.route, route);
+}
+
+#[test]
+fn acknowledging_a_removal_does_not_replace_an_unrelated_pending_destination() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    state
+        .browse(playlist("PL1").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], Some(7));
+    state.remove_from_page_playlist(1).unwrap();
+    let removal = asked(&mut state);
+    let next = playlist("PL2").key();
+    state.browse(next.clone(), Direction::Push).unwrap();
+    let navigation = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: removal,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(state.loading(), Some(next.as_str()));
+    assert!(commands(&mut state).is_empty());
+    assert_eq!(shown(&state), ["a"]);
+    state.hear(Event::Page {
+        request_id: navigation,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("other")],
+            ..Default::default()
+        }),
+        entries: vec![Some("5".into())],
+        cursor: None,
+    });
+    assert_eq!(state.route, next);
+    assert_eq!(shown(&state), ["other"]);
+}
+
+#[test]
+fn acknowledged_move_cannot_be_reverted_by_old_playlist_refresh() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b", "c"], &["1", "2", "3"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    state.move_in_page_playlist(0, false).unwrap();
+    let movement = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: movement,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("b"), song("a"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("2".into()), Some("1".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    assert_eq!(state.route, route);
+    assert!(!state.refreshing());
+}
+
+#[test]
+fn move_acknowledgement_respects_unrelated_navigation_and_refusal_keeps_the_old_read() {
+    use super::super::navigation::Direction;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    state
+        .browse(playlist("PL1").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["a", "b", "c"], &["1", "2", "3"], None);
+    state.refresh_page();
+    let still_current = asked(&mut state);
+    state.move_in_page_playlist(0, false).unwrap();
+    let failed = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(failed),
+        code: Code::Unavailable,
+    });
+    assert!(state.refreshing());
+    assert!(commands(&mut state).is_empty());
+    state.hear(Event::Page {
+        request_id: still_current,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+    state.move_in_page_playlist(0, false).unwrap();
+    let movement = asked(&mut state);
+    let next = playlist("PL2").key();
+    state.browse(next.clone(), Direction::Push).unwrap();
+    let pending = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: movement,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(state.loading(), Some(next.as_str()));
+    assert!(commands(&mut state).is_empty());
+    assert_eq!(shown(&state), ["b", "a", "c"]);
+    state.hear(Event::Page {
+        request_id: pending,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("other")],
+            ..Default::default()
+        }),
+        entries: vec![Some("4".into())],
+        cursor: None,
+    });
+    assert_eq!(state.route, next);
+}
+
+#[test]
+fn acknowledged_add_replaces_a_pre_edit_refresh_and_waits_for_the_authoritative_new_row() {
+    use super::super::navigation::Direction;
+    use goosic_shell_support::catalog::Track;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let route = playlist("PL1").key();
+    state.browse(route.clone(), Direction::Push).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state.refresh_page();
+    let stale = asked(&mut state);
+    let target = state.own_playlist("PL1").unwrap().clone();
+    let new_song = Track::from_catalog(&song("c")).unwrap();
+    state.add_to_playlist(&target, &new_song).unwrap();
+    let addition = asked(&mut state);
+    state.hear(Event::Changed {
+        request_id: addition,
+        playlist_id: None,
+        playlists: Vec::new(),
+    });
+    assert_eq!(
+        shown(&state),
+        ["a", "b"],
+        "entry ID must come from the fresh read"
+    );
+    let fresh = asked(&mut state);
+    assert_ne!(stale, fresh);
+    state.hear(Event::Page {
+        request_id: stale,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b"]);
+    assert!(state.refreshing());
+    state.hear(Event::Page {
+        request_id: fresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b"), song("c")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into()), Some("3".into())],
+        cursor: None,
+    });
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+    assert_eq!(state.route, route);
+    assert!(!state.refreshing());
 }

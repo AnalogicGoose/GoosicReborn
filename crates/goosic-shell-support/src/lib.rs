@@ -57,6 +57,7 @@ pub mod official_seek;
 pub mod page_swap;
 pub mod playback;
 pub mod player_text;
+pub mod playlist_move;
 pub mod queue;
 pub mod queue_engine;
 pub mod recent_searches;

@@ -1,5 +1,5 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
-use super::library::{one_grid, Asked};
+use super::library::{is_playlist, one_grid, Asked};
 use super::place::bare_playlist;
 use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
@@ -187,6 +187,44 @@ impl ShellState {
             page.truncated = true;
         }
         true
+    }
+
+    /// A playlist edit has been acknowledged. Reads begun before that acknowledgement may
+    /// still return an older list: the host runs independent jobs concurrently. Preserve the
+    /// acknowledged local edit, supersede only reads of that playlist and replace their old
+    /// cursor with a fresh read from its beginning. A different pending destination stays intact.
+    /// An add has no complete new row to show locally, so it also reloads a visible, whole list.
+    pub(super) fn after_playlist_edit(&mut self, playlist_id: &str, reload_visible: bool) {
+        let on_page = is_playlist(&self.route, playlist_id);
+        let lost_cursor = on_page && self.next_cursor.take().is_some();
+        if lost_cursor {
+            if let Some(page) = &mut self.page {
+                page.truncated = true;
+            }
+        }
+        let outdated = self
+            .pending
+            .as_ref()
+            .filter(|request| is_playlist(&request.route, playlist_id))
+            .map(|request| (request.route.clone(), request.direction));
+        if outdated.is_some() {
+            // The earlier ticket can no longer commit, regardless of when it answers.
+            self.pending = None;
+        }
+        if self.changing_account() || !self.personal() || !self.host_is_ready() {
+            return;
+        }
+        if let Some((route, direction)) = outdated {
+            let direction = if direction == Direction::Continue {
+                Direction::Refresh
+            } else {
+                direction
+            };
+            // Preserve Push/Back/Replace intent, and never append a continuation for an older list.
+            let _ = self.browse(route, direction);
+        } else if on_page && (lost_cursor || reload_visible) && self.pending.is_none() {
+            self.refresh_page();
+        }
     }
 
     /// Reads the page on screen again without taking it away.

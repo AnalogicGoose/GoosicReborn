@@ -515,6 +515,12 @@ impl Player {
         }
     }
 
+    /// A new explicit playback request can retry failed presentation artwork, even
+    /// when its album shares the old cover URL. Position samples never change this.
+    pub fn artwork_request(&self) -> u64 {
+        self.request
+    }
+
     /// A sample Rust has accepted, for a test with no service or host behind the player.
     #[cfg(test)]
     pub fn accept(&mut self, sequence: u64, progress: Progress, cx: &mut Context<Self>) {

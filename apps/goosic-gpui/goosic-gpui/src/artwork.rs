@@ -31,6 +31,62 @@ const MAX_REDIRECTS: u32 = 3;
 /// display of twice the density, which is most of what a page holds.
 const BUCKETS: [u32; 8] = [120, 226, 288, 320, 544, 720, 1080, 1440];
 
+/// The visual identity may outlive a single render, but never a change of account.
+pub fn visual_scope(state: &goosic_gpui::state::ShellState) -> crate::artwork_attempt::Scope {
+    crate::artwork_attempt::Scope::new(
+        state
+            .account()
+            .map(|account| account.webkit_profile_id.as_str()),
+        state.account_busy()
+            || state.session_expired
+            || (state.signed_in()
+                && (!state.account_metadata_available()
+                    || state.accounts_refreshing()
+                    || !state.host_is_ready())),
+    )
+}
+
+#[cfg(test)]
+pub fn synthetic_artwork_client() -> (
+    Arc<dyn HttpClient>,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use http_client::{AsyncBody, FakeHttpClient, Response};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(AtomicUsize::new(0));
+    let client = FakeHttpClient::create({
+        let calls = calls.clone();
+        let mode = mode.clone();
+        move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let mode = mode.load(Ordering::SeqCst);
+            async move {
+                let (status, body): (u16, Vec<u8>) = match mode {
+                    0 => (404, Vec::new()),
+                    1 => {
+                        let mut png = std::io::Cursor::new(Vec::new());
+                        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                            64,
+                            64,
+                            image::Rgba([40, 80, 150, 255]),
+                        ))
+                        .write_to(&mut png, image::ImageFormat::Png)
+                        .unwrap();
+                        (200, png.into_inner())
+                    }
+                    _ => (200, b"not an image".to_vec()),
+                };
+                Ok(Response::builder()
+                    .status(status)
+                    .body(AsyncBody::from(body))?)
+            }
+        }
+    });
+    (client, calls, mode)
+}
+
 /// Whether `raw` may be requested at all: https, no credentials in the URL, the default port,
 /// and a host the shared artwork rule allows (matched on a label boundary).
 pub fn is_fetchable(raw: &str) -> bool {

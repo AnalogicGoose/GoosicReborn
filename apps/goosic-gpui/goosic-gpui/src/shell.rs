@@ -60,6 +60,7 @@ pub enum Panel {
 #[derive(PartialEq, Eq)]
 struct Playing {
     song: Option<(String, Option<String>)>,
+    artwork_request: u64,
     playing: bool,
     can_toggle: bool,
 }
@@ -69,6 +70,7 @@ impl Playing {
         let song = player.song.as_ref();
         Self {
             song: song.map(|song| (song.video_id.clone(), song.thumbnail.clone())),
+            artwork_request: player.artwork_request(),
             playing: player.is_playing(),
             can_toggle: player.can_toggle(),
         }
@@ -977,13 +979,35 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let artwork = {
-            let settings = self.state.read(cx).settings.as_ref();
-            let wanted = settings.is_none_or(|settings| settings.artwork_background);
-            let song = self.player.read(cx).song.as_ref().filter(|_| wanted);
-            song.and_then(|song| song.thumbnail.clone())
+        let (artwork, scope, request) = {
+            let state = self.state.read(cx);
+            let wanted = state
+                .settings
+                .as_ref()
+                .is_none_or(|settings| settings.artwork_background);
+            let player = self.player.read(cx);
+            let artwork = player
+                .song
+                .as_ref()
+                .filter(|_| wanted)
+                .and_then(|song| song.thumbnail.clone());
+            (
+                artwork,
+                crate::artwork::visual_scope(state),
+                player.artwork_request(),
+            )
         };
-        self.backdrop.show(artwork.as_deref(), window, cx);
+        let allowed = self.backdrop.context(
+            scope.clone(),
+            crate::artwork_attempt::Request::Track(request),
+            window,
+            cx,
+        );
+        if allowed {
+            self.backdrop.show(artwork.as_deref(), window, cx);
+        } else {
+            self.backdrop.rest(window, cx);
+        }
         // An album, a playlist and an artist are drawn over their own picture's colours, from the
         // moment they are asked for. A collection with no cover, or whose cover never comes, is an
         // ordinary page.
@@ -999,7 +1023,13 @@ impl Shell {
             Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
                 let cover = state.page.as_ref().filter(|_| settled);
                 let cover = cover.and_then(|page| page.cover()).map(str::to_owned);
-                let art = cover.as_deref();
+                let allowed = self.art.context(
+                    scope.clone(),
+                    crate::artwork_attempt::Request::Page(key.clone()),
+                    window,
+                    cx,
+                );
+                let art = cover.as_deref().filter(|_| allowed);
                 self.art
                     .show(art, Cut::Whole, |shell| &mut shell.art, window, cx);
             }
@@ -1007,7 +1037,19 @@ impl Shell {
                 let header = header.as_ref().filter(|_| settled);
                 let art = header.and_then(artist_hero::picture);
                 let (url, cut) = art.map_or((None, self.art.cut()), |(url, cut)| (Some(url), cut));
-                self.art.show(url, cut, |shell| &mut shell.art, window, cx);
+                let allowed = self.art.context(
+                    scope,
+                    crate::artwork_attempt::Request::Page(key.clone()),
+                    window,
+                    cx,
+                );
+                self.art.show(
+                    url.filter(|_| allowed),
+                    cut,
+                    |shell| &mut shell.art,
+                    window,
+                    cx,
+                );
             }
             _ => self.art.rest(window, cx),
         }
