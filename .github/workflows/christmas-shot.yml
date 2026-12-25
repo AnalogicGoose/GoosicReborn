@@ -49,6 +49,8 @@ jobs:
                      [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
                      [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
                      [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+                     [DllImport("user32.dll",EntryPoint="SystemParametersInfoW",SetLastError=true)] public static extern bool GetSetting(uint action,uint param,out int value,uint flags);
+                     [DllImport("user32.dll",EntryPoint="SystemParametersInfoW",SetLastError=true)] public static extern bool SetSetting(uint action,uint param,IntPtr value,uint flags);
                      [StructLayout(LayoutKind.Sequential)] public struct RECT {public int Left, Top, Right, Bottom;}
                      public class Entry { public IntPtr Hwnd; public int Owner; public string Title; public string Class; }
                      public static Entry[] Windows(){var items=new List<Entry>(); EnumWindows((h,u)=>{
