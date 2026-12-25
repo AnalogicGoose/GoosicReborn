@@ -15,7 +15,7 @@ use goosic_shell_support::playback::time_text;
 use gpui::{div, prelude::*, px, App, Entity, Pixels, Role, SharedString, Window};
 
 use crate::menus::Kind;
-use crate::page::{cover, Choice, OnChoose};
+use crate::page::{track_cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::shell::Panel;
 
@@ -236,14 +236,9 @@ impl RenderOnce for PlayerBar {
         let player = self.player.read(cx);
         let has_song = player.song.is_some();
         let volume = player.volume_position() as f32;
-        let art = cover(
-            player
-                .song
-                .as_ref()
-                .and_then(|song| song.thumbnail.as_deref()),
-            Size::PLAYER_COVER,
-            window.scale_factor(),
-        );
+        let art = player.song.as_ref().map_or(Artwork::Empty, |track| {
+            track_cover(track, Size::PLAYER_COVER, window.scale_factor())
+        });
 
         let (touch, watch) = touched(&"open-full-player".into(), window, cx);
         let over = touch.over && has_song;

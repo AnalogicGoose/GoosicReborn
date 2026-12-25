@@ -48,7 +48,7 @@ pub struct ShellState {
     pending: Option<navigation::Pending>,
     revision: u64,
     pub page_failed: bool,
-    failed: Option<(String, navigation::Direction)>,
+    failed: Option<navigation::Failed>,
     pub route: String,
     pub history: Vec<String>,
     pub page: Option<goosic_shell_support::catalog::PageView>,
@@ -98,7 +98,6 @@ pub struct ShellState {
     /// The playlist entry each row of the page is, when the account may edit it.
     row_entries: Vec<Option<String>>,
     shown_playlist: Option<String>,
-    play_when_shown: Option<(String, bool)>,
     pub track_order: TrackOrder,
     pub track_filter: String,
 }

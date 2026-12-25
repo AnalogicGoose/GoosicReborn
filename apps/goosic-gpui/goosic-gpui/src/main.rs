@@ -11,6 +11,7 @@
 mod accessibility;
 mod appearance;
 mod artwork;
+mod artwork_attempt;
 mod backdrop;
 mod bleed;
 mod covers;

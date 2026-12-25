@@ -745,6 +745,10 @@ impl RenderOnce for Slider {
             slider = slider
                 .cursor_pointer()
                 .on_key_down(move |event, window, cx| {
+                    // Modified arrows belong to the window's transport shortcuts, not the slider.
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
                     if let Some(next) = step_value(value, step, event.keystroke.key.as_str()) {
                         keys(next, window, cx);
                         cx.stop_propagation();
@@ -781,10 +785,30 @@ pub enum Artwork {
     /// Loaded from a URL or file. The shell decides what may be loaded (the artwork allow-list
     /// is a rule in goosic-shell-support), never the kit.
     Image(ImageSource),
+    /// A rectangular recording or video frame remains whole in the normal slot.
+    /// This changes the picture fit, never control or row geometry.
+    WholeImage(ImageSource),
     /// A two-colour gradient, for placeholders and previews.
     Gradient { from: Hsla, to: Hsla, angle: f32 },
     /// Nothing yet: a neutral tile.
     Empty,
+}
+
+impl Artwork {
+    pub fn keep_whole(self) -> Self {
+        match self {
+            Self::Image(source) => Self::WholeImage(source),
+            other => other,
+        }
+    }
+
+    fn fit(&self) -> ObjectFit {
+        if matches!(self, Self::WholeImage(_)) {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        }
+    }
 }
 
 /// The picture itself, `size` square, for screens that place one outside a card or a row.
@@ -800,9 +824,10 @@ pub fn picture(
     radius: Pixels,
     theme: &Theme,
 ) -> gpui::AnyElement {
+    let fit = art.fit();
     match art {
-        Artwork::Image(source) => img(source)
-            .object_fit(ObjectFit::Cover)
+        Artwork::Image(source) | Artwork::WholeImage(source) => img(source)
+            .object_fit(fit)
             .w(width)
             .h(height)
             .rounded(radius)
@@ -1620,7 +1645,7 @@ impl RenderOnce for ListRow {
             .when_some(self.icon, |row, which| {
                 let size = if entry { ENTRY_ICON } else { px(18.) };
                 row.child(match self.thumbnail {
-                    Some(art @ Artwork::Image(_)) => {
+                    Some(art @ (Artwork::Image(_) | Artwork::WholeImage(_))) => {
                         picture(art, (size, size), px(4.), &theme).into_any_element()
                     }
                     _ => draw_glyph(which.into(), size, theme.colors.text_primary),
@@ -1831,6 +1856,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_track_art_fits_the_fixed_player_slot_without_changing_square_default() {
+        let square = Artwork::Image("synthetic.png".into());
+        assert!(matches!(square.fit(), ObjectFit::Cover));
+        let whole = square.keep_whole();
+        assert!(matches!(whole.fit(), ObjectFit::Contain));
+        let slot = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(40.), px(40.)));
+        let wide = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(640), gpui::DevicePixels(360)),
+        );
+        assert_eq!(wide.size, gpui::size(px(40.), px(22.5)));
+        assert_eq!(wide.origin, gpui::point(px(0.), px(8.75)));
+        let tall = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(360), gpui::DevicePixels(640)),
+        );
+        assert_eq!(tall.size, gpui::size(px(22.5), px(40.)));
+        assert_eq!(tall.origin, gpui::point(px(8.75), px(0.)));
+        let square = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(512)),
+        );
+        assert_eq!(square, slot);
+        assert!(matches!(Artwork::Empty.keep_whole(), Artwork::Empty));
+    }
+
+    #[test]
     fn a_shelf_arrow_moves_three_cards_and_stops_at_the_ends() {
         let step = px(3. * 174.);
         assert_eq!(arrow_offset(px(0.), px(2000.), 3.), -step);
@@ -1849,6 +1901,95 @@ mod tests {
         assert_eq!(step_value(1., 0.1, "right"), None);
         assert_eq!(step_value(0., 0.1, "left"), None);
         assert_eq!(step_value(0.5, 0.1, "a"), None);
+    }
+
+    #[gpui::test]
+    fn control_arrows_step_once_and_leave_modified_arrows_to_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Heard {
+            volume: Vec<f32>,
+            seek: Vec<f64>,
+            window: Vec<gpui::Keystroke>,
+        }
+
+        struct Controls {
+            focus: FocusHandle,
+            heard: Rc<RefCell<Heard>>,
+        }
+
+        impl Render for Controls {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let (volume, seek, window) =
+                    (self.heard.clone(), self.heard.clone(), self.heard.clone());
+                crate::focus_navigation(div().id("fixture").track_focus(&self.focus))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .on_key_down(move |event, _, _| {
+                        window.borrow_mut().window.push(event.keystroke.clone());
+                    })
+                    .child(
+                        Slider::new("fixture-volume", "Volume", 0.5)
+                            .step(0.1)
+                            .on_change(move |value, _, _| volume.borrow_mut().volume.push(value)),
+                    )
+                    .child(
+                        crate::Timeline::new("fixture-timeline", 60., 180., |v| format!("{v:.0}s"))
+                            .on_seek(move |position, _, _| seek.borrow_mut().seek.push(position)),
+                    )
+            }
+        }
+
+        let heard = Rc::new(RefCell::new(Heard::default()));
+        let (_, cx) = cx.add_window_view({
+            let heard = heard.clone();
+            move |window, cx| {
+                crate::init(cx);
+                let mut theme = Theme::new(false);
+                theme.reduce_motion = true;
+                cx.set_global(theme);
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Controls { focus, heard }
+            }
+        });
+        cx.run_until_parked();
+        let focus_next = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focused(cx))
+                .expect("focusable control")
+        };
+        let slider = focus_next(cx);
+        cx.simulate_keystrokes("right ctrl-right cmd-left shift-left alt-left ctrl-up cmd-down");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(slider.clone())
+        );
+        {
+            let heard = heard.borrow();
+            assert_eq!(heard.volume, [0.6]);
+            assert!(heard.seek.is_empty());
+            assert_eq!(heard.window.len(), 6);
+            assert!(heard.window.iter().all(|key| key.modifiers.modified()));
+            assert!(heard.window[0].modifiers.control && heard.window[1].modifiers.platform);
+        }
+
+        let timeline = focus_next(cx);
+        assert_ne!(timeline, slider);
+        cx.simulate_keystrokes("left ctrl-right cmd-left shift-left alt-left");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(timeline));
+        let heard = heard.borrow();
+        assert_eq!(heard.volume, [0.6]);
+        assert_eq!(heard.seek, [50.]);
+        assert_eq!(heard.window.len(), 10);
+        assert!(heard.window.iter().all(|key| key.modifiers.modified()));
     }
 
     #[test]

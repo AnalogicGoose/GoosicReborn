@@ -2422,7 +2422,9 @@ dependencies = [
 name = "goosic-gpui-kit"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "gpui",
+ "serde_json",
  "spark_glass",
  "unicode-segmentation",
 ]
