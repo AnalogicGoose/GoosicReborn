@@ -30,7 +30,7 @@ const page = (cover, rows) => ({
     thumbnail: {musicThumbnailRenderer: {thumbnail: {thumbnails: [t(cover, 544, 544)]}}}}},
   contents: {musicPlaylistShelfRenderer: {contents: rows}}
 });
-async function browse(id, response, legacy = false, continuation = null) {
+async function browse(id, response, legacy = false, continuation = null, optIn = true) {
   let requests = 0;
   const ctx = vm.createContext({
     URL, crypto, TextEncoder, window: {ytcfg: {get(key) {
@@ -40,9 +40,15 @@ async function browse(id, response, legacy = false, continuation = null) {
     fetch: async () => { requests++; return {ok: true, json: async () => response}; }
   });
   vm.runInContext(source + '\nthis.catalog = GoosicPersonalCatalog;', ctx);
-  const read = legacy ? ctx.catalog.browse : ctx.catalog.browseForGpui;
-  assert.equal(typeof read, "function");
-  const result = JSON.parse(await read(id, '', continuation, 'tracks'));
+  // Preserve the old public API, including the exact source-level Swift contract check.
+  assert.ok(source.includes('async function mutate(operation, args)'));
+  assert.ok(source.includes('return { browse, mutate, radio, parseRadio };'));
+  assert.deepEqual(Object.keys(ctx.catalog), ['browse', 'mutate', 'radio', 'parseRadio']);
+  assert.equal(ctx.catalog.browse.length, 4);
+  const args = [id, '', continuation, 'tracks'];
+  if (!legacy) args.push(optIn);
+  assert.equal(typeof ctx.catalog.browse, 'function');
+  const result = JSON.parse(await ctx.catalog.browse(...args));
   assert.equal(requests, 1, 'only stubbed browse, never a second lookup');
   return result;
 }
@@ -54,6 +60,8 @@ async function browse(id, response, legacy = false, continuation = null) {
   assert.equal(result.tracks[0].artist, null, 'artwork-only changes');
   const legacyAlbum = await browse('MPREalbum', page(albumCover, [row()]), true);
   assert.equal(legacyAlbum.tracks[0].thumbnail, video, 'legacy album projection is unchanged');
+  const accidentalOptIn = await browse('MPREalbum', page(albumCover, [row()]), false, null, 'true');
+  assert.deepEqual(accidentalOptIn, legacyAlbum, 'only boolean true opts into GPUI artwork');
   result = await browse('MPREalbum', page(albumCover, [row({thumbnails:[t(video,480,360)],type:'MUSIC_VIDEO_TYPE_ATV',associatedAlbum:'MPREalbum'})]));
   assert.equal(result.tracks[0].thumbnail, albumCover, 'same-album audio track may use its actual album cover instead of video still');
 

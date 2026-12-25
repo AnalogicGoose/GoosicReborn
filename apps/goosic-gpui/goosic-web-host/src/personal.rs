@@ -112,7 +112,7 @@ impl Reader {
         };
         let call = match &source {
             Source::Browse { browse_id, shape } => {
-                call("browseForGpui", &(browse_id, "", continuation, shape))
+                call("browse", &(browse_id, "", continuation, shape, true))
             }
             Source::Radio { video_id } => call("radio", &(video_id, continuation)),
         };
@@ -482,9 +482,10 @@ mod tests {
             },
             None,
         );
-        assert!(reader.jobs[0]
-            .call
-            .starts_with("GoosicPersonalCatalog.browseForGpui(..."));
+        assert_eq!(
+            reader.jobs[0].call,
+            r#"GoosicPersonalCatalog.browse(...["MPREalbum","",null,"tracks",true])"#
+        );
     }
 
     #[test]

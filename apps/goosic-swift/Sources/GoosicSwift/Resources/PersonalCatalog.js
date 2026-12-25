@@ -753,21 +753,14 @@ const GoosicPersonalCatalog = (() => {
     };
   }
 
-  async function browse(browseId, title, continuation, shape) {
-    return browsePage(browseId, title, continuation, shape, false);
-  }
-
-  // Only the current GPUI host opts in; discontinued shells keep their existing projection.
-  async function browseForGpui(browseId, title, continuation, shape) {
-    return browsePage(browseId, title, continuation, shape, true);
-  }
-
-  async function browsePage(browseId, title, continuation, shape, gpuiArtwork) {
+  // Only the current GPUI host passes a fifth, boolean true argument; the original four
+  // arguments, export list and projection remain unchanged for the other callers.
+  async function browse(browseId, title, continuation, shape, gpuiArtwork = false) {
     const json = continuation ? await rawBrowseContinuation(continuation) : await rawBrowse(browseId);
 
     const rowsOnly =
       shape === "tracks" ? true : shape === "shelves" ? false : browseId.startsWith("VL");
-    if (rowsOnly) return JSON.stringify(trackPage(json, browseId, title, !!continuation, gpuiArtwork));
+    if (rowsOnly) return JSON.stringify(trackPage(json, browseId, title, !!continuation, gpuiArtwork === true));
 
     const page = continuation ? parseContinuationPage(json) : parseInitialPage(json);
     if (!page.recognized) throw new Error(`Unrecognized YouTube Music response for ${browseId}`);
@@ -1003,5 +996,5 @@ const GoosicPersonalCatalog = (() => {
     return JSON.stringify(parseRadio(await innertubePost("next", body), seedVideoId));
   }
 
-  return { browse, browseForGpui, mutate, radio, parseRadio };
+  return { browse, mutate, radio, parseRadio };
 })();
