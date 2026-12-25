@@ -3,6 +3,9 @@
 # a throwaway Linux with xvfb, ImageMagick and Mesa: it works in a home folder of its own.
 #
 # Usage: bash linux.sh <AppImage, or the folder it unpacks to> <folder for screenshots>
+# Optional GOOSIC_REHEARSAL_POSITION_PROBE: an executable for an authorized fixture.
+# Its "start" action prepares playback in the running app; "sample" prints confirmed
+# playback position in whole milliseconds, failing if the fixture is not playing.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=$(readlink -f "$1"); mkdir -p "$2"; shots=$(readlink -f "$2")
@@ -62,23 +65,47 @@ check 'closing it ends all of it' '! alive "goosic-web-host|goosic-service" > /d
 pkill -f 'usr/bin/goosic|libexec/goosic'; sleep 1
 
 rm "$HOME/.config/goosic/accounts.json" && rm -r "$flatpak"
-export GOOSIC_DEMO_SONG=dQw4w9WgXcQ
-run 2-guest-playing
-sleep 50; shot 2-guest-playing
+# Never start the external demo song. Without a fixture the lifetime checks still
+# run, but cannot tell whether playback progresses.
+unset GOOSIC_DEMO_SONG
+probe=${GOOSIC_REHEARSAL_POSITION_PROBE:-}
+position() {
+    local sample
+    sample=$(timeout 10 "$probe" sample) || return 1
+    [[ "$sample" =~ ^[0-9]{1,12}$ ]] || return 1
+    printf '%s\n' "$((10#$sample))"
+}
+if [ -z "$probe" ]; then
+    echo 'SKIPPED background playback progression (no deterministic playback fixture)'
+fi
+run 2-guest-window
+sleep 40; shot 2-guest-window
 check 'it is still running' 'pgrep -x goosic > /dev/null'
-sleep 25; shot 2b-guest-25s-later
+if [ -n "$probe" ]; then
+    check 'authorized fixture starts' 'timeout 30 "$probe" start'
+    check 'fixture is playing before close' 'before=$(position)'
+fi
 python3 "$here/close_window.py" Goosic; closed=$?
 check 'the main window was asked to close' '[ "$closed" -eq 0 ]'
 sleep 5
-check 'the main window closed' '! python3 "$here/close_window.py" --find Goosic'
+python3 "$here/close_window.py" --find Goosic; found=$?
+check 'the main window is absent (not an X11 probe error)' '[ "$found" -eq 3 ]'
+if [ -n "$probe" ]; then
+    check 'fixture is playing after close' 'closed_start=$(position) && [ "$closed_start" -ge "$before" ]'
+fi
 sleep 40
+if [ -n "$probe" ]; then
+    check 'fixture progresses while the window is closed' 'closed_end=$(position) && [ "$closed_end" -gt "$closed_start" ]'
+fi
 check 'closing the window leaves Goosic running' 'pgrep -x goosic > /dev/null'
 check 'closing the window leaves its web host running' 'pgrep -f libexec/goosic-web-host > /dev/null'
-shot 2c-window-closed
-timeout 20 "$HOME/Goosic.AppImage" > "$shots/2d-reopen.log" 2>&1
-sleep 10; shot 2d-reopened-after-45s-closed
+shot 2b-window-closed
+timeout 20 "$HOME/Goosic.AppImage" > "$shots/2c-reopen.log" 2>&1
+sleep 10; shot 2c-reopened
 check 'opening it again brings the window back' 'python3 "$here/close_window.py" --find Goosic'
-sleep 30; shot 2e-30s-after-reopen
+if [ -n "$probe" ]; then
+    check 'fixture progresses after reopening' 'reopened=$(position) && [ "$reopened" -gt "$closed_end" ]'
+fi
 cat "$HOME/.config/goosic/logs/goosic-gpui.log" 2>/dev/null
 pkill -x goosic; sleep 3
 for view in changelog whats-new; do

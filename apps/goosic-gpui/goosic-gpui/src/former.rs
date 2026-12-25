@@ -70,13 +70,34 @@ fn bring(theirs: &Path, ours: &Path) -> std::io::Result<()> {
             continue;
         }
         std::fs::create_dir_all(ours)?;
-        // Whole or not at all: half an account file would read as a broken one.
-        let partial = to.with_extension("partial");
-        std::fs::copy(&from, &partial)?;
-        crate::files::sync(&std::fs::File::options().write(true).open(&partial)?)?;
-        std::fs::rename(partial, to)?;
+        copy_absent(&from, &to)?;
     }
     Ok(())
+}
+
+/// A read-only legacy source can still be copied. Keep the staging handle writable until
+/// its complete contents are synced, and publish without replacing another process's
+/// destination. A failed copy leaves only our temporary name to clean up.
+#[cfg(any(target_os = "linux", test))]
+fn copy_absent(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let partial = to.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&partial)?;
+    let written = std::io::copy(&mut source, &mut file).and_then(|_| crate::files::sync(&file));
+    drop(file);
+    let result = written.and_then(|()| match std::fs::hard_link(&partial, to) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    });
+    let cleanup = std::fs::remove_file(&partial);
+    result.and(cleanup)
 }
 
 /// The preferences of the native app that this shell also has.
@@ -138,6 +159,72 @@ fn from_windows(bytes: &[u8]) -> crate::preferences::Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_only_legacy_accounts_are_copied_without_changing_the_source() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("goosic-former-{}", uuid::Uuid::new_v4()));
+        let (theirs, ours) = (home.join("theirs"), home.join("ours"));
+        std::fs::create_dir_all(&theirs).unwrap();
+        let source = theirs.join("accounts.json");
+        std::fs::write(&source, b"synthetic metadata").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let result = bring(&theirs, &ours);
+        let saved = std::fs::read(ours.join("accounts.json"));
+        let source_bytes = std::fs::read(&source).unwrap();
+        let saved_mode = std::fs::metadata(ours.join("accounts.json"))
+            .map(|meta| meta.permissions().mode() & 0o777);
+        let mode = std::fs::metadata(&source).unwrap().permissions().mode() & 0o777;
+        let count = std::fs::read_dir(&ours).unwrap().count();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(saved.unwrap(), b"synthetic metadata");
+        assert_eq!(source_bytes, b"synthetic metadata");
+        assert_eq!(mode, 0o400);
+        assert_eq!(saved_mode.unwrap(), 0o600);
+        assert_eq!(count, 1, "no unfinished stage");
+    }
+
+    #[test]
+    fn a_destination_that_appeared_during_adoption_is_never_replaced() {
+        let home = std::env::temp_dir().join(format!("goosic-former-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let (source, destination) = (home.join("legacy.json"), home.join("accounts.json"));
+        let foreign_stage = destination.with_extension("partial");
+        std::fs::write(&source, b"legacy").unwrap();
+        std::fs::write(&destination, b"current").unwrap();
+        std::fs::write(&foreign_stage, b"other writer").unwrap();
+        // Bypass the initial existence check to model an intervening writer.
+        copy_absent(&source, &destination).unwrap();
+        let saved = std::fs::read(&destination).unwrap();
+        let foreign = std::fs::read(&foreign_stage).unwrap();
+        let count = std::fs::read_dir(&home).unwrap().count();
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(saved, b"current");
+        assert_eq!(foreign, b"other writer");
+        assert_eq!(count, 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_stream_copy_leaves_no_destination_or_stage() {
+        let home = std::env::temp_dir().join(format!("goosic-former-{}", uuid::Uuid::new_v4()));
+        let (source, destination) = (home.join("directory"), home.join("accounts.json"));
+        std::fs::create_dir_all(&source).unwrap();
+        let foreign = destination.with_extension("partial");
+        std::fs::write(&foreign, b"other writer").unwrap();
+        // Opening a directory succeeds on Linux, but reading its bytes fails after stage creation.
+        let result = copy_absent(&source, &destination);
+        let untouched = std::fs::read(&foreign).unwrap();
+        let count = std::fs::read_dir(&home).unwrap().count();
+        let exists = destination.exists();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(result.is_err());
+        assert!(!exists);
+        assert_eq!(untouched, b"other writer");
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn the_flatpaks_accounts_come_over_once_and_replace_nothing() {

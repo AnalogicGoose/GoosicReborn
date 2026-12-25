@@ -313,8 +313,12 @@ impl PageView {
         if self.artist.is_none() || self.tracks.is_empty() {
             return (Cow::Borrowed(&self.tracks), Cow::Borrowed(&self.shelves));
         }
+        // The next page may repeat the last track of this one, not only repeat it in a
+        // shelf. Keep the first entry (and its metadata) for the artist's top-songs list.
+        // Playlists are not sets: the early return above preserves their separate entries.
         let mut tracks = self.tracks.clone();
-        let mut seen: HashSet<String> = tracks.iter().map(|t| t.video_id.clone()).collect();
+        let mut seen = HashSet::with_capacity(tracks.len());
+        tracks.retain(|track| seen.insert(track.video_id.clone()));
         let mut shelves = Vec::new();
         for shelf in &self.shelves {
             // Only a list of songs that shares one with the list is the same list; albums,

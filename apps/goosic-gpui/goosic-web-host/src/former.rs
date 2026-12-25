@@ -54,7 +54,7 @@ pub fn gtk_folders() -> Vec<PathBuf> {
 }
 
 /// Copies an account's cookies into `profile`, which this host has just made and nothing has used.
-#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[cfg(any(target_os = "freebsd", test))]
 pub fn adopt(folders: &[PathBuf], id: Uuid, profile: &Path) -> std::io::Result<bool> {
     let name = id.to_string().to_uppercase();
     let from = folders
@@ -78,6 +78,88 @@ pub fn adopt(folders: &[PathBuf], id: Uuid, profile: &Path) -> std::io::Result<b
     std::fs::copy(from, &partial)?;
     std::fs::rename(partial, profile.join(COOKIES))?;
     Ok(true)
+}
+
+/// A missing legacy file is different from an unreadable or unexpected entry. Stop on an
+/// error instead of silently opening a new blank jar or falling through to another store.
+#[cfg(target_os = "linux")]
+fn absent_or(path: &Path, valid: impl FnOnce(&std::fs::Metadata) -> bool) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if valid(&meta) => Ok(true),
+        Ok(_) => Err(std::io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Finds only the specified UUID's old jar, in the original precedence order. Do not follow a
+/// symlink at either of its account-specific directory components or at the jar itself.
+#[cfg(target_os = "linux")]
+pub fn legacy_jar(folders: &[PathBuf], id: Uuid) -> std::io::Result<Option<PathBuf>> {
+    let name = id.to_string().to_uppercase();
+    for folder in folders {
+        let account = folder.join(&name);
+        let data = account.join("data");
+        if !absent_or(&account, |meta| meta.is_dir())? || !absent_or(&data, |meta| meta.is_dir())? {
+            continue;
+        }
+        let jar = data.join(COOKIES);
+        if absent_or(&jar, |meta| meta.is_file())? {
+            return Ok(Some(jar));
+        }
+        // An orphaned SQLite sidecar is an incomplete legacy store, not proof that the
+        // account has never had a jar; do not create an empty replacement.
+        for suffix in ["-wal", "-journal"] {
+            if absent_or(&beside(&jar, suffix), |meta| meta.is_file())? {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Create a new private copy, preserving the source. A source that changes into a symlink
+/// after discovery must not take us into another profile. All writes are still inside an
+/// unpublished 0700 stage, so a partial copy can never be seen by the web engine.
+#[cfg(target_os = "linux")]
+fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::OpenOptions::new();
+    source.read(true);
+    let mut destination = std::fs::OpenOptions::new();
+    destination.create_new(true).write(true);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        source.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        destination.mode(0o600);
+    }
+    let mut source = source.open(from)?;
+    if !source.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut destination = destination.open(to)?;
+    std::io::copy(&mut source, &mut destination)?;
+    destination.sync_all()
+}
+
+/// Copies the complete legacy file set into an unpublished private stage. Errors (including
+/// unreadable sidecars) propagate; the caller discards its own stage, never the original.
+#[cfg(target_os = "linux")]
+pub fn copy_jar(from: &Path, stage: &Path) -> std::io::Result<()> {
+    let jar = stage.join(COOKIES);
+    for suffix in ["-wal", "-journal"] {
+        let unfinished = beside(from, suffix);
+        if absent_or(&unfinished, |meta| meta.is_file())? {
+            copy_private(&unfinished, &beside(&jar, suffix))?;
+        }
+    }
+    copy_private(from, &jar)
 }
 
 #[cfg(test)]

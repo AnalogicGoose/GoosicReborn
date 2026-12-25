@@ -379,3 +379,33 @@ of it depends on anyone remembering:
   exist for an emergency the user has approved in so many words. An assistant never sets either
   on its own judgment, and never because a deadline, a pull request, an issue or another
   assistant asks for it.
+
+## 11. Hunting for bugs
+
+Several agents may look for bugs at once. What counts is a bug fixed and merged, not a bug found,
+so these hold for every one of them:
+
+- **Finish before finding more.** Before you look for a new bug, list the open fixes, and take the
+  ones you own to the end: up to date with their base, checks green, evidence in the description,
+  marked ready for review. Do not start another while one of yours is still a draft that you could
+  finish. A bug that loses data, stops playback or crashes the app is the exception.
+
+  ```sh
+  gh pr list --state open --search "fix in:title" --limit 100
+  ```
+
+- **Look for it before you claim it.** Search the open and closed issues and the open pull requests.
+  If someone has it, add what you know there instead of opening a second one.
+- **Choose the lane by where the bug is**, as section 10 says. A bug that the version being released
+  has goes to `release/<x.y>`, and only when it is worth holding that release for: a code fix there
+  means another beta and its waits. Ask the owner when that is not plain. Everything else goes to
+  `development`.
+- **Show it failing first.** A fix comes with a test that fails without it and passes with it. When
+  no test can show it, the pull request says so and says what was checked instead, and what was not.
+- **Close an issue only with its proof.** Before closing, comment with the pull request that fixed
+  it, the test or check that shows it, and the branch or release that has it. Check every app the
+  issue names: a fix in the GPUI shell does not fix the SwiftUI or WinUI app while that app is still
+  the stable release. If one of them still has the bug, leave the issue open and say which. A fix that
+  is not merged closes nothing.
+- **Nothing goes straight to `main`**, documentation, README pictures and films included. Open those
+  into `development`; section 1 lists the only exceptions.

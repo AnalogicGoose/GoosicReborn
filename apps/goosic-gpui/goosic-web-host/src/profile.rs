@@ -52,7 +52,31 @@ impl Profile {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(target_os = "linux")]
+    pub fn open(id: Uuid) -> Option<Self> {
+        let base = dirs::data_local_dir()?;
+        let path = if id == goosic_shell_support::bridge::GUEST_PROFILE_ID {
+            crate::storage::directory(&base, id).ok()?
+        } else {
+            match crate::storage::directory_with_legacy(&base, id, &crate::former::gtk_folders()) {
+                Ok(path) => path,
+                Err(_) => {
+                    // No empty substitute for a known account when its migration could not
+                    // finish. Open reports Unavailable and the next attempt can retry.
+                    eprintln!("goosic-web-host: the private profile could not be opened");
+                    return None;
+                }
+            }
+        };
+        let cookies = path.join(crate::former::COOKIES);
+        Some(Self {
+            id,
+            context: WebContext::new(Some(path)),
+            cookies: cookies.is_file().then_some(cookies),
+        })
+    }
+
+    #[cfg(target_os = "freebsd")]
     pub fn open(id: Uuid) -> Option<Self> {
         let base = dirs::data_local_dir()?;
         let new = !crate::storage::exists(&base, id);
