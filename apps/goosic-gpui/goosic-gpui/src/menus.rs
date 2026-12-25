@@ -40,6 +40,8 @@ pub enum Kind {
     /// The album, playlist or artist on screen.
     Page,
     Player,
+    /// The now-playing subtitle opens just the album and artist of the song it showed.
+    TrackNavigation(Box<Track>),
     Account,
     /// One of the accounts in Settings.
     Manage(String),
@@ -54,6 +56,8 @@ struct Open {
     kind: Kind,
     at: Point<Pixels>,
     above: bool,
+    // Freeze the song at menu opening, not whichever one happens to be playing on a redraw.
+    player_song: Option<Box<Track>>,
 }
 
 pub struct Menus {
@@ -95,6 +99,20 @@ fn item(id: &'static str, label: impl Into<gpui::SharedString>, icon: Icon, act:
     MenuItem::new(id, label)
         .icon(icon)
         .on_click(move |window, cx| act(window, cx))
+}
+
+/// Album first, then artist. The catalog supplies a single authoritative artist browse ID
+/// (the first linked artist on a multi-artist row); its display names are never searched as IDs.
+fn track_navigation(track: &Track) -> [Option<(EntityReference, String)>; 2] {
+    let usable = |id: &Option<String>| {
+        id.as_ref()
+            .filter(|id| !id.trim().is_empty() && id.trim() == id.as_str())
+            .cloned()
+    };
+    [
+        usable(&track.album_id).map(|id| (EntityReference::Album(id), track.album.clone())),
+        usable(&track.artist_id).map(|id| (EntityReference::Artist(id), track.artist.clone())),
+    ]
 }
 
 fn copies(state: &Entity<ShellState>, link: String) -> Act {
@@ -195,7 +213,17 @@ impl Menus {
             self.focus = window.focused(cx);
         }
         self.next = None;
-        self.open = Some(Open { kind, at, above });
+        let player_song = if matches!(&kind, Kind::Player) {
+            self.player.read(cx).song.clone().map(Box::new)
+        } else {
+            None
+        };
+        self.open = Some(Open {
+            kind,
+            at,
+            above,
+            player_song,
+        });
         self.opened += 1;
         cx.notify();
     }
@@ -390,35 +418,37 @@ impl Menus {
                 }
             }
         }
-        menu = menu.item(MenuItem::separator());
-        if let Some(id) = track.album_id.clone() {
-            let title = track.album.clone();
-            menu = menu.item(item(
-                "go-to-album",
-                "Go to Album",
-                Icon::Albums,
-                chooses(&self.choose, move || {
-                    Choice::Open(EntityReference::Album(id.clone()), title.clone())
-                }),
-            ));
-        }
-        if let Some(id) = track.artist_id.clone() {
-            let name = track.artist.clone();
-            menu = menu.item(item(
-                "go-to-artist",
-                "Go to Artist",
-                Icon::Artists,
-                chooses(&self.choose, move || {
-                    Choice::Open(EntityReference::Artist(id.clone()), name.clone())
-                }),
-            ));
-        }
+        menu = self.navigation(menu.item(MenuItem::separator()), track);
         menu.item(item(
             "copy-link",
             "Copy Link",
             Icon::Link,
             copies(&self.state, ShellState::link_for(track)),
         ))
+    }
+
+    /// Both actions are always present, in the same order and with the same icons. A missing
+    /// browse ID is not a route: announce the item as disabled instead of guessing from text.
+    fn navigation(&self, mut menu: Menu, track: &Track) -> Menu {
+        let items = [
+            ("go-to-album", "Go to Album", Icon::Albums),
+            ("go-to-artist", "Go to Artist", Icon::Artists),
+        ];
+        for ((id, label, icon), target) in items.into_iter().zip(track_navigation(track)) {
+            let entry = match target {
+                Some((entity, title)) => item(
+                    id,
+                    label,
+                    icon,
+                    chooses(&self.choose, move || {
+                        Choice::Open(entity.clone(), title.clone())
+                    }),
+                ),
+                None => MenuItem::new(id, label).icon(icon).disabled(true),
+            };
+            menu = menu.item(entry);
+        }
+        menu
     }
 
     /// Save, Subscribe and the link of an album, a playlist or an artist.
@@ -553,10 +583,10 @@ impl Menus {
         Some(self.entity(menu, &entity, &page.title, cx))
     }
 
-    fn player(&self, menu: Menu, cx: &Context<Self>) -> Menu {
+    fn player(&self, menu: Menu, song: Option<&Track>, cx: &Context<Self>) -> Menu {
         let player = self.player.read(cx);
         let mut menu = menu;
-        if let Some(song) = &player.song {
+        if let Some(song) = song {
             menu = self
                 .song(menu, song, &From::Player, cx)
                 .item(MenuItem::separator());
@@ -908,7 +938,12 @@ impl Menus {
                 self.entity(built.item(MenuItem::separator()), entity, title, cx)
             }
             Kind::Page => self.page(menu("page-menu", "More"), cx)?,
-            Kind::Player => self.player(menu("player-menu", "More"), cx),
+            Kind::Player => {
+                self.player(menu("player-menu", "More"), open.player_song.as_deref(), cx)
+            }
+            Kind::TrackNavigation(track) => {
+                self.navigation(menu("track-navigation-menu", &track.title), track)
+            }
             Kind::Account => self.account(menu("account-menu", "Account"), cx),
             Kind::Manage(id) => self.manage(menu("manage-menu", "Account"), id, cx)?,
             Kind::AddTo(track) => self.add_to(menu("add-to-menu", "Add to Playlist"), track, cx),
@@ -1014,6 +1049,110 @@ mod tests {
             tracks: names.chars().map(song).collect(),
             ..Default::default()
         })
+    }
+
+    fn navigation_fixture(name: &str) -> Track {
+        let mut track = Track::from_catalog(&page("a").tracks[0]).unwrap();
+        track.id = name.into();
+        track.video_id = name.into();
+        track.title = name.into();
+        track.album = format!("Album {name}");
+        track.album_id = Some(format!("MPRE_{name}"));
+        track.artist = format!("Artist {name}, Another artist");
+        track.artist_id = Some(format!("UC_{name}"));
+        track
+    }
+
+    #[test]
+    fn album_then_artist_uses_the_catalog_browse_ids_or_none() {
+        let mut track = navigation_fixture("one");
+        assert_eq!(
+            track_navigation(&track),
+            [
+                Some((
+                    EntityReference::Album("MPRE_one".into()),
+                    "Album one".into()
+                )),
+                Some((
+                    EntityReference::Artist("UC_one".into()),
+                    "Artist one, Another artist".into()
+                )),
+            ],
+        );
+        track.album_id = None;
+        assert_eq!(track_navigation(&track)[0], None, "album text is not an ID");
+        track.artist_id = Some(" ".into());
+        assert_eq!(track_navigation(&track), [None, None]);
+    }
+
+    #[gpui::test]
+    fn both_player_menus_navigate_the_clicked_song_not_the_next_song(cx: &mut TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let choices = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let chosen = choices.clone();
+        let choose: OnChoose = Rc::new(move |choice, _, _| {
+            if let Choice::Open(entity, title) = choice {
+                chosen.borrow_mut().push((entity, title));
+            }
+        });
+        let menus_state = state.clone();
+        let menus_player = player.clone();
+        let (menus, cx) =
+            cx.add_window_view(|_, cx| Menus::new(menus_state, menus_player, choose, cx));
+        let first = navigation_fixture("one");
+        let second = navigation_fixture("two");
+        let mut missing = first.clone();
+        missing.album_id = None;
+        // The short popup first/second actions, missing album skipped, and both actions
+        // in the full player/row context menu after Start Radio.
+        for (kind, downs, expected) in [
+            (
+                Kind::TrackNavigation(Box::new(first.clone())),
+                1,
+                EntityReference::Album("MPRE_one".into()),
+            ),
+            (
+                Kind::TrackNavigation(Box::new(first.clone())),
+                2,
+                EntityReference::Artist("UC_one".into()),
+            ),
+            (
+                Kind::TrackNavigation(Box::new(missing)),
+                1,
+                EntityReference::Artist("UC_one".into()),
+            ),
+            (Kind::Player, 2, EntityReference::Album("MPRE_one".into())),
+            (Kind::Player, 3, EntityReference::Artist("UC_one".into())),
+            (
+                Kind::Song(Box::new(first.clone()), From::Player),
+                2,
+                EntityReference::Album("MPRE_one".into()),
+            ),
+        ] {
+            choices.borrow_mut().clear();
+            player.update(cx, |player, cx| player.show(Some(&first), cx));
+            menus.update_in(cx, |menus, window, cx| {
+                menus.open(kind, point(px(9.), px(9.)), false, window, cx);
+            });
+            cx.run_until_parked();
+            player.update(cx, |player, cx| player.show(Some(&second), cx));
+            state.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            for _ in 0..downs {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(choices.borrow().len(), 1);
+            assert_eq!(choices.borrow()[0].0, expected);
+            assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
+        }
     }
 
     /// The last thing asked of the web host.
