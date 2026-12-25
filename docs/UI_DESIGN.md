@@ -751,10 +751,18 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
 - **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
   account's menu.
 - **What's New and Changelog:** packaged builds open What's New once per version when the main
-  window is ready, recording it as seen only after the dialog opens. Both What's New and the full
-  Changelog (opened from Settings → General → Changelog) follow the active update channel, show a
-  monochrome Stable or Experimental pill at the top of each release, and give every version its own
-  glass card alongside a quick-access version list and an All / Stable / Experimental filter.
+  window is ready, recording it as seen only after the dialog opens. What's New stays about the
+  running build. The full Changelog (Settings → General → Changelog) opens on the newest stable
+  release within the active channel's filter. Opening it from What's New keeps that issue if
+  visible. One glass sheet holds a version index and one readable, scrollable edition, not a stack
+  of every release. All / Stable / Experimental remain available. A final release leads with its
+  own copy, tag-verified offline artwork when available, and numbered chapters. A historical app
+  icon is labeled as such; an edition without matching art uses type, never a substitute
+  screenshot. Experimental builds retain their complete ordinary notes and channel badge without
+  a staged presentation. Motion lifts only the inner image and first chapter accent once, never
+  the words, scroll or controls. It stops at rest and is static for reduced motion, contrast,
+  transparency or Performance mode. At narrow widths the version index becomes a horizontal strip.
+  Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

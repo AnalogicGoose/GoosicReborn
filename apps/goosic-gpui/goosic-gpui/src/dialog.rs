@@ -1,5 +1,9 @@
 //! What Goosic asks before a change it cannot take back, and for a playlist's name.
 
+mod archive;
+mod changelog;
+mod release_motion;
+
 use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
@@ -49,9 +53,10 @@ pub struct Dialog {
     privacy: usize,
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
-    changelog_filter: ChangelogFilter,
-    selected_release: usize,
-    pending_scroll: Option<usize>,
+    archive: Option<archive::Archive>,
+    archive_nav_focus: FocusHandle,
+    archive_filter_focus: FocusHandle,
+    archive_reader_focus: FocusHandle,
     focus: FocusHandle,
     focused: bool,
     /// It was given the keyboard back, in the middle of whatever was being typed.
@@ -91,6 +96,36 @@ fn channel_badge(channel: ReleaseChannel, theme: &Theme) -> impl IntoElement {
         .child(channel.label())
 }
 
+fn note_block(block: &Block, theme: &Theme) -> gpui::Div {
+    let body = theme.text(TextRole::Body);
+    let text =
+        div()
+            .text_size(body.size)
+            .line_height(px(20.))
+            .text_color(if theme.increase_contrast {
+                theme.colors.text_primary
+            } else {
+                theme.colors.text_secondary
+            });
+    match block {
+        Block::Paragraph(paragraph) => text.child(paragraph.clone()),
+        // A hanging bullet, so a wrapped line lines up with the words above it.
+        Block::Bullet(item) => div()
+            .flex()
+            .gap(Space::S)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(10.))
+                    .text_size(body.size)
+                    .line_height(px(20.))
+                    .text_color(theme.colors.text_secondary)
+                    .child("•"),
+            )
+            .child(text.flex_1().min_w_0().child(item.clone())),
+    }
+}
+
 fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
     let body = theme.text(TextRole::Body);
     let line = px(20.);
@@ -110,94 +145,9 @@ fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
                         .text_color(theme.colors.text_primary)
                         .child(section.title.clone()),
                 )
-                .children(section.blocks.iter().map(|block| {
-                    let text = div()
-                        .text_size(body.size)
-                        .line_height(line)
-                        .text_color(theme.colors.text_secondary);
-                    match block {
-                        Block::Paragraph(paragraph) => text.child(paragraph.clone()),
-                        // A hanging bullet, so a wrapped line lines up with the words above it.
-                        Block::Bullet(item) => div()
-                            .flex()
-                            .gap(Space::S)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(10.))
-                                    .text_size(body.size)
-                                    .line_height(line)
-                                    .text_color(theme.colors.text_tertiary)
-                                    .child("•"),
-                            )
-                            .child(text.flex_1().min_w_0().child(item.clone())),
-                    }
-                }))
+                .children(section.blocks.iter().map(|block| note_block(block, theme)))
         })
         .collect()
-}
-
-/// One release in the Changelog: a section of the sheet, ruled off from the one above it. Every
-/// release is a direct child of the list, so the sidebar can scroll to it by index.
-fn render_release(notes: &ReleaseNotes, first: bool, theme: &Theme) -> impl IntoElement {
-    let title = theme.text(TextRole::PageTitle);
-    let secondary = theme.text(TextRole::Secondary);
-    let is_current = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
-    let sections = release_sections(notes, theme);
-
-    div()
-        .flex_none()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(Space::L)
-        .when(!first, |release| {
-            release
-                .mt(Space::XL)
-                .pt(Space::XL)
-                .border_t_1()
-                .border_color(theme.colors.hairline)
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(Space::S)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::S)
-                        .child(channel_badge(notes.channel, theme))
-                        .child(
-                            div()
-                                .text_size(secondary.size)
-                                .text_color(theme.colors.text_tertiary)
-                                .child(if is_current {
-                                    format!("Version {} · Installed", notes.version)
-                                } else {
-                                    format!("Version {}", notes.version)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(22.))
-                        .line_height(px(28.))
-                        .font_weight(title.weight)
-                        .child(notes.headline.clone()),
-                )
-                .children(notes.intro.iter().map(|paragraph| {
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(21.))
-                        .text_color(theme.colors.text_secondary)
-                        .child(paragraph.clone())
-                })),
-        )
-        .when(!sections.is_empty(), |release| {
-            release.child(div().flex().flex_col().gap(Space::L).children(sections))
-        })
 }
 
 impl Dialog {
@@ -229,31 +179,52 @@ impl Dialog {
             );
         }
         if matches!(ask, Ask::WhatsNew | Ask::Changelog) && state.read(cx).settings.is_none() {
-            subscriptions.push(cx.observe(&state, |dialog, state, cx| {
-                if let Some(settings) = state.read(cx).settings.as_ref() {
-                    let channel = UpdateChannel::parse(&settings.update_channel);
-                    dialog.changelog_filter = ChangelogFilter::default_for(channel);
-                    dialog.selected_release = 0;
-                    dialog.pending_scroll = None;
+            // Apply the saved channel once when it first arrives. Playback updates must not
+            // reset the release a person is reading or override a filter they picked meanwhile.
+            let mut waiting = true;
+            subscriptions.push(cx.observe(&state, move |dialog, state, cx| {
+                if !waiting {
+                    return;
                 }
-                cx.notify();
+                if let Some(settings) = state.read(cx).settings.as_ref() {
+                    waiting = false;
+                    if let Some(archive) = &mut dialog.archive {
+                        let filter = ChangelogFilter::default_for(UpdateChannel::parse(
+                            &settings.update_channel,
+                        ));
+                        if archive.channel_arrived(filter) {
+                            dialog.reset_archive_scroll();
+                        }
+                    }
+                    cx.notify();
+                }
             }));
         }
         #[cfg(not(target_os = "macos"))]
         if matches!(ask, Ask::Update(_)) {
             subscriptions.push(cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()));
         }
-        let changelog_filter = ChangelogFilter::default_for(default_channel(state.read(cx)));
+        let archive = matches!(ask, Ask::Changelog).then(|| {
+            archive::Archive::new(
+                ChangelogFilter::default_for(default_channel(state.read(cx))),
+                None,
+            )
+        });
+        let nav_scroll = ScrollHandle::new();
+        if let Some(a) = &archive {
+            nav_scroll.scroll_to_item(a.selected);
+        }
         Self {
             ask,
             state,
             field,
             privacy: 0,
             scroll: ScrollHandle::new(),
-            nav_scroll: ScrollHandle::new(),
-            changelog_filter,
-            selected_release: 0,
-            pending_scroll: None,
+            nav_scroll,
+            archive,
+            archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             focused: false,
             handed_back: false,
@@ -334,25 +305,17 @@ impl Dialog {
         self.close(window, cx);
     }
 
-    fn scroll_to_release(&mut self, index: usize, window: &Window) {
-        let view = self.scroll.bounds();
-        let Some(row) = self.scroll.bounds_for_item(index) else {
-            self.pending_scroll = Some(index);
-            window.request_animation_frame();
-            return;
-        };
-        let to = (view.top() - row.top()).clamp(-self.scroll.max_offset().y, px(0.));
-        self.scroll.set_offset(gpui::point(px(0.), to));
-        self.pending_scroll = None;
-    }
-
     fn open_changelog(&mut self, cx: &mut Context<Self>) {
+        let channel = default_channel(self.state.read(cx));
+        let current = whats_new::current_for(option_env!("GOOSIC_VERSION"), channel);
+        self.archive = Some(archive::Archive::new(
+            ChangelogFilter::default_for(channel),
+            Some(&current.version),
+        ));
         self.ask = Ask::Changelog;
-        self.changelog_filter = ChangelogFilter::default_for(default_channel(self.state.read(cx)));
-        self.selected_release = 0;
-        self.pending_scroll = None;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.nav_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // Full Changelog's originating button is no longer in the tree.
+        self.focused = false;
+        self.reset_archive_scroll();
         cx.notify();
     }
 }
@@ -362,14 +325,10 @@ impl Render for Dialog {
         if !std::mem::replace(&mut self.focused, true) {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
+                None if self.archive.is_some() => self.archive_nav_focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
-        }
-        if matches!(self.ask, Ask::Changelog) {
-            if let Some(index) = self.pending_scroll {
-                self.scroll_to_release(index, window);
-            }
         }
         let theme = cx.global::<Theme>().clone();
         let shown = appear("dialog-shown", Motion::Popup, window, cx);
@@ -635,258 +594,6 @@ impl Dialog {
                             .on_click(
                                 cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
                             ),
-                    ),
-            )
-    }
-
-    fn render_changelog(
-        &self,
-        shown: f32,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let channel = default_channel(self.state.read(cx));
-        let releases_url = releases_page(channel);
-        let all_releases = whats_new::all();
-        let visible = whats_new::filter(&all_releases, self.changelog_filter);
-        let selected = self.selected_release.min(visible.len().saturating_sub(1));
-        let filter_idx = ChangelogFilter::ALL
-            .iter()
-            .position(|item| *item == self.changelog_filter)
-            .unwrap_or(0);
-        let heading = theme.text(TextRole::ShelfTitle);
-        let secondary = theme.text(TextRole::Secondary);
-        let dialog = cx.entity().downgrade();
-        // One sheet, like the system's own: a margin all round, never wider than reads well.
-        let viewport = window.viewport_size();
-        let width = (viewport.width - px(96.)).clamp(px(560.), px(920.));
-        let height = (viewport.height - px(96.)).clamp(px(360.), px(760.));
-        let count_label = if visible.len() == 1 {
-            "1 release".to_owned()
-        } else {
-            format!("{} releases", visible.len())
-        };
-
-        let filter_strip = div()
-            .id("changelog-filter")
-            .role(gpui::Role::RadioGroup)
-            .aria_label("Release type")
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(Radius::CONTROL)
-            .bg(theme.colors.fill)
-            .children(
-                ChangelogFilter::ALL
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        let active = index == filter_idx;
-                        let dialog = dialog.clone();
-                        div()
-                            .id(SharedString::from(format!("changelog-filter-{index}")))
-                            .role(gpui::Role::RadioButton)
-                            .aria_label(item.label())
-                            .aria_selected(active)
-                            .px(Space::M)
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .when(active, |pill| {
-                                pill.bg(theme.colors.fill_strong)
-                                    .text_color(theme.colors.text_primary)
-                            })
-                            .when(!active, |pill| {
-                                pill.text_color(theme.colors.text_secondary)
-                                    .hover(|style| style.bg(theme.colors.fill_hover))
-                            })
-                            .on_click(move |_, _, cx| {
-                                let _ = dialog.update(cx, |dialog, cx| {
-                                    dialog.changelog_filter = ChangelogFilter::ALL[index];
-                                    dialog.selected_release = 0;
-                                    dialog.pending_scroll = None;
-                                    dialog.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                                    dialog.nav_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                                    cx.notify();
-                                });
-                            })
-                            .child(item.label())
-                    }),
-            );
-
-        let show_channel = self.changelog_filter == ChangelogFilter::All;
-        let nav_items: Vec<_> = visible
-            .iter()
-            .enumerate()
-            .map(|(index, release)| {
-                let active = index == selected;
-                let dialog = dialog.clone();
-                div()
-                    .id(SharedString::from(format!("changelog-nav-{index}")))
-                    .flex_none()
-                    .px(Space::S)
-                    .py(px(6.))
-                    .rounded(Radius::SIDEBAR_ROW)
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .when(active, |item| item.bg(theme.colors.selection))
-                    .when(!active, |item| {
-                        item.hover(|style| style.bg(theme.colors.fill_hover))
-                    })
-                    .on_click(move |_, window, cx| {
-                        let _ = dialog.update(cx, |dialog, cx| {
-                            dialog.selected_release = index;
-                            dialog.scroll_to_release(index, window);
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(17.))
-                            .text_color(theme.colors.text_primary)
-                            .when(active, |label| {
-                                label.font_weight(gpui::FontWeight::SEMIBOLD)
-                            })
-                            .truncate()
-                            .child(release.headline.clone()),
-                    )
-                    // The filter already says which kind every release is, unless it shows all.
-                    .when(show_channel, |item| {
-                        item.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(14.))
-                                .text_color(theme.colors.text_tertiary)
-                                .truncate()
-                                .child(release.channel.label()),
-                        )
-                    })
-            })
-            .collect();
-
-        let releases = visible
-            .iter()
-            .enumerate()
-            .map(|(index, release)| render_release(release, index == 0, theme));
-
-        div()
-            .id("dialog")
-            .role(gpui::Role::Dialog)
-            .aria_label("Changelog")
-            .track_focus(&self.focus)
-            .relative()
-            .top(px(14.) * (1. - shown))
-            .occlude()
-            .w(width)
-            .h(height)
-            .rounded(Radius::POPOVER)
-            .flex()
-            .flex_col()
-            .text_color(theme.colors.text_primary)
-            // The sheet is the only glass: a glass for every part would stack, and let the page
-            // underneath show through each one.
-            .child(glass_surface(Glass::Card, theme))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .h(px(56.))
-                    .px(Space::L)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(Space::M)
-                    .border_b_1()
-                    .border_color(theme.colors.hairline)
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(Space::S)
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(heading.size)
-                                    .line_height(heading.line_height)
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Changelog"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(secondary.size)
-                                    .text_color(theme.colors.text_tertiary)
-                                    .truncate()
-                                    .child(count_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(Space::S)
-                            .child(filter_strip)
-                            .child(
-                                Button::new("changelog-github", "GitHub")
-                                    .on_click(move |_, _, cx| cx.open_url(releases_url)),
-                            )
-                            .child(
-                                Button::new("changelog-done", "Done")
-                                    .style(ButtonStyle::Primary)
-                                    .on_click(cx.listener(|dialog, _, window, cx| {
-                                        dialog.close(window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .child(
-                        div()
-                            .id("changelog-nav")
-                            .w(px(208.))
-                            .flex_none()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.nav_scroll)
-                            .p(Space::S)
-                            .border_r_1()
-                            .border_color(theme.colors.hairline)
-                            .bg(theme.colors.fill)
-                            .rounded_bl(Radius::POPOVER)
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .children(nav_items),
-                    )
-                    .child(
-                        div()
-                            .id("changelog-list")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .px(px(32.))
-                            .pt(px(28.))
-                            .pb(px(40.))
-                            .flex()
-                            .flex_col()
-                            .children(releases),
                     ),
             )
     }
