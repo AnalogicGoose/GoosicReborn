@@ -50,7 +50,7 @@ pub fn hint(key: &str) -> String {
 }
 
 /// `typing` is while a field has the keyboard, whose own keys come first. `control` is while a
-/// button or a row has it, which Space presses.
+/// button has it, which Space presses; a song's row leaves Space to the window.
 pub fn shortcut(key: &Keystroke, mac: bool, typing: bool, control: bool) -> Option<Shortcut> {
     use Shortcut::*;
     let held = &key.modifiers;
