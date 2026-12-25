@@ -49,6 +49,17 @@ pub fn hint(key: &str) -> String {
     }
 }
 
+/// How a menu writes Alt with an arrow key: the Option sign and the arrow on the Mac, as its own
+/// menus do, and the key names elsewhere.
+pub fn alt_hint(up: bool) -> &'static str {
+    match (cfg!(target_os = "macos"), up) {
+        (true, true) => "⌥↑",
+        (true, false) => "⌥↓",
+        (false, true) => "Alt+Up",
+        (false, false) => "Alt+Down",
+    }
+}
+
 /// `typing` is while a field has the keyboard, whose own keys come first. `control` is while a
 /// button has it, which Space presses; a song's row leaves Space to the window.
 pub fn shortcut(key: &Keystroke, mac: bool, typing: bool, control: bool) -> Option<Shortcut> {
@@ -111,6 +122,16 @@ mod tests {
         assert_eq!(pressed("f11", false, false), Some(Shortcut::FullScreen));
         // Quitting is the Mac's.
         assert_eq!(pressed("cmd-q", true, false), None);
+    }
+
+    #[test]
+    fn a_menu_writes_alt_with_an_arrow_the_systems_way() {
+        let (up, down) = (alt_hint(true), alt_hint(false));
+        if cfg!(target_os = "macos") {
+            assert_eq!((up, down), ("⌥↑", "⌥↓"));
+        } else {
+            assert_eq!((up, down), ("Alt+Up", "Alt+Down"));
+        }
     }
 
     #[test]
