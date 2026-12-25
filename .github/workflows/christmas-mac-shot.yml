@@ -1,0 +1,64 @@
+name: Christmas macOS foreground acceptance
+on:
+  push:
+    branches: ['test-build/christmas-winui']
+    paths:
+      - '.github/workflows/christmas-mac-shot.yml'
+      - '.github/christmas-qa/ChristmasGreetingNativeUITests.swift'
+      - 'apps/goosic-swift/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Prepare an isolated native UI-test host
+        run: |
+          set -eu
+          make build-ffi build-service
+          cp target/debug/goosic-service /tmp/goosic-christmas-qa-service
+          cp .github/christmas-qa/ChristmasGreetingNativeUITests.swift tools/macos-ui-tests/Tests/
+          command -v xcodegen || brew install xcodegen
+          cd tools/macos-ui-tests
+          # Compile the production @main, native main window and shared Settings model unchanged.
+          # The repo's ordinary sidebar test host intentionally uses a separate fixture model.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("project.yml")
+          txt = p.read_text()
+          for old in ("      - path: Host\n", "        SWIFT_ACTIVE_COMPILATION_CONDITIONS: GOOSIC_UI_TEST_HOST\n"):
+              assert txt.count(old) == 1
+              txt = txt.replace(old, "")
+          p.write_text(txt)
+          PY
+          xcodegen generate
+      - name: Exercise the foreground native app without signing in or playing music
+        run: |
+          set -o pipefail
+          cd tools/macos-ui-tests
+          xcodebuild test -project GoosicMacUITests.xcodeproj -scheme GoosicDebugHost \
+            -destination 'platform=macOS' -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Greeting.xcresult" \
+            -only-testing:GoosicDebugHostUITests/ChristmasGreetingNativeUITests
+      - name: Export actual XCTest screenshots
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/greeting-mac-pictures"
+          if test -d "$RUNNER_TEMP/Greeting.xcresult"; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Greeting.xcresult" \
+              --output-path "$RUNNER_TEMP/greeting-mac-pictures"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: ${{ runner.temp }}/greeting-mac-pictures
+          if-no-files-found: warn

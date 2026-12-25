@@ -17,9 +17,8 @@ jobs:
             -   uses: actions/setup-dotnet@v6
                 with:
                     dotnet-version: '9.0.x'
-            -   run: cargo build -p goosic-service
-            -   name: Publish the unpackaged desktop app with its Windows App Runtime
-                run: dotnet publish apps/goosic-windows/Goosic.Windows -c Debug -r win-x64 -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -o shot-app
+            -   name: Build the same self-contained folder as the Windows download
+                run: ./apps/goosic-windows/package.ps1 -Version 0.4.9-beta.1 -Platform x64
             -   run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
             -   name: Verify the greeting in a real foreground window
                 shell: pwsh
@@ -28,17 +27,34 @@ jobs:
                     Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
                     Add-Type @'
                     using System;
+                    using System.Collections.Generic;
+                    using System.Diagnostics;
+                    using System.Text;
                     using System.Runtime.InteropServices;
                     public static class ShotWindow {
+                     public delegate bool Visit(IntPtr hwnd, IntPtr unused);
+                     [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit,IntPtr unused);
+                     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+                     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
+                     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+                     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
                      [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
                      [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
                      [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
                      [StructLayout(LayoutKind.Sequential)] public struct RECT {public int Left, Top, Right, Bottom;}
+                     public class Entry { public IntPtr Hwnd; public int Owner; public string Title; public string Class; }
+                     public static Entry[] Windows(){var items=new List<Entry>(); EnumWindows((h,u)=>{
+                       if(!IsWindowVisible(h)) return true;
+                       uint pid; GetWindowThreadProcessId(h,out pid);
+                       var title=new StringBuilder(512); var cls=new StringBuilder(120);
+                       GetWindowText(h,title,title.Capacity); GetClassName(h,cls,cls.Capacity);
+                       items.Add(new Entry{Hwnd=h,Owner=(int)pid,Title=title.ToString(),Class=cls.ToString()});
+                       return true;},IntPtr.Zero); return items.ToArray();}
                     }
                     '@
                     [void][ShotWindow]::SetProcessDPIAware()
-                    $exe = (Resolve-Path 'shot-app/Goosic.Windows.exe').Path
-                    $env:GOOSIC_SERVICE_PATH = (Resolve-Path 'target/debug/goosic-service.exe').Path
+                    $exe = (Resolve-Path 'dist/Goosic-0.4.9-beta.1-windows-x64/Goosic.Windows.exe').Path
+                    $env:GOOSIC_SERVICE_PATH = (Resolve-Path 'dist/Goosic-0.4.9-beta.1-windows-x64/goosic-service.exe').Path
                     $env:GOOSIC_TODAY = '2026-12-25'
                     # The fresh runner has no playback or signed-in session. No network content is needed here.
                     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=127.0.0.1:9 --disable-quic'
@@ -54,7 +70,7 @@ jobs:
                         if ($null -ne $sceneRect) { $area = $sceneRect }
                         else {
                             $rect = New-Object ShotWindow+RECT
-                            if (-not [ShotWindow]::GetWindowRect($script:p.MainWindowHandle,[ref]$rect)) { throw 'No app window to capture' }
+                            if (-not [ShotWindow]::GetWindowRect($script:appHwnd,[ref]$rect)) { throw 'No app window to capture' }
                             $area = [Drawing.Rectangle]::FromLTRB($rect.Left,$rect.Top,$rect.Right,$rect.Bottom)
                         }
                         $area = [Drawing.Rectangle]::Intersect($area,[Windows.Forms.Screen]::PrimaryScreen.Bounds)
@@ -68,21 +84,22 @@ jobs:
                     }
                     function Open-Goosic($theme) {
                         $env:GOOSIC_THEME = $theme
+                        $script:appHwnd = [IntPtr]::Zero
                         $script:p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
-                        $end = (Get-Date).AddSeconds(60)
+                        $end = (Get-Date).AddSeconds(50)
                         do {
-                            if ($p.HasExited) { throw "Goosic exited: $($p.ExitCode)" }
-                            $p.Refresh()
-                            if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle -eq 'Goosic') { break }
-                            if ((Get-Date) -ge $end) { throw "No Goosic main window; actual title: $($p.MainWindowTitle)" }
+                            $apps = @([ShotWindow]::Windows() | Where-Object { $_.Owner -eq $p.Id -or $_.Title -eq 'Goosic' })
+                            $main = $apps | Where-Object { $_.Class -match 'WinUIDesktop' -or $_.Title -eq 'Goosic' } | Select-Object -First 1
+                            if ($main) { $script:appHwnd = $main.Hwnd; break }
+                            if ($p.HasExited -or (Get-Date) -ge $end) { throw "No Goosic app window; process exited=$($p.HasExited)" }
                             Start-Sleep -Milliseconds 350
                         } while ($true)
-                        [void]$shell.AppActivate($p.Id)
-                        Start-Sleep -Milliseconds 800
-                        if ([ShotWindow]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Goosic did not acquire the foreground' }
+                        [void]$shell.AppActivate($main.Owner)
+                        Start-Sleep -Milliseconds 850
+                        if ([ShotWindow]::GetForegroundWindow() -ne $appHwnd) { throw 'Goosic did not acquire the foreground' }
                     }
                     function Button() {
-                        $root = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+                        $root = [Windows.Automation.AutomationElement]::FromHandle($appHwnd)
                         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Back to the Music')
                         return $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
                     }
@@ -138,7 +155,28 @@ jobs:
                         if ($issues.Count) { throw ($issues -join '; ') }
                     } catch {
                         Write-Host "Screenshot check failed: $_"
-                        if ($p -and -not $p.HasExited -and $p.MainWindowHandle -ne [IntPtr]::Zero) { try { Snap diagnostic-window } catch {} }
+                        $diag = @("Packaged executable: $exe","Process: $($p.Id) exited=$($p.HasExited)")
+                        foreach ($win in [ShotWindow]::Windows()) {
+                            $ownerName = try { (Get-Process -Id $win.Owner -ErrorAction Stop).ProcessName } catch { 'unknown' }
+                            # Desktop contains no listener profile. Collect only app/error windows, not the build console.
+                            if ($win.Owner -eq $p.Id -or $win.Title -match 'Goosic|Windows App Runtime|Application Error' -or $ownerName -match 'goosic|werfault') {
+                                $diag += "$ownerName / $($win.Owner) / $($win.Class) / $($win.Title)"
+                                $script:appHwnd = $win.Hwnd
+                                try { Snap "diagnostic-window-$($win.Hwnd)" } catch {}
+                            }
+                        }
+                        foreach ($ev in @(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-4)} -ErrorAction SilentlyContinue)) {
+                            if ($ev.Message -match 'Goosic\.Windows|goosic_shell_support_ffi|Goosic-0\.4\.9') { $diag += $ev.Message.Substring(0,[Math]::Min(3000,$ev.Message.Length)) }
+                        }
+                        $bridgeDir = Split-Path $prefs
+                        $diag += "Local preference store exists: $(Test-Path $prefs)"
+                        if (Test-Path $bridgeDir) {
+                            Get-ChildItem $bridgeDir -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object {
+                                Get-Content $_.FullName -Tail 25 | Where-Object { $_ -match 'startup|christmas|unhandled|Error|Exception' } | ForEach-Object { $diag += $_ }
+                            }
+                        }
+                        $diag | Set-Content (Join-Path $shots.FullName 'launch-diagnostic.txt')
+                        $diag | Write-Host
                         throw
                     } finally { Stop-Goosic }
             -   uses: actions/upload-artifact@v4
