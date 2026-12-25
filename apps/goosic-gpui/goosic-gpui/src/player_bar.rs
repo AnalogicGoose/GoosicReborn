@@ -10,11 +10,12 @@ use goosic_gpui_kit::{
     artwork, glass_surface, icon, tooltip, Artwork, Glass, Icon, IconButton, Motion, Radius, Size,
     Slider, Space, TextRole, Theme, Timeline,
 };
+use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::RepeatMode;
 use goosic_shell_support::playback::time_text;
-use gpui::{div, prelude::*, px, App, Entity, Pixels, Role, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Div, Entity, Pixels, Role, SharedString, Window};
 
-use crate::menus::Kind;
+use crate::menus::{with_menu, From, Kind};
 use crate::page::{cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::shell::Panel;
@@ -64,6 +65,46 @@ pub fn now_playing(
         }
     };
     (title, subtitle)
+}
+
+/// Keep the subtitle as text for ads/errors and an accessible popup button for song metadata.
+fn artist_options(
+    line: Div,
+    subtitle: SharedString,
+    song: Option<&Track>,
+    choose: &OnChoose,
+) -> AnyElement {
+    let line = line.child(subtitle.clone());
+    let Some(track) = song else {
+        return line.into_any_element();
+    };
+    if subtitle.is_empty() {
+        return line.into_any_element();
+    }
+    let navigation = Kind::TrackNavigation(Box::new(track.clone()));
+    let context = Kind::Song(Box::new(track.clone()), From::Player);
+    let popup = choose.clone();
+    with_menu(
+        line.id("now-playing-artist")
+            .debug_selector(|| "now-playing-artist".into())
+            .role(Role::Button)
+            .aria_label(format!("Album and artist options for {subtitle}"))
+            .tooltip(tooltip("Go to Album or Artist"))
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                popup(
+                    Choice::Menu(navigation.clone(), event.position(), true),
+                    window,
+                    cx,
+                );
+            }),
+        context,
+        choose,
+    )
+    .min_w_0()
+    .into_any_element()
 }
 
 pub fn volume_icon(volume: f64) -> Icon {
@@ -235,6 +276,21 @@ impl RenderOnce for PlayerBar {
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let player = self.player.read(cx);
         let has_song = player.song.is_some();
+        let subtitle_song = if player.problem.is_none() && !self.state.read(cx).advertisement {
+            player.song.as_ref()
+        } else {
+            None
+        };
+        let subtitle_line = artist_options(
+            div()
+                .text_size(theme.text(TextRole::PlayerSubtitle).size)
+                .line_height(px(16.))
+                .text_color(theme.text(TextRole::PlayerSubtitle).color)
+                .truncate(),
+            subtitle.clone(),
+            subtitle_song,
+            &self.choose,
+        );
         let volume = player.volume_position() as f32;
         let art = cover(
             player
@@ -283,7 +339,6 @@ impl RenderOnce for PlayerBar {
         );
 
         let name = theme.text(TextRole::PlayerTitle);
-        let detail = theme.text(TextRole::PlayerSubtitle);
         // The cover and the song, with the timeline under both, as Music draws it.
         let song = div()
             .flex()
@@ -340,14 +395,7 @@ impl RenderOnce for PlayerBar {
                                     .truncate()
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .text_size(detail.size)
-                                    .line_height(px(16.))
-                                    .text_color(detail.color)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                            .child(subtitle_line),
                     ),
             )
             .child(timeline);
@@ -519,5 +567,80 @@ impl RenderOnce for PlayerBar {
                     .child(div().ml_auto().flex_none().child(panels)),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, TestAppContext};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct ArtistLine {
+        track: Track,
+        choose: OnChoose,
+    }
+
+    impl Render for ArtistLine {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            artist_options(
+                div().w(px(200.)).h(px(24.)).truncate(),
+                self.track.artist.clone().into(),
+                Some(&self.track),
+                &self.choose,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn artist_subtitle_opens_options_with_pointer_keyboard_and_context_click(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let track = Track {
+            id: "song".into(),
+            video_id: "song".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            artist_id: Some("UC_artist".into()),
+            album: "Album".into(),
+            album_id: Some("MPRE_album".into()),
+            subtitle: String::new(),
+            duration: String::new(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        };
+        let choices = Rc::new(RefCell::new(Vec::new()));
+        let chosen = choices.clone();
+        let choose: OnChoose = Rc::new(move |choice, _, _| chosen.borrow_mut().push(choice));
+        let (_, cx) = cx.add_window_view(|_, _| ArtistLine { track, choose });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("now-playing-artist").unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::TrackNavigation(track), _, true)) if track.video_id == "song"
+        ));
+        choices.borrow_mut().clear();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::TrackNavigation(track), _, true)) if track.video_id == "song"
+        ));
+        choices.borrow_mut().clear();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::Song(track, From::Player), _, false)) if track.video_id == "song"
+        ));
     }
 }
