@@ -43,8 +43,14 @@ mod act {
             WordLeft,
             WordRight,
             DeleteWordLeft,
+            DeleteWordRight,
+            DeleteToStart,
             SelectLeft,
             SelectRight,
+            SelectWordLeft,
+            SelectWordRight,
+            SelectHome,
+            SelectEnd,
             SelectAll,
             Home,
             End,
@@ -77,12 +83,24 @@ const WORD_LEFT: &str = "alt-left";
 const WORD_RIGHT: &str = "alt-right";
 #[cfg(target_os = "macos")]
 const WORD_BACKSPACE: &str = "alt-backspace";
+#[cfg(target_os = "macos")]
+const WORD_DELETE: &str = "alt-delete";
+#[cfg(target_os = "macos")]
+const SELECT_WORD_LEFT: &str = "alt-shift-left";
+#[cfg(target_os = "macos")]
+const SELECT_WORD_RIGHT: &str = "alt-shift-right";
 #[cfg(not(target_os = "macos"))]
 const WORD_LEFT: &str = "ctrl-left";
 #[cfg(not(target_os = "macos"))]
 const WORD_RIGHT: &str = "ctrl-right";
 #[cfg(not(target_os = "macos"))]
 const WORD_BACKSPACE: &str = "ctrl-backspace";
+#[cfg(not(target_os = "macos"))]
+const WORD_DELETE: &str = "ctrl-delete";
+#[cfg(not(target_os = "macos"))]
+const SELECT_WORD_LEFT: &str = "ctrl-shift-left";
+#[cfg(not(target_os = "macos"))]
+const SELECT_WORD_RIGHT: &str = "ctrl-shift-right";
 
 /// Binds the field's keys. Call once at start-up. Copy, paste, cut and select-all use the
 /// platform's secondary modifier: Ctrl on Windows and Linux, Cmd on macOS.
@@ -96,6 +114,12 @@ pub fn bind_keys(cx: &mut App) {
         ("cmd-left", Box::new(Home)),
         #[cfg(target_os = "macos")]
         ("cmd-right", Box::new(End)),
+        #[cfg(target_os = "macos")]
+        ("cmd-shift-left", Box::new(SelectHome)),
+        #[cfg(target_os = "macos")]
+        ("cmd-shift-right", Box::new(SelectEnd)),
+        #[cfg(target_os = "macos")]
+        ("cmd-backspace", Box::new(DeleteToStart)),
         ("backspace", Box::new(Backspace)),
         ("delete", Box::new(Delete)),
         ("left", Box::new(Left)),
@@ -103,8 +127,13 @@ pub fn bind_keys(cx: &mut App) {
         (WORD_LEFT, Box::new(WordLeft)),
         (WORD_RIGHT, Box::new(WordRight)),
         (WORD_BACKSPACE, Box::new(DeleteWordLeft)),
+        (WORD_DELETE, Box::new(DeleteWordRight)),
         ("shift-left", Box::new(SelectLeft)),
         ("shift-right", Box::new(SelectRight)),
+        (SELECT_WORD_LEFT, Box::new(SelectWordLeft)),
+        (SELECT_WORD_RIGHT, Box::new(SelectWordRight)),
+        ("shift-home", Box::new(SelectHome)),
+        ("shift-end", Box::new(SelectEnd)),
         ("secondary-a", Box::new(SelectAll)),
         ("secondary-v", Box::new(Paste)),
         ("secondary-c", Box::new(Copy)),
@@ -257,6 +286,62 @@ impl TextField {
         self.replace_text_in_range(None, "", window, cx)
     }
 
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let next = next_word_boundary(&self.content, self.cursor_offset());
+            if self.cursor_offset() == next {
+                window.play_system_bell();
+                return;
+            }
+            self.select_to(next, window, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            if self.cursor_offset() == 0 {
+                window.play_system_bell();
+                return;
+            }
+            self.select_to(0, window, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = previous_word_boundary(&self.content, self.cursor_offset());
+        self.select_to(target, window, cx);
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = next_word_boundary(&self.content, self.cursor_offset());
+        self.select_to(target, window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         self.select_to(
             previous_boundary(&self.content, self.cursor_offset()),
@@ -361,6 +446,18 @@ impl TextField {
         self.is_selecting = true;
         window.request_virtual_keyboard();
         let index = self.index_for_mouse_position(event.position);
+        // A double click takes the word under the pointer and a triple click the whole line, as
+        // in a native field. Dragging on from either moves the caret again.
+        if event.click_count >= 2 && !event.modifiers.shift {
+            self.is_selecting = false;
+            let range = if event.click_count == 2 {
+                word_around(&self.content, index)
+            } else {
+                0..self.content.len()
+            };
+            self.move_to(range.start, window, cx);
+            return self.select_to(range.end, window, cx);
+        }
         if event.modifiers.shift {
             self.select_to(index, window, cx);
         } else {
@@ -846,8 +943,14 @@ impl Render for TextField {
             .on_action(cx.listener(Self::word_left))
             .on_action(cx.listener(Self::word_right))
             .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_start))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -969,6 +1072,19 @@ fn previous_word_boundary(s: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// The word, run of spaces or mark that `offset` is in, which a double click selects. At the end
+/// of the text it is the last one.
+fn word_around(s: &str, offset: usize) -> Range<usize> {
+    let mut last = 0..0;
+    for (i, piece) in s.split_word_bound_indices() {
+        last = i..i + piece.len();
+        if offset < last.end {
+            break;
+        }
+    }
+    last
+}
+
 /// The end of the word after `offset`, skipping whitespace, or the end of the text.
 fn next_word_boundary(s: &str, offset: usize) -> usize {
     s.split_word_bound_indices()
@@ -1083,6 +1199,19 @@ mod tests {
         assert_eq!(next_word_boundary(&s, 2), end);
         assert_eq!(previous_word_boundary(&s, end), start);
         assert_eq!(previous_word_boundary(&s, end + 1), start);
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_under_the_pointer() {
+        let text = "Café del Mar, 日本 🎵";
+        let word = |offset| &text[word_around(text, offset)];
+        assert_eq!(word(0), "Café");
+        assert_eq!(word(3), "Café");
+        assert_eq!(word("Café ".len()), "del");
+        assert_eq!(word("Café".len()), " ");
+        assert_eq!(word("Café del Mar".len()), ",");
+        assert_eq!(word(text.len()), "🎵");
+        assert_eq!(word_around("", 0), 0..0);
     }
 
     #[test]
