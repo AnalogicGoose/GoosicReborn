@@ -30,4 +30,6 @@ jobs:
                 env:
                     GH_TOKEN: ${{ secrets.PROPAGATE_TOKEN }}
                     LANE: ${{ github.ref_name }}
+                    # This job's name, which tools/release.sh leaves out of the checks it waits for.
+                    GOOSIC_OWN_CHECK: Merge the release branch into development
                 run: sh tools/release.sh carry "${LANE#release/}"
