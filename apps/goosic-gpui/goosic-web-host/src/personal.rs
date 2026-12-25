@@ -20,7 +20,7 @@ use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use uuid::Uuid;
 
-use crate::{profile::Profile, report, UserEvent};
+use crate::{drawing, profile::Profile, report, UserEvent};
 
 const PROGRAM: &str =
     include_str!("../../../goosic-swift/Sources/GoosicSwift/Resources/PersonalCatalog.js");
@@ -73,6 +73,14 @@ struct Page {
     id: Uuid,
     view: wry::WebView,
     ready: bool,
+    /// Whether it counts as seen; see `drawing`.
+    seen: bool,
+}
+
+/// A page nobody asks anything of is hidden. One that is loading, or has a request to answer, is
+/// not: it draws the account's picture late, and a hidden page's timers are slow.
+fn is_seen(ready: bool, asked: bool) -> bool {
+    !ready || asked
 }
 
 #[derive(Default)]
@@ -104,7 +112,7 @@ impl Reader {
         };
         let call = match &source {
             Source::Browse { browse_id, shape } => {
-                call("browse", &(browse_id, "", continuation, shape))
+                call("browse", &(browse_id, "", continuation, shape, true))
             }
             Source::Radio { video_id } => call("radio", &(video_id, continuation)),
         };
@@ -160,6 +168,7 @@ impl Reader {
                     id,
                     view,
                     ready: false,
+                    seen: true,
                 });
                 self.idle_since = Some(Instant::now());
             }
@@ -212,6 +221,11 @@ impl Reader {
             }
             waiting
         });
+        if let Some(page) = self.page.as_mut().filter(|_| cfg!(windows)) {
+            let seen = is_seen(page.ready, !self.jobs.is_empty());
+            let changed = std::mem::replace(&mut page.seen, seen) != seen;
+            drawing::tell(&page.view, changed.then_some(seen));
+        }
         if self.jobs.is_empty() {
             if self.idle_since.is_some_and(|since| now >= since + IDLE) {
                 self.page = None;
@@ -458,6 +472,23 @@ mod tests {
     use goosic_web_host::protocol::{Rating, Shape};
 
     #[test]
+    fn gpui_uses_its_artwork_aware_personal_browse() {
+        let mut reader = Reader::default();
+        reader.read(
+            NonZeroU64::MIN,
+            Source::Browse {
+                browse_id: "MPREalbum".into(),
+                shape: Shape::Tracks,
+            },
+            None,
+        );
+        assert_eq!(
+            reader.jobs[0].call,
+            r#"GoosicPersonalCatalog.browse(...["MPREalbum","",null,"tracks",true])"#
+        );
+    }
+
+    #[test]
     fn a_page_keeps_its_entries_beside_its_songs() {
         let body = r#"{"id":"personal:VLPL1","title":"Mine","subtitle":"","shelves":[],
             "tracks":[{"kind":"song","id":"abcdefghijk","title":"A","subtitle":"","artist":null,
@@ -468,6 +499,14 @@ mod tests {
         assert_eq!(entries, [Some("E1".into())]);
         assert_eq!(page.next_cursor.as_deref(), Some("private"));
         assert!(decode_page("{}").is_none());
+    }
+
+    #[test]
+    fn the_page_is_hidden_only_while_it_has_nothing_to_do() {
+        assert!(is_seen(false, false), "still loading");
+        assert!(is_seen(false, true));
+        assert!(is_seen(true, true));
+        assert!(!is_seen(true, false));
     }
 
     #[test]

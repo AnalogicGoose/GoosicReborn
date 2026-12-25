@@ -1,28 +1,16 @@
 //! An artist's picture and the colour their page takes from it (UI_DESIGN.md, the artist page).
-//!
-//! The picture is held here, outside the page's covers, because the colour is sampled from its
-//! pixels; a banner is large, so it is let go as soon as another page opens.
-
-use std::sync::Arc;
 
 use goosic_gpui_kit::Theme;
 use goosic_protocol::ArtistHeader;
 use goosic_shell_support::hero;
-use gpui::{rgb, App, Hsla, ImgResourceLoader, Pixels, RenderImage, Resource, Window};
+use gpui::{rgb, Hsla, Pixels};
 
-use crate::artwork::is_fetchable;
+use crate::bleed::Cut;
 
 /// The page's colour until the picture gives it one (NativeMacCatalogSurface.swift).
 const DEFAULT_TINT: u32 = 0x3d0d1f;
 /// The colour is one average, so every sixteenth pixel each way is plenty.
 const STRIDE: usize = 16;
-
-pub struct Hero {
-    url: String,
-    pub portrait: bool,
-    pub image: Option<Arc<RenderImage>>,
-    tint: Option<Hsla>,
-}
 
 /// Every sixteenth pixel of a BGRA picture as RGBA, with its size.
 fn sampled(bgra: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
@@ -39,50 +27,20 @@ fn sampled(bgra: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) 
     (rgba, width.div_ceil(STRIDE), height.div_ceil(STRIDE))
 }
 
-impl Hero {
-    /// Holds the picture for `header`, or none, asking for it if it is not here yet. The window
-    /// is drawn again when it arrives.
-    pub fn show(
-        hero: &mut Option<Hero>,
-        header: Option<&ArtistHeader>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let wanted = header.and_then(|header| {
-            let banner = header.banner.as_deref().map(|url| (url, false));
-            banner.or_else(|| header.portrait.as_deref().map(|url| (url, true)))
-        });
-        if hero.as_ref().map(|hero| hero.url.as_str()) != wanted.map(|(url, _)| url) {
-            if let Some(image) = hero.take().and_then(|old| old.image) {
-                cx.drop_image(image, Some(window));
-            }
-            *hero = wanted.map(|(url, portrait)| Hero {
-                url: url.into(),
-                portrait,
-                image: None,
-                tint: None,
-            });
-        }
-        let Some(hero) = hero else { return };
-        if hero.image.is_some() || !is_fetchable(&hero.url) {
-            return;
-        }
-        let resource = Resource::Uri(hero.url.clone().into());
-        if let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&resource, cx) {
-            cx.remove_asset::<ImgResourceLoader>(&resource);
-            let size = image.size(0);
-            let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-            let (rgba, columns, rows) = sampled(image.as_bytes(0).unwrap_or(&[]), width, height);
-            hero.tint = hero::tint(&rgba, columns, rows)
-                .map(|[r, g, b]| rgb(u32::from_be_bytes([0, r, g, b])).into());
-            hero.image = Some(image);
-        }
-    }
+/// The page colour a BGRA picture gives, or none for one that cannot be read.
+pub fn page_tint(bgra: &[u8], width: usize, height: usize) -> Option<Hsla> {
+    let (rgba, columns, rows) = sampled(bgra, width, height);
+    hero::tint(&rgba, columns, rows).map(|[r, g, b]| rgb(u32::from_be_bytes([0, r, g, b])).into())
+}
 
-    pub fn tint(hero: Option<&Hero>) -> Hsla {
-        hero.and_then(|hero| hero.tint)
-            .unwrap_or_else(|| rgb(DEFAULT_TINT).into())
-    }
+/// The picture an artist's page opens with: the banner, or else the portrait. Never a song's cover.
+pub fn picture(header: &ArtistHeader) -> Option<(&str, Cut)> {
+    let banner = header.banner.as_deref().map(|url| (url, Cut::Foot));
+    banner.or_else(|| header.portrait.as_deref().map(|url| (url, Cut::Circle)))
+}
+
+pub fn default_tint() -> Hsla {
+    rgb(DEFAULT_TINT).into()
 }
 
 /// The dark theme over the artist's colour, with the listener's own accessibility choices.

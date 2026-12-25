@@ -2,7 +2,7 @@
 
 There are two kinds of build here, and only one of them is a deployment.
 
-A **deployment** is `development` → `main`, described in [BRANCHING.md](BRANCHING.md). It is what
+A **deployment** is a release branch → `main`, described in [BRANCHING.md](BRANCHING.md). It is what
 "shipped" means, and it happens when the trunk is coherent on every platform it claims.
 
 A **test build** is a download for platform acceptance that no installed copy is offered. A push to
@@ -23,6 +23,12 @@ into `development` up to 0.4.8 beta 7, half merged within 12 minutes of being op
 quarters within an hour. Work arrives in bursts: a busy day merges five to twenty-four pull
 requests, and quiet days sit between them. So a train is measured in days.
 
+It has two lanes. **Features go into `development`, which is always open.** **Fixes to the version
+about to ship go into its release branch, `release/<x.y>`.** Until 24 December 2026 there was one:
+`development` froze at a beta, and every finished feature waited for the stable release. The owner
+builds features with one assistant while the others fix, so the freeze stopped half of the work to
+protect the other half, which a branch of its own does without stopping anything.
+
 What the history also shows is where the time was missing. Twenty stable releases came out between
 21 September and 26 November, one every three to four days, and several needed a correction straight
 away: 0.2.6 came 23 minutes after 0.2.5, 0.4.0 five hours after 0.3.2, and 0.4.5 eighteen hours
@@ -33,17 +39,34 @@ days, each one both fixing the last and adding something new, beta 7 a whole new
 that adds features cannot become the stable release, because nobody has used its new parts yet. The
 building was never slow; the settling was skipped.
 
-**Days one and two are for building.** Features merge into `development` as usual, each with both
-macOS and Windows parts, as AGENTS.md requires. The building ends with the feature freeze on day
-three: `sh tools/release.sh <x.y.z>-beta.1` freezes the version and publishes the first beta on
-the experimental channel.
+**Building goes on in `development` all the time.** Features merge as they are finished, each with
+both macOS and Windows parts, as AGENTS.md requires. When enough has gathered,
+`sh tools/release.sh <x.y>.0-beta.1` cuts `release/<x.y>` from `development`, freezes the version
+there and publishes the first beta on the experimental channel. `development` carries straight on
+with the version after.
 
-**From the freeze until the stable release, `development` takes fixes only.** A fix makes the
-release do what its notes already say. Any change a person would notice that the notes do not
-mention is a feature, however small. A feature that finishes during the freeze stays on its own
-branch and merges the day the release ships; bring `development` into it when it needs a fix from
-there or has a conflict. This needs no extra long-lived branch: `release/<version>`
-still lives only as long as the freeze pull request.
+**From then until the stable release, the release branch takes fixes only.** A fix makes the release
+do what its notes already say. Any change a person would notice that the notes do not mention is a
+feature, however small, and goes into `development`. A fix is cut from the release branch, never
+from `development`, because a branch cut there brings every feature merged since:
+
+```sh
+sh tools/agent-worktree.sh codex fix/<slug> release/<x.y>
+```
+
+**Every fix is carried into `development`.** Each push to a release branch starts the *Carry fixes
+forward* workflow, which opens a pull request from it into `development` and merges it once CI
+passes. When both lanes changed the same lines the workflow fails and leaves the pull request open.
+Whoever made the fix then cuts `fix/carry-<x.y>` from `development`, merges the release branch into
+it, and asks whoever built the feature when it is not plain what the fix means there. Never settle
+it by dropping one side. `sh tools/release.sh carry <x.y>` does the same as the workflow by hand,
+and a new release branch cannot be cut while an older one holds a fix `development` lacks.
+
+**A bug belongs to one lane and one owner.** If the beta has it, it is fixed on the release branch.
+If only `development` has it, it came with a feature that has not shipped, and whoever builds that
+feature fixes it there. It is claimed on its GitHub issue before work starts, so two assistants
+never fix the same thing. A stable version's bug is fixed on the same branch and ships as the next
+patch, which has betas of its own; the branch stays for that and is not pruned.
 
 **The fix days are for hands-on use.** Install the packaged beta on a Mac and a Windows machine
 and listen to it, because CI cannot see a release the way a listener does. Each bug found gets a
@@ -55,31 +78,29 @@ use for three days with no new bug against macOS or Windows, so the earliest a t
 stable is about a week after it started. The stable version is the same tree as that beta with
 only the version changed, which is the version-only freeze described in *Why a release is fast*,
 so what reaches stable listeners is exactly what was tested. A new bug restarts the three days
-after its fix lands. If the quiet days do not come, the train is late, and the next train's
-features keep waiting. A late release is allowed to slip. What it may never do is grow.
+after its fix lands. If the quiet days do not come, the train is late, and building goes on beside
+it. A late release is allowed to slip. What it may never do is grow.
 
-**Planning happens during the fix days.** Each train has a GitHub milestone named after its
-version. While the current train is in its fix days, choose the next one's features into its
-milestone, and do the research and design they need, including changes to
-[UI_DESIGN.md](UI_DESIGN.md). Building for the next train can start on feature branches too, as
-long as nothing merges before the release ships. At the freeze, anything in the milestone that has
-not merged moves to the next one. Work too large for one train stays on its feature branch across
-several trains and merges only when it is complete on both platforms. Goosic has no runtime switch
-to hide a half-built feature inside a release. Until one is built, unfinished work never merges
-into `development`.
+**Each train has a GitHub milestone** named after its version. Anything in it that has not merged when
+the release branch is cut moves to the next one. Work too large for one train stays on its feature
+branch and merges only when it is complete on both platforms. Goosic has no runtime switch to hide a
+half-built feature inside a release. Until one is built, unfinished work never merges into
+`development`. Small features merged often also keep the two lanes from drifting far enough apart to
+conflict.
 
 **None of this is optional, and it is checked by machine.** `tools/release.sh` asks
-`tools/release-train.sh` before every freeze. The check refuses a new version's beta while the
-previous version is still in its betas, a beta less than a day after the one before it, and a
+`tools/release-train.sh` before every freeze. The check refuses a new version's first beta while the
+previous version is still in its betas (a patch answers only to its own `x.y`), a beta less than a day after the one before it, and a
 stable release less than three days after its last beta or with anything but documentation
-changed since that beta. The Release train workflow runs the same script on every pull request
-into `development` or `platform/linux`. While `development`'s version is a beta, it fails a
-`feature/` branch that changes `crates/`, `apps/` or the Cargo files. A change to documentation,
-tools or workflows can still merge, because no listener runs it. An emergency the owner approves
-can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the `train-override`
-label on a pull request. Section 10 of AGENTS.md says no assistant sets either on its own.
+changed on its release branch since that beta. The Release train workflow runs the same script on
+every pull request. Into a release branch it refuses a `feature/` branch that changes `crates/`,
+`apps/` or the Cargo files, and any branch that carries commits of `development`. An emergency the
+owner approves can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the
+`train-override` label on a pull request. Section 10 of AGENTS.md says no assistant sets either on
+its own. `sh tools/test-release-lanes.sh` rehearses all of it, a whole pretend release included, in
+a throwaway repository, and the workflow runs that too.
 
-0.4.8 is the first train run this way: its features stopped at beta 7.
+0.4.8 was the first train with a feature freeze, and 0.5.0 is the first with a branch of its own.
 
 ## Making one
 
@@ -89,16 +110,17 @@ check or a closed laptop is resumed by running it again.
 
 1. **Write `docs/RELEASE_<version>.md`**, in the style described in AGENTS.md. It can sit
    uncommitted in the checkout; the next step commits it. Before freezing the release, update
-   the README on `development` for the version being shipped. Check its platform availability,
+   the README on its release branch, or on `development` before a first beta cuts one, for the version being shipped. Check its platform availability,
    downloads, installation instructions and features against the release. For a pre-release,
    identify it as experimental and retain the current stable version as the stable download.
 2. **`sh tools/release.sh <version>`**, where the version is `x.y.z` or `x.y.z-beta.N`, carries the
    release to its draft. It first asks the updaters already published whether they would offer it
    (see *Asking installed copies first*) and warns if the last release never reached the Mac feed.
-   It cuts `release/<version>` from development, runs `tools/bump-version.sh` there, adds the notes,
+   It cuts `release/<x.y>` from development for a version's first beta, or uses the one there is. It
+   cuts `release/<version>` from that for the freeze, runs `tools/bump-version.sh` there, adds the notes,
    and merges the freeze pull request when CI passes, which takes seconds when nothing but the
    version and documentation changed (see *Why a release is fast* below). It then opens the
-   deploy pull request from development into main, asks Codex to review it, waits for the verdict,
+   deploy pull request from `release/<x.y>` into main, asks Codex to review it, waits for the verdict,
    and ships when Codex found nothing: it merges the deploy pull request once its CI is green. A
    Codex finding stops it before shipping, with the review's link; fix what blocks the release, as
    *Codex reviews the release* says, and run the command again. `sh tools/release.sh prepare
@@ -311,9 +333,10 @@ it means, because copies that learned the old meaning are out of reach.
 
 Settings also offers a way out that does not depend on any comparison being right. Windows has
 Reinstall latest, which installs the newest release of the chosen channel even when the copy already
-reports it. The Mac has Download Latest, which opens the
+reports it. The Mac, and the GPUI shell everywhere, open the
 release page, because Sparkle will not install a build that is not above the running one. None of
-them offers an older release.
+them offers an older release. In the GPUI shell the page is a row of its own, *Trouble updating?*,
+because beside the updater's button people took it for the update.
 
 ## Asking installed copies first
 
@@ -386,7 +409,7 @@ Codex reviews the deployment. Automatic reviews are switched off for feature and
 requests in the Codex settings (chatgpt.com/codex, Settings → Code review). Each connected
 Codex account controls this setting for its own reviews.
 
-The deploy pull request is where it reads instead. Its diff, `main...development`, is exactly
+The deploy pull request is where it reads instead. Its diff, `main...release/<x.y>`, is exactly
 what changed since the last release, every platform together, so one review sees the whole of
 what is about to ship and nothing that already has. `tools/release.sh` asks for the review when it
 opens the deploy pull request, by commenting `@codex review` through `gh`, which posts as the
@@ -395,8 +418,8 @@ workflow is not acted on, which is why this runs from the release Mac and not in
 waits for the verdict and ships only a clean one, reviewed at the deploy pull request's current
 commit; when that commit moves after a review, it asks again. A
 finding that blocks the release — it breaks what the release notes promise, loses data, or
-crosses one of the invariants in AGENTS.md — is fixed on a `fix/` branch into `development`,
-which updates the open deploy pull request; ask for another review of the new commits if the fix
+crosses one of the invariants in AGENTS.md — is fixed on a `fix/` branch into the release
+branch, which updates the open deploy pull request; ask for another review of the new commits if the fix
 is not small. Any other finding goes into a `fix/` branch for the next version, as the next
 section says, rather than holding the release.
 
@@ -410,7 +433,7 @@ CI's stamp if the exact combined tree already passed all applicable suites. The 
 tests and packages the tagged deployment.
 
 Treat a review finding as the next patch unless it blocks what the release promises. A blocking
-finding goes through a fix pull request into development and updates the open deployment.
+finding goes through a fix pull request into the release branch and updates the open deployment.
 
 ## What a tester has to click
 

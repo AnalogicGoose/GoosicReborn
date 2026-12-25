@@ -8,6 +8,8 @@ enum OfficialVolumeBootstrap {
         return """
         (() => {
           let preferred = \(safeVolume), intendedMute = \(muted);
+          // Above any rounding the audio sink adds on the way back, far below anything audible.
+          const TOLERANCE = 0.001;
           const proto = HTMLMediaElement.prototype;
           const volume = Object.getOwnPropertyDescriptor(proto, 'volume');
           const muted = Object.getOwnPropertyDescriptor(proto, 'muted');
@@ -19,7 +21,10 @@ enum OfficialVolumeBootstrap {
           function apply(media) {
             const isMuted = muted.get.call(media);
             if (intendedMute && !isMuted) muted.set.call(media, true);
-            if (volume.get.call(media) !== preferred) volume.set.call(media, preferred);
+            const currentVolume = volume.get.call(media);
+            if (preferred === 0 ? currentVolume !== 0 : Math.abs(currentVolume - preferred) > TOLERANCE) {
+              volume.set.call(media, preferred);
+            }
             if (!intendedMute && isMuted) muted.set.call(media, false);
           }
           Object.defineProperty(proto, 'volume', {

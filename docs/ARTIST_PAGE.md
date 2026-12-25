@@ -118,7 +118,12 @@ and the `artist` field in `Service/CatalogModels.cs`. `Presentation/ArtistHero.c
 height and tint. The picture is a layer behind the page's `ScrollViewer`, because a
 picture inside the scrolled content could not stay still while the text moves over it.
 
-The GPUI shell calls `goosic_shell_support::hero` directly and restates nothing. The picture runs
+The GPUI shell calls `goosic_shell_support::hero` for the height and the tint, which it shows only
+until the picture is ready. Behind the page it draws the field albums have, in `page_art.rs`, from
+`goosic_shell_support::artwork_field`, in place of the scrim, the flat page colour and its deepening.
+The banner's foot is drawn out and darkened in a copy of the picture once, in `bleed.rs`, because GPUI
+cannot mask or blur one; a window so wide that the banner is taller than the hero shows its foot below the hero instead
+of cropping it. The dissolve is the one above, without the blur. The picture runs
 under the folded sidebar to the window's edge, which [UI_DESIGN.md](UI_DESIGN.md#the-gpui-shell)
 asks for. The GTK shell, on `platform/linux`, does the same with its own widgets.
 

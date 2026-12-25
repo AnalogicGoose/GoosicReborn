@@ -10,8 +10,8 @@
 //! flow. What each surface goes through mirrors `GlGlassRenderer::render`: blur what is below it,
 //! draw the glass over it, then add the surface to the stack mask. Surfaces that share a place in
 //! the drawing order go through each step together, and the glass itself is drawn by the main pass
-//! as it resumes: a render pass over the whole window costs the same however little it draws, and
-//! a page of shelves has two small buttons on each.
+//! as it resumes: a render pass over the whole window costs the same however little it draws.
+//! A button in the page never comes here: `Window::paint_glass` paints it as a plain fill.
 //!
 //! Two coordinate differences from GL are handled here rather than in the shaders' logic: wgpu
 //! textures are top-down, so the vertical flip in `screen_uv` is removed, and the vertex stage
@@ -577,6 +577,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        button: _,
         sidebar_page,
         opacity,
     } = glass.params;
@@ -898,15 +899,23 @@ impl GlassRenderer {
     }
 
     /// Splits glasses that share a place in the drawing order into groups to [`Self::prepare`].
+    /// Overlapping glasses stay in separate groups so the upper one samples the lower glass and
+    /// its stack mask instead of drawing over it with the same stale backdrop.
     pub(crate) fn groups(glasses: &[PaintGlass]) -> Vec<Vec<&PaintGlass>> {
-        let mut groups: Vec<Vec<&PaintGlass>> = Vec::new();
+        let mut groups: Vec<(Vec<&PaintGlass>, Vec<Region>)> = Vec::new();
         for glass in glasses {
-            match groups.iter_mut().find(|group| alike(group[0], glass)) {
-                Some(group) => group.push(glass),
-                None => groups.push(vec![glass]),
+            let region = Region::around(&glass.shape).grown(GLASS_MARGIN, GLASS_MARGIN);
+            match groups.iter_mut().find(|(group, regions)| {
+                alike(group[0], glass) && !meets(region, regions)
+            }) {
+                Some((group, regions)) => {
+                    group.push(glass);
+                    regions.push(region);
+                }
+                None => groups.push((vec![glass], vec![region])),
             }
         }
-        groups
+        groups.into_iter().map(|(group, _)| group).collect()
     }
 
     /// Readies the backdrop of `glasses`, one of [`Self::groups`], from the frame so far. The
@@ -1221,6 +1230,34 @@ mod tests {
         assert!(button.and(Region([0., 200., 800., 600.])).is_empty());
         let gone = Region([900., 700., 950., 750.]).scissor(1., (800., 600.));
         assert_eq!((gone.2, gone.3), (0, 0));
+    }
+
+    #[test]
+    fn overlapping_glasses_stay_in_separate_groups() {
+        let make = |x: f32| PaintGlass {
+            order: 1,
+            shape: gpui::Bounds::new(
+                gpui::point(gpui::ScaledPixels(x), gpui::ScaledPixels(0.)),
+                gpui::size(gpui::ScaledPixels(100.), gpui::ScaledPixels(40.)),
+            ),
+            content_mask: Default::default(),
+            corner_radius: gpui::ScaledPixels(12.),
+            params: GlassParams {
+                frost: 10.,
+                ..Default::default()
+            },
+            native: false,
+        };
+        let a = make(0.);
+        let overlap = make(50.);
+        let disjoint = make(300.);
+
+        let overlapping_groups = GlassRenderer::groups(&[a, overlap]);
+        assert_eq!(overlapping_groups.len(), 2);
+
+        let disjoint_groups = GlassRenderer::groups(&[a, disjoint]);
+        assert_eq!(disjoint_groups.len(), 1);
+        assert_eq!(disjoint_groups[0].len(), 2);
     }
 
     #[test]

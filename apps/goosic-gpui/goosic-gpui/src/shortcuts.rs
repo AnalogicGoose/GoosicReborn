@@ -29,7 +29,6 @@ pub enum Shortcut {
     Back,
 }
 
-#[cfg(target_os = "macos")]
 impl Shortcut {
     /// Whether what it does is seen in the main window, which may be put away.
     pub fn shows_the_window(self) -> bool {
@@ -51,7 +50,7 @@ pub fn hint(key: &str) -> String {
 }
 
 /// `typing` is while a field has the keyboard, whose own keys come first. `control` is while a
-/// button or a row has it, which Space presses.
+/// button has it, which Space presses; a song's row leaves Space to the window.
 pub fn shortcut(key: &Keystroke, mac: bool, typing: bool, control: bool) -> Option<Shortcut> {
     use Shortcut::*;
     let held = &key.modifiers;

@@ -15,6 +15,7 @@
 //! WebKitGTK (Linux), and `tao` runs each system's event loop, GTK's included, so the shell
 //! never needs to host a web engine itself.
 
+mod drawing;
 #[cfg(any(not(target_os = "macos"), test))]
 mod former;
 mod input;
@@ -31,7 +32,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use goosic_shell_support::page_swap::{self, EarlySwitchDecision};
-use goosic_shell_support::{bridge, official_seek::OfficialSeek};
+use goosic_shell_support::{bridge, official_seek::OfficialSeek, playback};
 use goosic_web_host::protocol::{Code, Command, Engine, Event as Report, Moved, Rejection, State};
 use profile::Profile;
 use tao::event::{Event, StartCause};
@@ -127,6 +128,7 @@ struct Load {
     stray: u32,
     moved_on: bool,
     settings: Settings,
+    drawing: drawing::Drawing,
     /// What Now Playing shows, kept for a document that was not ready to be told.
     #[cfg(target_os = "macos")]
     shown: Option<goosic_web_host::protocol::Shown>,
@@ -135,9 +137,37 @@ struct Load {
 }
 
 impl Load {
+    /// Whether a song that sounds may be hidden. The page can still report the old level after the
+    /// listener has turned the volume to 0, and must not be hidden again for it.
+    fn may_hide(&self) -> bool {
+        self.settings.settled() && self.gain.is_none_or(|gain| gain > 0.)
+    }
+
     /// Whether the document holds some other video by now, so that Play has to load the song again.
     fn play_needs_reload(&self, generation: u64) -> bool {
         self.moved_on && self.generation == generation
+    }
+
+    /// Play was pressed, or the shell asks a silent page. A song heard before needs only that. One
+    /// that was not may have no media element yet, so the host goes on asking once it has.
+    fn asked_to_play(&mut self) {
+        self.paused = false;
+        self.play_requests = if self.heard_playing {
+            bridge::PLAY_ATTEMPTS
+        } else {
+            0
+        };
+    }
+
+    /// Whether to ask the page to play after this report, until it is heard playing. Never while an
+    /// answer is awaited: a new request takes the place of the one before it in the page.
+    fn asks_again(&mut self, state: &str) -> bool {
+        let asks = !self.heard_playing
+            && state == "paused"
+            && self.listener.is_none()
+            && self.play_requests < bridge::PLAY_ATTEMPTS;
+        self.play_requests += u32::from(asks);
+        asks
     }
 }
 
@@ -189,6 +219,11 @@ impl Settings {
             due.push((Setting::SongVersion, bridge::SONG_VERSION_SCRIPT));
         }
         due
+    }
+
+    /// Whether nothing is left to look for.
+    fn settled(&self) -> bool {
+        self.automix == 0 && self.song_version == 0
     }
 
     fn answered(&mut self, which: Setting, answer: &str) {
@@ -326,6 +361,7 @@ fn main() {
                 login::Session::tick(&mut session, &proxy);
                 reader.tick(profile.as_mut(), &library, &proxy);
                 if let (Some(view), Some(current)) = (&web_view, &mut load) {
+                    drawing::tell(view, current.drawing.tick(Instant::now()));
                     if let Some(pending) = &mut current.listener {
                         let now = Instant::now();
                         if let Some((id, script)) = pending.read(now) {
@@ -515,7 +551,7 @@ fn main() {
                         let song = Song {
                             video_id,
                             generation: current.generation,
-                            start_position: 0.,
+                            start_position: current.seek.pending(),
                             gain: current.gain,
                             title: current.title.clone(),
                             adoptions: current.adoptions + 1,
@@ -598,8 +634,7 @@ fn main() {
                 let is_play = matches!(command, Command::Play { .. });
                 let script = match command {
                     Command::Play { generation } if generation == current.generation => {
-                        current.play_requests = bridge::PLAY_ATTEMPTS;
-                        current.paused = false;
+                        current.asked_to_play();
                         let pending = play::Pending::new(Instant::now());
                         let script = pending.script();
                         current.listener = Some(pending);
@@ -613,6 +648,10 @@ fn main() {
                     }
                     Command::Volume { generation, volume } if generation == current.generation => {
                         current.gain = Some(volume);
+                        // Before the sound goes, not once the page has said so.
+                        if volume <= 0. {
+                            drawing::tell(view, current.drawing.show());
+                        }
                         format!("window.goosicSetVolumePreference?.({volume}, false);")
                     }
                     Command::Seek {
@@ -645,6 +684,16 @@ fn main() {
                     return;
                 };
                 let accepted = accept(current, &url, &body);
+                if let Some(view) = &web_view {
+                    let seen = match &accepted {
+                        Ok(event) => {
+                            let may_hide = current.may_hide();
+                            current.drawing.report(event, may_hide, Instant::now())
+                        }
+                        Err(_) => current.drawing.show(),
+                    };
+                    drawing::tell(view, seen);
+                }
                 if let (Some(view), false) = (&web_view, current.moved_on) {
                     for (which, script) in current.settings.due(Instant::now()) {
                         ask(
@@ -675,11 +724,7 @@ fn main() {
                         }
                         // Ask the page to play until it is heard playing, as the Mac host does
                         // after a load. An advertisement plays too: it is reported, never skipped.
-                        if !current.heard_playing
-                            && event.state == "paused"
-                            && current.play_requests < bridge::PLAY_ATTEMPTS
-                        {
-                            current.play_requests += 1;
+                        if current.asks_again(&event.state) {
                             if let Some(view) = &web_view {
                                 let _ = view.evaluate_script(&bridge::play_script(false));
                             }
@@ -777,7 +822,9 @@ fn wake(
         .as_ref()
         .and_then(|l| l.listener.as_ref())
         .map(|p| p.deadline);
+    let drawing = load.as_ref().and_then(|l| l.drawing.wake());
     play.into_iter()
+        .chain(drawing)
         .chain(session.as_ref().map(login::Session::wake))
         .chain(reader.wake())
         .min()
@@ -825,9 +872,12 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
     load.stray = 0;
     load.heard_song |=
         page_swap::heard_playing(&event.state, event.duration, event.is_advertisement);
-    if event.state == "playing" {
-        load.heard_playing = true;
-    }
+    load.heard_playing |= playback::has_started(
+        &event.state,
+        event.current_time,
+        event.buffering.unwrap_or(false),
+        event.is_advertisement,
+    );
     Ok(event)
 }
 
@@ -916,6 +966,7 @@ fn start(
         stray: 0,
         moved_on: false,
         settings: Settings::new(Instant::now()),
+        drawing: drawing::Drawing::new(cfg!(windows)),
         #[cfg(target_os = "macos")]
         shown: None,
         #[cfg(target_os = "macos")]
@@ -1096,6 +1147,7 @@ mod tests {
             stray: 0,
             moved_on: false,
             settings: Settings::new(Instant::now()),
+            drawing: drawing::Drawing::new(cfg!(windows)),
             #[cfg(target_os = "macos")]
             shown: None,
             #[cfg(target_os = "macos")]
@@ -1141,11 +1193,60 @@ mod tests {
         ));
     }
 
+    /// `play()` makes an element say it is playing before it has any data, and the page may still
+    /// swap its source. Asking it to play must not end there.
+    #[test]
+    fn a_page_that_has_no_data_yet_is_not_heard_playing() {
+        let mut load = loaded();
+        let mut body: serde_json::Value =
+            serde_json::from_str(&sample("abcdefghijk", 1, false)).unwrap();
+        body["buffering"] = true.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(!load.heard_playing, "nothing has played");
+        body["sequence"] = 2.into();
+        body["buffering"] = false.into();
+        body["currentTime"] = 1.into();
+        assert!(accept(&mut load, URL, &body.to_string()).is_ok());
+        assert!(load.heard_playing);
+    }
+
+    #[test]
+    fn an_advertisement_is_heard_playing() {
+        let mut load = loaded();
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 1, true)).is_ok());
+        assert!(load.heard_playing);
+    }
+
+    /// The shell asks after four seconds, and the media element may only come later.
+    #[test]
+    fn a_play_leaves_the_host_asking_until_the_song_is_heard() {
+        let mut load = loaded();
+        load.play_requests = bridge::PLAY_ATTEMPTS;
+        load.asked_to_play();
+        load.listener = Some(play::Pending::new(Instant::now()));
+        assert!(!load.asks_again("paused"), "the answer is still to come");
+        load.listener = None;
+        assert!(!load.asks_again("playing"));
+        for _ in 0..bridge::PLAY_ATTEMPTS {
+            assert!(load.asks_again("paused"));
+        }
+        assert!(!load.asks_again("paused"), "it does not ask for ever");
+    }
+
+    #[test]
+    fn a_play_in_a_song_already_heard_is_asked_once() {
+        let mut load = loaded();
+        load.heard_playing = true;
+        load.asked_to_play();
+        assert!(!load.asks_again("paused"));
+    }
+
     #[test]
     fn the_page_settings_are_asked_for_until_they_answer() {
         let now = Instant::now();
         let mut settings = Settings::new(now);
         assert_eq!(settings.due(now).len(), 2);
+        assert!(!settings.settled());
         assert!(settings.due(now).is_empty(), "not again at once");
         settings.answered(Setting::Automix, "absent");
         settings.answered(Setting::SongVersion, "pending");
@@ -1153,6 +1254,28 @@ mod tests {
         settings.answered(Setting::Automix, "turned off");
         settings.answered(Setting::SongVersion, "song");
         assert!(settings.due(now + Duration::from_secs(2)).is_empty());
+        assert!(settings.settled());
+    }
+
+    #[test]
+    fn a_report_from_before_the_volume_went_to_0_does_not_hide_the_page_again() {
+        let mut load = loaded();
+        load.drawing = drawing::Drawing::new(true);
+        (load.settings.automix, load.settings.song_version) = (0, 0);
+        load.gain = Some(0.5);
+        let body =
+            sample("abcdefghijk", 1, false).replace("\"currentTime\":0", "\"currentTime\":9");
+        let event = accept(&mut load, URL, &body).ok().expect("the song");
+        let report = |load: &mut Load| {
+            let may_hide = load.may_hide();
+            load.drawing.report(&event, may_hide, Instant::now())
+        };
+        assert_eq!(report(&mut load), Some(false));
+        load.gain = Some(0.);
+        assert_eq!(load.drawing.show(), Some(true));
+        assert_eq!(report(&mut load), None, "still the old level");
+        load.gain = Some(0.5);
+        assert_eq!(report(&mut load), Some(false));
     }
 
     #[test]
