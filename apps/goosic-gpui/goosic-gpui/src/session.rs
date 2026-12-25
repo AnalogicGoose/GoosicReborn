@@ -1046,6 +1046,52 @@ mod tests {
             .unwrap();
     }
 
+    // A synthetic acknowledged sample is not proof that WebKit produces audio while hidden.
+    // This checks the distinct boundary at which a tray or relaunch restores the listening UI.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_hidden_linux_session_keeps_acknowledged_progress_when_the_tray_reopens_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
+        let session = start(cx);
+        session.update(cx, |s, cx| s.open_or_focus_main(cx));
+        cx.run_until_parked();
+        let first = session.read_with(cx, |s, _| s.main.expect("the first window"));
+        let player = session.read_with(cx, |s, _| s.player.clone());
+        player.update(cx, |p, cx| {
+            p.show(Some(&song("offline-fixture")), cx);
+            p.accept(1, Progress::at("playing", 10.), cx);
+        });
+        first.update(cx, |_, w, _| w.remove_window()).unwrap();
+        cx.run_until_parked();
+        session.read_with(cx, |s, cx| {
+            assert!(cx.windows().is_empty());
+            assert!(s.main.is_none() && !s.quitting);
+        });
+
+        player.update(cx, |p, cx| p.accept(2, Progress::at("playing", 70.), cx));
+        session.update(cx, |s, cx| {
+            s.handle_tray(crate::tray::TrayEvent::Open, cx);
+            s.open_or_focus_main(cx); // a simultaneous second launch must not create a second window
+        });
+        cx.run_until_parked();
+        let restored = session.read_with(cx, |s, cx| {
+            assert_eq!(cx.windows().len(), 1);
+            s.main.expect("the restored window")
+        });
+        assert_ne!(restored.window_id(), first.window_id());
+        restored
+            .read_with(cx, |shell, cx| {
+                assert_eq!(shell.player_entity(), &player);
+                let snapshot = shell.player_entity().read(cx).snapshot(cx);
+                assert_eq!(snapshot.track.unwrap().id, "offline-fixture");
+                assert!(!snapshot.is_paused);
+                assert_eq!(snapshot.current_time, 70.);
+            })
+            .unwrap();
+    }
+
     #[test]
     fn the_mini_player_is_one_of_goosics_windows() {
         let bounds = Bounds::new(

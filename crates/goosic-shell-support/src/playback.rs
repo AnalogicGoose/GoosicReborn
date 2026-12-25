@@ -362,6 +362,13 @@ impl StallRecovery {
         *self = Self::default();
     }
 
+    /// The old stall is over: the song moved, or the listener chose another position in it.
+    /// A seek must not renew the automatic reseeks and reload already spent on the same song.
+    pub fn clear_stall(&mut self) {
+        self.reseeked_at = None;
+        self.gave_up = false;
+    }
+
     /// Whether recovery has given up on this song, so its stall is the listener's to see.
     pub fn gave_up(&self) -> bool {
         self.gave_up
@@ -395,9 +402,7 @@ impl StallRecovery {
         now: Instant,
     ) -> StallStep {
         if !stalled {
-            // Back: the next stall in this song starts over from a seek, if any are left.
-            self.reseeked_at = None;
-            self.gave_up = false;
+            self.clear_stall();
             return StallStep::Wait;
         }
         if is_advertisement || self.gave_up {
@@ -1090,14 +1095,19 @@ impl StartWatch {
             None if self.silent < NO_REPORT_GIVE_UP_AFTER_SECONDS => StartStep::Wait,
             None => StartStep::Keep(StartProblem::NoPage),
             Some(true) => StartStep::Keep(StartProblem::Advertisement),
-            Some(false) => {
-                self.refusals = self.refusals.saturating_add(1);
-                if self.refusals < REFUSALS_IN_A_ROW {
-                    StartStep::Skip
-                } else {
-                    StartStep::Keep(StartProblem::WouldNotPlay)
-                }
-            }
+            Some(false) => self.refused_track(),
+        }
+    }
+
+    /// A content track explicitly refused by the page counts just like a timed-out start.
+    /// Only the first two consecutive refusals may advance; a real start clears this count.
+    /// The refusal must describe the current load, never an advertisement or a stale load.
+    pub fn refused_track(&mut self) -> StartStep {
+        self.refusals = self.refusals.saturating_add(1);
+        if self.refusals < REFUSALS_IN_A_ROW {
+            StartStep::Skip
+        } else {
+            StartStep::Keep(StartProblem::WouldNotPlay)
         }
     }
 
@@ -1502,6 +1512,22 @@ mod start_watch_tests {
         assert_eq!(ends(&mut start), kept, "until something starts");
         assert!(start.observe("playing", 0.5, false, false));
         assert_eq!(ends(&mut start), StartStep::Skip);
+    }
+
+    #[test]
+    fn an_explicit_page_refusal_counts_with_start_timeouts() {
+        let mut start = StartWatch::default();
+        assert_eq!(start.refused_track(), StartStep::Skip);
+        let timeout = watch(&mut start, [Some("paused"); 60]).pop().unwrap().1;
+        assert_eq!(timeout, StartStep::Skip);
+        start.begin();
+        assert_eq!(
+            start.refused_track(),
+            StartStep::Keep(StartProblem::WouldNotPlay)
+        );
+        assert!(start.observe("playing", 0.5, false, false));
+        start.begin();
+        assert_eq!(start.refused_track(), StartStep::Skip);
     }
 
     #[test]
