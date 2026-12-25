@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::workspace_layout::WorkspaceLayout;
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -19,6 +20,8 @@ fn default_close_to_tray() -> bool {
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
+    /// Presentation only. Missing or unrecognized values return to Standard.
+    pub workspace_layout: WorkspaceLayout,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
     pub glass_tint: Option<f32>,
     /// Glass is drawn solid.
@@ -40,6 +43,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             recent_searches: Vec::new(),
+            workspace_layout: WorkspaceLayout::Standard,
             glass_tint: None,
             reduce_transparency: false,
             performance_mode: false,
@@ -134,6 +138,7 @@ mod tests {
         let path = folder.join("shell.json");
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
+            workspace_layout: WorkspaceLayout::Compact,
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
@@ -147,6 +152,7 @@ mod tests {
         std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
         let legacy = Preferences::load(Some(&path));
         assert!(legacy.debug_mode && legacy.close_to_tray);
+        assert_eq!(legacy.workspace_layout, WorkspaceLayout::Standard);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -162,7 +168,7 @@ mod tests {
         std::fs::write(
             &path,
             br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
-                "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
+                "performanceMode":"auto","graphics":"auto","workspaceLayout":"unknown","debugMode":true,"discordStatus":true,
                 "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
         )
         .unwrap();
@@ -172,6 +178,7 @@ mod tests {
             read,
             Preferences {
                 recent_searches: vec!["one".into()],
+                workspace_layout: WorkspaceLayout::Standard,
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
                 performance_mode: false,

@@ -120,6 +120,18 @@ Use platform accessibility sizing when it requires more space. Do not shrink tex
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
 compact arrangement; opening a temporary control must not select a different arrangement.
 
+## Curated workspaces (GPUI)
+
+Standard preserves the existing responsive composition. Compact starts with the same
+keyboard-accessible sidebar rail and fits 128-point square/circular covers instead of
+158-point covers on ordinary browsing shelves and grids. Video and mixed-media shelves,
+album/artist/playlist details, text roles, song rows, all player controls, and the sidebar's
+target sizes stay unchanged. The library can still expand the sidebar manually, and Lyrics
+or Up Next remain available. Both workspaces share the same window, route, queue, panel and
+playback authority. Changing the setting never resizes or replaces the OS window; the
+existing docking breakpoint still handles native resizing. The preference is stored locally
+and Standard is the migration default. Shelf arrows use three cards of their actual density.
+
 ## Navigation and account placement
 
 The leading navigation presents Search and Home first, followed by Discover, Library and
@@ -264,6 +276,55 @@ menu above the name with Go to Album followed by Go to Artist. A missing link di
 With neither link, during advertisements or while idle, the text has no menu. The
 macOS menus are the reference; Windows draws its flyouts with rounded rows highlighted in a
 neutral fill, which is the nearest native equivalent.
+
+Browsing Backgrounds (GPUI) offers Artwork (the existing setting), Solid and Your Photo.
+The photo picker accepts a still local JPEG/PNG only; a bounded, metadata-free derivative and
+its appearance-specific tonal treatments are prepared off-thread. Preview, Apply and Cancel
+are separate actions. Applying retains only the derived image on this device; Reset removes
+it and returns to Artwork. A failed import, save or reset never replaces the current photo.
+No custom photo belongs behind Settings, an album, playlist, artist, full player or mini
+player, even while their artwork loads. High contrast, reduced transparency and Performance
+use the ordinary solid browsing canvas instead. A static photo changes no playback behavior,
+requests no network resource, and adds no animation loop.
+
+Photo for current song is a separate opt-in choice: the binding is the acknowledged recording
+and confirmed canonical WebView UUID (not the account-list slot, which can be re-used on
+renewal), never a title match or an optimistic queue entry. The acknowledged sample must
+separately match the active account, with known metadata and the host ready, not refreshing,
+switching or expired. No old slot-keyed photos migrate into a new identity. A guest profile is
+separate from every signed-in profile. The private derivative uses only hashed identifiers
+in the application settings folder, does not replace actual artwork, and takes precedence
+over the general browsing background only while the matching song is confirmed. Preview
+is canceled when the song or profile changes; an already requested save is serialized
+to its original binding. Ads, uncertain/expired sessions and pending playback suppress it.
+The profile stores at most 32 still photos and 64 MiB; no photo is silently evicted. Remove
+Photo returns to the ordinary browsing background, and an explicit confirmation removes all
+managed copies for that profile without touching originals. A separate, explicitly confirmed
+device-level removal also clears guest and former account copies in the managed namespace
+without inspecting sign-ins, following links, or touching the general browsing photo. Both
+photo editors cancel their uncommitted preview when Settings is left or the Mac main window is
+put away. The empty app-owned photo-store lock is held exclusively on the worker for every
+managed read, save, reset and removal, so a second Goosic process cannot touch a live
+staged derivative. A busy, unsafe or unavailable lock refuses the operation and reports
+an error; the lock itself is never removed and there is no polling loop. The same
+static-image and accessibility constraints apply. Native platform visual and picker acceptance is still required:
+
+- On each desktop, use an invented local test image, not a downloaded album cover. Open
+  and cancel the native picker, preview, leave Settings while a new page is loading, or
+  put away the Mac main window. No uncommitted choice may reappear; Apply and reopening
+  should retain exactly that choice. Check the original file hash is unchanged.
+- Check dark and light appearance, increased contrast, reduced transparency, Performance
+  and reduced motion. The custom layer must disappear for the three solid-canvas modes;
+  no photo should introduce an animation loop. Check the screenshot's actual text
+  contrast, not just the baked pixel floor.
+- Try a long mixed-direction title, keyboard navigation, a screen reader and 100%/150%/200%
+  display scale where supported. The two workspace choices must preserve full control
+  target sizes and prevent clipped labels, and the personal-photo controls must distinguish
+  removal for this profile from removal across the device.
+- Resize across the sidebar breakpoint, change Standard/Compact with one page open, and
+  verify existing queue, route, panel and player identity. Video cards and detail heroes
+  remain unchanged. Per-song tests use acknowledged synthetic samples; they don't imply
+  a live service playback or native multi-monitor pass.
 
 Album and playlist pages lead with cover art, title, relevant metadata and primary Play/Pause
 and Shuffle actions. The primary action reflects whether that collection is playing. Ordered

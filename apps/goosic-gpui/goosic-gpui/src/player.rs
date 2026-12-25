@@ -491,6 +491,24 @@ impl Player {
 
     // ---- The system's media controls ------------------------------------------------------------
 
+    /// A borrowed recording for local presentation, not optimistic queue metadata.
+    /// Keep this projection cheap enough for existing playback position observers.
+    pub fn acknowledged_song(&self, cx: &gpui::App) -> Option<&Track> {
+        let generation = self.generation?;
+        let sample = self.state.read(cx).player.as_ref()?;
+        if self.leasing
+            || !self
+                .progress
+                .is_some_and(|progress| !progress.advertisement)
+            || sample.owner != Owner::OfficialWebView
+            || sample.generation != generation
+            || sample.sample_sequence == 0
+        {
+            return None;
+        }
+        self.song.as_ref()
+    }
+
     pub fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
         let state = self.state.read(cx);
         MediaSnapshot {

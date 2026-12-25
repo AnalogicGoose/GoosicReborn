@@ -27,6 +27,7 @@ use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
 use crate::page_art;
 use crate::shortcuts::Shortcut;
+use crate::workspace_layout::WorkspaceLayout;
 
 #[derive(Clone, Copy)]
 pub struct Insets {
@@ -82,6 +83,7 @@ pub struct Showing<'a> {
     /// The page's songs, and which of them are shown, as they are ordered and searched.
     pub tracks: &'a [Track],
     pub rows: &'a [usize],
+    pub workspace_layout: WorkspaceLayout,
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
     /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
@@ -107,6 +109,20 @@ pub struct Showing<'a> {
 impl Showing<'_> {
     fn sounding(&self) -> bool {
         self.queued && self.current.is_some_and(|(_, sounding)| sounding)
+    }
+
+    fn card_size(&self, shelf: &catalog::Shelf) -> Pixels {
+        let detail = matches!(
+            self.place,
+            Place::Entity {
+                entity: EntityReference::Album(_)
+                    | EntityReference::Artist(_)
+                    | EntityReference::Playlist(_),
+                ..
+            }
+        );
+        self.workspace_layout
+            .card_size(detail, shelf.cards.iter().any(is_wide))
     }
 }
 
@@ -244,9 +260,9 @@ fn is_wide(card: &catalog::Card) -> bool {
 }
 
 /// Every card of a shelf is given room for a subtitle if any has one.
-fn card_height(shelf: &catalog::Shelf, theme: &Theme) -> Pixels {
+fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
     let subtitle = shelf.cards.iter().any(|card| !card.subtitle.is_empty());
-    Card::height(subtitle, theme)
+    Card::height(subtitle, theme) - Size::CARD + size
 }
 
 /// The `built` cards of a shelf, in a row or in a grid.
@@ -254,6 +270,7 @@ fn cards<'a>(
     key: &'a str,
     shelf: &'a catalog::Shelf,
     built: Range<usize>,
+    size: Pixels,
     scale: f32,
     choose: &'a OnChoose,
 ) -> impl Iterator<Item = AnyElement> + 'a {
@@ -265,16 +282,13 @@ fn cards<'a>(
             Some(CardAction::Show(EntityReference::Artist(_)))
         );
         let wide = is_wide(card);
-        let art = if wide {
-            Size::VIDEO_CARD_WIDTH
-        } else {
-            Size::CARD
-        };
+        let art = if wide { Size::VIDEO_CARD_WIDTH } else { size };
         let mut view = Card::new(
             ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
             card.title.clone(),
             cover(card.thumbnail.as_deref(), art, scale),
         )
+        .size(size)
         .round(artist)
         .position(i + 1, count);
         view = match &card.action {
@@ -309,7 +323,8 @@ fn grid(
 ) -> impl IntoElement {
     let count = shelf.cards.len();
     let width = showing.width - showing.insets.left - showing.insets.right;
-    let step = card_height(shelf, theme) + Space::GRID_ROW_GAP;
+    let size = showing.card_size(shelf);
+    let step = card_height(shelf, size, theme) + Space::GRID_ROW_GAP;
     let wraps = div()
         .relative()
         .flex()
@@ -318,9 +333,9 @@ fn grid(
         .gap_y(Space::GRID_ROW_GAP);
     // Lines of one width can be counted without being laid out.
     if shelf.cards.iter().any(is_wide) {
-        return wraps.children(cards(key, shelf, 0..count, showing.scale, choose));
+        return wraps.children(cards(key, shelf, 0..count, size, showing.scale, choose));
     }
-    let across = ((width + Space::CARD_GAP) / (Size::CARD + Space::CARD_GAP)).max(1.) as usize;
+    let across = ((width + Space::CARD_GAP) / (size + Space::CARD_GAP)).max(1.) as usize;
     let lines = count.div_ceil(across);
     let built = showing.sight.lines(key, lines, step);
     let (above, below) = (built.start, lines - built.end);
@@ -337,7 +352,8 @@ fn grid(
         .child(watch)
         .children(room(above))
         .children(
-            cards(key, shelf, shown, showing.scale, choose).map(|card| div().h(height).child(card)),
+            cards(key, shelf, shown, size, showing.scale, choose)
+                .map(|card| div().h(height).child(card)),
         )
         .children(room(below))
 }
@@ -433,9 +449,11 @@ fn shelf(
         return place(section);
     }
     let count = shelf.cards.len();
-    let card = card_height(shelf, theme);
+    let size = showing.card_size(shelf);
+    let card = card_height(shelf, size, theme);
     let section = Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
+        .stride(size + Space::CARD_GAP)
         .place(index)
         .track(handle.clone());
     if !near {
@@ -446,7 +464,7 @@ fn shelf(
     let wide = shelf.cards.iter().filter(|card| is_wide(card)).count();
     let step = Space::CARD_GAP
         + if wide == 0 {
-            Size::CARD
+            size
         } else {
             Size::VIDEO_CARD_WIDTH
         };
@@ -457,7 +475,7 @@ fn shelf(
         0..count
     };
     let (before, after) = (step * built.start as f32, step * (count - built.end) as f32);
-    let items = cards(&key, shelf, built, scale, choose);
+    let items = cards(&key, shelf, built, size, scale, choose);
     place(
         section
             .items(items)

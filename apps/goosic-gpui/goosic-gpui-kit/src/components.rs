@@ -1002,6 +1002,7 @@ impl RenderOnce for Card {
             });
         div()
             .id(self.id)
+            .debug_selector(|| "catalog-card".to_owned())
             .role(Role::ListItem)
             .aria_label(self.title.clone())
             .relative()
@@ -1088,6 +1089,8 @@ pub struct Shelf {
     track: Option<ScrollHandle>,
     /// Room for the cards before and after `items`, when only those near the window are built.
     unbuilt: (Pixels, Pixels),
+    /// The rendered width of one uniform card plus its gap, for arrow paging.
+    stride: Pixels,
     height: Pixels,
     resting: Option<Pixels>,
 }
@@ -1103,6 +1106,7 @@ impl Shelf {
             items: Vec::new(),
             track: None,
             unbuilt: (px(0.), px(0.)),
+            stride: Size::CARD + Space::CARD_GAP,
             height: px(0.),
             resting: None,
         }
@@ -1119,6 +1123,13 @@ impl Shelf {
     pub fn unbuilt(mut self, before: Pixels, after: Pixels, height: Pixels) -> Self {
         self.unbuilt = (before, after);
         self.height = height;
+        self
+    }
+
+    /// A compact uniform shelf must move exactly three of its own cards, not
+    /// three cards of the standard size.
+    pub fn stride(mut self, stride: Pixels) -> Self {
+        self.stride = stride.max(px(1.));
         self
     }
 
@@ -1175,8 +1186,8 @@ const ARROW_CARDS: f32 = 3.;
 
 /// Where an arrow scrolls a shelf to: `cards` on (or back, when negative), kept inside the shelf.
 /// Offsets are zero at the start and negative after it, as GPUI's are.
-fn arrow_offset(offset: Pixels, max: Pixels, cards: f32) -> Pixels {
-    (offset - (Size::CARD + Space::CARD_GAP) * cards).clamp(-max.max(px(0.)), px(0.))
+fn arrow_offset(offset: Pixels, max: Pixels, cards: f32, stride: Pixels) -> Pixels {
+    (offset - stride * cards).clamp(-max.max(px(0.)), px(0.))
 }
 
 impl RenderOnce for Shelf {
@@ -1192,17 +1203,22 @@ impl RenderOnce for Shelf {
         };
         // Where an arrow is taking it: from, to and since when. Scrolling it by hand ends that.
         let course = window.use_keyed_state((self.id.clone(), "course"), cx, |_, _| {
-            None::<(Pixels, Pixels, Instant)>
+            None::<(Pixels, Pixels, Instant, Pixels)>
         });
-        if let Some((from, to, since)) = *course.read(cx) {
-            let part = Motion::Shelf
-                .progress(since.elapsed())
-                .filter(|_| !theme.reduce_motion);
-            let x = from + (to - from) * part.unwrap_or(1.);
-            handle.set_offset(point(x, handle.offset().y));
-            match part {
-                Some(_) => window.request_animation_frame(),
-                None => course.update(cx, |course, _| *course = None),
+        if let Some((from, to, since, stride)) = *course.read(cx) {
+            if stride != self.stride {
+                // Don't complete a scroll animation calibrated to the old density.
+                course.update(cx, |course, _| *course = None);
+            } else {
+                let part = Motion::Shelf
+                    .progress(since.elapsed())
+                    .filter(|_| !theme.reduce_motion);
+                let x = from + (to - from) * part.unwrap_or(1.);
+                handle.set_offset(point(x, handle.offset().y));
+                match part {
+                    Some(_) => window.request_animation_frame(),
+                    None => course.update(cx, |course, _| *course = None),
+                }
             }
         }
         let arrival = motion::appear_after(
@@ -1216,6 +1232,7 @@ impl RenderOnce for Shelf {
             return div().h(height);
         }
         let (offset, max) = (handle.offset().x, handle.max_offset().x);
+        let stride = self.stride;
         let arrow = |name: &'static str, icon: Icon, cards: f32, at_end: bool| {
             let (handle, course) = (handle.clone(), course.clone());
             IconButton::new(
@@ -1230,9 +1247,9 @@ impl RenderOnce for Shelf {
                 let now = handle.offset().x;
                 course.update(cx, |course, cx| {
                     // Pressed again on the way, it goes on from where it was going.
-                    let from = course.map_or(now, |(_, to, _)| to);
-                    let to = arrow_offset(from, handle.max_offset().x, cards);
-                    *course = Some((now, to, Instant::now()));
+                    let from = course.map_or(now, |(_, to, _, _)| to);
+                    let to = arrow_offset(from, handle.max_offset().x, cards, stride);
+                    *course = Some((now, to, Instant::now(), stride));
                     cx.notify();
                 });
             })
@@ -1833,10 +1850,21 @@ mod tests {
     #[test]
     fn a_shelf_arrow_moves_three_cards_and_stops_at_the_ends() {
         let step = px(3. * 174.);
-        assert_eq!(arrow_offset(px(0.), px(2000.), 3.), -step);
-        assert_eq!(arrow_offset(-step, px(2000.), -3.), px(0.));
-        assert_eq!(arrow_offset(px(-1900.), px(2000.), 3.), px(-2000.));
-        assert_eq!(arrow_offset(px(0.), px(0.), 3.), px(0.));
+        assert_eq!(arrow_offset(px(0.), px(2000.), 3., px(174.)), -step);
+        assert_eq!(arrow_offset(-step, px(2000.), -3., px(174.)), px(0.));
+        assert_eq!(
+            arrow_offset(px(-1900.), px(2000.), 3., px(174.)),
+            px(-2000.)
+        );
+        assert_eq!(arrow_offset(px(0.), px(0.), 3., px(174.)), px(0.));
+    }
+
+    #[test]
+    fn compact_workspace_shelf_arrow_uses_its_own_card_stride() {
+        let stride = Size::COMPACT_CARD + Space::CARD_GAP;
+        assert_eq!(arrow_offset(px(0.), px(2000.), 3., stride), -stride * 3.);
+        assert_eq!(arrow_offset(-stride * 3., px(2000.), -3., stride), px(0.));
+        assert_eq!(arrow_offset(px(-1950.), px(2000.), 3., stride), px(-2000.));
     }
 
     #[test]

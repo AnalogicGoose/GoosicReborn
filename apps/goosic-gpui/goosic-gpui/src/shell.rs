@@ -39,6 +39,7 @@ use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
 use crate::sidebar::{self, Destination, Form, Sidebar, Who};
+use crate::workspace_layout::WorkspaceLayout;
 
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -88,6 +89,7 @@ pub struct Shell {
     about_open: bool,
     docked: bool,
     expanded: bool,
+    workspace_layout: WorkspaceLayout,
     volume_open: Entity<bool>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
@@ -100,6 +102,8 @@ pub struct Shell {
     /// What the side panel last showed, drawn while it closes.
     last_panel: Panel,
     backdrop: Backdrop,
+    backgrounds: Entity<crate::backgrounds::Backgrounds>,
+    song_photos: Entity<crate::backgrounds::Backgrounds>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// What the theme was last made from: the system's own appearance and the settings.
@@ -194,14 +198,19 @@ impl Render for Layer {
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
 /// docking width, which restores that side's default.
 /// TODO(contract C2): the shared window layout rule, with the side panel, replaces this.
-fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool) {
+fn after_resize(
+    width: Pixels,
+    was_docked: bool,
+    expanded: bool,
+    layout: WorkspaceLayout,
+) -> (bool, bool) {
     let docked = width >= Size::SIDEBAR_DOCKS_FROM;
     (
         docked,
         if docked == was_docked {
             expanded
         } else {
-            docked
+            layout.sidebar_default(docked)
         },
     )
 }
@@ -226,6 +235,9 @@ impl Shell {
         let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
         let full = cx.new(|cx| FullPlayer::new(state.clone(), player.clone(), choose, cx));
         let find = cx.new(|cx| TextField::new(cx, "Find in playlist", "Find in playlist"));
+        let backgrounds = crate::backgrounds::Backgrounds::shared(cx);
+        let song_photos = crate::backgrounds::Backgrounds::song_shared(cx);
+        song_photos.update(cx, |photos, cx| photos.sync_song(&state, &player, cx));
 
         let system_dark = appearance::system_dark(window);
         let initial_settings = state.read(cx).settings.clone();
@@ -237,7 +249,19 @@ impl Shell {
         cx.set_global(theme);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
+            cx.observe(&backgrounds, |_, _, cx| cx.notify()),
+            cx.observe(&song_photos, |_, _, cx| cx.notify()),
+            cx.observe_global::<crate::preferences::Kept>(|shell, cx| {
+                if shell.workspace_layout
+                    != crate::preferences::Preferences::get(cx).workspace_layout
+                {
+                    cx.notify();
+                }
+            }),
             cx.observe(&player, |shell, player, cx| {
+                shell
+                    .song_photos
+                    .update(cx, |photos, cx| photos.sync_song(&shell.state, &player, cx));
                 let playing = Playing::of(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
@@ -293,6 +317,7 @@ impl Shell {
             cx.on_focus_lost(window, Self::focus_lost),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
+        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bar_layer = Layer::new(Self::player_bar, Some(&player), cx);
@@ -306,7 +331,8 @@ impl Shell {
             art: Bleed::default(),
             about_open: false,
             docked,
-            expanded: docked,
+            expanded: workspace_layout.sidebar_default(docked),
+            workspace_layout,
             volume_open,
             panel: None,
             queue,
@@ -318,6 +344,8 @@ impl Shell {
             full_open: false,
             last_panel: Panel::Lyrics,
             backdrop: Backdrop::default(),
+            backgrounds,
+            song_photos,
             find,
             system_dark,
             themed_by,
@@ -342,7 +370,8 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         #[cfg(target_os = "macos")]
-        window.on_window_should_close(cx, |window, _| {
+        window.on_window_should_close(cx, |window, cx| {
+            crate::backgrounds::Backgrounds::dismiss_hidden_previews(cx);
             crate::mac::put_away(window);
             false
         });
@@ -476,9 +505,19 @@ impl Shell {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        self.song_photos.update(cx, |photos, cx| {
+            photos.sync_song(&self.state, &self.player, cx)
+        });
+        if self.shown == Route::Settings.raw_value() && self.at(cx) != Route::Settings.raw_value() {
+            // A requested new route already hides Settings, even if it has not loaded.
+            self.backgrounds
+                .update(cx, |backgrounds, cx| backgrounds.dismiss_preview(cx));
+            self.song_photos
+                .update(cx, |photos, cx| photos.dismiss_preview(cx));
+        }
         let state = self.state.read(cx);
         if state.route != self.shown {
-            self.shown = state.route.clone();
+            self.shown = self.state.read(cx).route.clone();
             self.about_open = false;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.find.update(cx, |field, cx| field.set_text("", cx));
@@ -973,7 +1012,16 @@ impl Shell {
 
         let key = self.at(cx);
         let settings_page = if key == Route::Settings.raw_value() {
-            settings::page(&self.state, insets, &choose, &theme, window, cx)
+            settings::page(
+                &self.state,
+                &self.backgrounds,
+                &self.song_photos,
+                insets,
+                &choose,
+                &theme,
+                window,
+                cx,
+            )
         } else {
             Vec::new()
         };
@@ -983,7 +1031,17 @@ impl Shell {
             let song = self.player.read(cx).song.as_ref().filter(|_| wanted);
             song.and_then(|song| song.thumbnail.clone())
         };
-        self.backdrop.show(artwork.as_deref(), window, cx);
+        let photos = if self.song_photos.read(cx).custom() {
+            self.song_photos.clone()
+        } else {
+            self.backgrounds.clone()
+        };
+        let custom_browsing = crate::backgrounds::browsing_route(&key) && photos.read(cx).custom();
+        // A custom photo is already a static appearance-specific RenderImage. Do not
+        // request a cover to hide behind it or schedule any extra animation.
+        if !custom_browsing {
+            self.backdrop.show(artwork.as_deref(), window, cx);
+        }
         // An album, a playlist and an artist are drawn over their own picture's colours, from the
         // moment they are asked for. A collection with no cover, or whose cover never comes, is an
         // ordinary page.
@@ -1109,6 +1167,7 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: &rows,
+                workspace_layout: self.workspace_layout,
                 sight: &self.sight,
                 kept,
                 busy,
@@ -1312,7 +1371,11 @@ impl Shell {
         let art_behind = (!over_art)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
-                self.backdrop.layer(tint)
+                if custom_browsing {
+                    photos.read(cx).layer(&theme)
+                } else {
+                    self.backdrop.layer(tint)
+                }
             })
             .flatten();
         scroller = if over_art || art_behind.is_some() {
@@ -1529,7 +1592,18 @@ impl Render for Shell {
         }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
-        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
+        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
+        if workspace_layout != self.workspace_layout {
+            self.workspace_layout = workspace_layout;
+            self.docked = width >= Size::SIDEBAR_DOCKS_FROM;
+            self.expanded = workspace_layout.sidebar_default(self.docked);
+            // Preserve route, queue, panel and scroll handles. Only old measured
+            // card positions are stale when the density changes.
+            self.sight.invalidate_measurements();
+        } else {
+            (self.docked, self.expanded) =
+                after_resize(width, self.docked, self.expanded, workspace_layout);
+        }
         let form = match (self.docked, self.expanded) {
             (true, true) => Form::Docked,
             (false, true) => Form::Overlay,
@@ -1741,11 +1815,39 @@ mod tests {
     #[test]
     fn the_sidebar_choice_holds_until_the_window_crosses_the_docking_width() {
         // Widening past the breakpoint expands; narrowing past it returns to the rail.
-        assert_eq!(after_resize(px(1008.), false, false), (true, true));
-        assert_eq!(after_resize(px(1007.), true, true), (false, false));
+        assert_eq!(
+            after_resize(px(1008.), false, false, WorkspaceLayout::Standard),
+            (true, true)
+        );
+        assert_eq!(
+            after_resize(px(1007.), true, true, WorkspaceLayout::Standard),
+            (false, false)
+        );
         // On one side of it, a collapse and an open overlay are both kept.
-        assert_eq!(after_resize(px(1300.), true, false), (true, false));
-        assert_eq!(after_resize(px(700.), false, true), (false, true));
+        assert_eq!(
+            after_resize(px(1300.), true, false, WorkspaceLayout::Standard),
+            (true, false)
+        );
+        assert_eq!(
+            after_resize(px(700.), false, true, WorkspaceLayout::Standard),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn compact_workspace_layout_defaults_to_the_rail_at_width_crossings() {
+        assert_eq!(
+            after_resize(px(1200.), false, true, WorkspaceLayout::Compact),
+            (true, false)
+        );
+        assert_eq!(
+            after_resize(px(800.), true, true, WorkspaceLayout::Compact),
+            (false, false)
+        );
+        assert_eq!(
+            after_resize(px(1300.), true, true, WorkspaceLayout::Compact),
+            (true, true)
+        );
     }
 
     fn song(name: &str) -> CatalogItem {
@@ -1810,6 +1912,164 @@ mod tests {
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn personal_song_photo_observer_only_exposes_acknowledged_recording(cx: &mut TestAppContext) {
+        use crate::player::Progress;
+        use goosic_protocol::AccountsSnapshot;
+        let (shell, cx) = open(cx);
+        let (state, player, photos) = shell.read_with(cx, |shell, _| {
+            (
+                shell.state.clone(),
+                shell.player.clone(),
+                shell.song_photos.clone(),
+            )
+        });
+        state.update(cx, |state, cx| {
+            state.accounts = Some(AccountsSnapshot::default());
+            state.accounts_failed = false;
+            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
+                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
+            });
+            state.route = Route::Settings.raw_value().into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let track = Track::from_catalog(&song("Synthetic recording")).unwrap();
+        player.update(cx, |player, cx| player.show(Some(&track), cx));
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+        player.update(cx, |player, cx| {
+            player.accept(1, Progress::at("playing", 3.), cx)
+        });
+        cx.run_until_parked();
+        let revision = photos.read_with(cx, |photos, _| {
+            assert_eq!(photos.song_title(), Some("Synthetic recording"));
+            photos.revision()
+        });
+        let prior_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        player.update(cx, |player, cx| {
+            player.accept(2, Progress::at("playing", 4.), cx)
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert_eq!(revision, photos.revision()));
+        let after_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        // The known, matching profile must not cause new browsing or sidebar builds
+        // just because the song's position moved.
+        assert_eq!(prior_builds[0..2], after_builds[0..2]);
+
+        let mut ad = Progress::at("playing", 1.);
+        ad.advertisement = true;
+        player.update(cx, |player, cx| player.accept(3, ad, cx));
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+        player.update(cx, |player, cx| {
+            player.accept(4, Progress::at("playing", 5.), cx)
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| {
+            assert_eq!(photos.song_title(), Some("Synthetic recording"))
+        });
+        state.update(cx, |state, cx| {
+            state.accounts_failed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+    }
+
+    #[gpui::test]
+    fn workspace_layout_switch_preserves_route_queue_and_existing_player(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        let (state, player) =
+            shell.read_with(cx, |shell, _| (shell.state.clone(), shell.player.clone()));
+        state.update(cx, |state, cx| {
+            state.play_page(false);
+            // Synthetic queue fixture: discard the play order rather than involving a web host.
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (route, queue) = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
+        assert!(!queue.entries.is_empty());
+        for preset in [WorkspaceLayout::Compact, WorkspaceLayout::Standard] {
+            cx.update(|_, cx| {
+                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |s, _| {
+                assert_eq!(s.workspace_layout, preset);
+                assert_eq!(s.expanded, preset == WorkspaceLayout::Standard);
+                assert_eq!(s.player, player);
+                assert_eq!(s.state, state);
+            });
+            state.read_with(cx, |s, _| {
+                assert_eq!(s.route, route);
+                assert_eq!(s.queue(), queue);
+            });
+        }
+        cx.simulate_resize(gpui::size(px(700.), px(680.)));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| assert!(!s.docked && !s.expanded));
+    }
+
+    #[gpui::test]
+    fn workspace_layout_renders_distinct_density_and_keeps_the_card_accessible(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let title = "A long synthetic album title remains readable to a screen reader";
+        let mut album = song(title);
+        album.kind = CatalogItemKind::Album;
+        album.id = "MPREb_synthetic".into();
+        album.video_id = None;
+        let page = CatalogPage {
+            id: "home".into(),
+            title: "Home".into(),
+            shelves: vec![CatalogShelf {
+                id: "fixture".into(),
+                title: "Albums".into(),
+                items: vec![album],
+                layout: ShelfLayout::Cards,
+            }],
+            ..Default::default()
+        };
+        state.update(cx, |state, cx| {
+            state.route = Route::Home.raw_value().into();
+            state.page = Some(PageView::from_wire(&page));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (preset, expected) in [
+            (WorkspaceLayout::Standard, Size::CARD),
+            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
+        ] {
+            cx.update(|_, cx| {
+                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
+            });
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("catalog-card")
+                .expect("the album card is rendered");
+            assert_eq!(bounds.size.width, expected);
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert!(
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "ListItem" && node["aria"]["label"] == title
+                }),
+                "full title accessible in {preset:?}"
+            );
+        }
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.route, Route::Home.raw_value())
+        });
     }
 
     #[gpui::test]
