@@ -140,6 +140,7 @@ public sealed partial class MainWindow : Window
             // As large as the card is made for, or as the window leaves room for.
             card.Width = Math.Clamp(root.Size.Width - 64, 320, 880);
             card.Height = Math.Clamp(root.Size.Height - 64, 320, 600);
+            scene.Fit(card.Width, card.Height);
             below.Height = card.Height - ChristmasScene.BoughHeight(card.Width, card.Height);
             title.FontSize = card.Width < 560 ? 36 : 48;
         }
@@ -195,7 +196,7 @@ public sealed partial class MainWindow : Window
         {
             Activated -= OnActivated;
             root.Changed -= OnRoot;
-            scene.Move(false);
+            scene.Close();
             _christmas = null;
         }
     }

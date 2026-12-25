@@ -61,7 +61,7 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.8** (macOS and Windows) &#x2014; a mini player that floats above your other windows, recovery for songs that stall, a queue that survives a restart, and steadier lyrics.
-- **In preparation, not a download:** [0.4.9 native Christmas greeting](docs/RELEASE_0.4.9.md) for macOS and Windows. The published stable and experimental versions are listed separately here.
+- **In preparation, not a download:** [0.4.9 Christmas Update](docs/RELEASE_0.4.9.md) for macOS and Windows. The published stable and experimental versions are listed separately here.
 - **Latest experimental:** **0.5.0 beta 3** (macOS, Windows, and Linux) &#x2014; one new app on all three, with a new full player, a floating sidebar, and an AppImage for Linux.
 
 | Platform | Status | What to download |

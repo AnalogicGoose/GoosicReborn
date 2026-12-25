@@ -1,4 +1,4 @@
-# Goosic 0.4.9
+# Goosic 0.4.9: Christmas Update
 
 A little Christmas light, then back to your music.
 
@@ -21,21 +21,15 @@ with reduced motion, macOS Low Power Mode or Windows Efficiency mode.
 
 ## What has been checked
 
-The Mac app opened its greeting by itself in the original hands-on test. Foreground motion,
-Escape, reduced motion and reopening from Settings still need a Mac check. The 394 Windows presentation tests passed. The first screenshot run showed a missing Windows
-App Runtime notice, not the greeting; a separate self-contained debug launch never exposed a
-verifiable Goosic window. Neither is visual acceptance of the packaged Windows build.
+On a [foreground Mac](https://github.com/AnalogicGoose/GoosicReborn/actions/runs/51854231532/job/160313976989), the snow moved with Reduce Motion off and held still with it on. The greeting opened automatically, Escape closed it, Settings opened it again, and Return dismissed it. It did not repeat after relaunch.
+
+On the [packaged Windows app](https://github.com/AnalogicGoose/GoosicReborn/actions/runs/51855274347/job/160317343875), the bough, blue ornament and snow were visible in both a 1000×696 light window and a 640×640 dark window. The wide greeting animated; Efficiency mode held the narrow greeting still. Both keyboard dismissals worked and the greeting stayed dismissed after restarting. These checks used clean desktop sessions without an account or music playing.
 
 ## Downloads and installation
 
-This is a release candidate on the native 0.4 maintenance line for macOS and Windows. No
-0.4.9 package or update feed is being published by this change. The current stable download
-is [Goosic 0.4.8](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8).
-Linux development continues on the experimental 0.5 line; this maintenance release does
-not introduce a Linux build.
+The native 0.4 line is for Mac and Windows. Follow [Goosic releases](https://github.com/AnalogicGoose/GoosicReborn/releases) for the published packages and checksums. Linux stays on the separate experimental 0.5 line; there is no Linux package for native 0.4.9.
 
-For a published Mac build, extract the universal ZIP and move Goosic to Applications. If
-macOS blocks the first open, use **System Settings › Privacy & Security › Open Anyway**.
-On Windows, use the x64 installer or fully extract the portable ZIP; SmartScreen may show
-**More info › Run anyway** for these unsigned downloads. Verify the release’s SHA-256
-checksums before installing.
+For macOS, extract the universal ZIP and move Goosic to Applications. If macOS blocks the
+first open, use **System Settings › Privacy & Security › Open Anyway**. On Windows, use the
+x64 installer or fully extract the portable ZIP. SmartScreen may show **More info › Run
+anyway** for an unsigned download. Verify the release’s SHA-256 checksums before installing.
