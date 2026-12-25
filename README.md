@@ -33,11 +33,11 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/showcase-poster.webp" />
-    <img src="assets/readme/showcase.webp" alt="Animated Goosic product showcase: the app icon flows into an artist-page detail and then the full player's playback controls. Real macOS imagery from releases 0.4.8 and 0.4.7." width="100%" />
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cinematic-poster.webp" />
+    <img src="assets/readme/cinematic.webp" alt="Silent Goosic promotional visualization: original dusk and tide album artwork melts into a designed album page, a translucent floating mini player and the Goosic icon." width="100%" />
   </picture>
   <br />
-  <sub>Animated product showcase with macOS archive imagery &middot; <a href="assets/readme/showcase-poster.webp">View a still</a> &middot; <a href="assets/readme/showcase.md">Image sources</a></sub>
+  <sub>Promotional visualization &#x2014; fictional album art and song metadata, not a live app recording. <a href="assets/readme/cinematic-poster.webp">View a still</a> &middot; <a href="assets/readme/cinematic.md">About the animation</a></sub>
 </p>
 
 <table>
