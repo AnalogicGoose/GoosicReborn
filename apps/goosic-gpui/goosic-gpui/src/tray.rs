@@ -682,7 +682,7 @@ mod linux {
     const MENU_PATH: &str = "/MenuBar";
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     const ICON_PNG: &[u8] =
-        include_bytes!("../../../goosic-windows/Goosic.Windows/Assets/Goosic.png");
+        include_bytes!("../../packaging/linux/io.github.analogicgoose.Goosic.png");
 
     /// Decodes the embedded PNG icon into ARGB32 network-byte-order pixmaps for StatusNotifierItem.
     pub(super) fn build_icon_pixmaps() -> Vec<(i32, i32, Vec<u8>)> {

@@ -75,7 +75,7 @@ cp -L "$system"/{libGLESv2.so.2,libGLdispatch.so.0,libEGL.so.1,libGL.so.1,libGLX
 
 export NO_STRIP=1
 "$tools/linuxdeploy" --appdir "$app" \
-    --desktop-file "$here/$id.desktop" --icon-file "$here/$id.svg" \
+    --desktop-file "$here/$id.desktop" --icon-file "$here/$id.png" \
     --executable "$app/usr/bin/goosic" --executable "$app/usr/bin/goosic-service" \
     --deploy-deps-only "$app/usr/libexec" \
     --deploy-deps-only "$app/usr/lib/fallback" \
