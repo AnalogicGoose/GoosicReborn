@@ -309,6 +309,8 @@ impl Shell {
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
+            // Mac's native power observer updates the application theme even if only Mini is open.
+            #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::power::Power>(|shell, cx| shell.retheme(cx)),
             cx.observe_global::<crate::graphics::Graphics>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
@@ -2165,6 +2167,113 @@ mod tests {
         });
         cx.run_until_parked();
         photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+    }
+
+    #[gpui::test]
+    fn auto_power_does_not_revive_a_hidden_photo_from_a_previous_profile(cx: &mut TestAppContext) {
+        use crate::player::Progress;
+        use crate::power::simulate_auto_power;
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        use uuid::Uuid;
+
+        let (shell, cx) = open(cx);
+        let (state, player, photos) = shell.read_with(cx, |shell, _| {
+            (
+                shell.state.clone(),
+                shell.player.clone(),
+                shell.song_photos.clone(),
+            )
+        });
+        let power = |cx: &mut VisualTestContext, active| {
+            cx.update(|_, cx| simulate_auto_power(active, cx));
+            cx.run_until_parked();
+        };
+        let profile = |cx: &mut VisualTestContext, slot: &str, owner: Uuid, epoch| {
+            // Fake service metadata; the separate state snapshot tests cover real
+            // queue invalidation and checkpoint restoration on these boundaries.
+            state.update(cx, |state, cx| {
+                state.accounts = Some(AccountsSnapshot {
+                    epoch,
+                    active_account_id: Some(slot.into()),
+                    accounts: vec![AccountSummary {
+                        id: slot.into(),
+                        webkit_profile_id: owner.to_string(),
+                        display_name: "Synthetic profile".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                state.accounts_failed = false;
+                state.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let layer = |cx: &mut VisualTestContext, performance, stored, visible| {
+            photos.read_with(cx, |photos, cx| {
+                let theme = cx.global::<Theme>();
+                assert_eq!(theme.performance, performance);
+                assert_eq!(photos.custom(), stored);
+                assert_eq!(photos.layer(theme).is_some(), visible);
+            });
+        };
+        power(cx, false);
+        profile(cx, "synthetic-a", Uuid::from_u128(101), 1);
+        let mut track = Track::from_catalog(&song("Synthetic A recording")).unwrap();
+        track.artist = "Synthetic artist".into();
+        player.update(cx, |player, cx| {
+            player.show(Some(&track), cx);
+            player.accept_for_account(
+                Some("synthetic-a".into()),
+                1,
+                Progress::at("playing", 3.),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        photos.read_with(cx, |photos, _| {
+            assert_eq!(photos.song_title(), Some(track.title.as_str()));
+        });
+        photos.update(cx, |photos, cx| photos.seed_test_song_photo(cx));
+        cx.run_until_parked();
+        layer(cx, false, true, true);
+        assert!(!player
+            .read_with(cx, |player, cx| player.on_air_caption(cx))
+            .is_empty());
+
+        power(cx, true);
+        layer(cx, true, true, false);
+        // A genuine power-only hide/show never erases the owner's in-memory photo.
+        power(cx, false);
+        layer(cx, false, true, true);
+        power(cx, true);
+        layer(cx, true, true, false);
+
+        state.update(cx, |state, cx| {
+            state.accounts_failed = true;
+            state.player = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        layer(cx, true, false, false);
+        photos.read_with(cx, |photos, _| {
+            assert!(photos.song_title().is_none() && !photos.has_preview());
+        });
+
+        profile(cx, "synthetic-b", Uuid::from_u128(102), 2);
+        layer(cx, true, false, false);
+        power(cx, false);
+        layer(cx, false, false, false);
+        photos.read_with(cx, |photos, _| {
+            assert!(photos.song_title().is_none() && !photos.has_preview());
+        });
+        assert!(player
+            .read_with(cx, |player, cx| player.on_air_caption(cx))
+            .is_empty());
     }
 
     #[gpui::test]

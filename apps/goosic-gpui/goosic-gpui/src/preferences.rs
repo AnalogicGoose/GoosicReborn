@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::power::PowerSource;
 
-/// Whether Performance mode is always on, always off, or active automatically on battery.
+/// Performance mode: explicit On/Off, or the platform’s automatic power policy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PerformanceMode {
@@ -27,7 +27,7 @@ pub enum PerformanceMode {
 impl PerformanceMode {
     pub fn is_active(self, source: PowerSource) -> bool {
         match self {
-            Self::Auto => source == PowerSource::Battery,
+            Self::Auto => source.auto_performance(),
             Self::Off => false,
             Self::On => true,
         }

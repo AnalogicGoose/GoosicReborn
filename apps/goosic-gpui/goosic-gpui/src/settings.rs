@@ -622,11 +622,19 @@ pub fn page(
         .position(|mode| *mode == preferences.performance_mode)
         .unwrap_or(0);
     let performance_detail = match preferences.performance_mode {
-        PerformanceMode::Auto if Power::on_battery(cx) => {
-            "Active on battery. Using simpler materials and fewer effects."
+        PerformanceMode::Auto if Power::auto_performance(cx) => {
+            if cfg!(target_os = "macos") {
+                "Active in macOS Low Power Mode. Using simpler materials and fewer effects."
+            } else {
+                "Active on battery. Using simpler materials and fewer effects."
+            }
         }
         PerformanceMode::Auto => {
-            "Uses simpler materials and fewer effects automatically on battery."
+            if cfg!(target_os = "macos") {
+                "Follows macOS Low Power Mode for simpler materials and fewer effects."
+            } else {
+                "Uses simpler materials and fewer effects automatically on battery."
+            }
         }
         PerformanceMode::Off => "Use full Liquid Glass and visual effects.",
         PerformanceMode::On => "Using simpler materials and fewer effects to save power.",
@@ -694,9 +702,9 @@ pub fn page(
     ));
     general.extend(song_photo_rows(entity, song_photos, theme, cx));
 
-    // Performance mode already replaces glass with a simplified material, so both glass controls
-    // stay hidden while it is active.
-    if !theme.performance {
+    // On Mac keep the user's accessibility preference editable even when Performance mode
+    // temporarily replaces glass. On other platforms keep the existing Settings layout.
+    if cfg!(target_os = "macos") || !theme.performance {
         general.push(row(
             "Reduce transparency",
             Some("Replace glass with solid surfaces for readability."),
@@ -710,7 +718,8 @@ pub fn page(
             theme,
         ));
         // Where the system draws the glass, its own setting says how clear it is.
-        if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+        if !theme.performance
+            && !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
             && !theme.reduce_transparency
         {
             general.push(row(

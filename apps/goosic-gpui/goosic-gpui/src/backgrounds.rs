@@ -1050,6 +1050,18 @@ impl Backgrounds {
         .detach();
     }
 
+    // The GPUI shell fixture never uses the installed listener's settings folder.
+    // Inject only a generated, in-memory derivative of the already accepted song.
+    #[cfg(test)]
+    pub(crate) fn seed_test_song_photo(&mut self, cx: &mut Context<Self>) {
+        assert!(self.song_mode && self.song_title().is_some());
+        assert!(self.current.is_none() && self.path.is_none());
+        let dark = RgbaImage::from_pixel(2, 2, image::Rgba([20, 30, 40, 255]));
+        let light = RgbaImage::from_pixel(2, 2, image::Rgba([230, 240, 250, 255]));
+        self.current = Some(Photo::new(dark, light));
+        cx.notify();
+    }
+
     pub fn custom(&self) -> bool {
         self.current.is_some()
     }
