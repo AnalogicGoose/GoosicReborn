@@ -574,7 +574,7 @@ impl Player {
         let (Some(generation), true) = (self.generation, self.presents) else {
             return;
         };
-        let snapshot = self.snapshot(cx);
+        let snapshot = self.system_snapshot(cx);
         let (now, can) = (
             NowPlaying::from_snapshot(&snapshot),
             CommandAvailability::from_snapshot(&snapshot),
@@ -592,9 +592,9 @@ impl Player {
             },
             position: now.elapsed_time,
             duration: now.duration,
-            next: can.next,
-            previous: can.previous,
-            seek: can.change_position,
+            next: can.next && !self.hold.held,
+            previous: can.previous && !self.hold.held,
+            seek: can.change_position && !self.hold.held,
         });
         if let Some((lease, last, at)) = &self.presented {
             if *lease == generation && still_shown(last.as_ref(), shown.as_ref(), at.elapsed()) {
@@ -620,25 +620,104 @@ impl Player {
         });
     }
 
+    /// The system can act only on the current acknowledged lease and an available profile.
+    /// No native media command may reverse an in-flight listener or recovery intention.
+    fn system_ready(&self, generation: u64, cx: &gpui::App) -> bool {
+        let state = self.state.read(cx);
+        self.generation == Some(generation)
+            && self.profile_open
+            && !self.leasing
+            && !self.quieting
+            && !state.account_busy()
+            && state.player.as_ref().is_some_and(|playback| {
+                playback.generation == generation
+                    && playback.owner == Owner::OfficialWebView
+                    && playback.account_id.as_ref()
+                        == state
+                            .accounts
+                            .as_ref()
+                            .and_then(|a| a.active_account_id.as_ref())
+            })
+            && !self.end.handled
+            && !self.stopped()
+            && !self.is_loading()
+            && !self.awaiting_start
+            && !self.asked
+            && self.seeking.is_none()
+            && self
+                .progress
+                .is_some_and(|p| matches!(p.state, "playing" | "paused") && !p.buffering)
+    }
+
+    /// System controls see accepted position; an optimistic slider value is not a media-clock
+    /// sample. Preserve the UI/tray snapshot's existing behavior.
+    fn system_snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
+        let mut snapshot = self.snapshot(cx);
+        snapshot.current_time = self.progress.map_or(0., |p| p.position);
+        snapshot.is_paused = !self.progress.is_some_and(|p| p.playing());
+        if !self.generation.is_some_and(|g| self.system_ready(g, cx)) {
+            snapshot.transition = PlaybackTransition::Releasing;
+        }
+        snapshot
+    }
+
     /// A media key, a headset, or a button of the system's own. It asks; what the app itself would
-    /// refuse is refused here.
-    fn pressed(&mut self, press: MediaCommand, cx: &mut Context<Self>) {
-        let can = CommandAvailability::from_snapshot(&self.snapshot(cx));
-        let playing = self.is_playing();
-        match press {
-            MediaCommand::Play {} => {
-                let now = self.now();
-                if !playing && can.play && self.hold.allows_system_play(now) {
-                    self.toggle(cx);
+    /// refuse is refused here. A generation-tagged native request is checked again here.
+    fn pressed(&mut self, generation: u64, press: MediaCommand, cx: &mut Context<Self>) {
+        if !self.system_ready(generation, cx) {
+            return;
+        }
+        let snapshot = self.system_snapshot(cx);
+        let can = CommandAvailability::from_snapshot(&snapshot);
+        let Some(progress) = self.progress else {
+            return;
+        };
+        let confirmed = if progress.playing() {
+            media::MediaPlaybackState::Playing
+        } else {
+            media::MediaPlaybackState::Paused
+        };
+        let command = match press {
+            MediaCommand::Play {} => Some(media::MediaCommand::Play),
+            MediaCommand::Pause {} => Some(media::MediaCommand::Pause),
+            MediaCommand::Stop {} => Some(media::MediaCommand::Stop),
+            _ => None,
+        };
+        if let Some(command) = command {
+            match media::explicit_transport(
+                command,
+                can,
+                confirmed,
+                self.listener_paused,
+                self.asked,
+            ) {
+                Some(media::TransportAction::Play) => {
+                    let now = self.now();
+                    if self.hold.allows_system_play(now) {
+                        self.listener_paused = false;
+                        self.ask_to_play(generation, cx);
+                        cx.notify();
+                    }
                 }
+                Some(media::TransportAction::Pause) => {
+                    self.listener_paused = true;
+                    self.asked = false;
+                    self.send(Command::Pause { generation });
+                    cx.notify();
+                }
+                None => {}
             }
-            MediaCommand::Pause {} if playing && can.pause => self.toggle(cx),
-            MediaCommand::Stop {} if playing && can.stop => self.toggle(cx),
+            return;
+        }
+        if self.hold.held {
+            return;
+        }
+        match press {
             MediaCommand::Next {} if can.next => self.skip(true, cx),
             MediaCommand::Previous {} if can.previous => self.skip(false, cx),
             MediaCommand::SeekTo { position } if can.change_position => self.seek(position, cx),
             MediaCommand::SeekBy { offset } if can.change_position => {
-                self.seek((self.position() + offset).max(0.), cx)
+                self.seek((progress.position + offset).max(0.), cx)
             }
             _ => {}
         }
@@ -1342,7 +1421,7 @@ impl Player {
         }
         match event {
             Event::Media { generation, press } if Some(generation) == self.generation => {
-                self.pressed(press, cx)
+                self.pressed(generation, press, cx)
             }
             Event::Sample {
                 generation,
@@ -1471,6 +1550,61 @@ fn lease(answer: Option<goosic_protocol::ResponseEnvelope>) -> Option<PlaybackSt
 mod tests {
     use super::*;
     use gpui::AppContext as _;
+
+    #[gpui::test]
+    fn system_transport_only_acts_on_current_confirmed_intent(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        report(&player, at("playing", 30.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.pressed(999, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Play {}, cx);
+            assert!(player.listener_paused);
+        });
+        assert_eq!(told(&player, cx), [Command::Pause { generation: 1 }]);
+        report(&player, at("paused", 30.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            assert!(!player.listener_paused);
+        });
+        assert_eq!(told(&player, cx), [Command::Play { generation: 1 }]);
+
+        report(&player, at("playing", 31.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.awaiting_start = true;
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.awaiting_start = false;
+            player.quieting = true;
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.quieting = false;
+            player.profile_open = false;
+            player.pressed(1, MediaCommand::Pause {}, cx);
+        });
+        assert_eq!(told(&player, cx), []);
+        player.update(cx, |player, cx| {
+            player.profile_open = true;
+            player.state.update(cx, |state, _| {
+                state.player.as_mut().unwrap().account_id = Some("other-account".into());
+            });
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.state.update(cx, |state, _| {
+                state.player.as_mut().unwrap().account_id = None
+            });
+            player.hold.sleeping(true);
+            player.listener_paused = true;
+            player.progress = Some(at("paused", 31.));
+            player.pressed(1, MediaCommand::Play {}, cx);
+            assert!(player.listener_paused && player.hold.held);
+        });
+        assert_eq!(told(&player, cx), []);
+    }
 
     /// A player with a song under generation 1, and a host that writes down what it is told.
     fn playing_one(cx: &mut gpui::TestAppContext) -> (Entity<ShellState>, Entity<Player>) {
