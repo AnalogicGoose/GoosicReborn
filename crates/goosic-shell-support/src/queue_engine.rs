@@ -276,6 +276,108 @@ pub struct Snapshot {
     pub revision: u64,
 }
 
+/// A session-local, one-shot permutation of an ordered queue. Pins mean that an
+/// entry retains its exact upcoming slot; they are not permanent track preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedShuffleDraft {
+    revision: u64,
+    current: usize,
+    original: Vec<u64>,
+    pins: HashSet<u64>,
+    seed: u64,
+    preview: Option<Vec<u64>>,
+}
+
+impl PinnedShuffleDraft {
+    /// A running station may append tracks, and the ordinary shuffle owns its
+    /// unshuffled order. Leave both modes alone in this one-shot editor.
+    pub fn available(queue: &Snapshot) -> bool {
+        !queue.shuffle
+            && !queue.radio
+            && !queue.radio_loading
+            && queue.current.is_some_and(|current| {
+                current < queue.entries.len() && queue.entries.len() - current - 1 >= 2
+            })
+    }
+
+    pub fn new(queue: &Snapshot, seed: u64) -> Option<Self> {
+        if !Self::available(queue) {
+            return None;
+        }
+        Some(Self {
+            revision: queue.revision,
+            current: queue.current?,
+            original: queue.entries.clone(),
+            pins: HashSet::new(),
+            seed,
+            preview: None,
+        })
+    }
+
+    /// Advancing to another entry may leave the revision unchanged. Check the
+    /// playing slot as well as the revision and the full identity/order of entries.
+    pub fn matches(&self, queue: &Snapshot) -> bool {
+        Self::available(queue)
+            && queue.revision == self.revision
+            && queue.current == Some(self.current)
+            && queue.entries == self.original
+    }
+
+    pub fn is_pinned(&self, entry: u64) -> bool {
+        self.pins.contains(&entry)
+    }
+
+    pub fn can_pin(&self, entry: u64) -> bool {
+        self.preview.is_none() && self.original[self.current + 1..].contains(&entry)
+    }
+
+    pub fn toggle_pin(&mut self, entry: u64) {
+        if self.can_pin(entry) && !self.pins.remove(&entry) {
+            self.pins.insert(entry);
+        }
+    }
+
+    pub fn can_preview(&self) -> bool {
+        self.preview.is_none() && self.original.len() - self.current - 1 - self.pins.len() >= 2
+    }
+
+    /// A seeded Fisher–Yates permutation of just the unlocked upcoming slots.
+    /// No engine command, preference or playback effect occurs while previewing.
+    pub fn make_preview(&mut self) {
+        if !self.can_preview() {
+            return;
+        }
+        let slots: Vec<usize> = (self.current + 1..self.original.len())
+            .filter(|index| !self.pins.contains(&self.original[*index]))
+            .collect();
+        let mut order = self.original.clone();
+        // Use the engine's seeded random generator without mutating the live queue.
+        let mut random = QueueEngine::with_seed(self.seed.max(1));
+        for i in (1..slots.len()).rev() {
+            let j = random.random_below(i + 1);
+            order.swap(slots[i], slots[j]);
+        }
+        // A preview is useful only if it changes the order. With two or more
+        // different entry identities, a single swap guarantees that.
+        if order == self.original {
+            order.swap(slots[0], slots[1]);
+        }
+        self.preview = Some(order);
+    }
+
+    pub fn preview(&self) -> Option<&[u64]> {
+        self.preview.as_deref()
+    }
+
+    /// Apply exactly what was previewed, not a new random order. The caller
+    /// checks this against the current snapshot in the same state transaction
+    /// that dispatches Reorder.
+    pub fn reorder_for(&self, queue: &Snapshot) -> Option<Vec<u64>> {
+        self.matches(queue).then_some(())?;
+        self.preview.clone()
+    }
+}
+
 /// What one command produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

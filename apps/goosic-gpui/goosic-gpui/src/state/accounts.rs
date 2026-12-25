@@ -146,6 +146,35 @@ impl ShellState {
         self.accounts.is_some() && !self.accounts_failed
     }
 
+    /// The locally known active WebView profile, never an account ID, display name or epoch.
+    /// A failed read, renewal, sign-out, host loss or uncertain guest status grants no scope.
+    pub fn inbox_profile(&self) -> Option<uuid::Uuid> {
+        if !self.account_metadata_available()
+            || self.accounts_refreshing()
+            || self.account_busy()
+            || self.session_expired
+            || self.host != Host::Ready
+        {
+            return None;
+        }
+        let profile = self.open_profile.as_deref()?;
+        let uuid = uuid::Uuid::parse_str(profile).ok()?;
+        if uuid.to_string() != profile {
+            return None;
+        }
+        match self.account() {
+            Some(account) if account.webkit_profile_id == profile && uuid != GUEST_PROFILE_ID => {
+                Some(uuid)
+            }
+            None if self.accounts.as_ref()?.active_account_id.is_none()
+                && uuid == GUEST_PROFILE_ID =>
+            {
+                Some(uuid)
+            }
+            _ => None,
+        }
+    }
+
     pub fn accounts_refreshing(&self) -> bool {
         self.accounts_read.is_some()
     }
@@ -444,6 +473,19 @@ impl ShellState {
     }
 
     fn erase(&mut self, webkit_profile_id: String) {
+        // The service has confirmed removal or the host has kept the renewed profile. The old
+        // scope is no longer accessible; invalidate its local inbox before erasing web storage.
+        if let Ok(id) = uuid::Uuid::parse_str(&webkit_profile_id) {
+            if id != GUEST_PROFILE_ID && id.to_string() == webkit_profile_id {
+                if crate::local_inbox::Store::profile(id)
+                    .is_some_and(|store| store.erase().is_err())
+                {
+                    self.say(
+                        "The old local Listening Inbox could not be erased. Check storage access.",
+                    );
+                }
+            }
+        }
         self.tell_host(Command::Erase { webkit_profile_id });
     }
 

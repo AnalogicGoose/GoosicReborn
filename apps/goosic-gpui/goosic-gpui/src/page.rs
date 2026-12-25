@@ -82,6 +82,8 @@ pub struct Showing<'a> {
     /// The page's songs, and which of them are shown, as they are ordered and searched.
     pub tracks: &'a [Track],
     pub rows: &'a [usize],
+    /// Read-only map of the complete (or explicitly partial) album.
+    pub album_spine: Option<&'a goosic_shell_support::album_spine::AlbumSpine>,
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
     /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
@@ -1018,6 +1020,96 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
         .children(header.description)
 }
 
+/// A compact album map, not a seek control. The keyboard-accessible track list below
+/// remains the one and only way to choose a song. Never create tiny hit targets.
+fn album_spine(showing: &Showing, theme: &Theme) -> Option<AnyElement> {
+    let spine = showing.album_spine?;
+    let count = spine.weights.len();
+    if count == 0 {
+        return None;
+    }
+    let partial = showing.has_more || showing.page.all_tracks_id.is_some();
+    let count_label = if partial {
+        format!("{count} loaded")
+    } else {
+        count.to_string()
+    };
+    let detail = match spine.current {
+        Some(index) => format!("Track {} of {count_label}", index + 1),
+        None => format!("{count_label} tracks"),
+    };
+    let detail = match spine.remaining_seconds {
+        Some(seconds) => format!(
+            "{detail} · About {} min left in album",
+            seconds.div_ceil(60)
+        ),
+        None => detail,
+    };
+    let secondary = theme.text(TextRole::Secondary);
+    let title = theme.text(TextRole::ShelfTitle);
+    // Bound the number of decorative segments; an unusually long collection remains
+    // readable as text, with the same ordinary track list available.
+    let available = showing.width - showing.insets.left - showing.insets.right;
+    let strip = (count <= 64 && available >= px((count * 6) as f32)).then(|| {
+        div()
+            .flex()
+            .w_full()
+            .h(Space::S)
+            .gap(px(2.))
+            .overflow_hidden()
+            .children(spine.weights.iter().enumerate().map(|(index, weight)| {
+                let color = if spine.current == Some(index) {
+                    theme.colors.accent
+                } else if theme.increase_contrast {
+                    theme.colors.text_secondary
+                } else {
+                    theme.colors.text_primary.opacity(0.28)
+                };
+                div()
+                    .min_w_0()
+                    .h_full()
+                    .flex_basis(px(0.))
+                    .flex_grow(*weight as f32)
+                    .rounded(Space::XS)
+                    .bg(color)
+            }))
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(Space::XS)
+            .py(Space::M)
+            .child(
+                div()
+                    .text_size(title.size)
+                    .font_weight(title.weight)
+                    .text_color(title.color)
+                    .child("Album spine"),
+            )
+            .children(strip)
+            .child(
+                div()
+                    .text_size(secondary.size)
+                    .text_color(secondary.color)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .text_size(secondary.size)
+                    .text_color(secondary.color)
+                    .child(if spine.duration_weighted {
+                        "Lengths reflect track durations."
+                    } else if partial {
+                        "Partial track list; lengths unavailable."
+                    } else {
+                        "Track order; lengths unavailable."
+                    }),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
     let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
@@ -1074,6 +1166,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     })
                 }
             })
+            .children(album_spine(showing, theme))
             .children(
                 showing
                     .find
