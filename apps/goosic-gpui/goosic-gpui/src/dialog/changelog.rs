@@ -8,7 +8,7 @@ use super::{
     archive, channel_badge, default_channel, note_block, release_motion, release_sections,
 };
 use super::{glass_surface, releases_page, Button, ButtonStyle, ChangelogFilter, Dialog, Glass};
-use super::{Context, Radius, ReleaseNotes, Space, TextRole, Theme, Window};
+use super::{Context, Radius, ReleaseNotes, Space, Theme, Window};
 use crate::whats_new::showcase::{self, Showcase, ShowcaseImage};
 use gpui::{div, prelude::*, px, SharedString};
 
@@ -112,7 +112,7 @@ fn cover_copy<'a>(notes: &'a ReleaseNotes, editorial: Option<&'a str>) -> (&'a s
     }
 }
 
-fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::Div {
+fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> impl IntoElement {
     // The archived headline can include a platform. Don't lose that qualification when a
     // tagline leads the page, or repeat the exact same headline twice when no tagline exists.
     let version = if title_as_cover {
