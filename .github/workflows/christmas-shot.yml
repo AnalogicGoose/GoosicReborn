@@ -18,15 +18,12 @@ jobs:
             -   uses: actions/setup-dotnet@v6
                 with:
                     dotnet-version: '9.0.x'
-            -   name: Trace the real native drawing callbacks in the isolated package
+            -   name: Include motion-setting evidence in the isolated QA package
                 shell: pwsh
                 run: |
-                    $f='apps/goosic-windows/Goosic.Windows/Views/ChristmasScene.cs'
+                    $f='apps/goosic-windows/Goosic.Windows/MainWindow.Christmas.cs'
                     $s=Get-Content $f -Raw
-                    $s=$s.Replace('    private bool _moving;', '    private int _tracedDraw; private bool _moving;')
-                    $s=$s.Replace('        _moving = moving;', '        BridgeLog.Write($"christmas QA move={moving} size={_canvas.ActualWidth}x{_canvas.ActualHeight}"); _moving = moving;')
-                    $s=$s.Replace('        CanvasRadialGradientBrush Light(', '        BridgeLog.Write($"christmas QA resource draw area={sender.ActualWidth}x{sender.ActualHeight} asset={File.Exists(Path.Combine(AppContext.BaseDirectory, ""Assets"", ""Christmas.png""))}"); CanvasRadialGradientBrush Light('.Replace('""','"'))
-                    $s=$s.Replace('        var to = args.DrawingSession;', '        if (_tracedDraw++ < 2) { BridgeLog.Write($"christmas QA draw={_tracedDraw} canvas={sender.Size} art={_picture is not null} moving={_moving}"); } var to = args.DrawingSession;')
+                    $s=$s.Replace('            opened?.Invoke();','            BridgeLog.Write($"christmas QA env systemAnimations={_uiSettings.AnimationsEnabled}, reduced={Model.ReduceMotion}, efficiency={ShellPreferences.EfficiencyMode}, windowActive={_windowActive}"); opened?.Invoke();')
                     [IO.File]::WriteAllText((Resolve-Path -LiteralPath $f).Path,$s,[Text.UTF8Encoding]::new($false))
             -   name: Build the same self-contained folder as the Windows download
                 run: ./apps/goosic-windows/package.ps1 -Version 0.4.9-beta.1 -Platform x64
@@ -64,6 +61,16 @@ jobs:
                     }
                     '@
                     [void][ShotWindow]::SetProcessDPIAware()
+                    # This is the disposable GitHub runner only. Never bypass a listener's accessibility choice.
+                    [int]$animated=0
+                    if (-not [ShotWindow]::GetSetting(0x1042,0,[ref]$animated,0)) { throw 'Cannot read the desktop animation preference' }
+                    if (-not $animated) {
+                        if (-not [ShotWindow]::SetSetting(0x1043,0,[IntPtr]1,3)) { throw 'The clean desktop refused normal animation' }
+                        Start-Sleep -Seconds 1
+                    }
+                    if (-not [ShotWindow]::GetSetting(0x1042,0,[ref]$animated,0) -or -not $animated) { throw 'No normal-motion desktop is available' }
+                    Write-Host "Disposable Windows desktop: client area animation = $animated"
+
                     $exe = (Resolve-Path 'dist/Goosic-0.4.9-beta.1-windows-x64/Goosic.Windows.exe').Path
                     $env:GOOSIC_SERVICE_PATH = (Resolve-Path 'dist/Goosic-0.4.9-beta.1-windows-x64/goosic-service.exe').Path
                     $env:GOOSIC_TODAY = '2026-12-25'
@@ -125,6 +132,7 @@ jobs:
                     }
                     function Pair($name,[bool]$motion) {
                         $b = Expect-Card $true
+                        Start-Sleep -Milliseconds 1350
                         $r = $b.Current.BoundingRectangle
                         if ($r.IsEmpty -or $b.Current.IsOffscreen) { throw 'Greeting action is not visible' }
                         # Compare the sky *inside* the dialog, excluding clocks, hover and unrelated shell content.
@@ -173,6 +181,9 @@ jobs:
                         $null = Expect-Card $false
                         Start-Sleep -Milliseconds 600
                         Snap after-return
+                        $envLog = @(Get-ChildItem (Split-Path $prefs) -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Where-Object { $_ -match 'christmas QA env' } })
+                        $envLog | Set-Content (Join-Path $shots.FullName 'motion-environment.txt')
+                        $envLog | Write-Host
                         if ($issues.Count) { throw ($issues -join '; ') }
                     } catch {
                         Write-Host "Screenshot check failed: $_"
