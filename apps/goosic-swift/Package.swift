@@ -40,6 +40,7 @@ let package = Package(
             resources: [
                 .copy("Resources/PersonalCatalog.js"),
                 .copy("Resources/AppIcons"),
+                .copy("Resources/Christmas.heic"),
             ],
             // SwiftPM stamps the executable's build version with the deployment target as its
             // SDK (`sdk 14.0`), and AppKit chooses its design from that stamp: the app ran with
