@@ -10,8 +10,8 @@
 //! flow. What each surface goes through mirrors `GlGlassRenderer::render`: blur what is below it,
 //! draw the glass over it, then add the surface to the stack mask. Surfaces that share a place in
 //! the drawing order go through each step together, and the glass itself is drawn by the main pass
-//! as it resumes: a render pass over the whole window costs the same however little it draws, and
-//! a page of shelves has two small buttons on each.
+//! as it resumes: a render pass over the whole window costs the same however little it draws.
+//! A button in the page never comes here: `Window::paint_glass` paints it as a plain fill.
 //!
 //! Two coordinate differences from GL are handled here rather than in the shaders' logic: wgpu
 //! textures are top-down, so the vertical flip in `screen_uv` is removed, and the vertex stage
@@ -577,6 +577,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        button: _,
         sidebar_page,
         opacity,
     } = glass.params;
