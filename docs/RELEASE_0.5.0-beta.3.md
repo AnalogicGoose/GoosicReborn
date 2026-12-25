@@ -25,7 +25,7 @@ Closing the window no longer ends Goosic. It keeps playing, and an icon in the s
 
 Goosic tries again, then tells you.
 
-When the player's page goes silent in the middle of a song, Goosic loads the song again where it was. Offline, it keeps your song instead of running through the queue. After three songs in a row that will not play, it stops skipping. Play after a stop goes on from the same place.
+When the player's page goes silent in the middle of a song, Goosic loads the song again where it was. Offline, it keeps your song instead of running through the queue. After three songs in a row that will not play, it stops skipping. Play after a stop goes on from the same place, and if the player itself fails to restart, Goosic tries again before asking you to.
 
 ## The right lyrics, more often
 
@@ -44,10 +44,15 @@ If a power cut damages the settings file, Goosic sets it aside and starts a new 
 - Space pauses the music after you choose a song, instead of starting it again.
 - Return no longer confirms deleting a playlist when it was meant for something else.
 - An artist's top songs no longer appear or queue twice.
+- Jumping back near the end of a song no longer risks skipping to the next one.
+- Small changes to the volume take effect.
+- If your accounts cannot be read, Goosic says so and offers Retry, instead of showing you as a guest.
+- Signed in, albums and playlists show album covers instead of video stills where YouTube Music supplies them.
 - An artist without songs still shows their About page.
 - On the Mac, a stopped song leaves Now Playing.
 - On the Mac, the player's glass no longer flickers as a page scrolls beneath it.
 - Pages and the sidebar are no longer redrawn each time a playing song moves on.
+- On Linux, the tray icon appears even when the desktop's tray starts after Goosic, and accounts from the earlier Flatpak come over more reliably.
 - On Linux, the mini player belongs to Goosic in the desktop's list of apps.
 
 ## What is not here yet
