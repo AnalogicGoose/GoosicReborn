@@ -28,7 +28,10 @@ from the changed paths. Documentation-only changes skip app builds. A change con
 one shell runs that shell's checks, except the personal catalog reader runs both macOS and
 Windows because both ship it. Changes to shared shell rules or the protocol run the Rust
 workspace and all applicable shell suites, the GPUI shell's among them. When the comparison baseline is unavailable, CI
-runs all applicable suites.
+runs all applicable suites. Pull requests targeting GPUI-era `development` and pushes
+to it exclude the discontinued AppKit and WinUI jobs while retaining the changed-path
+Rust and GPUI suites. Other targets and deliberately requested full/cache runs keep
+the previous selection policy.
 
 The Rust matrix tests on Linux, macOS and Windows. Two more Rust jobs run on Linux beside
 it. The performance job times the hot paths (the queue, pipe framing, bridge events, catalog
@@ -43,9 +46,12 @@ tests Swift against AppKit. Windows runs its presentation tests and builds WinUI
 is built and tested on Linux, macOS and Windows. On `platform/linux` alone, Linux also checks the GTK
 shell and its Flatpak. GitHub records a `ci-passed/` tag
 when CI ran the complete set of applicable build suites and the workflow's success criteria
-were met. A later run for that exact Git tree can reuse the result. A version freeze, a tree
+were met. When the complete Rust and GPUI suites succeed on GPUI-era development,
+CI uses a separate `ci-passed-gpui/` tag which only that development policy can reuse.
+A later run for that exact Git tree can reuse the applicable result. A version freeze, a tree
 whose only change from a passed one is the release version, is stamped `ci-version-only/`
-instead and reuses its parent's result; the release workflow tests it in full (see
+instead and reuses its parent's result; a GPUI-only passport does not qualify for
+that full version-freeze stamp; the release workflow tests it in full (see
 [RELEASING.md](RELEASING.md#why-a-release-is-fast)). A full run is always available through
 manual dispatch.
 

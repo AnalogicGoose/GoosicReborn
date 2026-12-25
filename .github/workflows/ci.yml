@@ -35,6 +35,7 @@ jobs:
         name: Decide what to build
         runs-on: ubuntu-latest
         outputs:
+            gpui-development: ${{ steps.scope.outputs.gpui-development }}
             known-good: ${{ steps.tree.outputs.known-good == 'true' || steps.version.outputs.only == 'true' }}
             version-only: ${{ steps.version.outputs.only }}
             tree: ${{ steps.tree.outputs.tree }}
@@ -48,19 +49,35 @@ jobs:
                 with:
                     fetch-depth: 0
 
+            # GPUI is the only maintained shell on development. Keep original coverage for
+            # deployment, historical tracks and deliberately requested full/cache builds.
+            -   name: Select the development build policy
+                id: scope
+                env:
+                    TARGET: ${{ github.base_ref || github.ref_name }}
+                run: |
+                    if { [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = push ]; } \
+                        && [ "$TARGET" = development ] && [ -f apps/goosic-gpui/Cargo.toml ]; then
+                        echo "gpui-development=true" >> "$GITHUB_OUTPUT"
+                    else
+                        echo "gpui-development=false" >> "$GITHUB_OUTPUT"
+                    fi
+
             # The passport. A git tree hash fingerprints the exact file contents, so a match
             # means these bytes already passed, whichever branch produced them. Ancestry would
             # be the wrong test: a merge result is the tested branch combined with whatever the
             # target gained meanwhile, and that combination may never have been compiled.
             -   name: Look for a tree that already passed
                 id: tree
+                env:
+                    GPUI_DEVELOPMENT: ${{ steps.scope.outputs.gpui-development }}
                 run: |
                     TREE=$(git rev-parse HEAD^{tree})
                     echo "tree=$TREE" >> "$GITHUB_OUTPUT"
                     # A scheduled or hand-started run exists to rebuild the cache, and the
                     # passport would defeat it: this tree passed long ago, so every heavy job
                     # would skip and nothing would be written. Asking for the run is the answer.
-                    EVENT="${{ github.event_name }}"
+                    EVENT="$GITHUB_EVENT_NAME"
                     if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_dispatch" ]; then
                         echo "known-good=false" >> "$GITHUB_OUTPUT"
                         echo "Run was asked for deliberately. Building even if tree $TREE passed."
@@ -69,6 +86,10 @@ jobs:
                     if git ls-remote --exit-code --tags origin "refs/tags/ci-passed/$TREE" >/dev/null 2>&1; then
                         echo "known-good=true" >> "$GITHUB_OUTPUT"
                         echo "Tree $TREE already passed. Skipping the heavy jobs."
+                    elif [ "$GPUI_DEVELOPMENT" = true ] \
+                        && git ls-remote --exit-code --tags origin "refs/tags/ci-passed-gpui/$TREE" >/dev/null 2>&1; then
+                        echo "known-good=true" >> "$GITHUB_OUTPUT"
+                        echo "GPUI development tree $TREE already passed. Skipping the heavy jobs."
                     elif git ls-remote --exit-code --tags origin "refs/tags/ci-version-only/$TREE" >/dev/null 2>&1; then
                         echo "known-good=true" >> "$GITHUB_OUTPUT"
                         echo "Tree $TREE is a passed tree with only its version moved. Skipping the heavy jobs."
@@ -89,6 +110,7 @@ jobs:
                     PUSH_BEFORE: ${{ github.event.before }}
                     PR_BASE: ${{ github.event.pull_request.base.sha }}
                     TARGET: ${{ github.base_ref || github.ref_name }}
+                    GPUI_DEVELOPMENT: ${{ steps.scope.outputs.gpui-development }}
                 run: |
                     set -euo pipefail
                     RUST=false; SWIFT=false; LINUX=false; WINDOWS=false; GPUI=false
@@ -141,12 +163,22 @@ jobs:
                     if [ ! -f apps/goosic-gpui/Cargo.toml ]; then
                         GPUI=false
                     fi
+                    # Shared changes still run Rust and all three GPUI platforms. Do not let
+                    # obsolete native-shell jobs consume development runners.
+                    if [ "$GPUI_DEVELOPMENT" = true ]; then
+                        SWIFT=false; WINDOWS=false
+                    fi
                     echo "rust=$RUST"       >> "$GITHUB_OUTPUT"
                     echo "swift=$SWIFT"     >> "$GITHUB_OUTPUT"
                     echo "linux=$LINUX"     >> "$GITHUB_OUTPUT"
                     echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
                     echo "gpui=$GPUI"       >> "$GITHUB_OUTPUT"
                     echo "before=$BEFORE"   >> "$GITHUB_OUTPUT"
+
+            -   name: Test CI guard policy offline
+                if: github.event_name == 'pull_request' || github.event_name == 'push'
+                run: |
+                    if [ -f tools/test-ci-guard.py ]; then python3 tools/test-ci-guard.py; fi
 
             # A version freeze moves a version string over a tree that already passed, and that
             # cannot break a build; rebuilding it cost a release over ten minutes, most of it
@@ -424,7 +456,8 @@ jobs:
                 run: cargo test --workspace
 
     # The stamp, and it only goes on a tree the heavy jobs actually compiled. A tree skipped
-    # because just documentation moved is never claimed to have been built.
+    # because just documentation moved is never claimed to have been built. A GPUI-only
+    # development passport is deliberately separate from the wider legacy/full passport.
     seal:
         name: Stamp this tree as passing
         needs: [guard, rust, performance, coverage, shell-gtk, shell-flatpak, shell-macos, shell-windows, shell-gpui]
@@ -433,8 +466,17 @@ jobs:
             && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
             && needs.guard.outputs.known-good == 'false'
             && needs.guard.outputs.rust == 'true'
-            && needs.guard.outputs.swift == 'true'
-            && needs.guard.outputs.windows == 'true'
+            && (
+                (needs.guard.outputs.gpui-development == 'true'
+                    && needs.guard.outputs.gpui == 'true'
+                    && needs.rust.result == 'success'
+                    && needs.performance.result == 'success'
+                    && needs.coverage.result == 'success'
+                    && needs.shell-gpui.result == 'success')
+                || (needs.guard.outputs.gpui-development == 'false'
+                    && needs.guard.outputs.swift == 'true'
+                    && needs.guard.outputs.windows == 'true')
+            )
             && !contains(needs.*.result, 'failure')
             && !contains(needs.*.result, 'cancelled')
         runs-on: ubuntu-latest
@@ -445,10 +487,12 @@ jobs:
                 with:
                     token: ${{ secrets.PROPAGATE_TOKEN }}
             -   name: Tag the tree
+                env:
+                    PASSPORT: ${{ needs.guard.outputs.gpui-development == 'true' && 'ci-passed-gpui' || 'ci-passed' }}
                 run: |
                     TREE="${{ needs.guard.outputs.tree }}"
-                    git tag "ci-passed/$TREE" || exit 0
-                    git push origin "refs/tags/ci-passed/$TREE" || true
+                    git tag "$PASSPORT/$TREE" || exit 0
+                    git push origin "refs/tags/$PASSPORT/$TREE" || true
 
     # A version freeze is stamped apart from ci-passed, so the deployment's push to main, which
     # carries the same tree, skips the heavy jobs too, while ci-passed still means "compiled".
