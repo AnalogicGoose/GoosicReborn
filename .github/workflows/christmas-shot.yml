@@ -18,51 +18,129 @@ jobs:
                 with:
                     dotnet-version: '9.0.x'
             -   run: cargo build -p goosic-service
-            -   run: dotnet build apps/goosic-windows/Goosic.Windows -c Debug -p:Platform=x64
+            -   name: Publish the unpackaged desktop app with its Windows App Runtime
+                run: dotnet publish apps/goosic-windows/Goosic.Windows -c Debug -r win-x64 -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -o shot-app
             -   run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
-            -   name: Open it and look
+            -   name: Verify the greeting in a real foreground window
                 shell: pwsh
                 run: |
+                    $ErrorActionPreference = 'Stop'
                     Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
-                    New-Item -ItemType Directory shots | Out-Null
-                    function Shot($n) {
-                        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-                        $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-                        $g = [System.Drawing.Graphics]::FromImage($i)
-                        $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-                        $i.Save("$pwd/shots/$n.png"); $g.Dispose(); $i.Dispose()
+                    Add-Type @'
+                    using System;
+                    using System.Runtime.InteropServices;
+                    public static class ShotWindow {
+                     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+                     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+                     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+                     [StructLayout(LayoutKind.Sequential)] public struct RECT {public int Left, Top, Right, Bottom;}
                     }
-                    function Same($a, $b) { (Get-FileHash "shots/$a.png").Hash -eq (Get-FileHash "shots/$b.png").Hash }
-                    $prefs = "$env:LOCALAPPDATA/Goosic/windows-shell.json"
-                    function Prefs { if (Test-Path $prefs) { Get-Content $prefs } else { '(none)' } }
-                    $env:GOOSIC_SERVICE_PATH = "$pwd/target/debug/goosic-service.exe"
+                    '@
+                    [void][ShotWindow]::SetProcessDPIAware()
+                    $exe = (Resolve-Path 'shot-app/Goosic.Windows.exe').Path
+                    $env:GOOSIC_SERVICE_PATH = (Resolve-Path 'target/debug/goosic-service.exe').Path
                     $env:GOOSIC_TODAY = '2026-12-25'
-                    $exe = (Get-ChildItem -Recurse apps/goosic-windows/Goosic.Windows/bin -Filter Goosic.Windows.exe | Select-Object -First 1).FullName
-                    $exe
+                    # The fresh runner has no playback or signed-in session. No network content is needed here.
+                    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=127.0.0.1:9 --disable-quic'
+                    $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+                    $env:HTTP_PROXY = $env:HTTPS_PROXY
+                    $env:NO_PROXY = 'localhost,127.0.0.1'
                     $shell = New-Object -ComObject WScript.Shell
-                    function Open($n, $theme) {
-                        $env:GOOSIC_THEME = $theme
-                        $script:p = Start-Process $exe -PassThru
-                        Start-Sleep 14
-                        $shell.AppActivate($p.Id) | Out-Null
-                        Start-Sleep 4
-                        Shot $n
-                        "$n exited: $($p.HasExited) prefs: $(Prefs)"
+                    $shots = New-Item shots -ItemType Directory -Force
+                    $prefs = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Goosic/windows-shell.json'
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $prefs) -Force | Out-Null
+                    if (Test-Path $prefs) { throw 'A new test profile is required' }
+                    function Snap($name,$sceneRect=$null) {
+                        if ($null -ne $sceneRect) { $area = $sceneRect }
+                        else {
+                            $rect = New-Object ShotWindow+RECT
+                            if (-not [ShotWindow]::GetWindowRect($script:p.MainWindowHandle,[ref]$rect)) { throw 'No app window to capture' }
+                            $area = [Drawing.Rectangle]::FromLTRB($rect.Left,$rect.Top,$rect.Right,$rect.Bottom)
+                        }
+                        $area = [Drawing.Rectangle]::Intersect($area,[Windows.Forms.Screen]::PrimaryScreen.Bounds)
+                        if ($area.Width -lt 150 -or $area.Height -lt 100) { throw "Invalid frame: $area" }
+                        $img = [Drawing.Bitmap]::new($area.Width,$area.Height)
+                        $g = [Drawing.Graphics]::FromImage($img)
+                        try {
+                            $g.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+                            $img.Save((Join-Path $shots.FullName "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+                        } finally { $g.Dispose(); $img.Dispose() }
                     }
-                    Open 'first' 'Light'
-                    Start-Sleep 2; Shot 'first-later'
-                    "moving between shots: $(-not (Same 'first' 'first-later'))"
-                    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 2; Shot 'after-escape'
-                    Stop-Process -Id $p.Id -Force; Start-Sleep 2
-                    Open 'second-launch' 'Dark'
-                    Stop-Process -Id $p.Id -Force; Start-Sleep 2
-                    Set-Content $prefs '{"efficiencyMode":true,"window":{"X":40,"Y":40,"Width":640,"Height":640,"Maximized":false,"SidebarHidden":false}}'
-                    Open 'narrow-still' 'Dark'
-                    Start-Sleep 2; Shot 'narrow-still-later'
-                    "still when efficiency mode is on: $(Same 'narrow-still' 'narrow-still-later')"
-                    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2; Shot 'after-return'
-                    Stop-Process -Id $p.Id -Force
-                    Get-Content "$env:LOCALAPPDATA/Goosic/*.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'christmas|fail|exception' | Select-Object -Last 20
+                    function Open-Goosic($theme) {
+                        $env:GOOSIC_THEME = $theme
+                        $script:p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+                        $end = (Get-Date).AddSeconds(60)
+                        do {
+                            if ($p.HasExited) { throw "Goosic exited: $($p.ExitCode)" }
+                            $p.Refresh()
+                            if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle -eq 'Goosic') { break }
+                            if ((Get-Date) -ge $end) { throw "No Goosic main window; actual title: $($p.MainWindowTitle)" }
+                            Start-Sleep -Milliseconds 350
+                        } while ($true)
+                        [void]$shell.AppActivate($p.Id)
+                        Start-Sleep -Milliseconds 800
+                        if ([ShotWindow]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Goosic did not acquire the foreground' }
+                    }
+                    function Button() {
+                        $root = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+                        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Back to the Music')
+                        return $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+                    }
+                    function Expect-Card([bool]$visible) {
+                        $end = (Get-Date).AddSeconds(25)
+                        do {
+                            $b = Button
+                            if (($null -ne $b) -eq $visible) { return $b }
+                            if ((Get-Date) -ge $end) { throw "Greeting button visible=$visible was not reached" }
+                            Start-Sleep -Milliseconds 250
+                        } while ($true)
+                    }
+                    function Pair($name,[bool]$motion) {
+                        $b = Expect-Card $true
+                        $r = $b.Current.BoundingRectangle
+                        if ($r.IsEmpty -or $b.Current.IsOffscreen) { throw 'Greeting action is not visible' }
+                        # Compare the sky *inside* the dialog, excluding clocks, hover and unrelated shell content.
+                        $center = [int]($r.X + $r.Width/2)
+                        $roi = [Drawing.Rectangle]::new(($center-115),([int]$r.Y-245),230,115)
+                        Snap $name
+                        Snap "$name-sky" $roi
+                        Start-Sleep -Seconds 2
+                        Snap "$name-later"
+                        Snap "$name-later-sky" $roi
+                        $changed = (Get-FileHash "shots/$name-sky.png").Hash -ne (Get-FileHash "shots/$name-later-sky.png").Hash
+                        Write-Host "${name}: sky changed = $changed; expected $motion"
+                        if ($changed -ne $motion) { $script:issues += "${name}: unexpected sky motion" }
+                    }
+                    function Stop-Goosic { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit(10000) | Out-Null }; Start-Sleep -Seconds 1 }
+                    $script:issues = @()
+                    try {
+                        Open-Goosic Light
+                        Pair first $true
+                        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+                        $null = Expect-Card $false
+                        Start-Sleep -Milliseconds 600
+                        Snap after-escape
+                        if (-not (Test-Path $prefs) -or ((Get-Content -Raw $prefs | ConvertFrom-Json).greetedChristmas -ne 2026)) { throw 'Year was not saved after showing the greeting' }
+                        Stop-Goosic
+                        Open-Goosic Dark
+                        Start-Sleep -Seconds 4
+                        if ($null -ne (Button)) { $script:issues += 'Greeting returned on second launch' }
+                        Snap second-launch
+                        Stop-Goosic
+                        # New synthetic year/profile: one more first greeting, with Efficiency mode on.
+                        Set-Content $prefs '{"efficiencyMode":true,"window":{"X":40,"Y":40,"Width":640,"Height":640,"Maximized":false,"SidebarHidden":false}}'
+                        Open-Goosic Dark
+                        Pair narrow-still $false
+                        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                        $null = Expect-Card $false
+                        Start-Sleep -Milliseconds 600
+                        Snap after-return
+                        if ($issues.Count) { throw ($issues -join '; ') }
+                    } catch {
+                        Write-Host "Screenshot check failed: $_"
+                        if ($p -and -not $p.HasExited -and $p.MainWindowHandle -ne [IntPtr]::Zero) { try { Snap diagnostic-window } catch {} }
+                        throw
+                    } finally { Stop-Goosic }
             -   uses: actions/upload-artifact@v4
                 if: always()
                 with:
