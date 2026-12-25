@@ -573,7 +573,7 @@ impl RenderOnce for PlayerBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, TestAppContext};
+    use gpui::{Context, KeyUpEvent, Keystroke, TestAppContext};
     use std::{cell::RefCell, rc::Rc};
 
     struct ArtistLine {
@@ -627,8 +627,18 @@ mod tests {
             Some(Choice::Menu(Kind::TrackNavigation(track), _, true)) if track.video_id == "song"
         ));
         choices.borrow_mut().clear();
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
         cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.focused(cx)).is_some());
+        // Like the kit's keyboard tests, press and release Enter: GPUI maps a focused
+        // control to a click on key-up, while simulate_keystrokes only sends key-down.
         cx.simulate_keystrokes("enter");
+        assert!(choices.borrow().is_empty(), "key-down must not click");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
         cx.run_until_parked();
         assert!(matches!(
             choices.borrow().last(),
