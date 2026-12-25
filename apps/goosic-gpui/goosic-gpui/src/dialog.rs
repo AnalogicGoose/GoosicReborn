@@ -2,7 +2,7 @@
 
 mod archive;
 mod changelog;
-mod release_motion;
+mod stage;
 
 use std::rc::Rc;
 
@@ -20,8 +20,8 @@ use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::update_feed::{releases_page, FeedOffer};
 use goosic_shell_support::updates::UpdateChannel;
 use gpui::{
-    deferred, div, prelude::*, px, relative, Context, Entity, FocusHandle, ScrollHandle,
-    SharedString, Subscription, Window,
+    deferred, div, prelude::*, px, Context, Entity, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 
 use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNotes};
@@ -54,6 +54,7 @@ pub struct Dialog {
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
+    stage: crate::bleed::Bleed,
     archive_nav_focus: FocusHandle,
     archive_filter_focus: FocusHandle,
     archive_reader_focus: FocusHandle,
@@ -222,6 +223,7 @@ impl Dialog {
             scroll: ScrollHandle::new(),
             nav_scroll,
             archive,
+            stage: Default::default(),
             archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -248,7 +250,12 @@ impl Dialog {
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         let close = self.on_close.clone();
-        window.defer(cx, move |window, cx| close(window, cx));
+        let dialog = cx.entity();
+        window.defer(cx, move |window, cx| {
+            // Its pictures would stay in the window's memory after it.
+            dialog.update(cx, |dialog, cx| dialog.stage.rest(window, cx));
+            close(window, cx)
+        });
     }
 
     fn name(&self, cx: &gpui::App) -> String {

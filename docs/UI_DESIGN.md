@@ -796,14 +796,19 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   window is ready, recording it as seen only after the dialog opens. What's New stays about the
   running build. The full Changelog (Settings → General → Changelog) opens on the newest stable
   release within the active channel's filter. Opening it from What's New keeps that issue if
-  visible. One glass sheet holds a version index and one readable, scrollable edition, not a stack
-  of every release. All / Stable / Experimental remain available. A final release leads with its
-  own copy, tag-verified offline artwork when available, and numbered chapters. A historical app
-  icon is labeled as such; an edition without matching art uses type, never a substitute
-  screenshot. Experimental builds retain their complete ordinary notes and channel badge without
-  a staged presentation. Motion lifts only the inner image and first chapter accent once, never
-  the words, scroll or controls. It stops at rest and is static for reduced motion, contrast,
-  transparency or Performance mode. At narrow widths the version index becomes a horizontal strip.
+  visible. One sheet holds a version index and one readable, scrollable release, not a stack
+  of every release. All / Stable / Experimental remain available. A release stands on its own
+  colours, over the whole sheet and dark enough everywhere for white words, whatever the window's
+  appearance; nothing behind the sheet shows through it. There are no dividers, boxes or numbers. A
+  stable release opens with a wide picture whose head and foot run into the page, as an artist's
+  does, then its version, its own first line in large centred type, and its changes in one column:
+  title, the line that says what it means for the listener, then the paragraph. A remark
+  without such a line, as on what is still unchecked, keeps its place in smaller type. The picture shows what the
+  release was about, from that release, with no real song or account in it; without one the page
+  takes the icon's colours. Experimental builds keep their complete notes at one size over the same
+  colours, with no picture. Releases cross-fade when another is chosen, and at once with reduced
+  motion. The picture leaves with the scroll and fades, and the words pass under a bar of the sheet's
+  own colours. At narrow widths the version index becomes a horizontal strip.
   Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more

@@ -9,42 +9,40 @@ pub(crate) struct Showcase {
     pub(crate) image: Option<ShowcaseImage>,
 }
 
+/// A wide picture, whose edges the page carries on and whose colours it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShowcaseImage {
+    pub(crate) name: &'static str,
+    /// What is in it, said at the page's foot and to assistive technology.
     pub(crate) caption: &'static str,
-    pub(crate) is_icon: bool,
+    /// Known before it is decoded, so the words never move.
+    pub(crate) size: (u32, u32),
     pub(crate) bytes: &'static [u8],
-    pub(super) picture: Picture,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Picture {
-    Icon,
-    Player,
-    Artist,
-}
-
-const ICON: ShowcaseImage = ShowcaseImage {
-    picture: Picture::Icon,
-    is_icon: true,
-    caption: "Goosic app icon from the release archive.",
-    bytes: include_bytes!("../../../assets/release-showcase/archive-icon.png"),
+/// Also what a release with no picture of its own takes its colours from.
+pub(crate) const ICON: ShowcaseImage = ShowcaseImage {
+    name: "app-icon",
+    caption: "The Goosic icon. There is no screenshot from this release.",
+    size: (1500, 640),
+    bytes: include_bytes!("../../../assets/release-showcase/app-icon.jpg"),
 };
-const PLAYER: ShowcaseImage = ShowcaseImage {
-    picture: Picture::Player,
-    is_icon: false,
-    caption: "Full-player controls on Mac, from the 0.4.7 guide.",
-    bytes: include_bytes!("../../../assets/release-showcase/macos-transport.png"),
+const FULL_PLAYER: ShowcaseImage = ShowcaseImage {
+    name: "mac-full-player",
+    caption: "Goosic 0.4.7 on Mac. The song and its cover are made up for the picture.",
+    size: (1500, 720),
+    bytes: include_bytes!("../../../assets/release-showcase/mac-full-player.jpg"),
 };
-const ARTIST: ShowcaseImage = ShowcaseImage {
-    picture: Picture::Artist,
-    is_icon: false,
-    caption: "Artist controls on Mac. The 0.4.8 guide retained this 0.4.7 screenshot.",
-    bytes: include_bytes!("../../../assets/release-showcase/macos-artist-controls.png"),
+const MINI_PLAYER: ShowcaseImage = ShowcaseImage {
+    name: "mac-mini-player",
+    caption: "Goosic 0.4.8 on Mac. The song and its cover are made up for the picture.",
+    size: (1500, 637),
+    bytes: include_bytes!("../../../assets/release-showcase/mac-mini-player.jpg"),
 };
 
 // Any larger addition needs an explicit review of packaged size and decode memory.
-const _: () = assert!(ICON.bytes.len() + PLAYER.bytes.len() + ARTIST.bytes.len() <= 512 * 1024);
+const _: () =
+    assert!(ICON.bytes.len() + FULL_PLAYER.bytes.len() + MINI_PLAYER.bytes.len() <= 512 * 1024);
 
 /// Both the bundled channel and an exact final-version key must agree. A
 /// prerelease accidentally marked stable must never acquire the presentation.
@@ -64,8 +62,8 @@ pub(super) fn for_version(version: &str, is_stable: bool) -> Option<Showcase> {
         "0.2.8" => (Some("Search beyond the first twenty results"), Some(ICON)),
         "0.2.9" | "0.3.0" | "0.3.1" | "0.3.2" | "0.4.0" | "0.4.1" | "0.4.2" | "0.4.3" | "0.4.4"
         | "0.4.5" | "0.4.6" => (None, Some(ICON)),
-        "0.4.7" => (None, Some(PLAYER)),
-        "0.4.8" => (None, Some(ARTIST)),
+        "0.4.7" => (None, Some(FULL_PLAYER)),
+        "0.4.8" => (None, Some(MINI_PLAYER)),
         // A new stable automatically gets its own published notes and layout.
         // Never silently backfill it with another release's capture.
         _ => (None, None),
@@ -117,39 +115,21 @@ mod tests {
     }
 
     #[test]
-    fn archive_and_screenshot_media_are_not_interchangeable() {
-        let older = for_version("0.1.0", true).unwrap();
-        assert!(older.title.is_some());
-        assert_eq!(older.image.unwrap().picture, Picture::Icon);
-        assert!(older.image.unwrap().is_icon);
-        let player = for_version("0.4.7", true).unwrap().image.unwrap();
-        let artist = for_version("0.4.8", true).unwrap().image.unwrap();
-        assert!(!player.is_icon && !artist.is_icon);
-        assert_eq!(
-            (player.picture, artist.picture),
-            (Picture::Player, Picture::Artist)
-        );
-        assert!(artist.caption.contains("0.4.7"));
+    fn each_release_shows_its_own_picture() {
+        let picture = |version| for_version(version, true).unwrap().image;
+        assert_eq!(picture("0.1.0"), Some(ICON));
+        assert_eq!(picture("0.4.7"), Some(FULL_PLAYER));
+        assert_eq!(picture("0.4.8"), Some(MINI_PLAYER));
+        assert!(FULL_PLAYER.caption.contains("0.4.7"));
+        assert!(MINI_PLAYER.caption.contains("0.4.8"));
     }
 
     #[test]
-    fn pictures_have_bounded_pixel_and_file_sizes() {
-        for (image, width, height) in [
-            (ICON, 256u32, 256u32),
-            (PLAYER, 571, 235),
-            (ARTIST, 590, 284),
-        ] {
-            assert!(image.bytes.len() < 256 * 1024);
-            assert_eq!(&image.bytes[..8], b"\x89PNG\r\n\x1a\n");
-            assert_eq!(&image.bytes[12..16], b"IHDR");
-            assert_eq!(
-                u32::from_be_bytes(image.bytes[16..20].try_into().unwrap()),
-                width
-            );
-            assert_eq!(
-                u32::from_be_bytes(image.bytes[20..24].try_into().unwrap()),
-                height
-            );
+    fn pictures_are_small_and_of_the_size_they_say() {
+        for picture in [ICON, FULL_PLAYER, MINI_PLAYER] {
+            assert!(picture.bytes.len() < 256 * 1024, "{}", picture.name);
+            let decoded = image::load_from_memory(picture.bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), picture.size);
         }
     }
 }

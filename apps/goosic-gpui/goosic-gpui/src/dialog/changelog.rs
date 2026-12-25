@@ -1,16 +1,22 @@
-//! A release archive, not a wall of every document. A final release gets its own edition;
-//! an experimental build always stays a straightforward, complete text reader.
+//! A release archive. Each release is one page over its own colours, with a wide picture that runs
+//! into it, as an artist's does. An experimental build is a plain, complete text reader.
 
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
-use gpui::{img, point, FontWeight, ObjectFit, Pixels, Role, Toggled};
+use goosic_gpui_kit::themed;
+use gpui::{point, size, FontWeight, Pixels, Role, Toggled};
 
-use super::{
-    archive, channel_badge, default_channel, note_block, release_motion, release_sections,
-};
-use super::{glass_surface, releases_page, Button, ButtonStyle, ChangelogFilter, Dialog, Glass};
-use super::{Context, Radius, ReleaseNotes, Space, TextRole, Theme, Window};
-use crate::whats_new::showcase::{self, Showcase, ShowcaseImage};
+use super::stage::{self, Place};
+use super::{archive, channel_badge, default_channel};
+use super::{releases_page, Button, ButtonStyle, ChangelogFilter, Dialog};
+use super::{Block, Context, Radius, ReleaseNotes, Space, Theme, Window};
+use crate::whats_new::showcase::{self, Showcase, ShowcaseImage, ICON};
+use crate::whats_new::{ReleaseChannel, Section};
 use gpui::{div, prelude::*, px, SharedString};
+
+/// The bar over the page, which the picture's head fades out under.
+const BAR: Pixels = px(56.);
+/// The longest line of notes that is comfortable to read.
+const COLUMN: Pixels = px(600.);
 
 #[derive(Clone, Copy)]
 struct Sheet {
@@ -23,58 +29,58 @@ struct Sheet {
 
 impl Sheet {
     fn fit(view: gpui::Size<Pixels>) -> Self {
-        let width = (view.width
-            - if view.width < px(760.) {
-                px(24.)
-            } else {
-                px(72.)
-            })
-        .clamp(px(1.), px(1008.));
-        let height = (view.height
-            - if view.height < px(660.) {
-                px(24.)
-            } else {
-                px(72.)
-            })
-        .clamp(px(1.), px(800.));
+        let margin = |narrow| if narrow { px(24.) } else { px(72.) };
+        let width = (view.width - margin(view.width < px(760.))).clamp(px(1.), px(1080.));
+        let height = (view.height - margin(view.height < px(660.))).clamp(px(1.), px(820.));
         let compact = width < px(700.);
         Self {
             width,
             height,
             compact,
-            rail: if compact { px(0.) } else { px(172.) },
-            inset: if compact { Space::L } else { px(32.) },
+            rail: if compact { px(0.) } else { px(184.) },
+            inset: if compact { Space::L } else { px(40.) },
         }
     }
 
-    fn picture_height(self) -> Pixels {
-        let content = self.width - self.rail - self.inset * 2.;
-        (content * 0.46).clamp(px(70.), px(286.))
+    /// Across the whole reader, so only its head and foot have to run into the page.
+    fn picture(self, image: ShowcaseImage) -> gpui::Size<Pixels> {
+        let width = self.width - self.rail;
+        let (wide, tall) = image.size;
+        size(width, width * (tall as f32 / wide as f32))
+    }
+
+    /// Above the page's first line, for the picture's head to fade out in. Beside the rail that is
+    /// under the bar.
+    fn head(self) -> Pixels {
+        if self.compact {
+            px(32.)
+        } else {
+            BAR
+        }
     }
 }
 
-fn supporting(theme: &Theme) -> gpui::Hsla {
-    if theme.increase_contrast {
+/// White words over a release's colours, whatever the window's own appearance.
+fn over_colours(of_window: &Theme) -> Theme {
+    let mut theme = Theme::new(true);
+    theme.reduce_motion = of_window.reduce_motion;
+    theme.reduce_transparency = of_window.reduce_transparency;
+    theme.performance = of_window.performance;
+    theme.increase_contrast = of_window.increase_contrast;
+    theme.colors.text_secondary = if of_window.increase_contrast {
         theme.colors.text_primary
     } else {
-        theme.colors.text_secondary
-    }
+        gpui::white().opacity(0.82)
+    };
+    theme
 }
 
 fn small(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
-        .text_color(supporting(theme))
+        .text_color(theme.colors.text_secondary)
         .child(text.into())
-}
-
-fn paragraph(text: &str, theme: &Theme) -> gpui::Div {
-    div()
-        .text_size(px(14.))
-        .line_height(px(22.))
-        .text_color(supporting(theme))
-        .child(text.to_owned())
 }
 
 fn title(id: &'static str, content: &str, size: Pixels, level: usize) -> gpui::Stateful<gpui::Div> {
@@ -85,9 +91,14 @@ fn title(id: &'static str, content: &str, size: Pixels, level: usize) -> gpui::S
         .aria_level(level)
         .aria_label(content.to_owned())
         .text_size(size)
-        .line_height(size * 1.14)
+        .line_height(size * 1.12)
         .font_weight(FontWeight::BOLD)
         .child(content.to_owned())
+}
+
+/// The version as people read it: "0.5.0 beta 2".
+fn spoken(version: &str) -> String {
+    version.replace("-beta.", " beta ")
 }
 
 /// A release's own short first sentence makes a stronger cover than repeating its version.
@@ -110,7 +121,7 @@ fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::
     // The archived headline can include a platform. Don't lose that qualification when a
     // tagline leads the page, or repeat the exact same headline twice when no tagline exists.
     let version = if title_as_cover {
-        format!("Version {}", notes.version)
+        format!("Version {}", spoken(&notes.version))
     } else {
         notes.headline.clone()
     };
@@ -120,175 +131,217 @@ fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::
         .flex_wrap()
         .items_center()
         .gap(Space::S)
-        .child(channel_badge(notes.channel, theme))
         .child(small(version, theme).font_weight(FontWeight::SEMIBOLD))
+        .child(channel_badge(notes.channel, theme))
         .when(installed, |row| row.child(small("Installed", theme)))
 }
 
-fn media(
-    image: ShowcaseImage,
-    sheet: Sheet,
-    reveal: &release_motion::Reveal,
-    theme: &Theme,
-) -> gpui::Div {
-    // Only the inner picture moves. A caption, the reader's scroll position and the size of
-    // the frame stay fixed even while the native image cache decodes the bundled bytes.
-    let art = img(image.source()).object_fit(ObjectFit::Contain);
-    let picture = div()
-        .relative()
-        .top(px(reveal.art_rise_px))
-        .opacity(reveal.art_opacity)
-        .size_full()
-        .child(art.size_full());
-    let caption = small(image.caption, theme);
-    if image.is_icon {
-        return div()
-            .flex()
-            .items_center()
-            .gap(Space::L)
-            .child(
-                div()
-                    .size(px(92.))
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(picture),
-            )
-            .child(caption.flex_1().min_w_0());
-    }
-    let border = if theme.increase_contrast {
-        theme.colors.text_primary
-    } else {
-        theme.colors.hairline
+/// Notes at one size, with a hanging bullet so that a wrapped line lines up with the words above.
+fn block(block: &Block, text: Pixels, theme: &Theme) -> gpui::Div {
+    let line = || {
+        div()
+            .text_size(text)
+            .line_height(text * 1.54)
+            .text_color(theme.colors.text_secondary)
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(Space::S)
-        .child(
-            div()
-                .w_full()
-                .h(sheet.picture_height())
-                .flex_none()
-                .overflow_hidden()
-                .rounded(Radius::COVER)
-                .border_1()
-                .border_color(border)
-                .bg(theme.colors.background)
-                .child(picture),
-        )
-        .child(caption)
+    match block {
+        Block::Paragraph(words) => line().child(words.clone()),
+        Block::Bullet(words) => div()
+            .flex()
+            .gap(Space::S)
+            .child(line().flex_none().w(px(10.)).child("•"))
+            .child(line().flex_1().min_w_0().child(words.clone())),
+    }
 }
 
+/// The line under a chapter's title that says what it means for the listener. Release notes give
+/// one to every change, and none to a remark such as what is still unchecked.
+fn tagline(section: &Section) -> Option<(&str, &[Block])> {
+    match section.blocks.split_first()? {
+        (Block::Paragraph(line), rest) if !rest.is_empty() && line.chars().count() <= 90 => {
+            Some((line, rest))
+        }
+        _ => None,
+    }
+}
+
+fn chapter(index: usize, section: &Section, sheet: Sheet, theme: &Theme) -> gpui::Div {
+    let heading = |size: Pixels| {
+        div()
+            .id(("changelog-chapter", index))
+            .role(Role::Heading)
+            .aria_level(3)
+            .aria_label(section.title.clone())
+            .text_size(size)
+            .line_height(size * 1.2)
+            .font_weight(FontWeight::BOLD)
+            .child(section.title.clone())
+    };
+    let chapter = div().flex().flex_col();
+    match tagline(section) {
+        Some((line, rest)) => chapter
+            .gap(Space::S)
+            .child(heading(if sheet.compact { px(21.) } else { px(26.) }))
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(line.to_owned()),
+            )
+            .children(rest.iter().map(|part| block(part, px(15.), theme))),
+        None => chapter.gap(Space::XS).child(heading(px(15.))).children(
+            section
+                .blocks
+                .iter()
+                .map(|part| block(part, px(13.), theme)),
+        ),
+    }
+}
+
+/// A stable release: its picture, what it is about in a few large words, and its changes.
 fn edition(
     notes: &ReleaseNotes,
     showcase: Showcase,
+    picture: Option<gpui::AnyElement>,
     sheet: Sheet,
-    reveal: &release_motion::Reveal,
     theme: &Theme,
 ) -> gpui::Div {
     let (lead, intro) = cover_copy(notes, showcase.title);
-    let heading_size = if sheet.compact { px(28.) } else { px(36.) };
-    let cover = div()
+    let centred = || {
+        div()
+            .w_full()
+            .px(sheet.inset)
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
+    };
+    // A long introduction is instructions, which are read from the left.
+    let brief = intro.iter().map(|p| p.chars().count()).sum::<usize>() <= 320;
+    let introduction = div()
+        .w_full()
+        .max_w(COLUMN)
         .flex()
         .flex_col()
         .gap(Space::M)
-        .child(metadata(notes, lead == notes.headline, theme))
-        .child(title("changelog-cover", lead, heading_size, 2))
-        .when_some(showcase.image, |cover, image| {
-            cover.child(media(image, sheet, reveal, theme).mt(Space::S))
-        });
-
-    // Small readable chapters, not an accordion: every part of the authored document remains
-    // visible to searching eyes and to assistive technology, including limitations and caveats.
-    let chapters = notes.sections.iter().enumerate().map(|(index, section)| {
-        // The decorative rule arrives with the first chapter. Words are never hidden by motion.
-        let accent = div().w(px(24.)).h(px(2.)).bg(supporting(theme));
-        let rule = div()
-            .w_full()
-            .h(px(2.))
-            .overflow_hidden()
-            .child(accent.relative().when(index == 0, |accent| {
-                accent
-                    .top(px(reveal.chapter_rise_px))
-                    .opacity(reveal.chapter_opacity)
-            }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(Space::S)
-            .child(rule)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(Space::M)
-                    .child(
-                        small(format!("{:02}", index + 1), theme)
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        div()
-                            .id(("changelog-chapter", index))
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .aria_label(section.title.clone())
-                            .min_w_0()
-                            .text_size(px(19.))
-                            .line_height(px(25.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(section.title.clone()),
-                    ),
-            )
-            .children(section.blocks.iter().map(|block| note_block(block, theme)))
-    });
-
+        .when(!brief, |words| words.text_left())
+        .children(intro.iter().map(|words| {
+            let size = if brief { px(17.) } else { px(15.) };
+            block(&Block::Paragraph(words.clone()), size, theme)
+        }));
     div()
         .flex_none()
         .min_w_0()
         .w_full()
         .flex()
         .flex_col()
-        .gap(Space::XL)
-        .child(cover)
-        .when(!intro.is_empty(), |page| {
-            page.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::M)
-                    .children(intro.iter().map(|p| paragraph(p, theme))),
-            )
-        })
-        .when(!notes.sections.is_empty(), |page| {
-            page.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::XL)
-                    .child(small("IN THIS RELEASE", theme).font_weight(FontWeight::BOLD))
-                    .children(chapters),
-            )
-        })
+        .children(picture)
+        .child(
+            centred()
+                .relative()
+                .pt(Space::XL)
+                .gap(Space::M)
+                .child(metadata(notes, lead == notes.headline, theme).justify_center())
+                .child(
+                    title(
+                        "changelog-cover",
+                        lead,
+                        if sheet.compact { px(28.) } else { px(40.) },
+                        2,
+                    )
+                    .max_w(px(680.)),
+                )
+                .when(!intro.is_empty(), |cover| cover.child(introduction)),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(sheet.inset)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(COLUMN)
+                        .pt(px(52.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(40.))
+                        .children(
+                            notes
+                                .sections
+                                .iter()
+                                .enumerate()
+                                .map(|(index, section)| chapter(index, section, sheet, theme)),
+                        )
+                        .children(
+                            showcase
+                                .image
+                                .map(|image| small(format!("Pictured: {}", image.caption), theme)),
+                        ),
+                ),
+        )
 }
 
-/// Experimental builds never enter the presentation path, decode a showcase image, or animate.
-fn plain(notes: &ReleaseNotes, theme: &Theme) -> gpui::Div {
+/// An experimental build: every note, at one size, with nothing staged around it.
+fn plain(notes: &ReleaseNotes, sheet: Sheet, theme: &Theme) -> gpui::Div {
     div()
         .w_full()
         .flex_none()
+        .px(sheet.inset)
         .flex()
-        .flex_col()
-        .gap(Space::L)
-        .child(metadata(notes, true, theme))
-        .child(title(
-            "changelog-document-title",
-            &notes.headline,
-            px(22.),
-            2,
-        ))
-        .children(notes.intro.iter().map(|p| paragraph(p, theme)))
-        .children(release_sections(notes, theme))
+        .justify_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(COLUMN)
+                .pt(Space::XL)
+                .flex()
+                .flex_col()
+                .gap(Space::XL)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Space::M)
+                        .child(metadata(notes, true, theme))
+                        .child(title(
+                            "changelog-document-title",
+                            &notes.headline,
+                            px(28.),
+                            2,
+                        ))
+                        .children(
+                            notes.intro.iter().map(|words| {
+                                block(&Block::Paragraph(words.clone()), px(15.), theme)
+                            }),
+                        ),
+                )
+                .children(notes.sections.iter().enumerate().map(|(index, section)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Space::XS)
+                        .child(
+                            div()
+                                .id(("changelog-chapter", index))
+                                .role(Role::Heading)
+                                .aria_level(3)
+                                .aria_label(section.title.clone())
+                                .text_size(px(15.))
+                                .line_height(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(section.title.clone()),
+                        )
+                        .children(
+                            section
+                                .blocks
+                                .iter()
+                                .map(|part| block(part, px(13.), theme)),
+                        )
+                })),
+        )
 }
 
 impl Dialog {
@@ -338,8 +391,8 @@ impl Dialog {
             .items_center()
             .gap(px(2.))
             .p(px(3.))
-            .rounded(Radius::CONTROL)
-            .bg(theme.colors.fill)
+            .rounded_full()
+            .bg(theme.colors.fill_strong)
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(theme.colors.text_primary))
@@ -384,8 +437,8 @@ impl Dialog {
                             .aria_size_of_set(ChangelogFilter::ALL.len())
                             .when(active && focused, |r| r.aria_active_descendant())
                             .h(px(28.))
-                            .px(Space::S)
-                            .rounded(Radius::SIDEBAR_ROW)
+                            .px(Space::M)
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .cursor_pointer()
@@ -396,7 +449,7 @@ impl Dialog {
                                     .text_color(theme.colors.text_primary)
                             })
                             .when(!active, |r| {
-                                r.text_color(supporting(theme))
+                                r.text_color(theme.colors.text_secondary)
                                     .hover(|style| style.bg(theme.colors.fill_hover))
                             })
                             .on_click(move |_, window, cx| {
@@ -474,25 +527,26 @@ impl Dialog {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .min_h(px(34.))
+                    .h(px(32.))
                     .px(Space::M)
-                    .py(Space::XS)
                     .rounded(Radius::SIDEBAR_ROW)
                     .cursor_pointer()
                     .when(active, |r| {
                         r.bg(theme.colors.selection)
                             .font_weight(FontWeight::SEMIBOLD)
                     })
+                    // Stable releases are the ones to find; the builds between them step back.
+                    .when(
+                        !active && release.channel == ReleaseChannel::Experimental,
+                        |r| r.text_color(theme.colors.text_secondary),
+                    )
                     .when(!active, |r| r.hover(|s| s.bg(theme.colors.fill_hover)))
                     .child(
                         div()
                             .text_size(px(13.))
                             .line_height(px(18.))
-                            .child(release.version.clone()),
+                            .child(spoken(&release.version)),
                     )
-                    .when(a.filter == ChangelogFilter::All && !sheet.compact, |r| {
-                        r.child(small(release.channel.label(), theme))
-                    })
                     .on_click(move |_, window, cx| {
                         let _ = dialog.update(cx, |dialog, cx| {
                             window.focus(&dialog.archive_nav_focus, cx);
@@ -501,32 +555,29 @@ impl Dialog {
                     })
             }));
         div()
+            .relative()
             .flex_none()
             .flex()
-            .gap(Space::XS)
-            .bg(theme.colors.fill)
             .when(sheet.compact, |r| {
-                r.w_full()
-                    .h(px(52.))
-                    .flex_row()
-                    .items_center()
-                    .px(Space::S)
-                    .border_b_1()
-                    .border_color(theme.colors.hairline)
+                r.w_full().h(px(48.)).flex_row().items_center().px(Space::S)
             })
             .when(!sheet.compact, |r| {
                 r.w(sheet.rail)
                     .min_h_0()
                     .flex_col()
-                    .p(Space::S)
-                    .border_r_1()
-                    .border_color(theme.colors.hairline)
-                    .rounded_bl(Radius::POPOVER)
+                    .px(Space::S)
+                    .pb(Space::S)
+                    // One step darker than the page, as the sidebar is.
+                    .rounded_l(Radius::POPOVER)
+                    .bg(gpui::black().opacity(0.2))
                     .child(
-                        small("Versions", theme)
-                            .font_weight(FontWeight::SEMIBOLD)
+                        div()
+                            .flex_none()
+                            .h(BAR)
                             .pl(Space::M)
-                            .pt(Space::S),
+                            .flex()
+                            .items_center()
+                            .child(title("changelog-title", "Changelog", px(19.), 1)),
                     )
             })
             .child(index)
@@ -550,83 +601,164 @@ impl Dialog {
     }
 
     pub(super) fn render_changelog(
-        &self,
+        &mut self,
         shown: f32,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = over_colours(theme);
+        let sheet = Sheet::fit(window.viewport_size());
+        let notes = self.archive.as_ref().and_then(|archive| archive.current());
+        let showcase = notes.and_then(showcase::for_release);
+        let own = showcase.and_then(|showcase| showcase.image);
+        let image = own.unwrap_or(ICON);
+        self.stage
+            .show_bundled((image.name, image.bytes), |d| &mut d.stage, window, cx);
+        let place = Place {
+            sheet: size(sheet.width, sheet.height),
+            left: sheet.rail,
+            // Under the title, the controls and the versions when they are above the page.
+            top: sheet.head() + if sheet.compact { px(136.) } else { px(0.) },
+            size: sheet.picture(image),
+        };
+        let kept = if own.is_some() {
+            stage::kept(-self.scroll.offset().y, place.size.height)
+        } else {
+            0.
+        };
+        stage::make(&mut self.stage, place, kept, window, cx);
+        let colours = || stage::colours(&self.stage, place.sheet, kept, &theme);
+        // It fades as it goes, as an artist's does, and is never drawn as high as the sheet's
+        // rounded corners, which would not cut it.
+        let above = if sheet.compact {
+            -sheet.head()
+        } else {
+            -self.scroll.offset().y - BAR + Radius::POPOVER
+        };
+        let picture = own.map(|image| {
+            div()
+                .id("changelog-picture")
+                .debug_selector(|| "changelog-picture".to_owned())
+                .role(Role::Image)
+                .aria_label(image.caption)
+                .flex_none()
+                .w(place.size.width)
+                .h(place.size.height)
+                .relative()
+                .opacity(kept)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(above)
+                        .w_full()
+                        .h((place.size.height * 1.3 - above).max(px(0.)))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .top(-above)
+                                .child(self.stage.picture((place.size.width, place.size.height))),
+                        ),
+                )
+                .into_any_element()
+        });
+
         let archive = self
             .archive
             .as_ref()
             .expect("history is created before opening the archive");
-        let notes = archive.current();
-        let showcase = notes.and_then(showcase::for_release);
-        let stable = notes
-            .zip(showcase.as_ref())
-            .filter(|(n, s)| s.image.is_some() || !n.sections.is_empty())
-            .map(|(n, _)| n.version.as_str());
-        let reveal = release_motion::reveal(stable, theme, window, cx);
-        let sheet = Sheet::fit(window.viewport_size());
         let content = match (notes, showcase) {
-            (Some(notes), Some(showcase)) => edition(notes, showcase, sheet, &reveal, theme),
-            (Some(notes), None) => plain(notes, theme),
-            (None, _) => paragraph("No releases in this channel.", theme),
+            (Some(notes), Some(showcase)) => edition(notes, showcase, picture, sheet, &theme),
+            (Some(notes), None) => plain(notes, sheet, &theme),
+            (None, _) => div()
+                .p(sheet.inset)
+                .child(small("No releases in this channel.", &theme)),
         };
         let url = releases_page(default_channel(self.state.read(cx)));
-        let n = archive.visible.len();
-        let label = if n == 1 {
-            "1 release".to_owned()
-        } else {
-            format!("{n} releases")
-        };
-        let group_title = div()
-            .min_w_0()
-            .flex()
-            .items_baseline()
-            .gap(Space::S)
-            .child(title("changelog-title", "Changelog", px(19.), 1))
-            .child(small(label, theme));
-        let filters = self
-            .release_filters(archive.filter, theme, window, cx)
-            .into_any_element();
-        let actions = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(Space::S)
-            .child(
-                Button::new("changelog-github", "GitHub")
-                    .on_click(move |_, _, cx| cx.open_url(url)),
-            )
-            .child(
-                Button::new("changelog-done", "Done")
-                    .style(ButtonStyle::Primary)
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
-            );
-        let toolbar = div()
+        let controls = div()
             .flex()
             .items_center()
             .gap(Space::S)
             .when(sheet.compact, |bar| bar.w_full().justify_between())
             .when(sheet.width < px(388.), |bar| bar.flex_col().items_start())
-            .child(filters)
-            .child(actions);
-        let header = div()
+            .child(self.release_filters(archive.filter, &theme, window, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(Space::S)
+                    .child(
+                        Button::new("changelog-github", "GitHub")
+                            .on_click(move |_, _, cx| cx.open_url(url)),
+                    )
+                    .child(
+                        Button::new("changelog-done", "Done")
+                            .style(ButtonStyle::Primary)
+                            .on_click(
+                                cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
+                            ),
+                    ),
+            );
+        // Words go under the bar as they scroll. It is the sheet's own colours again, so that
+        // nothing marks where it ends, and it lets the picture's head show until then.
+        let under = (-self.scroll.offset().y / px(28.)).clamp(0., 1.);
+        let bar = div().absolute().top_0().left_0().w_full().h(BAR).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .opacity(under)
+                .child(colours().left(-sheet.rail)),
+        );
+        let reader = div()
+            .id("changelog-list")
+            .role(Role::Group)
+            .aria_label(notes.map_or_else(
+                || "Release notes".into(),
+                |r| format!("Release notes for {}", r.version),
+            ))
+            .aria_description("Use the arrow or Page Up and Page Down keys to scroll.")
+            .track_focus(&self.archive_reader_focus)
+            .track_scroll(&self.scroll)
+            .size_full()
+            .overflow_y_scroll()
+            .pt(sheet.head())
+            .pb(px(56.))
+            .on_key_down(cx.listener(|dialog, event: &gpui::KeyDownEvent, _, cx| {
+                if !event.keystroke.modifiers.modified() && dialog.page_notes(&event.keystroke.key)
+                {
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(content);
+        // Drawn over the page rather than around it, so that it takes no room from the picture.
+        let ring = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(Radius::POPOVER)
+            .border_2()
+            .border_color(theme.colors.text_primary);
+        let reading =
+            self.archive_reader_focus.is_focused(window) && window.last_input_was_keyboard();
+        let reader = div()
             .relative()
-            .flex_none()
-            .flex()
-            .gap(Space::S)
-            .px(Space::L)
-            .py(Space::M)
-            .border_b_1()
-            .border_color(theme.colors.hairline)
-            .when(sheet.compact, |h| h.flex_col())
-            .when(!sheet.compact, |h| h.items_center().justify_between())
-            .child(group_title)
-            .child(toolbar);
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(reader)
+            .when(!sheet.compact, |r| r.child(bar))
+            .when(reading, |r| r.child(ring));
+        let index = self.release_index(archive, sheet, &theme, window, cx);
 
-        div()
+        let card = div()
             .id("dialog")
             .debug_selector(|| "changelog-sheet".to_owned())
             .role(Role::Dialog)
@@ -638,6 +770,7 @@ impl Dialog {
             .w(sheet.width)
             .h(sheet.height)
             .rounded(Radius::POPOVER)
+            .shadow_2xl()
             .flex()
             .flex_col()
             .text_color(theme.colors.text_primary)
@@ -661,53 +794,39 @@ impl Dialog {
                 }
                 cx.stop_propagation();
             }))
-            .child(glass_surface(Glass::Card, theme))
-            .child(header)
-            .child(
+            .child(colours());
+        let body = div().relative().flex_1().min_h_0().flex();
+        let card = if sheet.compact {
+            card.child(
                 div()
                     .relative()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_none()
+                    .p(Space::M)
                     .flex()
-                    .when(sheet.compact, |r| r.flex_col())
-                    .when(!sheet.compact, |r| r.flex_row())
-                    .child(self.release_index(archive, sheet, theme, window, cx))
-                    .child(
-                        div()
-                            .id("changelog-list")
-                            .role(Role::Group)
-                            .aria_label(notes.map_or_else(
-                                || "Release notes".into(),
-                                |r| format!("Release notes for {}", r.version),
-                            ))
-                            .aria_description(
-                                "Use the arrow or Page Up and Page Down keys to scroll.",
-                            )
-                            .track_focus(&self.archive_reader_focus)
-                            .track_scroll(&self.scroll)
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .focus_visible(|s| s.border_color(theme.colors.text_primary))
-                            .px(sheet.inset)
-                            .pt(if sheet.compact { Space::L } else { Space::XL })
-                            .pb(px(40.))
-                            .on_key_down(cx.listener(
-                                |dialog, event: &gpui::KeyDownEvent, _, cx| {
-                                    if !event.keystroke.modifiers.modified()
-                                        && dialog.page_notes(&event.keystroke.key)
-                                    {
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .child(content),
-                    ),
+                    .flex_col()
+                    .gap(Space::S)
+                    // Clear of the window's own buttons, which are over this corner on a Mac.
+                    .child(title("changelog-title", "Changelog", px(19.), 1).text_center())
+                    .child(controls),
             )
+            .child(body.flex_col().child(index).child(reader))
+        } else {
+            // Last, to lie over the page, and first in the tab order all the same: the sheet's
+            // own actions see to that.
+            card.child(body.flex_row().child(index).child(reader))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h(BAR)
+                        .px(Space::L)
+                        .flex()
+                        .items_center()
+                        .child(controls),
+                )
+        };
+        themed(theme.clone(), card)
     }
 }
 
@@ -725,8 +844,31 @@ mod tests {
             let s = Sheet::fit(size(px(width), px(height)));
             assert!(s.width < px(width) && s.height < px(height));
             assert_eq!(s.compact, width < 700.);
-            assert!(s.picture_height() > px(0.) && s.picture_height() <= px(286.));
+            // The words are seen under it before anything is scrolled.
+            for image in [ICON, showcase_image("0.4.7"), showcase_image("0.4.8")] {
+                let tall = s.head() + s.picture(image).height;
+                assert!(tall > px(0.) && tall < s.height * 0.75, "{width}x{height}");
+            }
         }
+    }
+
+    fn showcase_image(version: &str) -> ShowcaseImage {
+        let notes = crate::whats_new::all();
+        let notes = notes.iter().find(|n| n.version == version).unwrap();
+        showcase::for_release(notes).unwrap().image.unwrap()
+    }
+
+    #[test]
+    fn a_change_has_a_tagline_and_a_remark_does_not() {
+        let notes = crate::whats_new::parse(
+            "1.2.3",
+            crate::whats_new::ReleaseChannel::Stable,
+            "# Goosic 1.2.3\n\n## A change\n\nIn a few words.\n\nAnd then in full.\n\n\
+             ## Linux\n\nOne paragraph, and nothing after it.",
+        );
+        assert_eq!(tagline(&notes.sections[0]).unwrap().0, "In a few words.");
+        assert!(tagline(&notes.sections[1]).is_none());
+        assert_eq!(spoken("0.5.0-beta.2"), "0.5.0 beta 2");
     }
 
     #[test]
@@ -777,6 +919,10 @@ mod tests {
         let bounds = cx.debug_bounds("changelog-sheet").unwrap();
         assert!(bounds.size.width < px(552.) && bounds.size.height < px(560.));
         assert!(cx.debug_bounds("changelog-cover").is_some());
+        // The title is under the picture, which runs across the sheet.
+        let picture = cx.debug_bounds("changelog-picture").unwrap();
+        assert_eq!(picture.size.width, bounds.size.width);
+        assert!(cx.debug_bounds("changelog-cover").unwrap().top() >= picture.bottom());
 
         // The release list is one stop. Tab moves into the notes and then wraps to the filter.
         cx.simulate_keystrokes("tab");
@@ -795,6 +941,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("changelog-document-title").is_some());
         assert!(cx.debug_bounds("changelog-cover").is_none());
+        assert!(cx.debug_bounds("changelog-picture").is_none());
         assert_eq!(dialog.read_with(cx, |d, _| d.scroll.offset().y), px(0.));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
