@@ -17,7 +17,7 @@ use gpui::{
     FontWeight, Pixels, Subscription, Task, Window,
 };
 
-use crate::bleed::{Bleed, FIELD_FRAME};
+use crate::bleed::{Bleed, Cut, FIELD_FRAME};
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::Kind;
@@ -319,8 +319,13 @@ impl Render for FullPlayer {
         theme.colors.text_tertiary = gpui::white().opacity(0.55);
         let song = self.player.read(cx).song.clone();
         let url = song.as_ref().and_then(|song| song.thumbnail.clone());
-        self.cover
-            .show(url.as_deref(), |full| &mut full.cover, window, cx);
+        self.cover.show(
+            url.as_deref(),
+            Cut::Edges,
+            |full| &mut full.cover,
+            window,
+            cx,
+        );
         let still = theme.reduce_motion || theme.performance || !window.is_window_active();
         let moving = self.wander(still || !self.cover.has_motion(), cx);
 
