@@ -33,11 +33,11 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cinematic-poster.webp" />
-    <img src="assets/readme/cinematic.webp" alt="Silent Goosic promotional visualization: original dusk and tide album artwork melts into a designed album page, a translucent floating mini player and the Goosic icon." width="100%" />
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/desktop-film-poster.webp" />
+    <img src="assets/readme/desktop-film.webp" alt="Music, closer: an editorial Goosic commercial featuring authentic macOS artist and player controls, floating playback controls, Mac and Windows stable and Linux experimental availability, and the Goosic app icon." width="100%" />
   </picture>
   <br />
-  <sub>Promotional visualization &#x2014; fictional album art and song metadata, not a live app recording. <a href="assets/readme/cinematic-poster.webp">View a still</a> &middot; <a href="assets/readme/cinematic.md">About the animation</a></sub>
+  <sub>Promotional edit of real macOS archive stills &#x2014; personal data and media thumbnails omitted; not live app footage. <a href="assets/readme/desktop-film-poster.webp">View a still</a> &middot; <a href="assets/readme/desktop-film.md">About the film</a></sub>
 </p>
 
 <table>
