@@ -208,5 +208,11 @@ xattr -cr "$app"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-ditto -c -k --keepParent "$app" "$dist/$name.zip"
+# Without --norsrc and --noextattr, ditto keeps attributes that xattr cannot clear, such as macOS's
+# own com.apple.provenance, as ._ files. unzip writes those into the app, which breaks its seal.
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$dist/$name.zip"
+# What is handed out is the ZIP, so the app that comes out of it is what has to verify.
+mkdir "$stage/unpacked"
+unzip -q "$dist/$name.zip" -d "$stage/unpacked"
+codesign --verify --deep --strict "$stage/unpacked/Goosic.app"
 echo "Packaged $dist/$name.zip"
