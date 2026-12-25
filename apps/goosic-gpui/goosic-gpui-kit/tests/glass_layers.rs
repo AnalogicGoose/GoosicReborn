@@ -98,3 +98,17 @@ fn the_player_keeps_its_layer_whatever_the_page_scrolls_beneath_it() {
         assert_eq!(layers, [1, 1], "a row at {y}");
     }
 }
+
+/// A page looks the same on every system, so its buttons are plain whoever draws the glass.
+#[test]
+fn only_what_floats_over_the_page_is_glass() {
+    for native in [true, false] {
+        let mut scene = Scene::default();
+        let button = area(300., 200., 150., 34.);
+        scene.insert_primitive(quad(window()));
+        assert!(scene.is_button_in_page(button, true, 1.));
+        scene.insert_primitive(glass(area(250., 720., 700., 60.), native));
+        // One over the player, or in a menu, is glass.
+        assert!(!scene.is_button_in_page(button, true, 1.));
+    }
+}

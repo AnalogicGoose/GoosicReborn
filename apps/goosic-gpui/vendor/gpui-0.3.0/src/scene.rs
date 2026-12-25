@@ -99,10 +99,11 @@ impl Scene {
     }
 
     /// Whether a glass about to be painted belongs to a button that scrolls with the page: one
-    /// painted before any glass the platform draws. It is part of the page then, and drawn as such.
-    /// A view would follow the page a frame late, and with one in the page, whatever scrolls
-    /// beneath the glass over the page would lie in a layer of its own or not from one frame to the
-    /// next, and that glass would be taken down and put up again each time, which is seen.
+    /// painted before any other glass. It is part of the page then, and drawn as such on every
+    /// system. Of the platform's glass, a view would follow the page a frame late, and with one in
+    /// the page, whatever scrolls beneath the glass over the page would lie in a layer of its own or
+    /// not from one frame to the next, and that glass would be taken down and put up again each
+    /// time, which is seen.
     pub fn is_button_in_page(
         &self,
         shape: Bounds<ScaledPixels>,
@@ -111,7 +112,7 @@ impl Scene {
     ) -> bool {
         let small = ScaledPixels(SMALL_GLASS * scale);
         (button || shape.size.width <= small && shape.size.height <= small)
-            && !self.glasses.iter().any(|glass| glass.native)
+            && self.glasses.is_empty()
     }
 
     /// Whether anything painted after `from` and before `to` shows within `area`.

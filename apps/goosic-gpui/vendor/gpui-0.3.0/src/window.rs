@@ -5497,13 +5497,12 @@ impl Window {
             return;
         }
         let shape = self.snap_bounds(bounds);
-        // With the platform's glass there is no other: this renderer's own is never started. A
-        // button in the page is a plain translucent fill there.
+        // A button in the page is a plain translucent fill, whoever draws the glass.
         let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
         let is_small = shape.size.width <= small && shape.size.height <= small;
         let native = crate::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed);
         let scale = self.scale_factor();
-        if native && self.next_frame.scene.is_button_in_page(shape, params.button, scale) {
+        if self.next_frame.scene.is_button_in_page(shape, params.button, scale) {
             let (fill, edge) = if params.dark_tint { (1., 0.12) } else { (0., 0.07) };
             let radius = corner_radius.min(bounds.size.width / 2.).min(bounds.size.height / 2.);
             self.paint_quad(crate::quad(
@@ -5516,6 +5515,7 @@ impl Window {
             ));
             return;
         }
+        // With the platform's glass there is no other: this renderer's own is never started.
         if native {
             let window = Bounds {
                 origin: point(ScaledPixels(0.), ScaledPixels(0.)),
@@ -5534,8 +5534,7 @@ impl Window {
             return;
         }
         // Its place in the drawing order comes from these bounds, and glasses that share a place
-        // are drawn together. A small button's shadow is too faint to order anything by, and a
-        // page of shelves has two on each.
+        // are drawn together. A small button's shadow is too faint to order anything by.
         let margin = if is_small {
             ScaledPixels(0.)
         } else {
