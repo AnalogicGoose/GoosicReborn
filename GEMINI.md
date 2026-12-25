@@ -22,3 +22,6 @@ time.
 Know your lane before you start (AGENTS.md, section 10). Features go into `development`, which is
 always open. Fixes to the version being released go into `release/<x.y>`, on a branch cut from it,
 never from `development`. Only the user may approve an override.
+
+Hunting for bugs (AGENTS.md, section 11): finish the fixes you have open before looking for more,
+and close an issue only with a comment that names the fix, its test and the version that has it.

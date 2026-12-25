@@ -36,6 +36,8 @@ touch anything:
    Fixes to the version being released go into `release/<x.y>`, on a branch cut from it, and are
    carried into `development` by a workflow. Scripts check both, and the waits before a release;
    only the user may approve an override. Section 10 of `AGENTS.md` has the rules.
-7. **`make test` must pass**, and CI repeats it on Linux, macOS, and Windows. Code behind a
+7. **Finish a fix before finding another bug, and close an issue only with its proof.** Section 11
+   of `AGENTS.md` has the rules for bug hunts.
+8. **`make test` must pass**, and CI repeats it on Linux, macOS, and Windows. Code behind a
    `#if` is invisible to the compiler you are running, so a green local build proves less
    than it looks.
