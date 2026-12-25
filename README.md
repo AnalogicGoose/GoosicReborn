@@ -31,6 +31,15 @@
 
 ## Preview
 
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/showcase-poster.webp" />
+    <img src="assets/readme/showcase.webp" alt="Animated Goosic product showcase: the app icon flows into an artist-page detail and then the full player's playback controls. Real macOS imagery from releases 0.4.8 and 0.4.7." width="100%" />
+  </picture>
+  <br />
+  <sub>Animated product showcase with macOS archive imagery &middot; <a href="assets/readme/showcase-poster.webp">View a still</a> &middot; <a href="assets/readme/showcase.md">Image sources</a></sub>
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center">
