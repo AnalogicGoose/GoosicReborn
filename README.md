@@ -61,19 +61,19 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.8** (macOS and Windows) &#x2014; a mini player that floats above your other windows, recovery for songs that stall, a queue that survives a restart, and steadier lyrics.
-- **Latest experimental:** **0.5.0 beta 2** (macOS, Windows, and Linux) &#x2014; one new app on all three, now lighter on power, with an optional Performance mode and working top-bar buttons on Windows.
+- **Latest experimental:** **0.5.0 beta 3** (macOS, Windows, and Linux) &#x2014; one new app on all three, with pages in the colors of their covers, a new Changelog, and music that keeps playing with the window closed on Windows and Linux.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 2](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.2) (not in stable releases yet) |
+| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 3](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.3) (not in stable releases yet) |
 
 To run the experimental Linux AppImage:
 
 ```sh
-chmod +x Goosic-0.5.0-beta.2-linux-x86_64.AppImage
-./Goosic-0.5.0-beta.2-linux-x86_64.AppImage
+chmod +x Goosic-0.5.0-beta.3-linux-x86_64.AppImage
+./Goosic-0.5.0-beta.3-linux-x86_64.AppImage
 ```
 
 <details>
