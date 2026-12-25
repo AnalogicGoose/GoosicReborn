@@ -13,7 +13,6 @@ final class ChristmasGreetingNativeUITests: XCTestCase {
         print("QA system reduce motion: \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion); low power: \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
         XCTAssertFalse(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Do not claim normal motion while system accessibility requests stillness")
         XCTAssertFalse(ProcessInfo.processInfo.isLowPowerModeEnabled, "Normal animation requires Low Power off")
-        app.launchEnvironment["GOOSIC_GREETING_QA"] = "1"
         app.launch()
         app.activate()
         let back = app.buttons["Back to the Music"].firstMatch
@@ -72,7 +71,6 @@ final class ChristmasGreetingNativeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.25)
         let b = sheet.screenshot()
         attach(b, "\(name)-later")
-        if let info = try? String(contentsOfFile: "/tmp/goosic-qa-foreground.log", encoding: .utf8) { print("QA view: \(info)") }
         let lhs = try sky(a), rhs = try sky(b)
         let changed = zip(lhs, rhs).reduce(0) { n, v in n + (abs(Int(v.0) - Int(v.1)) > 3 ? 1 : 0) }
         print("\(name): \(changed) significantly changed sky channels of \(lhs.count)")

@@ -10,20 +10,11 @@ permissions:
   contents: read
 jobs:
   native:
-    name: Native Mac (${{ matrix.variant }})
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [before, after]
-    env:
-      QA_VARIANT: ${{ matrix.variant }}
+    name: Verify the original native Mac greeting
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - name: Fetch the original PR tree for the before comparison
-        if: matrix.variant == 'before'
-        run: git fetch --no-tags --depth=1 origin 48335aefcea9306b62769990422e0a56d2ba197b
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
@@ -64,37 +55,6 @@ jobs:
           assert txt.count(before) == 1
           txt = txt.replace(before, "      - path: ../../apps/goosic-swift/Sources/GoosicSwift/Resources/Christmas.heic\n        buildPhase: resources\n")
           p.write_text(txt)
-          # The before job exercises the original application; the after job exercises the candidate.
-          import os, subprocess
-          baseline = os.environ["QA_VARIANT"] == "before"
-          if baseline:
-              file = Path("Tests/ChristmasGreetingNativeUITests.swift")
-              s = file.read_text()
-              old = 'try expectScene(sheet, name: "automatic", moving: true)'
-              assert s.count(old) == 1
-              file.write_text(s.replace(old, 'try expectScene(sheet, name: "automatic", moving: false)'))
-          # Capture actual foreground/power/clock facts in this throwaway host only.
-          source = Path("../../apps/goosic-swift/Sources/GoosicSwift/Platform/macOS/NativeMacChristmasGreeting.swift")
-          original = "48335aefcea9306b62769990422e0a56d2ba197b"
-          code = subprocess.check_output(["git","show", original + ":apps/goosic-swift/Sources/GoosicSwift/Platform/macOS/NativeMacChristmasGreeting.swift"],text=True) if baseline else source.read_text()
-          old = '        .accessibilityIdentifier("christmas.greeting")'
-          assert code.count(old) == 1
-          diag = r'''
-                  .task {
-                      guard ProcessInfo.processInfo.environment["GOOSIC_GREETING_QA"] == "1" else { return }
-                      var lines = ""
-                      for _ in 0..<3 {
-                          let key = NSApp.keyWindow
-                          lines += "activity=\(activity) reduce=\(reduceMotion) moving=\(moving) lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) appActive=\(NSApp.isActive) sheetKey=\(key?.sheetParent != nil) art=\(Self.picture != nil) elapsed=\(clock.evidenceSeconds)\n"
-                          try? lines.write(toFile: "/tmp/goosic-qa-foreground.log", atomically: true, encoding: .utf8)
-                          try? await Task.sleep(for: .milliseconds(450))
-                          if Task.isCancelled { break }
-                      }
-                  }'''
-          if not baseline:
-              diag = diag.replace(r'activity=\(activity)',r'windowForeground=\(foreground)')
-          code = code.replace(old, old + diag).replace("    private var last: Date?", "    var evidenceSeconds: Double { passed }\n    private var last: Date?")
-          source.write_text(code)
           PY
           xcodegen generate
           grep -q 'Christmas.heic in Resources' GoosicMacUITests.xcodeproj/project.pbxproj
@@ -117,6 +77,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-${{ matrix.variant }}-screenshots
+          name: mac-final-screenshots
           path: ${{ runner.temp }}/greeting-mac-pictures
           if-no-files-found: warn
