@@ -805,6 +805,18 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   motion. The picture leaves with the scroll and fades, and the words pass under a bar of the sheet's
   own colours. At narrow widths the version index becomes a horizontal strip.
   Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
+- **Christmas greeting:** Goosic says Merry Christmas over the whole window, once a year, from
+  December 24 to 26 by the listener's own calendar (`christmas` in `goosic-shell-support`). It opens
+  as the window does, or as it is come back to, and only when no dialog, menu or full player is open;
+  what is open is let finish, so it follows What's New and never lies over it. Music goes on beneath
+  it. Escape, Return or its one button ends it. Afterwards Settings › General offers it again until
+  Twelfth Night, and in debug mode on any day. The scene is night in either appearance, as the full
+  player is: a bauble in the icon's blue with its play mark, on a frosted bough hung from the window's
+  top edge, with snow and lights that swell slowly and never blink. The words stand below the baubles
+  at every window size, at the app's own type and never a decorative one, and no light lies behind
+  them. Snow and lights hold still under reduced motion, in Performance mode and while another window
+  is active, and nothing under the greeting is drawn while it is up. The picture is Goosic's own;
+  `tools/christmas-artwork` makes it.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The
