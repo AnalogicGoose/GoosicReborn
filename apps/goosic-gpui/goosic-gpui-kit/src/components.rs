@@ -972,6 +972,9 @@ impl RenderOnce for Card {
         };
         // The Mac shrinks the whole card; a cover this large needs less to say as much.
         let scale = touch.scale(0.96);
+        // White on a dark disc in either theme, as over a song's artwork: a cover can be any colour,
+        // and the page's own fill is too light to be seen on one.
+        let disc = gpui::black().opacity(if theme.reduce_transparency { 1. } else { 0.55 });
         let badge = self
             .badge
             .filter(|_| touch.hover > 0. && !self.round)
@@ -986,11 +989,13 @@ impl RenderOnce for Card {
                     .justify_center()
                     .rounded_full()
                     .opacity(touch.hover)
-                    .child(glass_surface(Glass::Control, &theme))
+                    .bg(disc)
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.14))
                     .child(pressed_glyph(
                         which,
                         px(18.),
-                        theme.colors.text_primary,
+                        gpui::white(),
                         0.7 + 0.3 * touch.hover,
                         1.,
                     ))

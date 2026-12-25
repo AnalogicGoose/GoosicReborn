@@ -75,3 +75,40 @@ fn glass_the_renderer_draws_stays_in_the_page() {
     });
     assert_eq!(layers, [0, 1]);
 }
+
+/// Glass that changes layer is taken down and put up again by macOS, which is seen.
+#[test]
+fn the_player_keeps_its_layer_whatever_the_page_scrolls_beneath_it() {
+    let wide = area(300., 200., 150., 34.);
+    for y in [0., 300., 690., 740.] {
+        let layers = layers(|scene| {
+            scene.insert_primitive(quad(window()));
+            // The page's own buttons, however wide, are no glass of the platform's.
+            assert!(scene.is_button_in_page(area(300., 200., 34., 34.), false, 1.));
+            assert!(scene.is_button_in_page(wide, true, 1.));
+            assert!(!scene.is_button_in_page(wide, false, 1.));
+            scene.insert_primitive(quad(wide));
+            scene.insert_primitive(quad(area(250., y, 700., 50.)));
+            scene.insert_primitive(glass(area(0., 0., 212., 800.), true));
+            // Over the sidebar a button is glass again.
+            assert!(!scene.is_button_in_page(wide, true, 1.));
+            scene.insert_primitive(quad(area(20., 100., 100., 20.)));
+            scene.insert_primitive(glass(area(250., 720., 700., 60.), true));
+        });
+        assert_eq!(layers, [1, 1], "a row at {y}");
+    }
+}
+
+/// A page looks the same on every system, so its buttons are plain whoever draws the glass.
+#[test]
+fn only_what_floats_over_the_page_is_glass() {
+    for native in [true, false] {
+        let mut scene = Scene::default();
+        let button = area(300., 200., 150., 34.);
+        scene.insert_primitive(quad(window()));
+        assert!(scene.is_button_in_page(button, true, 1.));
+        scene.insert_primitive(glass(area(250., 720., 700., 60.), native));
+        // One over the player, or in a menu, is glass.
+        assert!(!scene.is_button_in_page(button, true, 1.));
+    }
+}

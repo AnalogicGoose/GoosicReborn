@@ -658,7 +658,52 @@ const GoosicPersonalCatalog = (() => {
     return null;
   }
 
-  function trackPage(json, browseId, title, isContinuation) {
+  // GPUI displays the decoded picture in its own aspect. A track list can offer an actual
+  // YouTube Music square cover and a larger video still together; do not choose by area alone.
+  // Only use a square picture supplied by the official music artwork CDN in this response.
+  function artworkHost(thumbnail, suffix) {
+    try {
+      const parsed = new URL(thumbnail.url);
+      return parsed.protocol === "https:" &&
+        (parsed.hostname === suffix || parsed.hostname.endsWith("." + suffix));
+    } catch (_) { return false; }
+  }
+
+  function squareMusicCover(thumbnails) {
+    return largestUrl(thumbnails.filter(t => Number.isFinite(t.width) && t.width > 0 &&
+      t.width === t.height &&
+      (artworkHost(t, "googleusercontent.com") || artworkHost(t, "ggpht.com"))));
+  }
+
+  function gpuiTrackArtwork(row, mapped, browseId, headerThumbnails, isContinuation) {
+    // Do not replace explicitly selected video versions, even if their row offers a square image.
+    const endpoint = row.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]
+      ?.navigationEndpoint?.watchEndpoint;
+    const overlay = row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+      ?.playNavigationEndpoint?.watchEndpoint;
+    const types = [endpoint, overlay, row.navigationEndpoint?.watchEndpoint]
+      .filter(watch => watch?.videoId === mapped.id)
+      .map(watch => watch.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType)
+      .filter(Boolean);
+    if (types.some(type => type !== "MUSIC_VIDEO_TYPE_ATV")) return largestUrl(mapped.thumbnails);
+
+    const ownCover = squareMusicCover(mapped.thumbnails);
+    if (ownCover) return ownCover;
+    const supplied = readThumbnails(row.thumbnail?.musicThumbnailRenderer?.thumbnail);
+    // A collection's cover describes an album's own tracks, not a playlist's songs. Never borrow
+    // it for a row explicitly linked to a different album or when the header is absent.
+    if (!isContinuation && browseId.startsWith("MPRE") &&
+        (!mapped.albumId || mapped.albumId === browseId) &&
+        supplied.every(t => artworkHost(t, "ytimg.com"))) {
+      const albumCover = squareMusicCover(headerThumbnails);
+      if (albumCover) return albumCover;
+    }
+    // If the row carries no verifiable music cover, keep its existing picture. Do not invent a
+    // cover URL, seek out another recording, crop a video or use the playlist owner's artwork.
+    return largestUrl(mapped.thumbnails);
+  }
+
+  function trackPage(json, browseId, title, isContinuation, gpuiArtwork = false) {
     const container = findTrackContainer(json);
     // The fallback is what makes albums work: they use a plain shelf rather than a playlist
     // shelf, so no dedicated container exists and the rows have to be found by walking. A
@@ -670,6 +715,15 @@ const GoosicPersonalCatalog = (() => {
           .filter(Boolean)
       : collectResponsiveRows(json);
 
+    const header = isContinuation ? {} : findTrackPageHeader(json);
+    const headerTitle = readRuns(header.title);
+    const thumbnails = readThumbnails(
+      header.thumbnail?.musicThumbnailRenderer?.thumbnail ??
+        header.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail ??
+        header.thumbnail?.musicThumbnailRenderer ??
+        header.thumbnail,
+    );
+
     const seen = new Set();
     const tracks = [];
     for (const row of rows) {
@@ -680,17 +734,10 @@ const GoosicPersonalCatalog = (() => {
       const key = entryId ? `set:${entryId}` : `video:${wire.videoId}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      if (gpuiArtwork) wire.thumbnail = gpuiTrackArtwork(row, mapped, browseId, thumbnails, isContinuation);
       tracks.push({ ...wire, entryId });
     }
 
-    const header = isContinuation ? {} : findTrackPageHeader(json);
-    const headerTitle = readRuns(header.title);
-    const thumbnails = readThumbnails(
-      header.thumbnail?.musicThumbnailRenderer?.thumbnail ??
-        header.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail ??
-        header.thumbnail?.musicThumbnailRenderer ??
-        header.thumbnail,
-    );
     return {
       id: `personal:${browseId}`,
       title: headerTitle || title,
@@ -706,12 +753,14 @@ const GoosicPersonalCatalog = (() => {
     };
   }
 
-  async function browse(browseId, title, continuation, shape) {
+  // Only the current GPUI host passes a fifth, boolean true argument; the original four
+  // arguments, export list and projection remain unchanged for the other callers.
+  async function browse(browseId, title, continuation, shape, gpuiArtwork = false) {
     const json = continuation ? await rawBrowseContinuation(continuation) : await rawBrowse(browseId);
 
     const rowsOnly =
       shape === "tracks" ? true : shape === "shelves" ? false : browseId.startsWith("VL");
-    if (rowsOnly) return JSON.stringify(trackPage(json, browseId, title, !!continuation));
+    if (rowsOnly) return JSON.stringify(trackPage(json, browseId, title, !!continuation, gpuiArtwork === true));
 
     const page = continuation ? parseContinuationPage(json) : parseInitialPage(json);
     if (!page.recognized) throw new Error(`Unrecognized YouTube Music response for ${browseId}`);

@@ -661,6 +661,9 @@ impl Drop for Tray {
 }
 
 #[cfg(target_os = "linux")]
+mod registration;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -978,14 +981,19 @@ mod linux {
         }
     }
 
-    fn register_with_watcher(connection: &Connection, bus_name: &str) {
-        let _ = connection.call_method(
-            Some(WATCHER),
-            "/StatusNotifierWatcher",
-            Some(WATCHER),
-            "RegisterStatusNotifierItem",
-            &(bus_name,),
-        );
+    fn register_with_watcher(connection: &Connection, owner: &str, bus_name: &str) -> bool {
+        // Address the unique name used by the registration state. If the well-known name is
+        // handed to another process between lookup and call, a reply from that new process
+        // cannot be mistaken for success with the old one.
+        connection
+            .call_method(
+                Some(owner),
+                "/StatusNotifierWatcher",
+                Some(WATCHER),
+                "RegisterStatusNotifierItem",
+                &(bus_name,),
+            )
+            .is_ok()
     }
 
     fn watcher_has_owner(connection: &Connection) -> Option<String> {
@@ -1026,7 +1034,10 @@ mod linux {
             .build()
             .ok()?;
 
-        register_with_watcher(&connection, &bus_name);
+        let mut registration = super::registration::WatcherRegistration::default();
+        registration.observe(watcher_has_owner(&connection), |owner| {
+            register_with_watcher(&connection, owner, &bus_name)
+        });
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
@@ -1034,17 +1045,14 @@ mod linux {
         let thread = std::thread::Builder::new()
             .name("goosic-tray".into())
             .spawn(move || {
-                let mut last_owner = watcher_has_owner(&conn);
                 while !stop_flag.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_secs(2));
                     if stop_flag.load(Ordering::Relaxed) {
                         break;
                     }
-                    let owner = watcher_has_owner(&conn);
-                    if owner.is_some() && owner != last_owner {
-                        register_with_watcher(&conn, &bus_name);
-                    }
-                    last_owner = owner;
+                    registration.observe(watcher_has_owner(&conn), |owner| {
+                        register_with_watcher(&conn, owner, &bus_name)
+                    });
                 }
             })
             .ok()?;

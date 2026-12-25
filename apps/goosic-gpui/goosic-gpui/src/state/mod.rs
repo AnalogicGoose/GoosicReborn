@@ -128,7 +128,7 @@ impl ShellState {
     pub fn song_count(&self) -> Option<String> {
         let page = self.page.as_ref()?;
         Some(player_text::song_count(
-            page.tracks.len(),
+            page.listed_tracks().len(),
             page.truncated || self.next_cursor.is_some(),
         ))
     }
