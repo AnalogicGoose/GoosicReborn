@@ -11,6 +11,8 @@ final class ChristmasGreetingNativeUITests: XCTestCase {
             "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
         ]
         print("QA system reduce motion: \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion); low power: \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        XCTAssertFalse(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Do not claim normal motion while system accessibility requests stillness")
+        XCTAssertFalse(ProcessInfo.processInfo.isLowPowerModeEnabled, "Normal animation requires Low Power off")
         app.launchEnvironment["GOOSIC_GREETING_QA"] = "1"
         app.launch()
         app.activate()

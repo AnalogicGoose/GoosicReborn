@@ -8,7 +8,9 @@ import SwiftUI
 struct NativeMacChristmasGreeting: View {
     let reduceMotion: Bool
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.controlActiveState) private var activity
+    // A sheet may inherit its *parent* window's inactive SwiftUI appearance.
+    // Observe the window that actually presents this greeting instead.
+    @State private var foreground = false
     @State private var clock = SnowClock()
 
     nonisolated static let size = CGSize(width: 880, height: 600)
@@ -19,7 +21,7 @@ struct NativeMacChristmasGreeting: View {
 
     /// Nothing moves for someone who asked for less motion, or while another window is in use.
     private var moving: Bool {
-        !reduceMotion && activity != .inactive && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        !reduceMotion && foreground && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
     var body: some View {
@@ -43,6 +45,9 @@ struct NativeMacChristmasGreeting: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("christmas.greeting")
+        .background(GreetingWindowFocus { active in
+            if foreground != active { foreground = active }
+        })
     }
 
     private func scene(_ draw: @escaping (GraphicsContext, Double) -> Void) -> some View {
@@ -82,6 +87,49 @@ struct NativeMacChristmasGreeting: View {
             Spacer(minLength: 24)
         }
         .foregroundStyle(.white)
+    }
+}
+
+/// The sheet itself, not the appearance inherited from the window underneath it, owns motion.
+private struct GreetingWindowFocus: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.changed = changed
+        return view
+    }
+
+    func updateNSView(_ view: Reader, context: Context) { view.changed = changed }
+
+    final class Reader: NSView {
+        var changed: ((Bool) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            guard window != nil else { return }
+            // Notifications can arrive before AppKit updates keyWindow during a sheet transition.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                         NSWindow.didChangeOcclusionStateNotification,
+                         NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+                center.addObserver(self, selector: #selector(changedWindow(_:)), name: name, object: nil)
+            }
+            report()
+        }
+
+        @objc private func changedWindow(_ notification: Notification) { report() }
+
+        private func report() {
+            Task { @MainActor [weak self] in
+                guard let self, let window else { return }
+                let key = NSApp.keyWindow
+                // Some AppKit versions mark the parent key while its attached sheet has focus.
+                let hasFocus = key === window || (window.sheetParent != nil && key === window.sheetParent)
+                changed?(NSApp.isActive && hasFocus && window.occlusionState.contains(.visible))
+            }
+        }
     }
 }
 
