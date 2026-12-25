@@ -60,6 +60,8 @@ async function browse(id, response, legacy = false, continuation = null, optIn =
   assert.equal(result.tracks[0].artist, null, 'artwork-only changes');
   const legacyAlbum = await browse('MPREalbum', page(albumCover, [row()]), true);
   assert.equal(legacyAlbum.tracks[0].thumbnail, video, 'legacy album projection is unchanged');
+  const explicitLegacy = await browse('MPREalbum', page(albumCover, [row()]), false, null, false);
+  assert.deepEqual(explicitLegacy, legacyAlbum, 'omitting the fifth flag is identical to explicit false');
   const accidentalOptIn = await browse('MPREalbum', page(albumCover, [row()]), false, null, 'true');
   assert.deepEqual(accidentalOptIn, legacyAlbum, 'only boolean true opts into GPUI artwork');
   result = await browse('MPREalbum', page(albumCover, [row({thumbnails:[t(video,480,360)],type:'MUSIC_VIDEO_TYPE_ATV',associatedAlbum:'MPREalbum'})]));
