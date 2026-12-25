@@ -2,12 +2,15 @@
 
 mod archive;
 mod changelog;
+mod inbox;
 mod stage;
+pub(crate) mod taste_card;
 
 use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Privacy;
+use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
     glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
@@ -36,6 +39,8 @@ pub enum Ask {
     SignOut(String, String),
     WhatsNew,
     Changelog,
+    Inbox(uuid::Uuid, Option<String>),
+    TasteCard(uuid::Uuid),
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
 }
@@ -54,6 +59,8 @@ pub struct Dialog {
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
+    inbox: Option<Entity<inbox::Pane>>,
+    taste_card: Option<Entity<taste_card::Pane>>,
     stage: crate::bleed::Bleed,
     archive_nav_focus: FocusHandle,
     archive_filter_focus: FocusHandle,
@@ -228,6 +235,16 @@ impl Dialog {
                 None,
             )
         });
+        let inbox = if let Ask::Inbox(scope, link) = &ask {
+            Some(cx.new(|cx| inbox::Pane::new(*scope, link.clone(), state.clone(), cx)))
+        } else {
+            None
+        };
+        let taste_card = if let Ask::TasteCard(owner) = &ask {
+            Some(cx.new(|cx| taste_card::Pane::new(*owner, state.clone(), cx)))
+        } else {
+            None
+        };
         let nav_scroll = ScrollHandle::new();
         if let Some(a) = &archive {
             nav_scroll.scroll_to_item(a.selected);
@@ -240,6 +257,8 @@ impl Dialog {
             scroll: ScrollHandle::new(),
             nav_scroll,
             archive,
+            inbox,
+            taste_card,
             stage: Default::default(),
             archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -256,6 +275,36 @@ impl Dialog {
     pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.handed_back = true;
         window.focus(&self.focus, cx);
+    }
+
+    /// A modal shares the window's tab map, but only its own live controls may receive Tab.
+    /// Step within the map until a descendant is found; if there are none, keep the dialog root.
+    /// GPUI renders after this dispatch, so no underlying control is acted upon en route.
+    fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut seen = Vec::new();
+        loop {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if self.focus.contains_focused(window, cx) {
+                return;
+            }
+            let Some(at) = window.focused(cx) else {
+                break;
+            };
+            if seen.contains(&at) {
+                break;
+            }
+            seen.push(at);
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Whether Return with nothing in focus answers yes. What takes something away stops
@@ -293,7 +342,7 @@ impl Dialog {
         let name = self.name(cx);
         let privacy = PRIVACIES[self.privacy].0;
         match &self.ask {
-            Ask::WhatsNew | Ask::Changelog => {}
+            Ask::WhatsNew | Ask::Changelog | Ask::Inbox(..) | Ask::TasteCard(..) => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
@@ -310,7 +359,9 @@ impl Dialog {
                         Ask::Rename(id, _) => state.rename_playlist(id, &name),
                         Ask::Delete(id, title) => state.delete_playlist(id, title),
                         Ask::SignOut(id, _) => state.remove_account(id),
-                        Ask::WhatsNew | Ask::Changelog => Ok(()),
+                        Ask::WhatsNew | Ask::Changelog | Ask::Inbox(..) | Ask::TasteCard(..) => {
+                            Ok(())
+                        }
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -350,6 +401,10 @@ impl Render for Dialog {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
                 None if self.archive.is_some() => self.archive_nav_focus.clone(),
+                None if self.inbox.is_some() => self.inbox.as_ref().unwrap().read(cx).focus(cx),
+                None if self.taste_card.is_some() => {
+                    self.taste_card.as_ref().unwrap().read(cx).focus(cx)
+                }
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -357,6 +412,8 @@ impl Render for Dialog {
         let theme = cx.global::<Theme>().clone();
         let shown = appear("dialog-shown", Motion::Popup, window, cx);
         let card = match &self.ask {
+            Ask::Inbox(..) => self.render_inbox(shown, &theme, cx).into_any_element(),
+            Ask::TasteCard(..) => self.render_taste_card(shown, &theme, cx).into_any_element(),
             Ask::WhatsNew => self.render_whats_new(shown, &theme, cx).into_any_element(),
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
@@ -382,15 +439,24 @@ impl Render for Dialog {
                 .bg(gpui::black().opacity(if is_changelog { 0.4 } else { 0.28 }))
                 .justify_center()
                 .opacity(shown)
+                .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
+                    dialog.move_focus(true, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_action(cx.listener(|dialog, _: &FocusPrevious, window, cx| {
+                    dialog.move_focus(false, window, cx);
+                    cx.stop_propagation();
+                }))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
-                        // Nothing under a question hears the keyboard.
                         match event.keystroke.key.as_str() {
                             "escape" => dialog.dismiss(window, cx),
                             "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
                                 dialog.accept(window, cx)
                             }
-                            _ => {}
+                            // Ordinary character events must reach GPUI's input handler. The
+                            // underlying shell declines window shortcuts while the modal is open.
+                            _ => return,
                         }
                         cx.stop_propagation();
                     }),
@@ -433,6 +499,8 @@ impl Dialog {
             ),
             Ask::WhatsNew => ("What's New".into(), None, "Done"),
             Ask::Changelog => ("Changelog".into(), None, "Done"),
+            Ask::Inbox(..) => ("Listening Inbox".into(), None, "Done"),
+            Ask::TasteCard(..) => ("Taste Card".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
         };
@@ -509,6 +577,73 @@ impl Dialog {
                                 cx.listener(|dialog, _, window, cx| dialog.accept(window, cx)),
                             ),
                     ),
+            )
+    }
+
+    fn render_inbox(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("listening-inbox-dialog")
+            .role(gpui::Role::Dialog)
+            .aria_label("Listening Inbox")
+            .track_focus(&self.focus)
+            .relative()
+            .top(px(14.) * (1. - shown))
+            .occlude()
+            .w(px(540.))
+            .max_w_full()
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(Space::M)
+            .rounded(Radius::POPOVER)
+            .text_color(theme.colors.text_primary)
+            .child(glass_surface(Glass::Card, theme))
+            .children(self.inbox.clone().map(|pane| div().relative().child(pane)))
+            .child(
+                div().relative().flex().justify_end().child(
+                    Button::new("inbox-done", "Done")
+                        .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
+                ),
+            )
+    }
+
+    fn render_taste_card(
+        &self,
+        shown: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("taste-card-dialog")
+            .role(gpui::Role::Dialog)
+            .aria_label("Taste Card")
+            .track_focus(&self.focus)
+            .relative()
+            .top(px(14.) * (1. - shown))
+            .occlude()
+            .w(px(540.))
+            .max_w_full()
+            .max_h_full()
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(Space::M)
+            .rounded(Radius::POPOVER)
+            .text_color(theme.colors.text_primary)
+            .child(glass_surface(Glass::Card, theme))
+            .children(self.taste_card.clone().map(|pane| {
+                div()
+                    .id("taste-card-content")
+                    .relative()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(pane)
+            }))
+            .child(
+                div().relative().flex().justify_end().child(
+                    Button::new("taste-card-done", "Done")
+                        .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
+                ),
             )
     }
 

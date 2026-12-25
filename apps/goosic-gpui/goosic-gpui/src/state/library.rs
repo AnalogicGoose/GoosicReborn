@@ -293,9 +293,9 @@ impl ShellState {
             }
             Change::AddToPlaylist { playlist_id, .. } => {
                 self.copies.retain(|key, _| !is_playlist(key, &playlist_id));
-                if on_page(&playlist_id) {
-                    self.refresh_page();
-                }
+                // The new entry's authoritative identity is not in the acknowledgement. Read the
+                // visible playlist again, and replace any already-in-flight read of its old list.
+                self.after_playlist_edit(&playlist_id, true);
             }
             Change::RemoveFromPlaylist {
                 playlist_id,
@@ -311,6 +311,7 @@ impl ShellState {
                         self.row_entries.remove(row);
                     }
                 }
+                self.after_playlist_edit(&playlist_id, false);
             }
             Change::MovePlaylistItem {
                 playlist_id,
@@ -321,6 +322,7 @@ impl ShellState {
                 if on_page(&playlist_id) {
                     self.move_row(&set_video_id, successor_set_video_id.as_deref());
                 }
+                self.after_playlist_edit(&playlist_id, false);
             }
             Change::CreatePlaylist { title, .. } => {
                 self.load_user_playlists();
@@ -491,21 +493,42 @@ impl ShellState {
         found.ok_or(Unavailable("playlist entry"))
     }
 
+    /// The server's absent successor means the end of the complete playlist, not a missing entry
+    /// ID or the end of its loaded portion. Recheck the current view even for a stale menu click.
+    fn move_successor(&self, row: usize, up: bool) -> Result<Option<String>, Unavailable> {
+        if self.is_reordered() {
+            return Err(Unavailable("playlist view changed"));
+        }
+        let page = self.page.as_ref().ok_or(Unavailable("playlist page"))?;
+        if self.row_entries.len() != page.tracks.len() {
+            return Err(Unavailable("playlist entries"));
+        }
+        let complete_end = !page.truncated
+            && self.next_cursor.is_none()
+            && !self.page_cut_short
+            && !self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.hide_explicit);
+        goosic_shell_support::playlist_move::successor(&self.row_entries, row, up, complete_end)
+            .map(|target| target.map(str::to_owned))
+            .ok_or(Unavailable("move target"))
+    }
+
+    pub fn can_move_in_page_playlist(&self, row: usize, up: bool) -> bool {
+        self.page_entry(row).is_ok() && self.move_successor(row, up).is_ok()
+    }
+
     /// ShellViewModel.PlaylistEditing.cs:169 MoveSelectedAsync
     pub fn move_in_page_playlist(&mut self, row: usize, up: bool) -> Result<(), Unavailable> {
         let (playlist_id, track, set_video_id) = self.page_entry(row)?;
-        // Before the row above, or before the one after the row below.
-        let before = if up {
-            row.checked_sub(1)
-        } else {
-            Some(row + 2)
+        let successor = match self.move_successor(row, up) {
+            Ok(successor) => successor,
+            Err(error) => {
+                self.say("The playlist order changed or is incomplete. Refresh the list and choose again.");
+                return Err(error);
+            }
         };
-        let before = before.ok_or(Unavailable("first row"))?;
-        let successor = self.row_entries.get(before).cloned().flatten();
-        if !up && successor.is_none() && self.next_cursor.is_some() {
-            // "The end" is not the end of what is loaded.
-            return Err(Unavailable("rows not loaded"));
-        }
         let done = format!("Moved “{}”.", track.title);
         self.change(
             Change::MovePlaylistItem {
@@ -664,7 +687,7 @@ impl ShellState {
     }
 }
 
-fn is_playlist(key: &str, id: &str) -> bool {
+pub(super) fn is_playlist(key: &str, id: &str) -> bool {
     matches!(Place::parse(key), Some(Place::Entity { entity: EntityReference::Playlist(one), .. })
         if bare_playlist(&one) == id)
 }
@@ -736,10 +759,10 @@ impl ShellState {
         }
         let key = Place::Entity { entity, title }.key();
         if self.route == key && self.page.is_some() {
+            self.cancel_deferred_play();
             return self.play_page(shuffle);
         }
-        self.play_when_shown = Some((key.clone(), shuffle));
-        let _ = self.browse(key, Direction::Push);
+        let _ = self.browse_to_play(key, shuffle);
     }
 
     /// ShellViewModel.Queue.cs:621 IsQueueEntry
