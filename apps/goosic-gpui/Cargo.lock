@@ -2405,6 +2405,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "image",
+ "libc",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2423,7 +2424,9 @@ dependencies = [
 name = "goosic-gpui-kit"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "gpui",
+ "serde_json",
  "spark_glass",
  "unicode-segmentation",
 ]

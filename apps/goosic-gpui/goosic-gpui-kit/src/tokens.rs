@@ -301,6 +301,8 @@ impl Size {
     /// A card's square artwork: 158 (UI_DESIGN.md: align density to the Mac; WinUI's 196 is
     /// the recorded gap). Video cards are 280 by 158.
     pub const CARD: Pixels = px(158.);
+    /// The opt-in Compact workspace keeps readable text and controls but fits more covers.
+    pub const COMPACT_CARD: Pixels = px(128.);
     pub const VIDEO_CARD_WIDTH: Pixels = px(280.);
     /// The player pill: 64 high, at most 740 wide, 20 from the sides and 12 from the bottom.
     pub const PLAYER_HEIGHT: Pixels = px(64.);

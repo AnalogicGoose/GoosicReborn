@@ -525,6 +525,8 @@ impl Player {
     /// grant will load the official page under the existing pause latch, and any unsolicited
     /// playing sample after it loads is repaused by the normal sleep hold.
     fn mark_sleep(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         let pending = self.generation.is_none() && self.awaiting_start && self.song.is_some();
         self.hold.sleeping(self.generation.is_some() || pending);
         if pending {
@@ -548,6 +550,51 @@ impl Player {
     }
 
     // ---- The system's media controls ------------------------------------------------------------
+
+    /// Only an acknowledged sample from the current lease and active account can leave the
+    /// app as a local On Air caption. The Session separately checks the WebView profile scope.
+    pub fn on_air_caption(&self, cx: &gpui::App) -> String {
+        let state = self.state.read(cx);
+        let account = state
+            .accounts
+            .as_ref()
+            .and_then(|a| a.active_account_id.as_deref());
+        if !goosic_shell_support::on_air::accepted_sample(
+            self.generation,
+            state.player.as_ref(),
+            account,
+            self.leasing || self.quieting,
+        ) {
+            return String::new();
+        }
+        let Some(progress) = self.progress else {
+            return String::new();
+        };
+        goosic_shell_support::on_air::caption(
+            self.song.as_ref(),
+            self.is_playing() && !self.is_loading(),
+            progress.advertisement,
+            progress.buffering,
+        )
+    }
+
+    /// A borrowed recording for local presentation, not optimistic queue metadata.
+    /// Keep this projection cheap enough for existing playback position observers.
+    pub fn acknowledged_song(&self, cx: &gpui::App) -> Option<&Track> {
+        let generation = self.generation?;
+        let sample = self.state.read(cx).player.as_ref()?;
+        if self.leasing
+            || !self
+                .progress
+                .is_some_and(|progress| !progress.advertisement)
+            || sample.owner != Owner::OfficialWebView
+            || sample.generation != generation
+            || sample.sample_sequence == 0
+        {
+            return None;
+        }
+        self.song.as_ref()
+    }
 
     pub fn snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
         let state = self.state.read(cx);
@@ -573,11 +620,28 @@ impl Player {
         }
     }
 
+    /// A new explicit playback request can retry failed presentation artwork, even
+    /// when its album shares the old cover URL. Position samples never change this.
+    pub fn artwork_request(&self) -> u64 {
+        self.request
+    }
+
     /// A sample Rust has accepted, for a test with no service or host behind the player.
     #[cfg(test)]
     pub fn accept(&mut self, sequence: u64, progress: Progress, cx: &mut Context<Self>) {
+        self.accept_for_account(None, sequence, progress, cx);
+    }
+
+    #[cfg(test)]
+    pub fn accept_for_account(
+        &mut self,
+        account_id: Option<String>,
+        sequence: u64,
+        progress: Progress,
+        cx: &mut Context<Self>,
+    ) {
         let state = PlaybackState {
-            account_id: None,
+            account_id,
             owner: Owner::OfficialWebView,
             generation: *self.generation.get_or_insert(1),
             sample_sequence: sequence,
@@ -710,12 +774,16 @@ impl Player {
                 Some(media::TransportAction::Play) => {
                     let now = self.now();
                     if self.hold.allows_system_play(now) {
+                        self.state
+                            .update(cx, |state, _| state.cancel_pending_transport());
                         self.listener_paused = false;
                         self.ask_to_play(generation, cx);
                         cx.notify();
                     }
                 }
                 Some(media::TransportAction::Pause) => {
+                    self.state
+                        .update(cx, |state, _| state.cancel_pending_transport());
                     self.listener_paused = true;
                     self.asked = false;
                     self.send(Command::Pause { generation });
@@ -960,6 +1028,9 @@ impl Player {
     }
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        // Play/Pause is a newer listener intent than an unfulfilled page or radio move.
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         let Some(generation) = self.generation else {
             // Put back at launch, or stopped: it is asked for as a chosen song is, and goes on
             // from where it was. While its lease is on the way, the press is about what happens
@@ -1116,6 +1187,9 @@ impl Player {
 
     /// The sleep timer's "end of this song".
     pub fn pause(&mut self, cx: &mut Context<Self>) {
+        // A timer may fire while the current song has already ended and a read is pending.
+        self.state
+            .update(cx, |state, _| state.cancel_pending_transport());
         // A page that stalled for good may still find its stream again, and must stay quiet then.
         let stalled = self.stopped() && self.progress.is_some_and(|last| last.playing());
         if let Some(generation) = self.generation.filter(|_| stalled) {
@@ -2903,6 +2977,122 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[gpui::test]
+    fn pause_sleep_and_toggle_revoke_a_waiting_page_play(cx: &mut gpui::TestAppContext) {
+        use goosic_gpui::state::Order;
+        use goosic_gpui::web_host::protocol::Reader;
+        use goosic_protocol::{
+            AccountSummary, AccountsSnapshot, CatalogItem, CatalogItemKind, CatalogPage,
+        };
+        use goosic_shell_support::navigation::EntityReference;
+
+        for control in 0..5 {
+            let (state, player) = playing_one(cx);
+            let request_id = state.update(cx, |state, _| {
+                let id = "11111111-1111-4111-8111-111111111111";
+                state.accounts = Some(AccountsSnapshot {
+                    active_account_id: Some(id.into()),
+                    epoch: 1,
+                    accounts: vec![AccountSummary {
+                        id: id.into(),
+                        webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
+                        display_name: "Example".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                state.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                state.take_orders();
+                state.play_entity(
+                    EntityReference::Playlist("PL1".into()),
+                    "Example".into(),
+                    false,
+                );
+                state
+                    .take_orders()
+                    .into_iter()
+                    .find_map(|order| match order {
+                        Order::Host(Command::Read {
+                            request_id,
+                            reader: Reader::Browse { .. },
+                            ..
+                        }) => Some(request_id),
+                        _ => None,
+                    })
+                    .expect("a delayed page request")
+            });
+            player.update(cx, |player, cx| match control {
+                // The minute timer may fire after the previous song stopped, before a read arrives.
+                0 => player.pause(cx),
+                // The non-Mac sleep detector calls mark_sleep without pausing a loading page.
+                1 => player.mark_sleep(cx),
+                2 => {
+                    player.progress = Some(at("playing", 5.));
+                    player.toggle(cx);
+                    assert!(player.listener_paused);
+                }
+                // Accepted native commands are direct transport now, not a toggle.
+                _ => {
+                    let pause = control == 3;
+                    player.progress = Some(at(if pause { "playing" } else { "paused" }, 5.));
+                    player.listener_paused = !pause;
+                    player.state.update(cx, |state, _| {
+                        state.player = Some(PlaybackState {
+                            account_id: state.accounts.as_ref().unwrap().active_account_id.clone(),
+                            owner: Owner::OfficialWebView,
+                            generation: 1,
+                            sample_sequence: 1,
+                        });
+                    });
+                    player.pressed(
+                        1,
+                        if pause {
+                            MediaCommand::Pause {}
+                        } else {
+                            MediaCommand::Play {}
+                        },
+                        cx,
+                    );
+                    assert_eq!(player.listener_paused, pause, "native command was accepted");
+                }
+            });
+            state.update(cx, |state, _| {
+                state.hear(Event::Page {
+                    request_id,
+                    page: Box::new(CatalogPage {
+                        tracks: vec![CatalogItem {
+                            kind: CatalogItemKind::Song,
+                            id: "delayed".into(),
+                            title: "Delayed".into(),
+                            subtitle: String::new(),
+                            artist: None,
+                            artist_id: None,
+                            album: None,
+                            album_id: None,
+                            duration: None,
+                            thumbnail: None,
+                            video_id: Some("delayed".into()),
+                            explicit: false,
+                            color: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    entries: vec![Some("1".into())],
+                    cursor: None,
+                });
+                assert_eq!(state.rows().len(), 1, "navigation may still finish");
+                assert!(state.queue().entries.is_empty());
+                assert!(!state
+                    .take_orders()
+                    .iter()
+                    .any(|order| matches!(order, Order::Play(_))));
+            });
         }
     }
 

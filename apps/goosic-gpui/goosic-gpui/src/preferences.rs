@@ -1,19 +1,20 @@
 //! What this shell remembers on this computer that the service has no setting for, as the Mac keeps
 //! it in its defaults and WinUI in `ShellPreferences`. It sits beside the service's settings file.
 //!
-//! A file that cannot be read starts over, a setting that cannot be read is its default, and a
-//! file that cannot be written is only forgotten when Goosic quits: nothing here is worth stopping
-//! a listener for.
+//! An inaccessible file uses session-only defaults, a setting that cannot be read is its default,
+//! and a file that cannot be written is only forgotten when Goosic quits: nothing here is worth
+//! stopping a listener for.
 
 use std::path::{Path, PathBuf};
 
+use crate::workspace_layout::WorkspaceLayout;
 use gpui::{App, Global};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::power::PowerSource;
 
-/// Whether Performance mode is always on, always off, or active automatically on battery.
+/// Performance mode: explicit On/Off, or the platform’s automatic power policy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PerformanceMode {
@@ -26,7 +27,7 @@ pub enum PerformanceMode {
 impl PerformanceMode {
     pub fn is_active(self, source: PowerSource) -> bool {
         match self {
-            Self::Auto => source == PowerSource::Battery,
+            Self::Auto => source.auto_performance(),
             Self::Off => false,
             Self::On => true,
         }
@@ -79,6 +80,8 @@ fn default_close_to_tray() -> bool {
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
+    /// Presentation only. Missing or unrecognized values return to Standard.
+    pub workspace_layout: WorkspaceLayout,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
     pub glass_tint: Option<f32>,
     /// Glass is drawn solid.
@@ -102,6 +105,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             recent_searches: Vec::new(),
+            workspace_layout: WorkspaceLayout::Standard,
             glass_tint: None,
             reduce_transparency: false,
             performance_mode: PerformanceMode::Auto,
@@ -115,23 +119,32 @@ impl Default for Preferences {
 }
 
 /// The one copy every screen reads, and the file it is kept in.
+#[derive(Default)]
 pub struct Kept {
     preferences: Preferences,
     path: Option<PathBuf>,
+    storage_unavailable: bool,
+}
+
+impl Kept {
+    fn unavailable() -> Self {
+        Self {
+            storage_unavailable: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Global for Kept {}
 
 impl Preferences {
     pub fn install(cx: &mut App) {
-        let path = path();
-        let preferences = Self::load(path.as_deref());
-        cx.set_global(Kept { preferences, path });
+        cx.set_global(Self::load_kept(path(), Self::first));
     }
 
     /// Reads the saved preferences without an [`App`], for startup renderer configuration.
     pub fn peek() -> Self {
-        Self::load(path().as_deref())
+        Self::load_kept(path(), Self::first).preferences
     }
 
     /// The first ones, kept nowhere.
@@ -140,11 +153,17 @@ impl Preferences {
         cx.set_global(Kept {
             preferences: Self::default(),
             path: None,
+            storage_unavailable: false,
         });
     }
 
     pub fn get(cx: &App) -> &Self {
         &cx.global::<Kept>().preferences
+    }
+
+    /// A failed read leaves device preferences session-only until a restart.
+    pub fn storage_unavailable(cx: &App) -> bool {
+        cx.global::<Kept>().storage_unavailable
     }
 
     /// Changes them, and writes them down.
@@ -154,11 +173,37 @@ impl Preferences {
         kept.preferences.save(kept.path.as_deref());
     }
 
-    fn load(path: Option<&Path>) -> Self {
-        let Some(bytes) = path.and_then(|path| std::fs::read(path).ok()) else {
-            return Self::first();
+    /// Only a missing GPUI file is a first install. A read error is not permission to
+    /// reinstate an old Discord opt-in or search history, or overwrite current settings.
+    fn load_kept(path: Option<PathBuf>, first: impl FnOnce() -> Self) -> Kept {
+        let Some(path) = path else {
+            return Kept::unavailable();
         };
-        Self::read(&bytes)
+        let preferences = match std::fs::read(&path) {
+            Ok(bytes) => Self::read(&bytes),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && definitely_missing(&path) =>
+            {
+                first()
+            }
+            Err(error) => {
+                log::warn!(
+                    "Shell preferences could not be read ({:?}); changes are session-only until restart.",
+                    error.kind()
+                );
+                return Kept::unavailable();
+            }
+        };
+        Kept {
+            preferences,
+            path: Some(path),
+            storage_unavailable: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn load(path: Option<&Path>) -> Self {
+        Self::load_kept(path.map(Path::to_path_buf), Self::first).preferences
     }
 
     /// A setting kept in a shape this build does not know, as a newer one may, costs only itself.
@@ -188,6 +233,25 @@ impl Preferences {
     }
 }
 
+/// A missing file may have missing parent directories, but ENOENT can also hide
+/// a dangling symlink farther up the path. Only migrate if the nearest existing
+/// ancestor actually resolves to a directory.
+fn definitely_missing(path: &Path) -> bool {
+    for (depth, ancestor) in path.ancestors().enumerate() {
+        let ancestor = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match ancestor.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) if depth > 0 => return ancestor.metadata().is_ok_and(|meta| meta.is_dir()),
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn path() -> Option<PathBuf> {
     Some(crate::paths::settings_folder()?.join("gpui-shell.json"))
 }
@@ -197,11 +261,118 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_read_error_never_reimports_or_overwrites_existing_preferences() {
+        let folder =
+            std::env::temp_dir().join(format!("goosic-pref-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("gpui-shell.json");
+        let old = || Preferences {
+            discord_status: true,
+            recent_searches: vec!["synthetic earlier search".into()],
+            ..Default::default()
+        };
+        let missing = Preferences::load_kept(Some(path.clone()), old);
+        assert!(missing.preferences.discord_status);
+        assert_eq!(missing.path.as_ref(), Some(&path));
+        assert!(!missing.storage_unavailable);
+        // A directory in place of the file gives a deterministic, non-NotFound I/O error,
+        // including when CI runs with permissions to read everything.
+        std::fs::create_dir(&path).unwrap();
+        let blocked = Preferences::load_kept(Some(path.clone()), || panic!("not a first launch"));
+        assert_eq!(blocked.preferences, Preferences::default());
+        assert!(
+            blocked.path.is_none(),
+            "must not write defaults over an unreadable file"
+        );
+        assert!(blocked.storage_unavailable);
+        let unknown = Preferences::load_kept(None, || panic!("location unknown"));
+        assert!(unknown.path.is_none());
+        assert!(unknown.storage_unavailable);
+        assert!(!unknown.preferences.discord_status);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, br#"{"discordStatus":false,"debugMode":true}"#).unwrap();
+        let restored = Preferences::load_kept(Some(path.clone()), || panic!("already configured"));
+        assert!(!restored.preferences.discord_status && restored.preferences.debug_mode);
+        assert_eq!(restored.path.as_ref(), Some(&path));
+        assert!(!restored.storage_unavailable);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn new_parent_directories_still_allow_first_launch_migration() {
+        let folder = std::env::temp_dir().join(format!("goosic-pref-new-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("new").join("goosic").join("gpui-shell.json");
+        let kept = Preferences::load_kept(Some(path.clone()), || Preferences {
+            discord_status: true,
+            ..Default::default()
+        });
+        assert!(kept.preferences.discord_status);
+        assert_eq!(kept.path.as_ref(), Some(&path));
+        assert!(!kept.storage_unavailable);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_settings_ancestor_never_reimports_or_overwrites() {
+        let folder =
+            std::env::temp_dir().join(format!("goosic-pref-link-{}", uuid::Uuid::new_v4()));
+        let backing = folder.join("backing");
+        let parked = folder.join("parked");
+        let link = folder.join("settings");
+        let path = link.join("goosic").join("gpui-shell.json");
+        std::fs::create_dir_all(backing.join("goosic")).unwrap();
+        let original = br#"{"discordStatus":false,"debugMode":true}"#;
+        std::fs::write(backing.join("goosic").join("gpui-shell.json"), original).unwrap();
+        std::os::unix::fs::symlink(&backing, &link).unwrap();
+
+        // A reachable symlink to a directory is not itself an error.
+        let new = link.join("new").join("gpui-shell.json");
+        let first = Preferences::load_kept(Some(new.clone()), || Preferences {
+            discord_status: true,
+            ..Default::default()
+        });
+        assert!(first.preferences.discord_status);
+        assert_eq!(first.path.as_ref(), Some(&new));
+        assert!(!first.storage_unavailable);
+
+        // The old data is temporarily unreachable; even lstat on the file returns ENOENT.
+        std::fs::rename(&backing, &parked).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            path.symlink_metadata().unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let mut blocked =
+            Preferences::load_kept(Some(path.clone()), || panic!("not a new install"));
+        assert_eq!(blocked.preferences, Preferences::default());
+        assert!(blocked.path.is_none());
+        assert!(blocked.storage_unavailable);
+
+        // Access returns, but an unrelated preference change cannot overwrite the old data.
+        std::fs::rename(&parked, &backing).unwrap();
+        blocked.preferences.glass_tint = Some(0.25);
+        blocked.preferences.save(blocked.path.as_deref());
+        crate::files::finish();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let recovered = Preferences::load_kept(Some(path.clone()), || panic!("already configured"));
+        assert!(!recovered.preferences.discord_status && recovered.preferences.debug_mode);
+        assert_eq!(recovered.path.as_ref(), Some(&path));
+        assert!(!recovered.storage_unavailable);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn what_is_saved_is_read_back_and_a_broken_file_starts_over() {
         let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
         let path = folder.join("shell.json");
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
+            workspace_layout: WorkspaceLayout::Compact,
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
@@ -215,6 +386,7 @@ mod tests {
         std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
         let legacy = Preferences::load(Some(&path));
         assert!(legacy.debug_mode && legacy.close_to_tray);
+        assert_eq!(legacy.workspace_layout, WorkspaceLayout::Standard);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -230,7 +402,7 @@ mod tests {
         std::fs::write(
             &path,
             br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
-                "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
+                "performanceMode":"auto","graphics":"auto","workspaceLayout":"unknown","debugMode":true,"discordStatus":true,
                 "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
         )
         .unwrap();
@@ -246,6 +418,7 @@ mod tests {
             read,
             Preferences {
                 recent_searches: vec!["one".into()],
+                workspace_layout: WorkspaceLayout::Standard,
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
                 performance_mode: PerformanceMode::Auto,
@@ -258,6 +431,59 @@ mod tests {
         );
         assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);
         assert!(bad_mode.debug_mode && !bad_mode.close_to_tray);
+    }
+
+    #[test]
+    fn compact_layout_and_pinned_gpu_survive_legacy_performance_migration() {
+        let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("shell.json");
+        let gpu = serde_json::json!({"mode":"device", "vendorId":4318, "deviceId":10336});
+        for (legacy, canonical, mode) in [
+            (serde_json::json!(false), "off", PerformanceMode::Off),
+            (serde_json::json!(true), "on", PerformanceMode::On),
+            (serde_json::json!("Auto"), "auto", PerformanceMode::Auto),
+        ] {
+            let original = serde_json::json!({
+                "workspaceLayout":"compact", "performanceMode":legacy, "graphics":gpu
+            });
+            std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+            let prefs = Preferences::load(Some(&path));
+            assert_eq!(prefs.workspace_layout, WorkspaceLayout::Compact);
+            assert_eq!(prefs.performance_mode, mode);
+            assert_eq!(
+                prefs.graphics,
+                GpuChoice::Device {
+                    vendor_id: 4318,
+                    device_id: 10336
+                }
+            );
+            prefs.save(Some(&path));
+            crate::files::finish();
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["workspaceLayout"], "compact");
+            assert_eq!(saved["performanceMode"], canonical);
+            assert_eq!(saved["graphics"], gpu);
+            assert_eq!(Preferences::load(Some(&path)), prefs);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unknown_layout_preserves_pinned_gpu_and_explicit_performance_choice() {
+        let prefs = Preferences::read(
+            br#"{"workspaceLayout":"future","performanceMode":false,
+                 "graphics":{"mode":"device","vendorId":32902,"deviceId":1234}}"#,
+        );
+        assert_eq!(prefs.workspace_layout, WorkspaceLayout::Standard);
+        assert_eq!(prefs.performance_mode, PerformanceMode::Off);
+        assert_eq!(
+            prefs.graphics,
+            GpuChoice::Device {
+                vendor_id: 32902,
+                device_id: 1234
+            }
+        );
     }
 
     #[test]
