@@ -112,7 +112,7 @@ impl Reader {
         };
         let call = match &source {
             Source::Browse { browse_id, shape } => {
-                call("browse", &(browse_id, "", continuation, shape))
+                call("browseForGpui", &(browse_id, "", continuation, shape))
             }
             Source::Radio { video_id } => call("radio", &(video_id, continuation)),
         };
@@ -470,6 +470,22 @@ fn open(
 mod tests {
     use super::*;
     use goosic_web_host::protocol::{Rating, Shape};
+
+    #[test]
+    fn gpui_uses_its_artwork_aware_personal_browse() {
+        let mut reader = Reader::default();
+        reader.read(
+            NonZeroU64::MIN,
+            Source::Browse {
+                browse_id: "MPREalbum".into(),
+                shape: Shape::Tracks,
+            },
+            None,
+        );
+        assert!(reader.jobs[0]
+            .call
+            .starts_with("GoosicPersonalCatalog.browseForGpui(..."));
+    }
 
     #[test]
     fn a_page_keeps_its_entries_beside_its_songs() {
