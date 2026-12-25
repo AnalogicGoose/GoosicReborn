@@ -6,7 +6,8 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, Icon, IconButton, Motion, Size, Slider, Space, TextRole, Theme,
+    artwork, focus_navigation, song_has_focus, Icon, IconButton, Motion, Size, Slider, Space,
+    TextRole, Theme,
 };
 use gpui::{
     div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
@@ -37,7 +38,7 @@ pub struct MiniPlayer {
     hovered: bool,
     choose: OnChoose,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl MiniPlayer {
@@ -64,6 +65,8 @@ impl MiniPlayer {
         let subscriptions = [
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
+            // A song removed from Up Next, or a pane that closed, had the keyboard.
+            cx.on_focus_lost(window, |mini, window, cx| window.focus(&mini.focus, cx)),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -291,7 +294,7 @@ impl Render for MiniPlayer {
         )
         .on_key_down(
             cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
-                let control = !mini.focus.is_focused(window);
+                let control = !mini.focus.is_focused(window) && !song_has_focus(window);
                 let mac = cfg!(target_os = "macos");
                 if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
                     let keys = keys.clone();
@@ -355,5 +358,126 @@ impl Render for MiniPlayer {
         )
         .child(self.menus.clone())
         .children(frame::edges(window, &theme))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use goosic_shell_support::catalog::Track;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::shortcuts::Shortcut;
+
+    type Pressed = Rc<RefCell<Vec<Shortcut>>>;
+
+    fn song(name: &str) -> Track {
+        Track {
+            id: name.into(),
+            title: name.into(),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            video_id: name.into(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        }
+    }
+
+    /// The mini player on Up Next with two songs waiting, and the shortcuts it asks for.
+    fn open(cx: &mut TestAppContext) -> (Entity<MiniPlayer>, Pressed, &mut VisualTestContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            crate::artwork::install(cx);
+            goosic_gpui_kit::init(cx);
+            crate::preferences::Preferences::hold(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            state.enqueue(song("one"), false);
+            state.enqueue(song("two"), false);
+        });
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let pressed = Pressed::default();
+        let choose: OnChoose = {
+            let pressed = pressed.clone();
+            Rc::new(move |choice, _, _| {
+                if let Choice::Shortcut(one) = choice {
+                    pressed.borrow_mut().push(one);
+                }
+            })
+        };
+        let (mini, cx) =
+            cx.add_window_view(|window, cx| MiniPlayer::new(state, player, choose, window, cx));
+        mini.update_in(cx, |mini, window, cx| {
+            mini.toggle(Panel::UpNext, window, cx)
+        });
+        cx.run_until_parked();
+        (mini, pressed, cx)
+    }
+
+    #[gpui::test]
+    fn a_song_removed_from_up_next_leaves_the_window_its_keys(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        // The last thing Tab stops at is the last song.
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        mini.read_with(cx, |mini, cx| {
+            assert_eq!(mini.state.read(cx).queue().entries.len(), 1);
+        });
+        cx.simulate_keystrokes("space secondary-right");
+        assert_eq!(*pressed.borrow(), [Shortcut::Toggle, Shortcut::Next]);
+    }
+
+    #[gpui::test]
+    fn the_volume_keys_on_a_song_change_the_volume(cx: &mut TestAppContext) {
+        let (_mini, pressed, cx) = open(cx);
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let song = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("secondary-up secondary-down");
+        assert_eq!(*pressed.borrow(), [Shortcut::Louder, Shortcut::Quieter]);
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), song);
+        cx.simulate_keystrokes("up");
+        assert_ne!(cx.update(|window, cx| window.focused(cx)), song);
+    }
+
+    #[gpui::test]
+    fn space_on_a_song_pauses_and_enter_plays_it(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let current = |mini: &MiniPlayer, cx: &gpui::App| mini.state.read(cx).queue().current;
+        let before = mini.read_with(cx, current);
+        let press = |cx: &mut VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        press(cx, "space");
+        assert_eq!(*pressed.borrow(), [Shortcut::Toggle]);
+        assert_eq!(mini.read_with(cx, current), before);
+        press(cx, "enter");
+        assert_eq!(mini.read_with(cx, current), Some(1));
+
+        // A button is still pressed by it.
+        cx.update(|window, cx| {
+            window.focus(&mini.read(cx).focus.clone(), cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        press(cx, "space");
+        assert_eq!(pressed.borrow().len(), 1);
     }
 }

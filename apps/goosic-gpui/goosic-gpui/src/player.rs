@@ -54,6 +54,17 @@ pub struct Progress {
 }
 
 impl Progress {
+    #[cfg(test)]
+    pub fn at(state: &'static str, position: f64) -> Self {
+        Self {
+            state,
+            position,
+            duration: 200.,
+            advertisement: false,
+            buffering: false,
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.state == "playing"
     }
@@ -458,6 +469,18 @@ impl Player {
         }
     }
 
+    /// A sample Rust has accepted, for a test with no service or host behind the player.
+    #[cfg(test)]
+    pub fn accept(&mut self, sequence: u64, progress: Progress, cx: &mut Context<Self>) {
+        let state = PlaybackState {
+            account_id: None,
+            owner: Owner::OfficialWebView,
+            generation: *self.generation.get_or_insert(1),
+            sample_sequence: sequence,
+        };
+        self.apply(Update::Acknowledged { state, progress }, cx);
+    }
+
     /// Tells the system's media controls what plays, when that has changed.
     fn present(&mut self, cx: &gpui::App) {
         let (Some(generation), true) = (self.generation, self.presents) else {
@@ -666,8 +689,12 @@ impl Player {
 
     /// The queue asks this before any change of song.
     fn advertising(&self, advertisement: bool, cx: &mut Context<Self>) {
-        self.state
-            .update(cx, |state, _| state.advertisement = advertisement);
+        self.state.update(cx, |state, cx| {
+            if state.advertisement != advertisement {
+                state.advertisement = advertisement;
+                cx.notify();
+            }
+        });
     }
 
     pub fn can_toggle(&self) -> bool {
@@ -939,12 +966,11 @@ impl Player {
                     return;
                 }
                 let generation = state.generation;
+                // The state is told of no sample, only of what one changes in it: everything on
+                // screen is built again when it changes. What shows the time hears the player.
                 let current = self
                     .state
-                    .update(cx, |shell, cx| {
-                        cx.notify();
-                        shell.report_playback(state)
-                    })
+                    .update(cx, |shell, _| shell.report_playback(state))
                     .unwrap_or(false);
                 if !current {
                     return;
