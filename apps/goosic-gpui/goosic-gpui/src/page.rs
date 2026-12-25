@@ -168,14 +168,12 @@ fn rows(
         .children(room(above))
         .children(built.map(|i| {
             let (place, track) = (order[i], &tracks[order[i]]);
-            let menu = Kind::Song(
-                Box::new(track.clone()),
-                if station {
-                    From::List
-                } else {
-                    From::Row { shown: i, place }
-                },
-            );
+            let song = Box::new(track.clone());
+            let menu = if station {
+                Kind::Song(song, From::List)
+            } else {
+                Kind::Row(song, place)
+            };
             let opens = choose.clone();
             let choose = choose.clone();
             let song = station.then(|| track.clone());
@@ -506,6 +504,7 @@ fn pick(
         .subtitle(line)
         .artwork(art, false)
         .position(at.0, at.1)
+        .song()
         .on_click(move |_, window, cx| choose(Choice::Station(Box::new(song.clone())), window, cx))
         .pick();
     with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens)

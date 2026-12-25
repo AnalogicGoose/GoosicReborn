@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use goosic_gpui::state::{Playlists, ShellState};
+use goosic_gpui::state::{PageRow, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
 use goosic_gpui_kit::{Icon, Menu, MenuItem};
 use goosic_shell_support::catalog::Track;
@@ -22,14 +22,11 @@ use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 
 /// Where a song was pressed, for what only makes sense there.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone)]
 pub enum From {
     List,
-    /// A row of the page: as it is shown, and in the page's own list.
-    Row {
-        shown: usize,
-        place: usize,
-    },
+    /// A row of the page, by its song: the rows can move while the menu is open.
+    Row(PageRow),
     Queue(u64),
     Player,
 }
@@ -37,6 +34,8 @@ pub enum From {
 #[derive(Clone)]
 pub enum Kind {
     Song(Box<Track>, From),
+    /// The song at this place in the page's own list. Its menu opens as a [`Kind::Song`].
+    Row(Box<Track>, usize),
     Card(EntityReference, String),
     /// The album, playlist or artist on screen.
     Page,
@@ -62,8 +61,13 @@ pub struct Menus {
     player: Entity<Player>,
     choose: OnChoose,
     open: Option<Open>,
+    /// How many were opened. A right click elsewhere closes one menu and opens the next before
+    /// anything is drawn, and only its number tells the next from the one that had the keyboard.
+    opened: usize,
     /// What replaces the menu that is closing.
     next: Option<Kind>,
+    /// The open menu's own hold on the keyboard, the same for one that replaces it.
+    keyboard: FocusHandle,
     /// Where the keyboard was, to go back to.
     focus: Option<FocusHandle>,
     _state: Subscription,
@@ -163,7 +167,9 @@ impl Menus {
             player,
             choose,
             open: None,
+            opened: 0,
             next: None,
+            keyboard: cx.focus_handle(),
             focus: None,
             _state: changed,
         }
@@ -177,19 +183,31 @@ impl Menus {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let kind = match kind {
+            Kind::Row(track, place) => match self.state.read(cx).page_row(place, &track) {
+                Some(row) => Kind::Song(track, From::Row(row)),
+                // The rows moved in the moment since they were drawn.
+                None => return,
+            },
+            kind => kind,
+        };
         if self.open.is_none() {
             self.focus = window.focused(cx);
         }
         self.next = None;
         self.open = Some(Open { kind, at, above });
+        self.opened += 1;
         cx.notify();
     }
 
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.open.take();
+        // A choice that gave the keyboard to something else, as the full player does, has moved on
+        // from where it was.
+        let kept = self.keyboard.is_focused(window);
         if let (Some(kind), Some(was)) = (self.next.take(), was) {
             self.open = Some(Open { kind, ..was });
-        } else if let Some(focus) = self.focus.take() {
+        } else if let Some(focus) = self.focus.take().filter(|_| kept) {
             window.focus(&focus, cx);
         }
         cx.notify();
@@ -202,7 +220,7 @@ impl Menus {
         })
     }
 
-    fn song(&self, menu: Menu, track: &Track, from: From, cx: &Context<Self>) -> Menu {
+    fn song(&self, menu: Menu, track: &Track, from: &From, cx: &Context<Self>) -> Menu {
         let state = self.state.read(cx);
         let queue = state.queue();
         let mut menu = menu;
@@ -218,15 +236,17 @@ impl Menus {
                     }),
                 ));
             }
-            From::Row { shown, .. } => {
+            From::Row(row) => {
+                let row = row.clone();
                 menu = menu.item(item(
                     "play",
                     "Play",
                     Icon::Play,
-                    chooses(&self.choose, move || Choice::Row(shown)),
+                    asks(&self.state, move |state| state.play_row(&row)),
                 ));
             }
             From::Queue(entry) => {
+                let entry = *entry;
                 menu = menu.item(item(
                     "play",
                     "Play",
@@ -236,7 +256,7 @@ impl Menus {
             }
             From::Player => {}
         }
-        if matches!(from, From::List | From::Row { .. }) {
+        if matches!(from, From::List | From::Row(_)) {
             let (next, last) = (track.clone(), track.clone());
             menu = menu
                 .item(item(
@@ -259,7 +279,7 @@ impl Menus {
             Icon::Radio,
             asks(&self.state, move |state| state.start_station(seed.clone())),
         ));
-        if let From::Queue(entry) = from {
+        if let From::Queue(entry) = *from {
             if let Some(place) = queue.entries.iter().position(|one| *one == entry) {
                 let last = place + 1 == queue.entries.len();
                 menu = menu
@@ -332,13 +352,18 @@ impl Menus {
                     Icon::Plus,
                     self.then(Kind::AddTo(Box::new(track.clone())), cx),
                 ));
-            if let From::Row { place, .. } = from {
+            if let From::Row(row) = from {
                 if state.can_edit_page() {
                     if !state.is_reordered() {
                         let count = state.page.as_ref().map_or(0, |page| page.tracks.len());
+                        // A row that has gone is after the last.
+                        let place = state.place_of(row).unwrap_or(count);
                         let shift = |up: bool| {
+                            let row = row.clone();
                             asks(&self.state, move |state| {
-                                let _ = state.move_in_page_playlist(place, up);
+                                state.at_row(&row, |state, place| {
+                                    let _ = state.move_in_page_playlist(place, up);
+                                })
                             })
                         };
                         menu = menu
@@ -351,12 +376,15 @@ impl Menus {
                                     .disabled(place + 1 >= count),
                             );
                     }
+                    let row = row.clone();
                     menu = menu.item(item(
                         "remove-from-playlist",
                         "Remove from Playlist",
                         Icon::Trash,
                         asks(&self.state, move |state| {
-                            let _ = state.remove_from_page_playlist(place);
+                            state.at_row(&row, |state, place| {
+                                let _ = state.remove_from_page_playlist(place);
+                            })
                         }),
                     ));
                 }
@@ -530,7 +558,7 @@ impl Menus {
         let mut menu = menu;
         if let Some(song) = &player.song {
             menu = self
-                .song(menu, song, From::Player, cx)
+                .song(menu, song, &From::Player, cx)
                 .item(MenuItem::separator());
         }
         let (timer, _) = player.sleep_timer(cx);
@@ -829,7 +857,8 @@ impl Menus {
     fn build(&self, open: &Open, cx: &Context<Self>) -> Option<Menu> {
         let menu = |id: &'static str, label: &str| Menu::new(id, label.to_owned());
         Some(match &open.kind {
-            Kind::Song(track, from) => self.song(menu("song-menu", &track.title), track, *from, cx),
+            Kind::Song(track, from) => self.song(menu("song-menu", &track.title), track, from, cx),
+            Kind::Row(..) => return None,
             Kind::Card(entity, title) => {
                 let (to, name) = (entity.clone(), title.clone());
                 let mut built = menu("card-menu", title).item(item(
@@ -913,13 +942,269 @@ impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menus = cx.entity().downgrade();
         let built = self.open.as_ref().and_then(|open| {
-            let menu = self.build(open, cx)?.anchor(open.at);
+            let menu = self.build(open, cx)?;
+            let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
-        div().children(built.map(|menu| {
+        div().id(("menus", self.opened)).children(built.map(|menu| {
             menu.on_dismiss(move |window, cx| {
                 let _ = menus.update(cx, |menus, cx| menus.closed(window, cx));
             })
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use goosic_gpui::state::Order;
+    use goosic_gpui::web_host::protocol::{Change, Command, Engine, Event, OwnPlaylist};
+    use goosic_gpui_kit::Theme;
+    use goosic_protocol::{
+        AccountSummary, AccountsSnapshot, CatalogItem, CatalogItemKind, CatalogPage,
+    };
+    use gpui::{point, px, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    // Where each is in the menu of a song in the listener's own playlist, and in Up Next.
+    const PLAY: usize = 0;
+    const MOVE_UP: usize = 7;
+    const MOVE_DOWN: usize = 8;
+    const REMOVE: usize = 9;
+    const QUEUE_PLAY: usize = 0;
+    const QUEUE_UP: usize = 2;
+    const QUEUE_REMOVE: usize = 4;
+
+    fn page(names: &str) -> Box<CatalogPage> {
+        let song = |name: char| CatalogItem {
+            kind: CatalogItemKind::Song,
+            id: name.into(),
+            title: name.into(),
+            subtitle: String::new(),
+            artist: None,
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration: None,
+            thumbnail: None,
+            video_id: Some(name.into()),
+            explicit: false,
+            color: None,
+        };
+        Box::new(CatalogPage {
+            tracks: names.chars().map(song).collect(),
+            ..Default::default()
+        })
+    }
+
+    /// The last thing asked of the web host.
+    fn asked(state: &mut ShellState) -> Option<Command> {
+        let orders = state.take_orders().into_iter();
+        let mut asked = orders.filter_map(|order| match order {
+            Order::Host(command) => Some(command),
+            _ => None,
+        });
+        asked.next_back()
+    }
+
+    /// Answers a read of the playlist with these songs, each an entry named after it.
+    fn answer(state: &mut ShellState, songs: &str) {
+        let Some(Command::Read { request_id, .. }) = asked(state) else {
+            panic!("the playlist was not read");
+        };
+        state.hear(Event::Page {
+            request_id,
+            page: page(songs),
+            entries: songs.chars().map(|name| Some(format!("{name}1"))).collect(),
+            cursor: None,
+        });
+    }
+
+    fn read(state: &mut ShellState) {
+        let playlist = EntityReference::Playlist("PL1".into());
+        assert!(state.open_entity(playlist, "Mine".into()).is_ok());
+    }
+
+    /// The menus alone, over a playlist of the listener's own that holds a to e.
+    fn open(cx: &mut TestAppContext) -> (Entity<ShellState>, &mut VisualTestContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        state.update(cx, |state, _| {
+            state.accounts = Some(AccountsSnapshot {
+                active_account_id: Some("1".into()),
+                epoch: 1,
+                accounts: vec![AccountSummary {
+                    id: "1".into(),
+                    webkit_profile_id: "2".into(),
+                    display_name: "Example".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            state.library.playlists = vec![OwnPlaylist {
+                id: "PL1".into(),
+                title: "Mine".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            }];
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            read(state);
+            answer(state, "abcde");
+            assert!(state.can_edit_page());
+        });
+        let choose: OnChoose = Rc::new(|_, _, _| {});
+        let menus = state.clone();
+        let (_, cx) = cx.add_window_view(|_, cx| Menus::new(menus, player, choose, cx));
+        (state, cx)
+    }
+
+    /// Opens a song's menu, lets `meanwhile` happen, and chooses one of its items.
+    fn choose(
+        kind: Kind,
+        item: usize,
+        meanwhile: impl FnOnce(&mut ShellState),
+        state: &Entity<ShellState>,
+        cx: &mut VisualTestContext,
+    ) {
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(kind, point(px(9.), px(9.)), false, window, cx)
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, cx| {
+            meanwhile(state);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for _ in 0..=item {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
+    }
+
+    fn row(state: &ShellState, place: usize) -> Kind {
+        let (_, track) = state.rows().swap_remove(place);
+        Kind::Row(Box::new(track), place)
+    }
+
+    /// The account takes the first song out, as it was asked to before the menu opened.
+    fn first_goes(state: &mut ShellState) {
+        let Some(Command::Change { request_id, .. }) = asked(state) else {
+            panic!("nothing was to be removed");
+        };
+        state.hear(Event::Changed {
+            request_id,
+            playlist_id: None,
+            playlists: Vec::new(),
+        });
+        assert_eq!(state.rows().len(), 4);
+    }
+
+    /// The entry that was asked to be removed or moved, and what it was to go before.
+    fn changed(state: &mut ShellState) -> Option<(String, Option<String>)> {
+        match asked(state)? {
+            Command::Change { change, .. } => match change {
+                Change::RemoveFromPlaylist { set_video_id, .. } => Some((set_video_id, None)),
+                Change::MovePlaylistItem {
+                    set_video_id,
+                    successor_set_video_id,
+                    ..
+                } => Some((set_video_id, successor_set_video_id)),
+                other => panic!("{other:?}"),
+            },
+            _ => None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_removes_its_song_once_the_row_above_has_gone(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let c = state.update(cx, |state, _| {
+            assert!(state.remove_from_page_playlist(0).is_ok());
+            row(state, 2)
+        });
+        choose(c, REMOVE, first_goes, &state, cx);
+        assert_eq!(
+            state.update(cx, |state, _| changed(state)),
+            Some(("c1".into(), None))
+        );
+    }
+
+    #[gpui::test]
+    fn a_menu_moves_its_song_up_from_where_it_is(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let c = state.update(cx, |state, _| {
+            assert!(state.remove_from_page_playlist(0).is_ok());
+            row(state, 2)
+        });
+        choose(c, MOVE_UP, first_goes, &state, cx);
+        let asked = state.update(cx, |state, _| changed(state));
+        assert_eq!(asked, Some(("c1".into(), Some("b1".into()))));
+    }
+
+    #[gpui::test]
+    fn a_menu_moves_its_song_down_from_where_it_is(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let c = state.update(cx, |state, _| {
+            assert!(state.remove_from_page_playlist(0).is_ok());
+            row(state, 2)
+        });
+        choose(c, MOVE_DOWN, first_goes, &state, cx);
+        let asked = state.update(cx, |state, _| changed(state));
+        assert_eq!(asked, Some(("c1".into(), Some("e1".into()))));
+    }
+
+    #[gpui::test]
+    fn a_menu_plays_its_song_once_the_page_was_read_again(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let b = state.update(cx, |state, _| {
+            read(state);
+            row(state, 1)
+        });
+        choose(b, PLAY, |state| answer(state, "zabcde"), &state, cx);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.current_track().unwrap().video_id, "b");
+        });
+    }
+
+    #[gpui::test]
+    fn a_menu_in_up_next_follows_its_song(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        for item in [QUEUE_PLAY, QUEUE_UP, QUEUE_REMOVE] {
+            let (c, first) = state.update(cx, |state, _| {
+                state.play_from_page(1);
+                let queue = state.queue().entries;
+                let song = state.queue_track(queue[2]).unwrap().clone();
+                (Kind::Song(Box::new(song), From::Queue(queue[2])), queue[0])
+            });
+            // The first song leaves the queue and another starts.
+            let shift = |state: &mut ShellState| {
+                state.remove_from_queue(first);
+                state.move_track(true, true, 0.);
+                state.move_track(true, true, 0.);
+            };
+            choose(c, item, shift, &state, cx);
+            state.read_with(cx, |state, _| {
+                let queue = state.queue();
+                let name = |entry: &u64| state.queue_track(*entry).unwrap().video_id.clone();
+                let songs: String = queue.entries.iter().map(name).collect();
+                let playing = state.current_track().unwrap().video_id.clone();
+                match item {
+                    QUEUE_PLAY => assert_eq!((&*songs, &*playing), ("bcde", "c")),
+                    QUEUE_UP => assert_eq!(songs, "cbde"),
+                    _ => assert_eq!(songs, "bde"),
+                }
+            });
+        }
     }
 }
