@@ -11,7 +11,7 @@ use goosic_gpui_kit::motion::arrive;
 use goosic_gpui_kit::sight::{span, Built};
 use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE};
 use goosic_gpui_kit::{
-    picture, themed, Artwork, Button, ButtonStyle, Card, Icon, IconButton, Lead, ListRow,
+    picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
     Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
@@ -21,12 +21,13 @@ use gpui::{
     ScrollHandle, SharedString, Window,
 };
 
-use crate::artwork::{pixels_for, sized_artwork_url};
+use crate::artwork::{keep_track_picture_whole, pixels_for, sized_artwork_url};
 use crate::bleed::Bleed;
 use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
 use crate::page_art;
 use crate::shortcuts::Shortcut;
+use crate::workspace_layout::WorkspaceLayout;
 
 #[derive(Clone, Copy)]
 pub struct Insets {
@@ -82,6 +83,9 @@ pub struct Showing<'a> {
     /// The page's songs, and which of them are shown, as they are ordered and searched.
     pub tracks: &'a [Track],
     pub rows: &'a [usize],
+    /// Read-only map of the complete (or explicitly partial) album.
+    pub album_spine: Option<&'a goosic_shell_support::album_spine::AlbumSpine>,
+    pub workspace_layout: WorkspaceLayout,
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
     /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
@@ -108,6 +112,20 @@ impl Showing<'_> {
     fn sounding(&self) -> bool {
         self.queued && self.current.is_some_and(|(_, sounding)| sounding)
     }
+
+    fn card_size(&self, shelf: &catalog::Shelf) -> Pixels {
+        let detail = matches!(
+            self.place,
+            Place::Entity {
+                entity: EntityReference::Album(_)
+                    | EntityReference::Artist(_)
+                    | EntityReference::Playlist(_),
+                ..
+            }
+        );
+        self.workspace_layout
+            .card_size(detail, shelf.cards.iter().any(is_wide))
+    }
 }
 
 /// What Play does on a page whose list may be playing already.
@@ -131,6 +149,22 @@ fn card_menu(action: &CardAction, title: &str) -> Kind {
 pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
     url.and_then(|url| sized_artwork_url(url, pixels_for(size.into(), scale)))
         .map_or(Artwork::Empty, |url| Artwork::Image(url.into()))
+}
+
+/// The same fixed slot for a playable track, with a contain fit only for a video or
+/// an explicitly rectangular/frame source. Never substitute a different cover.
+fn track_cover_source(url: Option<&str>, video: bool, size: Pixels, scale: f32) -> Artwork {
+    let whole = url.is_some_and(|url| keep_track_picture_whole(url, video));
+    let art = cover(url, size, scale);
+    if whole {
+        art.keep_whole()
+    } else {
+        art
+    }
+}
+
+pub fn track_cover(track: &Track, size: Pixels, scale: f32) -> Artwork {
+    track_cover_source(track.thumbnail.as_deref(), track.is_video, size, scale)
 }
 
 /// Album rows are numbered and leave the album out, since every row shares it; a playlist's have
@@ -184,8 +218,7 @@ fn rows(
             let lead = if numbered {
                 Lead::Number(i + 1)
             } else {
-                let url = track.thumbnail.as_deref();
-                Lead::Cover(cover(url, Size::ROW_ARTWORK, showing.scale))
+                Lead::Cover(track_cover(track, Size::ROW_ARTWORK, showing.scale))
             };
             let detail = if (numbered || albums) && !track.artist.is_empty() {
                 track.artist.clone()
@@ -244,9 +277,9 @@ fn is_wide(card: &catalog::Card) -> bool {
 }
 
 /// Every card of a shelf is given room for a subtitle if any has one.
-fn card_height(shelf: &catalog::Shelf, theme: &Theme) -> Pixels {
+fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
     let subtitle = shelf.cards.iter().any(|card| !card.subtitle.is_empty());
-    Card::height(subtitle, theme)
+    Card::height(subtitle, theme) - Size::CARD + size
 }
 
 /// The `built` cards of a shelf, in a row or in a grid.
@@ -254,6 +287,7 @@ fn cards<'a>(
     key: &'a str,
     shelf: &'a catalog::Shelf,
     built: Range<usize>,
+    size: Pixels,
     scale: f32,
     choose: &'a OnChoose,
 ) -> impl Iterator<Item = AnyElement> + 'a {
@@ -265,16 +299,19 @@ fn cards<'a>(
             Some(CardAction::Show(EntityReference::Artist(_)))
         );
         let wide = is_wide(card);
-        let art = if wide {
-            Size::VIDEO_CARD_WIDTH
-        } else {
-            Size::CARD
+        let art = if wide { Size::VIDEO_CARD_WIDTH } else { size };
+        let artwork = match &card.action {
+            Some(CardAction::Play(track)) => {
+                track_cover_source(card.thumbnail.as_deref(), track.is_video, art, scale)
+            }
+            _ => cover(card.thumbnail.as_deref(), art, scale),
         };
         let mut view = Card::new(
             ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
             card.title.clone(),
-            cover(card.thumbnail.as_deref(), art, scale),
+            artwork,
         )
+        .size(size)
         .round(artist)
         .position(i + 1, count);
         view = match &card.action {
@@ -299,6 +336,10 @@ fn cards<'a>(
     })
 }
 
+fn grid_columns(width: Pixels, card_size: Pixels) -> usize {
+    ((width + Space::GRID_COLUMN_GAP) / (card_size + Space::GRID_COLUMN_GAP)).max(1.) as usize
+}
+
 /// Cards in a grid down the page, of which only the lines near the window are built.
 fn grid(
     key: &str,
@@ -309,18 +350,19 @@ fn grid(
 ) -> impl IntoElement {
     let count = shelf.cards.len();
     let width = showing.width - showing.insets.left - showing.insets.right;
-    let step = card_height(shelf, theme) + Space::GRID_ROW_GAP;
+    let size = showing.card_size(shelf);
+    let step = card_height(shelf, size, theme) + Space::GRID_ROW_GAP;
     let wraps = div()
         .relative()
         .flex()
         .flex_wrap()
-        .gap_x(Space::CARD_GAP)
+        .gap_x(Space::GRID_COLUMN_GAP)
         .gap_y(Space::GRID_ROW_GAP);
     // Lines of one width can be counted without being laid out.
     if shelf.cards.iter().any(is_wide) {
-        return wraps.children(cards(key, shelf, 0..count, showing.scale, choose));
+        return wraps.children(cards(key, shelf, 0..count, size, showing.scale, choose));
     }
-    let across = ((width + Space::CARD_GAP) / (Size::CARD + Space::CARD_GAP)).max(1.) as usize;
+    let across = grid_columns(width, size);
     let lines = count.div_ceil(across);
     let built = showing.sight.lines(key, lines, step);
     let (above, below) = (built.start, lines - built.end);
@@ -337,7 +379,8 @@ fn grid(
         .child(watch)
         .children(room(above))
         .children(
-            cards(key, shelf, shown, showing.scale, choose).map(|card| div().h(height).child(card)),
+            cards(key, shelf, shown, size, showing.scale, choose)
+                .map(|card| div().h(height).child(card)),
         )
         .children(room(below))
 }
@@ -433,9 +476,11 @@ fn shelf(
         return place(section);
     }
     let count = shelf.cards.len();
-    let card = card_height(shelf, theme);
+    let size = showing.card_size(shelf);
+    let card = card_height(shelf, size, theme);
     let section = Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
+        .stride(size + Space::CARD_GAP)
         .place(index)
         .track(handle.clone());
     if !near {
@@ -446,7 +491,7 @@ fn shelf(
     let wide = shelf.cards.iter().filter(|card| is_wide(card)).count();
     let step = Space::CARD_GAP
         + if wide == 0 {
-            Size::CARD
+            size
         } else {
             Size::VIDEO_CARD_WIDTH
         };
@@ -457,7 +502,7 @@ fn shelf(
         0..count
     };
     let (before, after) = (step * built.start as f32, step * (count - built.end) as f32);
-    let items = cards(&key, shelf, built, scale, choose);
+    let items = cards(&key, shelf, built, size, scale, choose);
     place(
         section
             .items(items)
@@ -499,11 +544,7 @@ fn pick(
             format!("Explicit · {line}")
         };
     }
-    let art = cover(
-        track.thumbnail.as_deref(),
-        Size::TRACK_COLUMN_ARTWORK,
-        scale,
-    );
+    let art = track_cover(track, Size::TRACK_COLUMN_ARTWORK, scale);
     let row = ListRow::new(id, track.title.clone())
         .subtitle(line)
         .artwork(art, false)
@@ -693,6 +734,36 @@ fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
         })
 }
 
+fn collection_kind(place: &Place) -> Option<&'static str> {
+    match place {
+        Place::Entity {
+            entity: EntityReference::Album(_),
+            ..
+        } => Some("Album"),
+        Place::Entity {
+            entity: EntityReference::Playlist(_),
+            ..
+        } => Some("Playlist"),
+        _ => None,
+    }
+}
+
+/// A successful empty collection still has an identity and management actions. The Library
+/// likewise owns its selector even when the current section has no cards.
+pub fn show_empty_or_populated(place: &Place, page: &PageView) -> bool {
+    matches!(place, Place::Library(_)) || collection_kind(place).is_some() || !page.is_empty()
+}
+
+fn collection_title(place: &Place, page_title: &str, kind: &str) -> String {
+    if !page_title.is_empty() {
+        return page_title.to_owned();
+    }
+    match place {
+        Place::Entity { title, .. } if !title.is_empty() => title.clone(),
+        _ => kind.to_owned(),
+    }
+}
+
 /// The top of an album or a playlist, as Music lays it out: a large cover, the title, who made
 /// it, a line of facts that says "100+" while more rows are to come, then Shuffle and Play.
 fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
@@ -712,11 +783,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
     let lines = catalog::CollectionLines::new(&page.subtitle, kind);
 
     let title = theme.text(TextRole::CollectionTitle);
-    let name = if page.title.is_empty() {
-        kind.to_owned()
-    } else {
-        page.title.clone()
-    };
+    let name = collection_title(showing.place, &page.title, kind);
     let mut facts = lines.facts;
     if let Some(mut count) = showing.count.clone() {
         if let Some(length) = catalog::total_length(&page.tracks).filter(|_| !showing.has_more) {
@@ -758,8 +825,10 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
     let (play, shuffle) = (choose.clone(), choose.clone());
     let queued = showing.queued;
     let sounding = showing.sounding();
+    let empty = showing.rows.is_empty();
     let actions = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(Space::M)
         .pt(px(18.))
@@ -767,12 +836,14 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             IconButton::new("page-shuffle", Icon::Shuffle, "Shuffle")
                 .style(ButtonStyle::Glass)
                 .size(Size::TRANSPORT)
+                .disabled(empty)
                 .on_click(move |_, window, cx| shuffle(Choice::ShufflePage, window, cx)),
         )
         .child(
             Button::new("page-play", if sounding { "Pause" } else { "Play" })
                 .icon(if sounding { Icon::Pause } else { Icon::Play })
                 .capsule(px(150.))
+                .disabled(empty && !queued)
                 .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
         )
         .children(showing.kept.map(|saved| {
@@ -867,6 +938,27 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
         .into_any_element()
 }
 
+/// Contrast and transparency fallback for the two controls over an artist's backdrop.
+fn artist_control_colors(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    // The artist's coloured backdrop needs opaque controls when transparency is disabled.
+    let glass = if theme.reduce_transparency || theme.increase_contrast {
+        theme.colors.glass_solid
+    } else if theme.performance {
+        theme
+            .colors
+            .glass_solid
+            .opacity(Glass::Control.plain_opacity())
+    } else {
+        gpui::white().opacity(0.16)
+    };
+    let rim = if theme.increase_contrast {
+        gpui::white().opacity(0.8)
+    } else {
+        gpui::white().opacity(0.18)
+    };
+    (glass, rim)
+}
+
 /// The name over an artist's picture, with About, Play and room for Subscribe.
 pub fn artist(
     name: &str,
@@ -895,29 +987,21 @@ pub fn artist(
             .justify_center()
             .rounded_full()
     };
-    let glass = if theme.reduce_transparency {
-        0.28
-    } else {
-        0.16
-    };
+    let (glass, rim) = artist_control_colors(theme);
     hero.when_some(header.audience.clone(), |hero, line| hero.subtitle(line))
         .child(
-            circle(46.)
-                .bg(gpui::white().opacity(glass))
-                .border_1()
-                .border_color(gpui::white().opacity(0.18))
-                .child(
-                    IconButton::new("about", Icon::Info, "About")
-                        .size(px(44.))
-                        .glyph_size(px(22.))
-                        .disabled(!has_about)
-                        .on_click(move |_, window, cx| about(Choice::About, window, cx)),
-                ),
+            circle(46.).bg(glass).border_1().border_color(rim).child(
+                IconButton::new("about", Icon::Info, "About")
+                    .size(px(44.))
+                    .glyph_size(px(22.))
+                    .disabled(!has_about)
+                    .on_click(move |_, window, cx| about(Choice::About, window, cx)),
+            ),
         )
         .child(
             circle(72.).bg(gpui::white()).child(themed(
                 // Black on white, whatever the page is.
-                Theme::new(false),
+                theme.with_appearance(false),
                 IconButton::new(
                     "page-play",
                     if sounding { Icon::Pause } else { Icon::Play },
@@ -936,9 +1020,9 @@ pub fn artist(
         // Subscribe needs an account; without one its place has More, and Play stays in the middle.
         .child(
             circle(46.)
-                .bg(gpui::white().opacity(glass))
+                .bg(glass)
                 .border_1()
-                .border_color(gpui::white().opacity(0.18))
+                .border_color(rim)
                 .map(|place| match showing.kept {
                     Some(on) => {
                         let subscribe = choose.clone();
@@ -1018,6 +1102,96 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
         .children(header.description)
 }
 
+/// A compact album map, not a seek control. The keyboard-accessible track list below
+/// remains the one and only way to choose a song. Never create tiny hit targets.
+fn album_spine(showing: &Showing, theme: &Theme) -> Option<AnyElement> {
+    let spine = showing.album_spine?;
+    let count = spine.weights.len();
+    if count == 0 {
+        return None;
+    }
+    let partial = showing.has_more || showing.page.all_tracks_id.is_some();
+    let count_label = if partial {
+        format!("{count} loaded")
+    } else {
+        count.to_string()
+    };
+    let detail = match spine.current {
+        Some(index) => format!("Track {} of {count_label}", index + 1),
+        None => format!("{count_label} tracks"),
+    };
+    let detail = match spine.remaining_seconds {
+        Some(seconds) => format!(
+            "{detail} · About {} min left in album",
+            seconds.div_ceil(60)
+        ),
+        None => detail,
+    };
+    let secondary = theme.text(TextRole::Secondary);
+    let title = theme.text(TextRole::ShelfTitle);
+    // Bound the number of decorative segments; an unusually long collection remains
+    // readable as text, with the same ordinary track list available.
+    let available = showing.width - showing.insets.left - showing.insets.right;
+    let strip = (count <= 64 && available >= px((count * 6) as f32)).then(|| {
+        div()
+            .flex()
+            .w_full()
+            .h(Space::S)
+            .gap(px(2.))
+            .overflow_hidden()
+            .children(spine.weights.iter().enumerate().map(|(index, weight)| {
+                let color = if spine.current == Some(index) {
+                    theme.colors.accent
+                } else if theme.increase_contrast {
+                    theme.colors.text_secondary
+                } else {
+                    theme.colors.text_primary.opacity(0.28)
+                };
+                div()
+                    .min_w_0()
+                    .h_full()
+                    .flex_basis(px(0.))
+                    .flex_grow(*weight as f32)
+                    .rounded(Space::XS)
+                    .bg(color)
+            }))
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(Space::XS)
+            .py(Space::M)
+            .child(
+                div()
+                    .text_size(title.size)
+                    .font_weight(title.weight)
+                    .text_color(title.color)
+                    .child("Album spine"),
+            )
+            .children(strip)
+            .child(
+                div()
+                    .text_size(secondary.size)
+                    .text_color(secondary.color)
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .text_size(secondary.size)
+                    .text_color(secondary.color)
+                    .child(if spine.duration_weighted {
+                        "Lengths reflect track durations."
+                    } else if partial {
+                        "Partial track list; lengths unavailable."
+                    } else {
+                        "Track order; lengths unavailable."
+                    }),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
     let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
@@ -1030,28 +1204,64 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .flex_col()
             .gap(Space::XL)
             .child(sections_bar(*section, choose))
-            .children(page.shelves.first().map(|shelf| {
-                let grid = grid("library", shelf, showing, choose, theme);
-                arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
-            }))
+            .children(
+                page.shelves
+                    .first()
+                    .filter(|shelf| !shelf.cards.is_empty())
+                    .map(|shelf| {
+                        let grid = grid("library", shelf, showing, choose, theme);
+                        arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
+                    }),
+            )
+            .when(
+                !showing.has_more
+                    && page
+                        .shelves
+                        .first()
+                        .is_none_or(|shelf| shelf.cards.is_empty()),
+                |body| {
+                    body.child(message(
+                        format!("No {} yet", section.label().to_lowercase()).into(),
+                        match section {
+                            Section::Playlists => "Create a playlist or save one to your library.",
+                            Section::Albums => "Save an album to see it here.",
+                            Section::Artists => "Save music from artists to see them here.",
+                            Section::Subscriptions => "Subscribe to an artist to see them here.",
+                        }
+                        .into(),
+                        None,
+                        Insets {
+                            left: px(0.),
+                            right: px(0.),
+                        },
+                        theme,
+                    ))
+                },
+            )
             .into_any_element()];
     }
-    let kind = match showing.place {
-        Place::Entity {
-            entity: EntityReference::Album(_),
-            ..
-        } => Some("Album"),
-        Place::Entity {
-            entity: EntityReference::Playlist(_),
-            ..
-        } => Some("Playlist"),
-        _ => None,
-    };
-    if !page.tracks.is_empty() {
-        if let Some(kind) = kind {
-            let top = collection(showing, kind, choose, theme);
-            sections.push(arrive("collection", ARRIVAL_HEADING_RISE, top).into_any_element());
+    let kind = collection_kind(showing.place);
+    if let Some(kind) = kind {
+        let top = collection(showing, kind, choose, theme);
+        sections.push(arrive("collection", ARRIVAL_HEADING_RISE, top).into_any_element());
+        if showing.tracks.is_empty() && !showing.has_more && page.all_tracks_id.is_none() {
+            sections.push(message(
+                "No songs yet".into(),
+                if showing.place.is_liked_music() {
+                    "Music you like will appear here."
+                } else if kind == "Playlist" {
+                    "This playlist has no songs."
+                } else {
+                    "This album has no songs to show."
+                }
+                .into(),
+                None,
+                insets,
+                theme,
+            ));
         }
+    }
+    if !page.tracks.is_empty() {
         let secondary = theme.text(TextRole::Secondary);
         let count = showing.count.clone().filter(|_| kind.is_none());
         let list = div()
@@ -1074,6 +1284,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     })
                 }
             })
+            .children(album_spine(showing, theme))
             .children(
                 showing
                     .find
@@ -1151,7 +1362,12 @@ fn loading_words() -> gpui::Div {
 }
 
 /// Placeholders in the shape of what is coming.
-pub fn loading(place: Option<&Place>, insets: Insets, width: Pixels) -> Vec<AnyElement> {
+pub fn loading(
+    place: Option<&Place>,
+    insets: Insets,
+    width: Pixels,
+    workspace_layout: WorkspaceLayout,
+) -> Vec<AnyElement> {
     let entity = match place {
         Some(Place::Entity { entity, .. }) => Some(entity),
         _ => None,
@@ -1166,6 +1382,20 @@ pub fn loading(place: Option<&Place>, insets: Insets, width: Pixels) -> Vec<AnyE
             .children((0..count).map(|i| Skeleton::row().id(("loading-row", i as u64))))
             .into_any_element()
     };
+    // The filtered browse routes and Library use the current workspace card density and the
+    // same gaps as their loaded grids. Keep the existing frameless collection reservation.
+    let grid_placeholder = || {
+        let size = workspace_layout.card_size(false, false);
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x(Space::GRID_COLUMN_GAP)
+            .gap_y(Space::GRID_ROW_GAP)
+            .children(
+                (0..grid_columns(width - insets.left - insets.right, size) * 3)
+                    .map(|i| Skeleton::card_at(size).id(("loading-card", i as u64))),
+            )
+    };
     match entity {
         // The cover comes in behind the page, with no block standing in for it.
         Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
@@ -1173,6 +1403,7 @@ pub fn loading(place: Option<&Place>, insets: Insets, width: Pixels) -> Vec<AnyE
             vec![
                 div()
                     .pl(insets.left + Space::S)
+                    .pr(insets.right + Space::XL)
                     .pt(Space::S)
                     .pb(page_art::below(stacked))
                     .flex()
@@ -1185,7 +1416,47 @@ pub fn loading(place: Option<&Place>, insets: Insets, width: Pixels) -> Vec<AnyE
             ]
         }
         Some(EntityReference::Artist(_)) => vec![list(6)],
+        None if matches!(
+            place,
+            Some(Place::Search {
+                filter: SearchFilter::Albums | SearchFilter::Artists | SearchFilter::Playlists,
+                ..
+            })
+        ) =>
+        {
+            vec![div()
+                .pl(insets.left)
+                .pr(insets.right)
+                .flex()
+                .flex_col()
+                .gap(Space::SHELF_TITLE_GAP)
+                .child(Skeleton::text(px(160.)).id("loading-grid-heading"))
+                .child(grid_placeholder())
+                .into_any_element()]
+        }
         None if matches!(place, Some(Place::Search { .. })) => vec![list(9)],
+        None if matches!(place, Some(Place::Library(_))) => vec![div()
+            .pl(insets.left)
+            .pr(insets.right)
+            .flex()
+            .flex_col()
+            .gap(Space::XL)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(Space::M)
+                    .min_h(Size::CONTROL_HEIGHT)
+                    .child(Skeleton::text(px(260.)).id("loading-library-selector"))
+                    .when(
+                        matches!(place, Some(Place::Library(Section::Playlists))),
+                        |bar| bar.child(Skeleton::text(px(90.)).id("loading-new-playlist")),
+                    ),
+            )
+            .child(grid_placeholder())
+            .into_any_element()],
         _ => (0..3)
             .map(|i| {
                 div()
@@ -1241,6 +1512,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_collections_and_library_keep_their_template() {
+        let empty = PageView {
+            id: "fixture".into(),
+            title: "Empty".into(),
+            subtitle: String::new(),
+            shelves: Vec::new(),
+            tracks: Vec::new(),
+            all_tracks_id: None,
+            truncated: false,
+            artist: None,
+            thumbnail: None,
+        };
+        for entity in [
+            EntityReference::Album("album".into()),
+            EntityReference::Playlist("playlist".into()),
+        ] {
+            assert!(show_empty_or_populated(
+                &Place::Entity {
+                    entity,
+                    title: "Empty".into()
+                },
+                &empty
+            ));
+        }
+        assert!(show_empty_or_populated(
+            &Place::Library(Section::Playlists),
+            &empty
+        ));
+        assert!(!show_empty_or_populated(
+            &Place::Search {
+                query: "nothing".into(),
+                filter: SearchFilter::All
+            },
+            &empty
+        ));
+    }
+
+    #[test]
+    fn a_collection_without_a_returned_title_uses_the_route_title() {
+        let place = Place::Entity {
+            entity: EntityReference::Playlist("fixture".into()),
+            title: "Empty playlist".into(),
+        };
+        assert_eq!(collection_title(&place, "", "Playlist"), "Empty playlist");
+        assert_eq!(collection_title(&place, "Renamed", "Playlist"), "Renamed");
+    }
+
+    #[test]
+    fn artist_controls_are_opaque_when_transparency_or_contrast_requires_it() {
+        let mut theme = Theme::new(true);
+        assert_eq!(artist_control_colors(&theme).0.a, 0.16);
+        theme.performance = true;
+        assert_eq!(
+            artist_control_colors(&theme).0.a,
+            Glass::Control.plain_opacity()
+        );
+        theme.reduce_transparency = true;
+        assert_eq!(artist_control_colors(&theme).0.a, 1.);
+        theme.reduce_transparency = false;
+        theme.increase_contrast = true;
+        let (surface, rim) = artist_control_colors(&theme);
+        assert_eq!(surface.a, 1.);
+        assert_eq!(rim.a, 0.8);
+    }
+
+    #[test]
+    fn grid_columns_use_the_same_gap_for_standard_and_compact_cards() {
+        for (layout, card) in [
+            (WorkspaceLayout::Standard, Size::CARD),
+            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
+        ] {
+            let size = layout.card_size(false, false);
+            assert_eq!(size, card);
+            let two = size * 2. + Space::GRID_COLUMN_GAP;
+            let three = size * 3. + Space::GRID_COLUMN_GAP * 2.;
+            assert_eq!(grid_columns(two - px(1.), size), 1);
+            assert_eq!(grid_columns(two, size), 2);
+            assert_eq!(grid_columns(three, size), 3);
+        }
+    }
+
+    #[test]
     fn tiles_fill_the_width_between_their_limits() {
         assert_eq!(tiles_in(px(1000.)).0, 5);
         for width in [200., 380., 552., 900., 1400.] {
@@ -1249,6 +1602,42 @@ mod tests {
             let used = each * count as f32 + Space::M * (count - 1) as f32;
             assert!(used <= px(width + 0.5), "{count} tiles overflow {width}");
         }
+    }
+
+    #[test]
+    fn playlist_song_frame_keeps_its_picture_whole_without_changing_track_kind() {
+        let mut track = Track {
+            id: "synthetic".into(),
+            video_id: "synthetic".into(),
+            title: "Synthetic track".into(),
+            subtitle: String::new(),
+            artist: "Example".into(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: "2:40".into(),
+            explicit: false,
+            is_video: false,
+            thumbnail: Some("https://i.ytimg.com/vi/synthetic/hqdefault.jpg".into()),
+        };
+        // Queue/playlist items may be catalogued as songs despite a video-frame thumbnail.
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::WholeImage(_)
+        ));
+        assert!(!track.is_video);
+        track.thumbnail = Some("https://lh3.googleusercontent.com/synthetic=w512-h512".into());
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::Image(_)
+        ));
+        track.thumbnail = Some("https://lh3.googleusercontent.com/synthetic=w640-h360".into());
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::WholeImage(_)
+        ));
+        track.thumbnail = Some("https://example.test/synthetic".into());
+        assert!(matches!(track_cover(&track, px(40.), 2.), Artwork::Empty));
     }
 
     #[test]

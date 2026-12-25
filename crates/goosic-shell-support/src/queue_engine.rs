@@ -145,6 +145,9 @@ pub enum Command {
         source_title: Option<String>,
         #[serde(default)]
         source_key: Option<String>,
+        /// Whether the listener deliberately ended this queue with Clear Up Next.
+        #[serde(default)]
+        cleared_on_purpose: bool,
     },
     /// Start Radio: the song, then its recommendations.
     StartRadio {
@@ -276,6 +279,108 @@ pub struct Snapshot {
     pub revision: u64,
 }
 
+/// A session-local, one-shot permutation of an ordered queue. Pins mean that an
+/// entry retains its exact upcoming slot; they are not permanent track preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedShuffleDraft {
+    revision: u64,
+    current: usize,
+    original: Vec<u64>,
+    pins: HashSet<u64>,
+    seed: u64,
+    preview: Option<Vec<u64>>,
+}
+
+impl PinnedShuffleDraft {
+    /// A running station may append tracks, and the ordinary shuffle owns its
+    /// unshuffled order. Leave both modes alone in this one-shot editor.
+    pub fn available(queue: &Snapshot) -> bool {
+        !queue.shuffle
+            && !queue.radio
+            && !queue.radio_loading
+            && queue.current.is_some_and(|current| {
+                current < queue.entries.len() && queue.entries.len() - current - 1 >= 2
+            })
+    }
+
+    pub fn new(queue: &Snapshot, seed: u64) -> Option<Self> {
+        if !Self::available(queue) {
+            return None;
+        }
+        Some(Self {
+            revision: queue.revision,
+            current: queue.current?,
+            original: queue.entries.clone(),
+            pins: HashSet::new(),
+            seed,
+            preview: None,
+        })
+    }
+
+    /// Advancing to another entry may leave the revision unchanged. Check the
+    /// playing slot as well as the revision and the full identity/order of entries.
+    pub fn matches(&self, queue: &Snapshot) -> bool {
+        Self::available(queue)
+            && queue.revision == self.revision
+            && queue.current == Some(self.current)
+            && queue.entries == self.original
+    }
+
+    pub fn is_pinned(&self, entry: u64) -> bool {
+        self.pins.contains(&entry)
+    }
+
+    pub fn can_pin(&self, entry: u64) -> bool {
+        self.preview.is_none() && self.original[self.current + 1..].contains(&entry)
+    }
+
+    pub fn toggle_pin(&mut self, entry: u64) {
+        if self.can_pin(entry) && !self.pins.remove(&entry) {
+            self.pins.insert(entry);
+        }
+    }
+
+    pub fn can_preview(&self) -> bool {
+        self.preview.is_none() && self.original.len() - self.current - 1 - self.pins.len() >= 2
+    }
+
+    /// A seeded Fisher–Yates permutation of just the unlocked upcoming slots.
+    /// No engine command, preference or playback effect occurs while previewing.
+    pub fn make_preview(&mut self) {
+        if !self.can_preview() {
+            return;
+        }
+        let slots: Vec<usize> = (self.current + 1..self.original.len())
+            .filter(|index| !self.pins.contains(&self.original[*index]))
+            .collect();
+        let mut order = self.original.clone();
+        // Use the engine's seeded random generator without mutating the live queue.
+        let mut random = QueueEngine::with_seed(self.seed.max(1));
+        for i in (1..slots.len()).rev() {
+            let j = random.random_below(i + 1);
+            order.swap(slots[i], slots[j]);
+        }
+        // A preview is useful only if it changes the order. With two or more
+        // different entry identities, a single swap guarantees that.
+        if order == self.original {
+            order.swap(slots[0], slots[1]);
+        }
+        self.preview = Some(order);
+    }
+
+    pub fn preview(&self) -> Option<&[u64]> {
+        self.preview.as_deref()
+    }
+
+    /// Apply exactly what was previewed, not a new random order. The caller
+    /// checks this against the current snapshot in the same state transaction
+    /// that dispatches Reorder.
+    pub fn reorder_for(&self, queue: &Snapshot) -> Option<Vec<u64>> {
+        self.matches(queue).then_some(())?;
+        self.preview.clone()
+    }
+}
+
 /// What one command produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -340,6 +445,14 @@ struct PendingRadio {
     station_revision: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct WaitingForRadio {
+    play_sequence: u64,
+    /// A natural end respects later changes to Autoplay; an explicit Next is
+    /// still the listener's choice even if they turn Autoplay off.
+    natural: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Cleared {
     removed: Vec<Entry>,
@@ -367,9 +480,9 @@ pub struct QueueEngine {
     /// Bumped whenever the station is replaced, so a late page for the old one is dropped.
     station_revision: u64,
     pending_radio: Option<PendingRadio>,
-    /// A move ran out of songs and is waiting for recommendations. Holds the play it was made
-    /// from: anything chosen in the meantime supersedes it.
-    awaiting_more: Option<u64>,
+    /// The hearing a move was made from and whether it was automatic:
+    /// another song supersedes it, and turning Autoplay off cancels a natural end.
+    awaiting_more: Option<WaitingForRadio>,
     radio_account: Option<String>,
     recently_played: VecDeque<String>,
     refused: HashSet<String>,
@@ -438,6 +551,9 @@ impl QueueEngine {
                 self.shuffle = shuffle;
                 self.repeat = repeat;
                 self.autoplay = autoplay;
+                if !autoplay {
+                    self.cancel_automatic_wait();
+                }
             }
             Command::SetRadioAccount { account_id } => self.set_radio_account(&mut out, account_id),
             Command::Launch {
@@ -461,7 +577,15 @@ impl QueueEngine {
                 current,
                 source_title,
                 source_key,
-            } => self.restore(&mut out, tracks, current, source_title, source_key),
+                cleared_on_purpose,
+            } => self.restore(
+                &mut out,
+                tracks,
+                current,
+                source_title,
+                source_key,
+                cleared_on_purpose,
+            ),
             Command::StartRadio { track } => self.launch(
                 &mut out,
                 vec![track],
@@ -503,6 +627,8 @@ impl QueueEngine {
                 self.autoplay = enabled;
                 if enabled {
                     self.cleared_on_purpose = false;
+                } else {
+                    self.cancel_automatic_wait();
                 }
             }
             Command::SetSleepAtEnd { enabled } => self.sleep_at_end = enabled,
@@ -557,6 +683,12 @@ impl QueueEngine {
             undo_deadline,
             revision: self.revision,
         }
+    }
+
+    /// A deliberate Clear stops recommendations until a new choice or Autoplay-on.
+    /// Persist just this intent, never its temporary Undo rows or station.
+    pub fn cleared_on_purpose(&self) -> bool {
+        self.cleared_on_purpose
     }
 
     /// The track behind an entry id.
@@ -680,6 +812,7 @@ impl QueueEngine {
         current: usize,
         source_title: Option<String>,
         source_key: Option<String>,
+        cleared_on_purpose: bool,
     ) {
         if !self.entries.is_empty() {
             return;
@@ -709,7 +842,7 @@ impl QueueEngine {
         self.pending_radio = None;
         self.awaiting_more = None;
         self.cleared = None;
-        self.cleared_on_purpose = false;
+        self.cleared_on_purpose = cleared_on_purpose;
         // What follows the position is already in play order. Recording it as the order to
         // return to keeps songs queued later in their place when shuffle is turned off.
         self.unshuffled = self.shuffle.then(|| {
@@ -759,6 +892,9 @@ impl QueueEngine {
         if self.sleep_at_end {
             // "End of this song" is honoured exactly where a natural end would otherwise advance.
             self.sleep_at_end = false;
+            // A pending Next predates this stop. Keep the recommendations for a later
+            // explicit choice, but don't let their arrival restart playback.
+            self.awaiting_more = None;
             out.effects.push(Effect::StopForSleep);
             out.notice("Sleep timer stopped the music at the end of the song.");
             return;
@@ -816,8 +952,33 @@ impl QueueEngine {
             out.notice("The queue has finished.");
             return;
         }
-        self.awaiting_more = Some(self.play_sequence);
+        // A natural end may arrive while an explicit Next is already waiting.
+        // It must not turn that existing manual request back into autoplay.
+        if !natural
+            || !self
+                .awaiting_more
+                .is_some_and(|wait| wait.play_sequence == self.play_sequence && !wait.natural)
+        {
+            self.awaiting_more = Some(WaitingForRadio {
+                play_sequence: self.play_sequence,
+                natural,
+            });
+        }
         self.request_radio(out);
+    }
+
+    /// Cancel a pending transport move, without throwing away its recommendation page.
+    /// Pause, sleep, account quiet and a newer explicit playback choice supersede it.
+    pub fn cancel_waiting_move(&mut self) {
+        self.awaiting_more = None;
+    }
+
+    /// A recommendation page may still arrive and populate Up Next, but it
+    /// must no longer start playback on behalf of a cancelled natural end.
+    fn cancel_automatic_wait(&mut self) {
+        if self.awaiting_more.is_some_and(|wait| wait.natural) {
+            self.awaiting_more = None;
+        }
     }
 
     // ---- Radio -------------------------------------------------------------------------------
@@ -838,7 +999,10 @@ impl QueueEngine {
         self.station = Some(Station::new(station.seed.clone(), account));
         self.station_revision += 1;
         self.pending_radio = None;
-        if self.awaiting_more == Some(self.play_sequence) {
+        if self
+            .awaiting_more
+            .is_some_and(|wait| wait.play_sequence == self.play_sequence)
+        {
             self.request_radio(out);
         }
         self.revision += 1;
@@ -921,7 +1085,7 @@ impl QueueEngine {
             .chain(self.recently_played.iter().cloned())
             .chain(self.refused.iter().cloned())
             .collect();
-        let first_new = self.entries.len();
+        let previous_len = self.entries.len();
         for (input, track) in tracks.into_iter().enumerate() {
             if track.video_id.is_empty() || !seen.insert(track.video_id.clone()) {
                 continue;
@@ -933,18 +1097,12 @@ impl QueueEngine {
             }
             self.entries.push(Entry { id, track });
         }
-        let grew = self.entries.len() > first_new;
+        let grew = self.entries.len() > previous_len;
         if grew {
             self.revision += 1;
         }
 
-        if self.awaiting_more.take() == Some(self.play_sequence) {
-            if grew {
-                self.point(out, first_new);
-            } else {
-                out.notice("The queue has finished.");
-            }
-        } else if grew {
+        if !self.finish_waiting_move(out) && grew {
             // A short page leaves the lookahead short. Only a page that added something asks
             // again, so a station answering with nothing new cannot spin.
             self.top_up(out);
@@ -963,13 +1121,41 @@ impl QueueEngine {
         if let Some(seed) = fallback {
             // The account's reader could not answer; the anonymous catalog still can.
             self.station = Some(Station::new(seed, None));
-            self.request_radio(out);
+            // If the listener already queued a next song, the failed personal
+            // request need not delay that authorized move through another fetch.
+            // point() will top up from the anonymous station if needed.
+            if self.next_queued_index().is_none() || !self.finish_waiting_move(out) {
+                self.request_radio(out);
+            }
             return;
         }
         out.notice("Could not load recommendations.");
-        if self.awaiting_more.take() == Some(self.play_sequence) {
+        self.finish_waiting_move(out);
+    }
+
+    /// Fulfills only the move that is still waiting on this hearing. Songs the
+    /// listener queued while recommendations were in flight are already ahead
+    /// of the returned page, and may even exist when the page was empty or failed.
+    fn finish_waiting_move(&mut self, out: &mut Output) -> bool {
+        if !self
+            .awaiting_more
+            .take()
+            .is_some_and(|wait| wait.play_sequence == self.play_sequence)
+        {
+            return false;
+        }
+        if let Some(next) = self.next_queued_index() {
+            self.point(out, next);
+        } else {
             out.notice("The queue has finished.");
         }
+        true
+    }
+
+    fn next_queued_index(&self) -> Option<usize> {
+        self.current
+            .and_then(|current| current.checked_add(1))
+            .filter(|next| *next < self.entries.len())
     }
 
     // ---- Editing -----------------------------------------------------------------------------

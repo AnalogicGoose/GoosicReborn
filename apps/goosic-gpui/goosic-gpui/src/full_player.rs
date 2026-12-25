@@ -278,16 +278,20 @@ impl FullPlayer {
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
             let button = IconButton::new(id, icon, label)
                 .size(Size::TRANSPORT)
+                .selected(on)
                 .on_click(press);
-            let light = Theme::new(false);
-            if on {
-                div()
-                    .relative()
-                    .child(marker.here())
-                    .child(themed(light, button))
+            let mut control_theme = if on {
+                theme.with_appearance(false)
             } else {
-                div().child(button)
-            }
+                theme.clone()
+            };
+            // The travelling marker is the only selection fill, including while a previous
+            // toggle fades out. Preserve the button's pressed state and accessibility options.
+            control_theme.colors.selection = control_theme.colors.selection.opacity(0.);
+            div()
+                .relative()
+                .when(on, |button| button.child(marker.here()))
+                .child(themed(control_theme, button))
         };
         div()
             .relative()
@@ -317,8 +321,21 @@ impl Render for FullPlayer {
         // Over a picture grey is lost; white that lets a little of it through is not.
         theme.colors.text_secondary = gpui::white().opacity(0.74);
         theme.colors.text_tertiary = gpui::white().opacity(0.55);
-        let song = self.player.read(cx).song.clone();
-        let url = song.as_ref().and_then(|song| song.thumbnail.clone());
+        let (song, request) = {
+            let player = self.player.read(cx);
+            (player.song.clone(), player.artwork_request())
+        };
+        let scope = crate::artwork::visual_scope(self.state.read(cx));
+        let allowed = self.cover.context(
+            scope,
+            crate::artwork_attempt::Request::Track(request),
+            window,
+            cx,
+        );
+        let url = song
+            .as_ref()
+            .and_then(|song| song.thumbnail.clone())
+            .filter(|_| allowed);
         self.cover.show(
             url.as_deref(),
             Cut::Edges,
