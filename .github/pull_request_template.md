@@ -16,10 +16,11 @@ GPUI shell". For each: **done here**, **PR #…**, **already does this**,
 - Windows:
 - Linux:
 
-## Release train
+## Lane
 
-Is `development` frozen at a beta (AGENTS.md, section 10)? If so, this is a **fix** to what the
-release notes already promise, or it changes no app code. A feature waits for the stable release.
+A feature goes into `development`. A fix to a version in its betas or already shipped goes into its
+`release/<x.y>`, on a branch cut from there (AGENTS.md, section 10). Which is this, and which issue
+claims it?
 
 -
 
