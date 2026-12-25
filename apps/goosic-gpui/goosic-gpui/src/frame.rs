@@ -42,6 +42,17 @@ pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) ->
                 }
             }
         })
+        // A Linux desktop that leaves the frame to us still offers its window menu there, as
+        // Windows does over its own caption area.
+        .on_mouse_down(MouseButton::Right, |event, window, cx| {
+            if offers_window_menu(
+                cfg!(any(target_os = "linux", target_os = "freebsd")),
+                window.window_decorations(),
+            ) {
+                window.show_window_menu(event.position);
+                cx.stop_propagation();
+            }
+        })
         .on_click(|event, window, _| {
             if event.click_count() == 2 {
                 if cfg!(target_os = "macos") {
@@ -51,6 +62,13 @@ pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) ->
                 }
             }
         })
+}
+
+/// Whether a right press on the band is ours to answer with the desktop's window menu: on Linux,
+/// where the window has no title bar of the system's. Windows shows its own menu over the caption
+/// area, and a Mac title bar has none.
+fn offers_window_menu(linux: bool, decorations: Decorations) -> bool {
+    linux && matches!(decorations, Decorations::Client { .. })
 }
 
 /// A control standing on a [`drag_band`]. Windows takes every press on the band for its title bar,
@@ -248,6 +266,16 @@ mod tests {
     use gpui::{point, Entity, Modifiers, Render, StyleRefinement, TestAppContext};
 
     use super::*;
+
+    #[test]
+    fn only_a_linux_window_without_a_title_bar_asks_for_the_window_menu() {
+        let ours = Decorations::Client {
+            tiling: Default::default(),
+        };
+        assert!(offers_window_menu(true, ours));
+        assert!(!offers_window_menu(true, Decorations::Server));
+        assert!(!offers_window_menu(false, ours));
+    }
 
     struct Band;
 
