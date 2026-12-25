@@ -1760,9 +1760,13 @@ mod tests {
         );
     }
 
-    /// Stands in for the service, which it never answers.
+    /// Stands in for the service, which it never answers. Nor does a request run out of time: that
+    /// is counted on a thread of its own, in real seconds, and on a slow machine it woke a test
+    /// that had already ended, which stops the whole run.
     fn silent_service() -> Arc<ServiceClient> {
-        let service = goosic_shell_support::ServiceClientBuilder::new("sort").spawn();
+        let service = goosic_shell_support::ServiceClientBuilder::new("sort")
+            .timeouts(|_| Duration::from_secs(60 * 60))
+            .spawn();
         Arc::new(service.expect("a program that waits"))
     }
 
