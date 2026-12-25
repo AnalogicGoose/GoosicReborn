@@ -61,20 +61,26 @@ fn supporting(theme: &Theme) -> gpui::Hsla {
     }
 }
 
-fn small(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+fn small_line(theme: &Theme) -> gpui::Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(supporting(theme))
-        .child(text.into())
 }
 
-fn paragraph(text: &str, theme: &Theme) -> gpui::Div {
+fn small(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    small_line(theme).child(text.into())
+}
+
+fn paragraph(index: usize, text: &str, theme: &Theme) -> gpui::Div {
     div()
         .text_size(px(14.))
         .line_height(px(22.))
         .text_color(supporting(theme))
-        .child(text.to_owned())
+        .child(gpui::text!(
+            id = ("changelog-intro", index),
+            text.to_owned()
+        ))
 }
 
 fn title(id: &'static str, content: &str, size: Pixels, level: usize) -> gpui::Stateful<gpui::Div> {
@@ -115,7 +121,15 @@ fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::
         notes.headline.clone()
     };
     let installed = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
+    let spoken = if installed {
+        format!("{}. {}. Installed.", version, notes.channel.label())
+    } else {
+        format!("{}. {}.", version, notes.channel.label())
+    };
     div()
+        .id("changelog-edition-metadata")
+        .role(Role::Group)
+        .aria_label(spoken)
         .flex()
         .flex_wrap()
         .items_center()
@@ -134,13 +148,9 @@ fn media(
     // Only the inner picture moves. A caption, the reader's scroll position and the size of
     // the frame stay fixed even while the native image cache decodes the bundled bytes.
     let art = img(image.source()).object_fit(ObjectFit::Contain);
-    let picture = div()
-        .relative()
-        .top(px(reveal.art_rise_px))
-        .opacity(reveal.art_opacity)
-        .size_full()
-        .child(art.size_full());
-    let caption = small(image.caption, theme);
+    let picture = release_motion::hero(reveal, art.size_full(), theme);
+    let caption =
+        small_line(theme).child(gpui::text!(id = "changelog-figure-caption", image.caption));
     if image.is_icon {
         return div()
             .flex()
@@ -202,7 +212,12 @@ fn edition(
     // visible to searching eyes and to assistive technology, including limitations and caveats.
     let chapters = notes.sections.iter().enumerate().map(|(index, section)| {
         // The decorative rule arrives with the first chapter. Words are never hidden by motion.
-        let accent = div().w(px(24.)).h(px(2.)).bg(supporting(theme));
+        let line_width = if index == 0 {
+            24. * reveal.chapter_width
+        } else {
+            24.
+        };
+        let accent = div().w(px(line_width)).h(px(2.)).bg(supporting(theme));
         let rule = div()
             .w_full()
             .h(px(2.))
@@ -213,6 +228,7 @@ fn edition(
                     .opacity(reveal.chapter_opacity)
             }));
         div()
+            .id(("release-section", index))
             .flex()
             .flex_col()
             .gap(Space::S)
@@ -240,7 +256,13 @@ fn edition(
                             .child(section.title.clone()),
                     ),
             )
-            .children(section.blocks.iter().map(|block| note_block(block, theme)))
+            .children(
+                section
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, block)| note_block(i, block, theme)),
+            )
     });
 
     div()
@@ -253,11 +275,12 @@ fn edition(
         .child(cover)
         .when(!intro.is_empty(), |page| {
             page.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::M)
-                    .children(intro.iter().map(|p| paragraph(p, theme))),
+                div().flex().flex_col().gap(Space::M).children(
+                    intro
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| paragraph(i, p, theme)),
+                ),
             )
         })
         .when(!notes.sections.is_empty(), |page| {
@@ -287,7 +310,13 @@ fn plain(notes: &ReleaseNotes, theme: &Theme) -> gpui::Div {
             px(22.),
             2,
         ))
-        .children(notes.intro.iter().map(|p| paragraph(p, theme)))
+        .children(
+            notes
+                .intro
+                .iter()
+                .enumerate()
+                .map(|(i, p)| paragraph(i, p, theme)),
+        )
         .children(release_sections(notes, theme))
 }
 
@@ -566,12 +595,18 @@ impl Dialog {
             .zip(showcase.as_ref())
             .filter(|(n, s)| s.image.is_some() || !n.sections.is_empty())
             .map(|(n, _)| n.version.as_str());
-        let reveal = release_motion::reveal(stable, theme, window, cx);
+        let reveal = release_motion::reveal(
+            stable,
+            showcase.as_ref().is_some_and(|s| s.image.is_some()),
+            theme,
+            window,
+            cx,
+        );
         let sheet = Sheet::fit(window.viewport_size());
         let content = match (notes, showcase) {
             (Some(notes), Some(showcase)) => edition(notes, showcase, sheet, &reveal, theme),
             (Some(notes), None) => plain(notes, theme),
-            (None, _) => paragraph("No releases in this channel.", theme),
+            (None, _) => paragraph(0, "No releases in this channel.", theme),
         };
         let url = releases_page(default_channel(self.state.read(cx)));
         let n = archive.visible.len();
