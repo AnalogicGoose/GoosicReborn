@@ -6,30 +6,31 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use goosic_gpui::state::{Place, ShellState};
-use goosic_gpui_kit::motion::{arrive, blend, follow};
+use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Artwork,
-    Button, ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView,
-    Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Button,
+    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
+    Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Context, Entity,
-    FocusHandle, PathPromptOptions, Pixels, ScrollHandle, SharedString, StyleRefinement,
-    Subscription, WeakEntity, Window,
+    div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, PathPromptOptions, Pixels,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, WeakEntity, Window,
 };
 
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
+use crate::bleed::{Bleed, Cut};
 use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
-use crate::hero::{page_theme, visibility, Hero};
+use crate::hero::{self as artist_hero, page_theme};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
 use crate::page::{self, Choice, Insets, Showing};
+use crate::page_art::{self, Behind, Room};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
 use crate::queue_panel::QueuePanel;
@@ -82,7 +83,8 @@ pub struct Shell {
     playing: Playing,
     /// The page the scroll position belongs to.
     shown: String,
-    hero: Option<Hero>,
+    /// The picture of the album, playlist or artist on screen.
+    art: Bleed,
     about_open: bool,
     docked: bool,
     expanded: bool,
@@ -301,7 +303,7 @@ impl Shell {
             player,
             playing,
             shown,
-            hero: None,
+            art: Bleed::default(),
             about_open: false,
             docked,
             expanded: docked,
@@ -858,10 +860,76 @@ impl Shell {
         })
     }
 
+    /// The colour of a page drawn over its own picture's colours, if this is one.
+    fn art_tint(&self, cx: &gpui::App) -> Option<gpui::Hsla> {
+        let Some(Place::Entity { entity, .. }) = Place::parse(&self.at(cx)) else {
+            return None;
+        };
+        let state = self.state.read(cx);
+        if state.failed().is_some() {
+            return None;
+        }
+        let page = state.page.as_ref();
+        let loading = state.loading().is_some();
+        let base = match entity {
+            EntityReference::Album(_) | EntityReference::Playlist(_) => {
+                let has_cover = page.is_some_and(|page| page.cover().is_some());
+                (loading || has_cover && !self.art.failed()).then(page_art::default_tint)
+            }
+            EntityReference::Artist(_) => {
+                let has_header = page.is_some_and(|page| page.artist.is_some());
+                (loading || has_header).then(artist_hero::default_tint)
+            }
+            EntityReference::Category(_) => None,
+        };
+        base.map(|base| self.art.tint(base))
+    }
+
+    /// The glass of the docked sidebar and of the side panel beside the page. It is drawn with the
+    /// page, and what stands on it by its own layer, so that both always show the same colours.
+    fn columns(
+        &self,
+        art_tint: Option<gpui::Hsla>,
+        theme: &Theme,
+        window: &Window,
+    ) -> Vec<AnyElement> {
+        let Placement {
+            docked,
+            width,
+            panel,
+            ..
+        } = self.placement;
+        let sidebar = Size::SIDEBAR_WIDTH * (docked - 1.);
+        [
+            (docked > 0., Glass::Sidebar, sidebar, Size::SIDEBAR_WIDTH),
+            (
+                panel > px(0.),
+                Glass::SidePanel,
+                width - panel,
+                Size::SIDE_PANEL,
+            ),
+        ]
+        .into_iter()
+        .filter(|(shown, ..)| *shown)
+        .map(|(_, glass, left, wide)| {
+            let colours =
+                art_tint.map(|tint| page_art::over_glass(&self.art, left, tint, theme, window));
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(left)
+                .w(wide)
+                .child(glass_surface(glass, theme))
+                .children(colours)
+                .into_any_element()
+        })
+        .collect()
+    }
+
     /// The page, with what floats over its top.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let up = |on: bool| if on { 1. } else { 0. };
         let Placement {
             docked,
             width,
@@ -885,7 +953,6 @@ impl Shell {
             let state = self.state.read(cx);
             state.page.as_ref().and_then(|page| page.artist.clone())
         };
-        Hero::show(&mut self.hero, header.as_ref(), window, cx);
 
         let on_browse = {
             let shell = shell.clone();
@@ -916,14 +983,57 @@ impl Shell {
             song.and_then(|song| song.thumbnail.clone())
         };
         self.backdrop.show(artwork.as_deref(), window, cx);
-        let hero_here = up(self.hero.is_some() && self.state.read(cx).loading().is_none());
-        let hero_shown = follow(
-            SharedString::from(format!("hero-{key}")),
-            hero_here,
-            Motion::Backdrop,
-            window,
-            cx,
-        );
+        // An album, a playlist and an artist are drawn over their own picture's colours, from the
+        // moment they are asked for. A collection with no cover, or whose cover never comes, is an
+        // ordinary page.
+        let hero_height = px(hero::height(f32::from(hero_width).into()) as f32);
+        let scrolled = -self.scroll.offset().y;
+        let asked = match Place::parse(&key) {
+            Some(Place::Entity { entity, .. }) => Some(entity),
+            _ => None,
+        };
+        let state = self.state.read(cx);
+        let settled = state.loading().is_none() && state.failed().is_none();
+        match asked {
+            Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
+                let cover = state.page.as_ref().filter(|_| settled);
+                let cover = cover.and_then(|page| page.cover()).map(str::to_owned);
+                let art = cover.as_deref();
+                self.art
+                    .show(art, Cut::Whole, |shell| &mut shell.art, window, cx);
+            }
+            Some(EntityReference::Artist(_)) => {
+                let header = header.as_ref().filter(|_| settled);
+                let art = header.and_then(artist_hero::picture);
+                let (url, cut) = art.map_or((None, self.art.cut()), |(url, cut)| (Some(url), cut));
+                self.art.show(url, cut, |shell| &mut shell.art, window, cx);
+            }
+            _ => self.art.rest(window, cx),
+        }
+        let art_tint = self.art_tint(cx);
+        let is_artist = art_tint.is_some() && matches!(asked, Some(EntityReference::Artist(_)));
+        let (art_theme, art_layer) = art_tint
+            .map(|tint| {
+                let theme = page_theme(&theme, tint);
+                let behind = Behind {
+                    scrolled,
+                    tint,
+                    theme: &theme,
+                };
+                let art = &mut self.art;
+                let layer = if is_artist {
+                    let room = Room {
+                        left: hero_left,
+                        width: hero_width,
+                    };
+                    page_art::artist(art, room, hero_height, &behind, window, cx)
+                } else {
+                    page_art::collection(art, insets, width, &behind, window, cx)
+                };
+                (theme, layer)
+            })
+            .unzip();
+        let over_art = art_layer.is_some();
 
         let state = self.state.read(cx);
         let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
@@ -946,15 +1056,6 @@ impl Shell {
             Some(place) => sidebar::title(place).into(),
             None => "Goosic".into(),
         };
-        // An artist's page opens on its hero, from the moment it is asked for.
-        let is_artist = matches!(
-            &place,
-            Some(Place::Entity {
-                entity: EntityReference::Artist(_),
-                ..
-            })
-        ) && !failed
-            && (loading || header.is_some());
         let on_search = matches!(
             &place,
             Some(Place::Search { .. } | Place::Route(Route::Search))
@@ -971,15 +1072,8 @@ impl Shell {
                 ..
             })
         );
-        let artist_hero = self.hero.as_ref().filter(|_| settled);
-        let tint = blend(Hero::tint(None), Hero::tint(artist_hero), hero_shown);
-        let page_theme = if is_artist {
-            page_theme(&theme, tint)
-        } else {
-            theme.clone()
-        };
-        let hero_height = px(hero::height(f32::from(hero_width).into()) as f32);
-        let scrolled = -self.scroll.offset().y;
+        let page_theme = art_theme.unwrap_or_else(|| theme.clone());
+        let columns = self.columns(art_tint, &page_theme, window);
 
         self.sight.show(&key, window.viewport_size().height);
         let (tracks, rows) = state.listed_rows();
@@ -1025,6 +1119,7 @@ impl Shell {
                 insets,
                 width,
                 scale: window.scale_factor(),
+                art: over_art.then_some(&self.art).filter(|_| !is_artist),
             });
         let showing = showing.filter(|showing| {
             let library = matches!(showing.place, Place::Library(_));
@@ -1095,7 +1190,7 @@ impl Shell {
                     &page_theme,
                 )]
             }
-            _ if loading => page::loading(place.as_ref(), insets),
+            _ if loading => page::loading(place.as_ref(), insets, width),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
                 wants_more = state.next_cursor.is_some()
@@ -1191,45 +1286,6 @@ impl Shell {
             });
         }
 
-        // The picture stays in place while the page scrolls over it and dissolves into the
-        // artist's colour, which darkens further down.
-        let backdrop = is_artist.then(|| {
-            let art = artist_hero
-                .and_then(|hero| hero.image.clone())
-                .map_or(Artwork::Empty, |image| Artwork::Image(image.into()));
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(tint)
-                .child(
-                    div()
-                        .absolute()
-                        .top(hero_height)
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(gpui::black().opacity(0.), 0.),
-                            linear_color_stop(gpui::black().opacity(0.55), 1.),
-                        )),
-                )
-                .child(
-                    div()
-                        .pl(hero_left)
-                        .opacity(hero_shown)
-                        .child(decor::hero_backdrop(
-                            art,
-                            artist_hero.is_some_and(|hero| hero.portrait),
-                            (hero_width, hero_height),
-                            visibility(scrolled, hero_height),
-                            tint,
-                            &page_theme,
-                        )),
-                )
-        });
         let top = if is_artist {
             px(0.)
         } else if on_search {
@@ -1241,13 +1297,13 @@ impl Shell {
             .track(self.scroll.clone())
             .content_insets(top, goosic_gpui_kit::scroll::default_bottom_inset());
         // The song's artwork behind the page has no one colour the edge could fade to.
-        let art_behind = (!is_artist)
+        let art_behind = (!over_art)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
                 self.backdrop.layer(tint)
             })
             .flatten();
-        scroller = if is_artist || art_behind.is_some() {
+        scroller = if over_art || art_behind.is_some() {
             scroller.fade_edges(false)
         } else {
             scroller.under_title_bar()
@@ -1260,7 +1316,7 @@ impl Shell {
             .size_full()
             .text_color(page_theme.colors.text_primary)
             .children(art_behind)
-            .children(backdrop)
+            .children(art_layer)
             .child(themed(
                 page_theme.clone(),
                 div().size_full().child(
@@ -1314,6 +1370,7 @@ impl Shell {
         div()
             .size_full()
             .child(page)
+            .children(columns)
             .child(title_bar)
             .when(on_search, |root| {
                 root.child(
@@ -1390,6 +1447,11 @@ impl Shell {
             });
         });
 
+        // Docked, it stands on the page's colours.
+        let theme = cx.global::<Theme>().clone();
+        let docked_theme = self
+            .art_tint(cx)
+            .map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
         // The rail is there until a wider form has taken its place.
         let forms = [
             (Form::Rail, 1. - docked.max(floated)),
@@ -1397,16 +1459,25 @@ impl Shell {
             (Form::Overlay, floated),
         ];
         let sidebars = forms.map(|(form, shown)| {
-            (shown > 0.).then(|| Sidebar {
-                form,
-                shown,
-                width: Size::SIDEBAR_WIDTH,
-                current: place.clone(),
-                who: Who::of(self.state.read(cx)),
-                scale: window.scale_factor(),
-                on_open: on_open.clone(),
-                on_menu: on_menu.clone(),
-                on_account: on_account.clone(),
+            (shown > 0.).then(|| {
+                let theme = match form {
+                    Form::Docked => docked_theme.clone(),
+                    _ => theme.clone(),
+                };
+                themed(
+                    theme,
+                    Sidebar {
+                        form,
+                        shown,
+                        width: Size::SIDEBAR_WIDTH,
+                        current: place.clone(),
+                        who: Who::of(self.state.read(cx)),
+                        scale: window.scale_factor(),
+                        on_open: on_open.clone(),
+                        on_menu: on_menu.clone(),
+                        on_account: on_account.clone(),
+                    },
+                )
             })
         });
 
@@ -1511,6 +1582,9 @@ impl Render for Shell {
                 whole_div.child(layer.clone()).into_any_element()
             }
         };
+        // What stands on the page's colours is drawn for them, as the page is.
+        let side_theme = self.art_tint(cx).filter(|_| !floats);
+        let side_theme = side_theme.map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
             let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
                 Size::PLAYER_STACKED_HEIGHT
@@ -1562,14 +1636,11 @@ impl Render for Shell {
                     }
                 })
                 .occlude()
-                .child(glass_surface(
-                    if floats {
-                        Glass::SidebarOverlay
-                    } else {
-                        Glass::SidePanel
-                    },
-                    &theme,
-                ))
+                .text_color(side_theme.colors.text_primary)
+                // Beside the page, its glass is drawn with the page.
+                .when(floats, |side| {
+                    side.child(glass_surface(Glass::SidebarOverlay, &theme))
+                })
                 .when(!floats, |side| {
                     side.child(frame::drag_band("queue-band", window, cx))
                 })
@@ -1624,7 +1695,7 @@ impl Render for Shell {
                 // Kept as it was, and neither seen nor reached, under the full player.
                 .when(covered, |under| under.invisible())
                 .child(layer(&self.page_layer))
-                .children(side)
+                .children(side.map(|side| themed(side_theme, side)))
                 .child(layer(&self.bar_layer))
                 .child(layer(&self.sidebar_layer)),
         )

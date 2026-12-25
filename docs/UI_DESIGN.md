@@ -273,6 +273,29 @@ belong to collection browsing and must not silently change the playback queue. S
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
 
+In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
+fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
+the picture: its outermost edge is drawn out past all four sides, goes out of focus at once and fades
+over about a quarter of the cover's width. Only the edge is drawn out. A mirror image would show a
+sleeve's printed frame, or a face, a second time. The words keep clear of most of that fade.
+
+Behind it is a field of the cover's own colours. It fills the whole page, starts from the colours at
+the cover's borders and changes gradually away from them. It is still, whether or not the collection
+is playing, because a page is read while music plays and the full player already moves. The cover is
+part of the page and scrolls with the words beside it, and the colours stay with it until it has
+gone, leaving no blurred copy of it behind the songs. The docked sidebar and the side panel show the
+same field, a step darker, over their glass: the glass alone keeps the depth of what is beneath it
+and little of its hue, and stood beside the page as a grey column. What slides beneath them still
+shows through faintly, except with reduced transparency or in Performance mode, where they are solid.
+Their words are the page's, white, in either theme. The page is drawn in the dark appearance
+whatever the app's theme, and the field is held to one depth throughout so that white text can be
+read anywhere on it. A pale cover therefore stands out from its page more than a deep one does. The
+maker's name is white rather than the accent, which not every cover leaves readable. A cover with
+black borders gives a black page, and needs nothing drawn out. The words stand beside the cover, or
+under it where there is no room. A collection with no cover, or whose cover cannot be loaded, keeps
+the ordinary page and a framed placeholder. The SwiftUI and WinUI shells keep framed covers until the
+GPUI shell replaces them.
+
 An artist page opens with a hero, in the manner of an Apple Music artist page. The artist's
 banner fills the content area edge to edge, under the floating toolbar, cropped to fill rather
 than stretched and anchored at its top, where faces are. Its height follows the window's width
@@ -306,6 +329,15 @@ scrim with an opaque band of the page colour, reduced motion removes the colour 
 animation, and increased contrast strengthens the scrim; the name and the three buttons stay
 readable over any picture. [ARTIST_PAGE.md](ARTIST_PAGE.md) is the implementation guide for
 each shell.
+
+The GPUI shell keeps that layout and gives the page the colours an album's has. The whole banner is
+shown, and its foot carries on past itself as a cover's edges do, over a still field that takes the
+banner's own colours down the page, rather than ending in one flat colour. The banner darkens towards
+its foot for the name over it. The picture still stays in place while the page scrolls over it and
+dissolves, and the colours let go of it as it does. A portrait keeps its circle, with its colours
+around it. An album's cover does not stay on the page of an artist opened from it: only its colours
+fade out while the artist loads. With no picture the page is the default colour alone. The field is opaque, so reduced
+transparency changes nothing here, and increased contrast darkens it.
 
 Owned-playlist operations expose create, rename, description, privacy, remove/reorder songs,
 add to playlist and deletion according to actual capability and account state. Destructive,
@@ -728,7 +760,8 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
   its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
   system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
-  and not the regular glass of a control, which is lighter and takes in no colour.
+  and not the regular glass of a control, which is lighter and takes in no colour. Beside an album,
+  a playlist or an artist the docked sidebar carries the page's own colours over it.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which

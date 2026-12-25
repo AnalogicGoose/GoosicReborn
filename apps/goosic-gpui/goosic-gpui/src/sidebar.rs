@@ -492,14 +492,11 @@ impl RenderOnce for Sidebar {
             })
             // The page scrolls beneath the glass; a click on the glass must not reach it.
             .occlude()
-            .child(glass_surface(
-                if docked {
-                    Glass::Sidebar
-                } else {
-                    Glass::SidebarOverlay
-                },
-                &theme,
-            ))
+            // Docked, its glass is drawn with the page, whose colours it takes.
+            .when(!docked, |panel| {
+                panel.child(glass_surface(Glass::SidebarOverlay, &theme))
+            })
+            .text_color(theme.colors.text_primary)
             .child(self.panel(&theme, window, cx))
             .into_any_element()
     }

@@ -386,21 +386,24 @@ impl Render for Gallery {
             .child(segmented)
             .child(content);
         let hero = {
-            use goosic_gpui_kit::decor::{hero_backdrop, HeroHeader};
+            use goosic_gpui_kit::decor::HeroHeader;
             let size = (px(512.), px(300.));
-            let art = Artwork::Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg".into());
-            let tint = rgb(0x3a2a24).into();
-            hero_backdrop(art, false, size, 1., tint, &theme).child(
-                div().absolute().top_0().left_0().size_full().child(
-                    HeroHeader::new("hero", "Rick Astley", size.1)
-                        .subtitle("4.2M monthly audience")
-                        .child(
-                            Button::new("hero-play", "Play")
-                                .style(ButtonStyle::Primary)
-                                .on_click(|_, _, _| {}),
-                        ),
-                ),
-            )
+            div()
+                .relative()
+                .w(size.0)
+                .h(size.1)
+                .bg(rgb(0x3a2a24))
+                .child(
+                    div().absolute().top_0().left_0().size_full().child(
+                        HeroHeader::new("hero", "Rick Astley", size.1)
+                            .subtitle("4.2M monthly audience")
+                            .child(
+                                Button::new("hero-play", "Play")
+                                    .style(ButtonStyle::Primary)
+                                    .on_click(|_, _, _| {}),
+                            ),
+                    ),
+                )
         };
         let skeletons = div()
             .flex()
