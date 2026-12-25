@@ -66,6 +66,7 @@ mod text;
 pub mod track_order;
 pub mod update_feed;
 pub mod updates;
+pub mod window_layout;
 
 pub use client::{ServiceClient, ServiceClientBuilder};
 pub use framing::FrameReader;
