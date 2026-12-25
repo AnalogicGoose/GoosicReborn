@@ -8,12 +8,11 @@
 use std::time::Duration;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, pulsating_between, px, relative,
-    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, ObjectFit, Pixels, Role,
-    SharedString, Window,
+    div, prelude::*, pulsating_between, px, Animation, AnimationExt as _, AnyElement, App,
+    ElementId, Pixels, Role, SharedString, Window,
 };
 
-use crate::components::{text, Artwork};
+use crate::components::text;
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
 // ── Skeleton ────────────────────────────────────────────────────────────────────────────────
@@ -191,104 +190,8 @@ impl RenderOnce for Skeleton {
 
 // ── HeroHeader ──────────────────────────────────────────────────────────────────────────────
 
-/// One stop of the scrim: how far down the hero it sits, and how much of the page's colour lies
-/// over the picture there.
-pub type ScrimStop = (f32, f32);
-
-/// What darkens the picture's foot into the page, so it ends in the page instead of at an edge
-/// and white text over it stays readable (NativeMacArtistHero.swift). Reduced transparency makes
-/// the lower half opaque; increased contrast covers more of the picture.
-pub fn scrim_stops(increase_contrast: bool, reduce_transparency: bool) -> Vec<ScrimStop> {
-    match (increase_contrast, reduce_transparency) {
-        (_, true) => vec![(0.5, 1.), (1., 1.)],
-        (true, false) => vec![(0.22, 0.), (0.5, 0.55), (0.78, 0.95), (1., 1.)],
-        (false, false) => vec![(0.22, 0.), (0.5, 0.25), (0.78, 0.85), (1., 1.)],
-    }
-}
-
-/// Width over height of the banners YouTube Music serves.
-const BANNER_ASPECT: f32 = 2.4;
-
-/// The artist's picture and its scrim, at the hero's size.
-///
-/// `visibility` fades the picture into `page` as the hero over it scrolls away. A `portrait` has
-/// no shape for a banner, so it is a circle near the top with room under it for the name.
-pub fn hero_backdrop(
-    art: Artwork,
-    portrait: bool,
-    (width, height): (Pixels, Pixels),
-    visibility: f32,
-    page: Hsla,
-    theme: &Theme,
-) -> gpui::Div {
-    let fill = || div().absolute().top_0().left_0().size_full();
-    let side = (height - px(290.)).clamp(px(80.), px(240.));
-    let picture = if portrait {
-        fill().pt(px(52.)).flex().justify_center().child(
-            div()
-                .size(side)
-                .rounded_full()
-                .bg(gpui::white().opacity(0.08))
-                .child(crate::components::artwork(art, side, true, theme)),
-        )
-    } else {
-        // Faces sit in a banner's upper part, so a hero shorter than its picture crops the foot.
-        fill().child(match art {
-            Artwork::Image(source) => img(source)
-                .w(width)
-                .h(height.max(width / BANNER_ASPECT))
-                .flex_none()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            Artwork::Gradient { from, to, angle } => fill()
-                .bg(linear_gradient(
-                    angle,
-                    linear_color_stop(from, 0.),
-                    linear_color_stop(to, 1.),
-                ))
-                .into_any_element(),
-            Artwork::Empty => fill().into_any_element(),
-        })
-    };
-    let stops = scrim_stops(theme.increase_contrast, theme.reduce_transparency);
-    let top = if theme.increase_contrast { 0.35 } else { 0.2 };
-    let shade = |from: Hsla, to: Hsla, start: f32, end: f32| {
-        div()
-            .absolute()
-            .left_0()
-            .w_full()
-            .top(relative(start))
-            .h(relative(end - start))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ))
-    };
-    div()
-        .relative()
-        .w(width)
-        .h(height)
-        .flex_none()
-        .overflow_hidden()
-        .bg(page)
-        .child(picture.opacity(visibility.clamp(0., 1.)))
-        .when(!theme.reduce_transparency, |hero| {
-            hero.child(shade(
-                gpui::black().opacity(top),
-                gpui::black().opacity(0.),
-                0.,
-                0.22,
-            ))
-        })
-        .children(stops.windows(2).map(|pair| {
-            let ((start, from), (end, to)) = (pair[0], pair[1]);
-            shade(page.opacity(from), page.opacity(to), start, end)
-        }))
-}
-
 /// An artist page's header: the name, an optional line under it and the actions, over the foot of
-/// a [`hero_backdrop`] that stays in place while this scrolls. Actions are added as children.
+/// a picture that stays in place while this scrolls. Actions are added as children.
 #[derive(IntoElement)]
 pub struct HeroHeader {
     id: ElementId,
@@ -401,23 +304,5 @@ mod tests {
                 "{opacity} at step {step}"
             );
         }
-    }
-
-    #[test]
-    fn the_picture_always_ends_in_the_page() {
-        for (contrast, solid) in [(false, false), (true, false), (false, true), (true, true)] {
-            let stops = scrim_stops(contrast, solid);
-            assert_eq!(stops.last(), Some(&(1., 1.)));
-            assert!(stops
-                .windows(2)
-                .all(|s| s[0].0 < s[1].0 && s[0].1 <= s[1].1));
-        }
-    }
-
-    #[test]
-    fn increased_contrast_covers_more_and_reduced_transparency_is_opaque() {
-        let (normal, strong) = (scrim_stops(false, false), scrim_stops(true, false));
-        assert!(normal.iter().zip(&strong).all(|(a, b)| b.1 >= a.1));
-        assert!(scrim_stops(false, true).iter().all(|stop| stop.1 == 1.));
     }
 }
