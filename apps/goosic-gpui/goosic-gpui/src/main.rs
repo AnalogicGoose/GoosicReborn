@@ -11,7 +11,9 @@
 mod accessibility;
 mod appearance;
 mod artwork;
+mod artwork_attempt;
 mod backdrop;
+mod backgrounds;
 mod bleed;
 mod covers;
 mod dialog;
@@ -32,13 +34,15 @@ mod mac;
 mod menu_bar;
 mod menus;
 mod mini_player;
+mod on_air;
 mod page;
 mod page_art;
-mod paths;
+use goosic_gpui::paths;
 mod player;
 mod player_bar;
 mod preferences;
 mod queue_panel;
+mod quick_actions;
 mod saved_queue;
 mod search;
 mod session;
@@ -55,6 +59,7 @@ mod tray;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
 mod whats_new;
+mod workspace_layout;
 
 use goosic_gpui_kit::Theme;
 use gpui::App;
@@ -85,6 +90,7 @@ fn main() {
         artwork::install(cx);
         updater::install(cx);
         goosic_gpui_kit::init(cx);
+        quick_actions::init(cx);
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);

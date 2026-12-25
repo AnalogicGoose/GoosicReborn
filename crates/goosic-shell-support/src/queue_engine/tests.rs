@@ -305,6 +305,191 @@ fn something_chosen_while_recommendations_load_stands() {
     assert_eq!(playing(&engine).as_deref(), Some("a"));
 }
 
+fn an_edit_while_waiting_for_radio(natural: bool, play_next: bool) {
+    let mut engine = engine();
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&started).unwrap();
+    engine.handle(if natural {
+        Command::Ended
+    } else {
+        Command::Next
+    });
+    let edited = engine.handle(if play_next {
+        Command::PlayNext {
+            track: track("manual"),
+        }
+    } else {
+        Command::AddToQueue {
+            track: track("manual"),
+        }
+    });
+    assert!(
+        played_video(&engine, &edited).is_none(),
+        "queue edits do not start a song"
+    );
+    let loaded = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: tracks(&["r1", "r2"]),
+        next_cursor: None,
+    });
+    assert_eq!(played_video(&engine, &loaded).as_deref(), Some("manual"));
+    assert_eq!(video_ids(&engine), ["seed", "manual", "r1", "r2"]);
+    assert_eq!(loaded.snapshot.current, Some(1));
+    let next = engine.handle(Command::Next);
+    assert_eq!(played_video(&engine, &next).as_deref(), Some("r1"));
+}
+
+#[test]
+fn radio_pending_order_natural_play_next() {
+    an_edit_while_waiting_for_radio(true, true);
+}
+
+#[test]
+fn radio_pending_order_natural_add_to_queue() {
+    an_edit_while_waiting_for_radio(true, false);
+}
+
+#[test]
+fn radio_pending_order_explicit_play_next() {
+    an_edit_while_waiting_for_radio(false, true);
+}
+
+#[test]
+fn radio_pending_order_explicit_add_to_queue() {
+    an_edit_while_waiting_for_radio(false, false);
+}
+
+#[test]
+fn radio_pending_order_empty_page_plays_a_manually_queued_song() {
+    let mut engine = engine();
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&started).unwrap();
+    engine.handle(Command::Next);
+    engine.handle(Command::PlayNext {
+        track: track("manual"),
+    });
+    let loaded = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: Vec::new(),
+        next_cursor: None,
+    });
+    assert_eq!(played_video(&engine, &loaded).as_deref(), Some("manual"));
+    assert!(!notices(&loaded)
+        .iter()
+        .any(|notice| notice == "The queue has finished."));
+}
+
+#[test]
+fn radio_pending_order_failed_page_plays_a_manually_queued_song() {
+    let mut engine = engine();
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&started).unwrap();
+    engine.handle(Command::Next);
+    engine.handle(Command::PlayNext {
+        track: track("manual"),
+    });
+    let failed = engine.handle(Command::RadioFailed { request });
+    assert_eq!(played_video(&engine, &failed).as_deref(), Some("manual"));
+    assert!(!notices(&failed)
+        .iter()
+        .any(|notice| notice == "The queue has finished."));
+}
+
+#[test]
+fn radio_pending_order_personal_failure_plays_manual_and_keeps_anonymous_fallback() {
+    let mut engine = engine();
+    engine.handle(Command::SetRadioAccount {
+        account_id: Some("fixture-a".into()),
+    });
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&started).unwrap();
+    engine.handle(Command::Next);
+    engine.handle(Command::AddToQueue {
+        track: track("manual"),
+    });
+    let failed = engine.handle(Command::RadioFailed { request });
+    assert_eq!(played_video(&engine, &failed).as_deref(), Some("manual"));
+    let (fallback, _, _, account) = radio_request(&failed).expect("anonymous fallback");
+    assert!(account.is_none());
+    let stale = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: tracks(&["stale"]),
+        next_cursor: None,
+    });
+    assert!(stale.effects.is_empty() && stale.added.is_empty());
+    let loaded = engine.handle(Command::RadioLoaded {
+        request: fallback,
+        tracks: tracks(&["r1"]),
+        next_cursor: None,
+    });
+    assert!(played_video(&engine, &loaded).is_none());
+    assert_eq!(video_ids(&engine), ["seed", "manual", "r1"]);
+}
+
+#[test]
+fn radio_pending_order_cancelled_natural_wait_does_not_play_manual_song() {
+    let mut engine = engine();
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&started).unwrap();
+    engine.handle(Command::Ended);
+    engine.handle(Command::PlayNext {
+        track: track("manual"),
+    });
+    engine.handle(Command::SetAutoplay { enabled: false });
+    let loaded = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: tracks(&["r1"]),
+        next_cursor: None,
+    });
+    assert!(played_video(&engine, &loaded).is_none());
+    assert_eq!(playing(&engine).as_deref(), Some("seed"));
+    assert_eq!(video_ids(&engine), ["seed", "manual", "r1"]);
+}
+
+#[test]
+fn radio_pending_order_account_switch_rejects_old_page_before_playing_manual_song() {
+    let mut engine = engine();
+    engine.handle(Command::SetRadioAccount {
+        account_id: Some("fixture-a".into()),
+    });
+    let started = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (old, ..) = radio_request(&started).unwrap();
+    engine.handle(Command::Next);
+    engine.handle(Command::PlayNext {
+        track: track("manual"),
+    });
+    let changed = engine.handle(Command::SetRadioAccount {
+        account_id: Some("fixture-b".into()),
+    });
+    let (request, _, _, account) = radio_request(&changed).unwrap();
+    assert_eq!(account.as_deref(), Some("fixture-b"));
+    let stale = engine.handle(Command::RadioLoaded {
+        request: old,
+        tracks: tracks(&["stale"]),
+        next_cursor: None,
+    });
+    assert!(stale.effects.is_empty() && stale.added.is_empty());
+    let fresh = engine.handle(Command::RadioLoaded {
+        request,
+        tracks: tracks(&["r1"]),
+        next_cursor: None,
+    });
+    assert_eq!(played_video(&engine, &fresh).as_deref(), Some("manual"));
+    assert_eq!(video_ids(&engine), ["seed", "manual", "r1"]);
+}
+
 #[test]
 fn autoplay_off_plays_the_list_through_and_then_stops() {
     let mut engine = engine();
@@ -319,6 +504,62 @@ fn autoplay_off_plays_the_list_through_and_then_stops() {
     let ended = engine.handle(Command::Ended);
     assert!(radio_request(&ended).is_none());
     assert_eq!(notices(&ended), ["Track finished. Autoplay is off."]);
+}
+
+#[test]
+fn turning_autoplay_off_while_radio_is_loading_does_not_start_another_song() {
+    for station in [false, true] {
+        let mut engine = engine();
+        let pending = if station {
+            let started = engine.handle(Command::StartRadio { track: track("a") });
+            let request = radio_request(&started).unwrap().0;
+            engine.handle(Command::Ended);
+            request
+        } else {
+            ordered(&mut engine, &["a"], None);
+            radio_request(&engine.handle(Command::Ended)).unwrap().0
+        };
+        engine.handle(Command::SetAutoplay { enabled: false });
+        let loaded = engine.handle(Command::RadioLoaded {
+            request: pending,
+            tracks: tracks(&["r1", "r2"]),
+            next_cursor: None,
+        });
+        assert!(
+            played_video(&engine, &loaded).is_none(),
+            "a recommendation cannot start after Autoplay was turned off"
+        );
+        assert_eq!(playing(&engine).as_deref(), Some("a"));
+        assert_eq!(video_ids(&engine), ["a", "r1", "r2"]);
+        let next = engine.handle(Command::Next);
+        assert_eq!(played_video(&engine, &next).as_deref(), Some("r1"));
+    }
+}
+
+#[test]
+fn an_explicit_next_stays_waiting_when_autoplay_is_turned_off() {
+    // A listener may skip before a natural end arrives, or press Next while
+    // the engine is already waiting on recommendations from a natural end.
+    for moves in [
+        [Command::Next, Command::Ended],
+        [Command::Ended, Command::Next],
+    ] {
+        let mut engine = engine();
+        let started = engine.handle(Command::StartRadio { track: track("a") });
+        let (request, ..) = radio_request(&started).unwrap();
+        for command in moves {
+            let outcome = engine.handle(command);
+            assert!(played_video(&engine, &outcome).is_none());
+        }
+        engine.handle(Command::SetAutoplay { enabled: false });
+        let loaded = engine.handle(Command::RadioLoaded {
+            request,
+            tracks: tracks(&["r1"]),
+            next_cursor: None,
+        });
+        assert_eq!(played_video(&engine, &loaded).as_deref(), Some("r1"));
+        assert!(!loaded.snapshot.autoplay);
+    }
 }
 
 #[test]
@@ -679,6 +920,39 @@ fn any_other_change_ends_the_undo() {
 }
 
 #[test]
+fn undo_does_not_reappear_after_leaving_and_returning_to_the_cleared_song() {
+    let mut engine = engine();
+    ordered(&mut engine, &["a", "b", "c", "d"], Some(1));
+    let cleared = engine.handle(Command::ClearUpcoming { now: 100.0 });
+    assert_eq!(cleared.snapshot.undo_deadline, Some(110.0));
+
+    // Returning to the beginning of the same song is not a change of entry.
+    let restarted = engine.handle(Command::Previous { position: 12.0 });
+    assert_eq!(restarted.snapshot.undo_deadline, Some(110.0));
+    assert_eq!(restarted.effects, [Effect::SeekToStart]);
+
+    let left = engine.handle(Command::Previous { position: 1.0 });
+    assert_eq!(playing(&engine).as_deref(), Some("a"));
+    assert_eq!(left.snapshot.undo_deadline, None);
+    assert_eq!(left.snapshot.revision, cleared.snapshot.revision);
+
+    let back = engine.handle(Command::Next);
+    assert_eq!(playing(&engine).as_deref(), Some("b"));
+    assert_eq!(back.snapshot.revision, cleared.snapshot.revision);
+    assert_eq!(back.snapshot.undo_deadline, None);
+    assert!(engine
+        .handle(Command::UndoClear { now: 104.0 })
+        .effects
+        .is_empty());
+    assert_eq!(video_ids(&engine), ["a", "b"]);
+
+    // Expiring Undo must not release the deliberate-clear autoplay latch.
+    let ended = engine.handle(Command::Ended);
+    assert!(radio_request(&ended).is_none());
+    assert_eq!(video_ids(&engine), ["a", "b"]);
+}
+
+#[test]
 fn clearing_drops_a_pending_radio_page() {
     let mut engine = engine();
     let first = engine.handle(Command::StartRadio {
@@ -958,6 +1232,7 @@ fn restore(engine: &mut QueueEngine, ids: &[&str], current: usize) -> Outcome {
         current,
         source_title: Some("Album".into()),
         source_key: Some("album:1".into()),
+        cleared_on_purpose: false,
     })
 }
 
@@ -1073,7 +1348,83 @@ fn a_restore_command_speaks_camel_case_json() {
         Command::Restore {
             current: 0,
             source_key: None,
+            cleared_on_purpose: false,
             ..
         }
     ));
+}
+
+#[test]
+fn pinned_shuffle_keeps_history_duplicates_and_exact_slots() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "c", "d", "e"], Some(1));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 98).unwrap();
+    draft.toggle_pin(before.entries[0]); // already heard, ignored
+    draft.toggle_pin(before.entries[3]); // second instance of c
+    draft.toggle_pin(before.entries[5]); // closer
+    assert!(!draft.is_pinned(before.entries[0]));
+    let mut second = draft.clone();
+    assert!(draft.reorder_for(&before).is_none());
+    draft.make_preview();
+    second.make_preview();
+    assert_eq!(draft.preview(), second.preview());
+    assert_eq!(e.snapshot(), before);
+    let order = draft.reorder_for(&before).unwrap();
+    assert_ne!(order, before.entries);
+    assert_eq!(&order[..2], &before.entries[..2]);
+    assert_eq!(order[3], before.entries[3]);
+    assert_eq!(order[5], before.entries[5]);
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, before.entries);
+    let outcome = e.handle(Command::Reorder {
+        entries: order.clone(),
+    });
+    assert!(outcome.effects.is_empty());
+    assert_eq!(e.snapshot().entries, order);
+    assert_eq!(playing(&e).as_deref(), Some("b"));
+    assert!(!e.snapshot().shuffle);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+}
+
+#[test]
+fn pinned_shuffle_rejects_stale_current_radio_shuffle_and_account_reset() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "d", "e"], Some(0));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 0).unwrap();
+    draft.make_preview();
+    e.handle(Command::Next);
+    // Playback can advance without any queue revision change.
+    assert_eq!(e.snapshot().revision, before.revision);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+    e.handle(Command::ToggleShuffle);
+    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
+    e.handle(Command::Reset);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+    e.handle(Command::StartRadio { track: track("a") });
+    e.handle(Command::AddToQueue { track: track("b") });
+    e.handle(Command::AddToQueue { track: track("c") });
+    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
+}
+
+#[test]
+fn pinned_shuffle_requires_two_unlocked_upcoming_entries_and_valid_revision() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "d"], Some(0));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 3).unwrap();
+    draft.toggle_pin(before.entries[1]);
+    draft.toggle_pin(before.entries[2]);
+    assert!(!draft.can_preview());
+    draft.make_preview();
+    assert!(draft.preview().is_none());
+    draft.toggle_pin(before.entries[2]);
+    draft.make_preview();
+    assert!(draft.preview().is_some());
+    e.handle(Command::Remove {
+        entry: before.entries[3],
+    });
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
 }

@@ -31,7 +31,15 @@ impl ShellState {
     pub(super) fn start_when_known(&mut self) {
         let accounts = self.accounts.is_some() || self.accounts_failed;
         let settings = self.settings.is_some() || self.settings_failed;
-        if self.starting.is_none() || !accounts || !settings {
+        if self.starting.is_none() {
+            // The page may have opened anonymously after a failed account
+            // read. A later confirmed identity can still restore its queue.
+            if self.started {
+                self.restore_saved_queue();
+            }
+            return;
+        }
+        if !accounts || !settings {
             return;
         }
         self.starting = None;
@@ -147,6 +155,11 @@ impl ShellState {
     /// out of this one's.
     /// ShellViewModel.SavedQueue.cs:72 RestoreSavedQueue
     fn restore_saved_queue(&mut self) {
+        // An unavailable account snapshot is not a confirmed guest. Keep the
+        // checkpoint intact until its owner can be determined.
+        if !self.account_metadata_available() {
+            return;
+        }
         let account = self.account().map(|account| account.id.clone());
         let saved = self
             .saved_queue
@@ -159,18 +172,33 @@ impl ShellState {
         }
     }
 
-    /// Changes whenever what would be written does.
-    pub fn queue_version(&self) -> (u64, Option<u64>) {
+    fn can_save_queue(&self) -> bool {
+        // A failed initial account read must not replace a still-unread
+        // checkpoint with an empty queue (including when the app quits).
+        self.started
+            && !self.changing_account()
+            && self.account_metadata_available()
+            && self.saved_queue.is_none()
+    }
+
+    /// Changes whenever what could be written does, including when an account
+    /// is confirmed after a failed read. No save is scheduled while it is unknown.
+    pub fn queue_version(&self) -> Option<(u64, Option<u64>, bool)> {
+        if !self.can_save_queue() {
+            return None;
+        }
         let queue = self.queue();
         let entry = queue.current.and_then(|at| queue.entries.get(at).copied());
-        (queue.revision, entry)
+        // Autoplay-on lifts a deliberate Clear without changing the queue's
+        // content revision (or invalidating Undo). It still needs writing.
+        Some((queue.revision, entry, self.queue.cleared_on_purpose()))
     }
 
     /// The queue as it is kept, or nothing when there is none to keep. Not before last run's has
     /// been put back: writing then would replace it with an empty one.
     /// ShellViewModel.SavedQueue.cs:126 SaveQueueNow
     pub fn queue_to_save(&self) -> Option<Option<String>> {
-        if !self.started || self.changing_account() {
+        if !self.can_save_queue() {
             return None;
         }
         let queue = self.queue();
@@ -186,7 +214,10 @@ impl ShellState {
             queue.source_title.as_deref(),
             queue.source_key.as_deref(),
         );
-        Some(saved.map(|saved| saved.to_json()))
+        Some(saved.map(|mut saved| {
+            saved.cleared_on_purpose = self.queue.cleared_on_purpose();
+            saved.to_json()
+        }))
     }
 }
 
