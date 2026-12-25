@@ -551,7 +551,7 @@ fn main() {
                         let song = Song {
                             video_id,
                             generation: current.generation,
-                            start_position: 0.,
+                            start_position: current.seek.pending(),
                             gain: current.gain,
                             title: current.title.clone(),
                             adoptions: current.adoptions + 1,
