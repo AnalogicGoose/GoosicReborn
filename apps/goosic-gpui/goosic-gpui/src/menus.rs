@@ -61,8 +61,13 @@ pub struct Menus {
     player: Entity<Player>,
     choose: OnChoose,
     open: Option<Open>,
+    /// How many were opened. A right click elsewhere closes one menu and opens the next before
+    /// anything is drawn, and only its number tells the next from the one that had the keyboard.
+    opened: usize,
     /// What replaces the menu that is closing.
     next: Option<Kind>,
+    /// The open menu's own hold on the keyboard, the same for one that replaces it.
+    keyboard: FocusHandle,
     /// Where the keyboard was, to go back to.
     focus: Option<FocusHandle>,
     _state: Subscription,
@@ -162,7 +167,9 @@ impl Menus {
             player,
             choose,
             open: None,
+            opened: 0,
             next: None,
+            keyboard: cx.focus_handle(),
             focus: None,
             _state: changed,
         }
@@ -189,14 +196,18 @@ impl Menus {
         }
         self.next = None;
         self.open = Some(Open { kind, at, above });
+        self.opened += 1;
         cx.notify();
     }
 
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.open.take();
+        // A choice that gave the keyboard to something else, as the full player does, has moved on
+        // from where it was.
+        let kept = self.keyboard.is_focused(window);
         if let (Some(kind), Some(was)) = (self.next.take(), was) {
             self.open = Some(Open { kind, ..was });
-        } else if let Some(focus) = self.focus.take() {
+        } else if let Some(focus) = self.focus.take().filter(|_| kept) {
             window.focus(&focus, cx);
         }
         cx.notify();
@@ -931,10 +942,11 @@ impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menus = cx.entity().downgrade();
         let built = self.open.as_ref().and_then(|open| {
-            let menu = self.build(open, cx)?.anchor(open.at);
+            let menu = self.build(open, cx)?;
+            let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
-        div().children(built.map(|menu| {
+        div().id(("menus", self.opened)).children(built.map(|menu| {
             menu.on_dismiss(move |window, cx| {
                 let _ = menus.update(cx, |menus, cx| menus.closed(window, cx));
             })

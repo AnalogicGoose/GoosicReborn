@@ -504,6 +504,7 @@ fn pick(
         .subtitle(line)
         .artwork(art, false)
         .position(at.0, at.1)
+        .song()
         .on_click(move |_, window, cx| choose(Choice::Station(Box::new(song.clone())), window, cx))
         .pick();
     with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens)

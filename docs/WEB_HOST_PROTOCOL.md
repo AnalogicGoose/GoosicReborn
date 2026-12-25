@@ -64,6 +64,12 @@ beginning, because the document holds the page's own choice by then. After each 
 also turns off the page's Automix, which fades out of a
 song before it ends, and prefers the song where the page offers its music video.
 
+WebView2 counts a page as seen until the app says otherwise, whatever its window does, so on Windows
+the host says it. The player's page is hidden only while the song itself is heard. It is seen from
+each load until the page is set up, and for an advertisement, a pause, silence at volume 0, a page
+that has gone elsewhere or one that has said nothing for five seconds. The account's page is hidden
+while nothing is asked of it. WebKit looks at the window, which is never shown, on the Mac and Linux.
+
 `playback.present` says what the system's media controls show for a generation: `shown` is the
 title, artist, album, artwork address, state, position, duration and which of next, previous and
 seek are offered, or null for nothing. It exists because WebKit announces any page that plays and

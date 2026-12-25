@@ -36,6 +36,10 @@ const QUEUE_SETTLES: Duration = Duration::from_secs(3);
 /// How far one press of a key moves the song.
 const SKIP: f64 = 10.;
 
+/// The desktop file's name, which is how a Linux desktop finds the icon, groups the windows under
+/// one app, and lets one of them be brought to the front. Every window of Goosic carries it.
+pub const APP_ID: &str = "io.github.analogicgoose.Goosic";
+
 /// A message `Session` wants the open window's toast to show.
 #[derive(Clone, Debug)]
 pub struct Notice(pub String);
@@ -293,8 +297,7 @@ impl Session {
                     appears_transparent: true,
                     traffic_light_position: Some(gpui::point(px(19.), px(19.))),
                 }),
-                // The desktop file's name, which is how a Linux desktop finds the icon.
-                app_id: Some("io.github.analogicgoose.Goosic".into()),
+                app_id: Some(APP_ID.into()),
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 window_min_size: Some(size(Size::WINDOW_MIN_WIDTH, Size::WINDOW_MIN_HEIGHT)),
                 ..Default::default()
@@ -384,19 +387,7 @@ impl Session {
         } else {
             Bounds::centered(None, mini_size, cx)
         };
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Goosic Mini Player".into()),
-                appears_transparent: true,
-                // Out of sight: it has a Close of its own among its controls.
-                traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
-            }),
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
-            kind: WindowKind::Floating,
-            ..Default::default()
-        };
+        let options = mini_window(bounds);
 
         let (state, player) = (self.state.clone(), self.player.clone());
         let opening = cx.open_window(options, |window, cx| {
@@ -747,9 +738,34 @@ impl Session {
     }
 }
 
+/// How the mini player's window opens, over `bounds`.
+fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Goosic Mini Player".into()),
+            appears_transparent: true,
+            // Out of sight: it has a Close of its own among its controls.
+            traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
+        }),
+        // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
+        // and on Wayland pressing the mini player's button again cannot bring it to the front.
+        app_id: Some(APP_ID.into()),
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
+        kind: WindowKind::Floating,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::player::Progress;
 
     #[test]
     fn background_policy_checks_quitting_preference_and_tray() {
@@ -760,8 +776,8 @@ mod tests {
         assert!(keeps_running_on_close(false, true, false, false));
     }
 
-    #[gpui::test]
-    fn session_keeps_state_when_main_window_closes_and_reopens(cx: &mut gpui::TestAppContext) {
+    /// A session with no service or web host behind it.
+    fn start(cx: &mut TestAppContext) -> Entity<Session> {
         std::env::set_var("GOOSIC_SERVICE_PATH", "/nowhere/goosic-service");
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
@@ -771,8 +787,234 @@ mod tests {
             Preferences::hold(cx);
             cx.set_global(goosic_gpui_kit::Theme::new(false));
         });
+        cx.update(Session::start)
+    }
 
-        let session = cx.update(Session::start);
+    fn song(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            video_id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        }
+    }
+
+    /// The window with a song in its player, which `accept` then plays.
+    fn listening(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let session = start(cx);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        // Nothing moves, or how often a part is built would hang on how fast the machine is.
+        cx.update(|window, cx| {
+            let mut theme = cx.global::<goosic_gpui_kit::Theme>().clone();
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            window.refresh();
+        });
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        player.update(cx, |player, cx| player.show(Some(&song("one")), cx));
+        sample(&shell, 1, Progress::at("playing", 1.), cx);
+        (shell, cx)
+    }
+
+    fn sample(shell: &Entity<Shell>, at: u64, progress: Progress, cx: &mut VisualTestContext) {
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        player.update(cx, |player, cx| player.accept(at, progress, cx));
+        cx.run_until_parked();
+    }
+
+    /// How often the page, the sidebar and the bar are built while `act` runs.
+    fn built(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        act: impl FnOnce(&mut VisualTestContext),
+    ) -> [usize; 3] {
+        let before = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        act(cx);
+        cx.run_until_parked();
+        let after = shell.read_with(cx, |shell, cx| shell.builds(cx));
+        std::array::from_fn(|part| after[part] - before[part])
+    }
+
+    /// Twenty samples, ten seconds of music, starting after `from`.
+    fn play_on(shell: &Entity<Shell>, from: u64, cx: &mut VisualTestContext) {
+        for at in from + 1..=from + 20 {
+            sample(shell, at, Progress::at("playing", at as f64 * 0.5), cx);
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_bar_is_built_again_while_a_song_moves(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let (state, player) = shell.read_with(cx, |shell, _| {
+            (shell.state_entity().clone(), shell.player_entity().clone())
+        });
+        // The tray, the menu bar, Discord, the media controls, the lyrics and the full and mini
+        // players hear the player itself, every time.
+        let told = Rc::new(Cell::new((0, 0)));
+        let _heard = cx.update(|_, cx| {
+            let (of_state, of_player) = (told.clone(), told.clone());
+            [
+                cx.observe(&state, move |_, _| {
+                    let (states, players) = of_state.get();
+                    of_state.set((states + 1, players));
+                }),
+                cx.observe(&player, move |_, _| {
+                    let (states, players) = of_player.get();
+                    of_player.set((states, players + 1));
+                }),
+            ]
+        });
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx)), [0, 0, 20]);
+        assert_eq!(told.get(), (0, 20));
+
+        let turned = built(&shell, cx, |cx| {
+            for step in 1..=20 {
+                let to = f64::from(step) / 20.;
+                player.update(cx, |player, cx| player.set_volume_position(to, cx));
+            }
+        });
+        assert_eq!(turned, [0, 0, 20]);
+    }
+
+    #[gpui::test]
+    fn the_page_hears_what_it_shows_of_the_player(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let player = shell.read_with(cx, |shell, _| shell.player_entity().clone());
+        let paused = built(&shell, cx, |cx| {
+            sample(&shell, 2, Progress::at("paused", 2.), cx);
+        });
+        assert_eq!(paused, [1, 1, 1]);
+        let played = built(&shell, cx, |cx| {
+            sample(&shell, 3, Progress::at("playing", 2.), cx);
+        });
+        assert_eq!(played, [1, 1, 1]);
+        // At once, not with the next sample.
+        let pressed = built(&shell, cx, |cx| {
+            player.update(cx, |player, cx| player.toggle(cx));
+        });
+        assert_eq!(pressed, [1, 1, 1]);
+        let another = built(&shell, cx, |cx| {
+            player.update(cx, |player, cx| {
+                player.song = Some(song("two"));
+                cx.notify();
+            });
+        });
+        assert_eq!(another, [1, 1, 1]);
+
+        // What an advertisement holds back is the state's, and it says so as one starts and ends.
+        let mut advertisement = Progress::at("playing", 3.);
+        advertisement.advertisement = true;
+        for (at, progress) in [(4, advertisement), (5, Progress::at("playing", 3.))] {
+            let changed = built(&shell, cx, |cx| sample(&shell, at, progress, cx));
+            assert_eq!(changed, [1, 1, 1]);
+        }
+    }
+
+    #[gpui::test]
+    fn settings_follow_the_samples_in_debug_mode(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state_entity().clone());
+        state.update(cx, |state, cx| {
+            let _ = state.load_route("settings".into(), true, None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx)), [0, 0, 20]);
+        cx.update(|_, cx| Preferences::change(cx, |kept| kept.debug_mode = true));
+        assert_eq!(
+            built(&shell, cx, |cx| play_on(&shell, 21, cx)),
+            [20, 20, 20]
+        );
+    }
+
+    #[gpui::test]
+    fn the_page_waits_under_the_full_player_and_is_up_to_date_after_it(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let full = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.choose(Choice::FullPlayer, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        full(cx);
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 1, cx))[..2], [0, 0]);
+        assert_ne!(built(&shell, cx, full)[..2], [0, 0]);
+        // It is built once more to be kept, and replayed from then on.
+        play_on(&shell, 21, cx);
+        assert_eq!(built(&shell, cx, |cx| play_on(&shell, 41, cx)), [0, 0, 20]);
+    }
+
+    #[gpui::test]
+    fn what_floats_over_the_bar_is_pressed_before_it(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(700.)));
+        play_on(&shell, 1, cx);
+        let state = shell.read_with(cx, |shell, _| shell.state_entity().clone());
+        let shuffled = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.queue().shuffle);
+        let press = |x: usize, cx: &mut VisualTestContext| {
+            let at = gpui::point(gpui::px(x as f32), gpui::px(656.));
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // The bar's first button, which the sidebar covers once it is open.
+        let shuffle = (0..200).step_by(8).find(|x| {
+            press(*x, cx);
+            shuffled(cx)
+        });
+        let shuffle = shuffle.expect("the bar can be pressed after it was replayed");
+
+        shell.update_in(cx, |shell, window, cx| {
+            let sidebar = Choice::Shortcut(crate::shortcuts::Shortcut::Sidebar);
+            shell.choose(sidebar, window, cx)
+        });
+        play_on(&shell, 21, cx);
+        press(shuffle, cx);
+        assert!(shuffled(cx), "the press went through the sidebar");
+        // Beside the sidebar a press puts it away, and the bar can be pressed again.
+        press(690, cx);
+        play_on(&shell, 41, cx);
+        press(shuffle, cx);
+        assert!(!shuffled(cx));
+    }
+
+    #[gpui::test]
+    fn tab_goes_the_same_way_through_parts_that_were_replayed(cx: &mut TestAppContext) {
+        let (shell, cx) = listening(cx);
+        let round = |cx: &mut VisualTestContext| -> Vec<_> {
+            (0..40)
+                .map(|_| {
+                    cx.update(|window, cx| {
+                        window.focus_next(cx);
+                        window.focused(cx)
+                    })
+                })
+                .collect()
+        };
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        play_on(&shell, 1, cx);
+        let replayed = round(cx);
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let first = &replayed[0];
+        assert!(first.is_some() && replayed.iter().any(|at| at != first));
+        assert_eq!(round(cx), replayed);
+    }
+
+    #[gpui::test]
+    fn session_keeps_state_when_main_window_closes_and_reopens(cx: &mut gpui::TestAppContext) {
+        let session = start(cx);
         let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
 
         let first = cx.add_window(|window, cx| Shell::new(session.clone(), window, cx));
@@ -801,5 +1043,16 @@ mod tests {
                 assert_eq!(shell.player_entity(), &player);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_mini_player_is_one_of_goosics_windows() {
+        let bounds = Bounds::new(
+            gpui::point(px(100.), px(50.)),
+            gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT),
+        );
+        let options = mini_window(bounds);
+        assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(at)) if at == bounds));
     }
 }
