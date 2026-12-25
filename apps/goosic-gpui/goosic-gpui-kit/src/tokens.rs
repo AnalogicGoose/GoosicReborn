@@ -54,6 +54,18 @@ impl Theme {
         }
     }
 
+    /// Use a different local palette without losing the listener's accessibility or power choices.
+    pub fn with_appearance(&self, dark: bool) -> Self {
+        let mut themed = self.clone();
+        themed.dark = dark;
+        themed.colors = if dark {
+            Colors::dark()
+        } else {
+            Colors::light()
+        };
+        themed
+    }
+
     /// How tinted glass is: clear shows the most of what is behind it, tinted frosts and fills it.
     /// The middle, SparkGlass's regular glass, until the listener moves the slider; a value outside
     /// the range is brought into it.
@@ -317,6 +329,19 @@ impl Size {
     /// the stacked height (WindowLayout.cs, MainWindow.Layout.cs:109).
     pub const PLAYER_SINGLE_ROW_MINIMUM: Pixels = px(540.);
     pub const PLAYER_STACKED_HEIGHT: Pixels = px(102.);
+    /// The player, the page's scroll clearance and a floating inspector use the same breakpoint.
+    pub fn player_stacks(available: Pixels) -> bool {
+        available < Self::PLAYER_SINGLE_ROW_MINIMUM
+    }
+
+    pub fn player_height(available: Pixels) -> Pixels {
+        if Self::player_stacks(available) {
+            Self::PLAYER_STACKED_HEIGHT
+        } else {
+            Self::PLAYER_HEIGHT
+        }
+    }
+
     /// The sidebar: 212 expanded, as on the Mac, with entries 32 high. Below the docking width it
     /// is a rail: a capsule 52 wide holding round 36 entries, so that their curves share a centre.
     pub const SIDEBAR_RAIL: Pixels = px(52.);
@@ -580,6 +605,25 @@ pub const VOLUME_STEP: f32 = 0.05;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_light_control_keeps_global_accessibility_options() {
+        let mut dark = Theme::new(true).with_glass_tint(0.25);
+        dark.reduce_motion = true;
+        dark.reduce_transparency = true;
+        dark.increase_contrast = true;
+        dark.performance = true;
+        let light = dark.with_appearance(false);
+        assert!(!light.dark);
+        assert_eq!(light.colors.text_primary, Colors::light().text_primary);
+        assert!(
+            light.reduce_motion
+                && light.reduce_transparency
+                && light.increase_contrast
+                && light.performance
+        );
+        assert_eq!(light.glass_tint, 0.25);
+    }
 
     #[test]
     fn there_is_no_colour_accent() {

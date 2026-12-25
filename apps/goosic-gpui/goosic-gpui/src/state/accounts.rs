@@ -252,7 +252,7 @@ impl ShellState {
     }
 
     /// Playback has been told to stop for a change of account.
-    pub(super) fn changing_account(&self) -> bool {
+    pub fn changing_account(&self) -> bool {
         matches!(
             self.work,
             Some(Work::Storing(_) | Work::Changing(_) | Work::Keeping(..))

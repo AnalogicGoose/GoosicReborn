@@ -1376,8 +1376,7 @@ impl Shell {
             page::artist(&title, details, hero_height, &choose, &page_theme)
         });
         let showing = showing.filter(|showing| {
-            let library = matches!(showing.place, Place::Library(_));
-            settled && !wants_account && (library || !showing.page.is_empty())
+            settled && !wants_account && page::show_empty_or_populated(showing.place, showing.page)
         });
 
         let query = match &place {
@@ -1449,7 +1448,7 @@ impl Shell {
                     &page_theme,
                 )]
             }
-            _ if loading => page::loading(place.as_ref(), insets, width),
+            _ if loading => page::loading(place.as_ref(), insets, width, self.workspace_layout),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
                 wants_more = state.next_cursor.is_some()
@@ -1554,7 +1553,10 @@ impl Shell {
         };
         let mut scroller = ScrollView::new("page", title.clone())
             .track(self.scroll.clone())
-            .content_insets(top, goosic_gpui_kit::scroll::default_bottom_inset());
+            .content_insets(
+                top,
+                goosic_gpui_kit::scroll::player_bottom_inset(self.placement.available()),
+            );
         // The song's artwork behind the page has no one colour the edge could fade to.
         let art_behind = (!over_art)
             .then(|| {
@@ -1860,11 +1862,7 @@ impl Render for Shell {
         let side_theme = self.art_tint(cx).filter(|_| !floats);
         let side_theme = side_theme.map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
-            let player = if available < Size::PLAYER_SINGLE_ROW_MINIMUM {
-                Size::PLAYER_STACKED_HEIGHT
-            } else {
-                Size::PLAYER_HEIGHT
-            };
+            let player = Size::player_height(available);
             let pick = choose.clone();
             let content = match panel {
                 Panel::Lyrics => fades("side-lyrics", self.lyrics.clone()),
@@ -2475,6 +2473,75 @@ mod tests {
         assert_eq!(focused(cx).as_ref(), Some(&window));
         cx.simulate_keystrokes("tab");
         assert_ne!(focused(cx), Some(window));
+    }
+
+    #[gpui::test]
+    fn a_successful_empty_collection_keeps_its_header_and_management(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
+        turn_to(&shell, "Empty fixture", &[], cx);
+        // These are element IDs, not debug selectors. Inspect the rendered accessibility
+        // tree so a generic empty-state message cannot pass in place of the collection.
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let find = |id: &str| {
+            tree["nodes"].as_object().unwrap().values().find(|node| {
+                node["element_id"]
+                    .as_str()
+                    .is_some_and(|element| element.contains(id))
+            })
+        };
+        let title = &find("page-title").expect("the collection title remains")["aria"];
+        assert_eq!(title["role"], "Heading");
+        assert_eq!(title["label"], "Empty fixture");
+        let more = &find("page-more").expect("the collection menu remains")["aria"];
+        assert_eq!(more["role"], "Button");
+        assert_eq!(more["label"], "More");
+        let can_click = |aria: &serde_json::Value| {
+            aria["on_action"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+        };
+        assert!(can_click(more), "the collection menu must work");
+        let empty = &find("page-message").expect("the collection explains why it is empty")["aria"];
+        assert_eq!(empty["role"], "Status");
+        assert_eq!(empty["label"], "No songs yet");
+        for id in ["page-play", "page-shuffle"] {
+            assert!(
+                !can_click(&find(id).expect("transport remains visible")["aria"]),
+                "{id} must not start an empty collection"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn full_player_panes_expose_their_pressed_state(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
+        play(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            shell
+                .full
+                .update(cx, |full, cx| full.toggle(Panel::UpNext, cx));
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for (id, pressed) in [("full-lyrics", "False"), ("full-queue", "True")] {
+            assert!(
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["element_id"]
+                        .as_str()
+                        .is_some_and(|element| element.contains(id))
+                        && node["aria"]["toggled"] == pressed
+                }),
+                "{id} must report its pressed state"
+            );
+        }
     }
 
     #[gpui::test]

@@ -278,16 +278,20 @@ impl FullPlayer {
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
             let button = IconButton::new(id, icon, label)
                 .size(Size::TRANSPORT)
+                .selected(on)
                 .on_click(press);
-            let light = Theme::new(false);
-            if on {
-                div()
-                    .relative()
-                    .child(marker.here())
-                    .child(themed(light, button))
+            let mut control_theme = if on {
+                theme.with_appearance(false)
             } else {
-                div().child(button)
-            }
+                theme.clone()
+            };
+            // The travelling marker is the only selection fill, including while a previous
+            // toggle fades out. Preserve the button's pressed state and accessibility options.
+            control_theme.colors.selection = control_theme.colors.selection.opacity(0.);
+            div()
+                .relative()
+                .when(on, |button| button.child(marker.here()))
+                .child(themed(control_theme, button))
         };
         div()
             .relative()
