@@ -27,7 +27,7 @@ jobs:
                     $s=$s.Replace('        _moving = moving;', '        BridgeLog.Write($"christmas QA move={moving} size={_canvas.ActualWidth}x{_canvas.ActualHeight}"); _moving = moving;')
                     $s=$s.Replace('        CanvasRadialGradientBrush Light(', '        BridgeLog.Write($"christmas QA resource draw area={sender.ActualWidth}x{sender.ActualHeight} asset={File.Exists(Path.Combine(AppContext.BaseDirectory, ""Assets"", ""Christmas.png""))}"); CanvasRadialGradientBrush Light('.Replace('""','"'))
                     $s=$s.Replace('        var to = args.DrawingSession;', '        if (_tracedDraw++ < 2) { BridgeLog.Write($"christmas QA draw={_tracedDraw} canvas={sender.Size} art={_picture is not null} moving={_moving}"); } var to = args.DrawingSession;')
-                    Set-Content -NoNewline $f $s
+                    [IO.File]::WriteAllText((Resolve-Path -LiteralPath $f).Path,$s,[Text.UTF8Encoding]::new($false))
             -   name: Build the same self-contained folder as the Windows download
                 run: ./apps/goosic-windows/package.ps1 -Version 0.4.9-beta.1 -Platform x64
             -   run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
