@@ -495,10 +495,15 @@ impl SongPlace {
         }
     }
 
-    /// Takes in one believed sample.
-    pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+    /// While a manual seek settles, keep the requested place but still track ad handoff.
+    pub fn observe_while_seeking(&mut self, state: &str, is_advertisement: bool) {
         // Only the page going on by itself ends one: an emptied page no longer names it.
         self.in_advertisement = is_advertisement || (self.in_advertisement && state != "playing");
+    }
+
+    /// Takes in one believed sample.
+    pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+        self.observe_while_seeking(state, is_advertisement);
         if is_advertisement || !has_started(state, position, buffering, false) {
             return;
         }
@@ -887,6 +892,20 @@ impl EndGuard {
             self.heard = false;
         }
         EndVerdict { advance, resume }
+    }
+
+    /// An unsettled seek may still report the old position or an old terminal state. Keep
+    /// tracking advertisement handoffs, but leave the current play's end bookkeeping untouched.
+    pub fn observe_while_seeking(
+        &mut self,
+        advertisement: bool,
+        state: &str,
+        listener_paused: bool,
+    ) -> EndVerdict {
+        EndVerdict {
+            advance: false,
+            resume: self.ads.observe(advertisement, state, listener_paused),
+        }
     }
 
     /// The page moved past the requested play on its own after it was heard. Answers whether this
@@ -1657,6 +1676,47 @@ mod tests {
     }
 
     #[test]
+    fn stale_end_samples_do_not_consume_the_play_while_seeking_back() {
+        for state in ["paused", "ended"] {
+            let mut guard = EndGuard::default();
+            guard.observe(true, false, "playing", 198.0, 200.0, false);
+            let requested_at = Instant::now();
+            let seek = PendingSeek {
+                position: 30.0,
+                requested_at,
+            };
+            assert!(!seek.is_settled_by(199.5, requested_at + Duration::from_millis(100)));
+            assert!(!guard.observe_while_seeking(false, state, false).advance);
+            assert!(guard.heard && !guard.handled);
+
+            assert!(seek.is_settled_by(30.0, requested_at + Duration::from_millis(200)));
+            guard.observe(true, false, "playing", 30.0, 200.0, false);
+            assert!(
+                guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+            assert!(
+                !guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+        }
+    }
+
+    #[test]
+    fn a_seek_does_not_suppress_the_advertisement_handoff() {
+        let mut guard = EndGuard::default();
+        guard.observe(true, false, "playing", 198.0, 200.0, false);
+        let ad = guard.observe_while_seeking(true, "ended", false);
+        assert_eq!(ad, EndVerdict::default());
+        let after = guard.observe_while_seeking(false, "paused", false);
+        assert!(after.resume && !after.advance);
+        assert!(guard.heard && !guard.handled);
+        assert!(!guard.observe_while_seeking(false, "paused", false).resume);
+    }
+
+    #[test]
     fn a_listener_pause_near_the_end_is_not_the_end() {
         let mut guard = EndGuard::default();
         guard.observe(true, false, "playing", 198.0, 200.0, false);
@@ -2036,6 +2096,27 @@ mod tests {
         // Back. From here the song's clock is believed, wherever it goes.
         place.observe("playing", 4.0, false, false);
         assert_eq!(place.load(), 4.0);
+    }
+
+    #[test]
+    fn a_pending_seek_keeps_the_requested_place_until_its_position_is_confirmed() {
+        let mut place = SongPlace::default();
+        place.observe("playing", 198.0, false, false);
+        place.move_to(30.0);
+        place.observe_while_seeking("playing", false);
+        // If the host vanishes before acknowledgement, keep the target requested by the listener.
+        assert_eq!(place.load(), 30.0);
+        place.observe("playing", 31.0, false, false);
+        assert_eq!(place.load(), 31.0);
+    }
+
+    #[test]
+    fn a_pending_seek_still_remembers_an_interrupted_advertisement() {
+        let mut place = SongPlace::default();
+        place.move_to(30.0);
+        place.observe_while_seeking("playing", true);
+        place.observe_while_seeking("paused", false);
+        assert_eq!(place.load(), 0.0);
     }
 
     #[test]

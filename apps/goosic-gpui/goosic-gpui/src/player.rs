@@ -106,6 +106,8 @@ pub struct Player {
     /// For a host that replaces a lost one.
     heard: mpsc::UnboundedSender<Heard>,
     restarts: u8,
+    restart_pending: bool,
+    quitting: bool,
     awaiting_start: bool,
     /// The page is being loaded again to bring back a song that stalled.
     reviving: bool,
@@ -195,6 +197,11 @@ impl Player {
             }
         })
         .detach();
+        cx.on_app_quit(|player, _| {
+            player.quitting = true;
+            async {}
+        })
+        .detach();
         let host = WebHost::spawn(&crate::paths::web_host(), heard.clone()).ok();
         if host.is_none() {
             state.update(cx, |state, _| state.host_gone());
@@ -216,6 +223,8 @@ impl Player {
             quieting: false,
             heard,
             restarts: 0,
+            restart_pending: false,
+            quitting: false,
             awaiting_start: false,
             reviving: false,
             starts: 0,
@@ -405,17 +414,36 @@ impl Player {
     }
 
     fn restart_host(&mut self, cx: &mut Context<Self>) {
+        if self.quitting || self.restart_pending || self.host.is_some() {
+            return;
+        }
         if self.restarts >= RESTARTS {
+            self.problem = Some("The playback host could not restart. Restart Goosic.".into());
+            cx.notify();
             return;
         }
         self.restarts += 1;
+        self.restart_pending = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESTART_AFTER).await;
             let _ = this.update(cx, |player, cx| {
-                player.state.update(cx, |state, _| state.host_starting());
-                player.host = WebHost::spawn(&crate::paths::web_host(), player.heard.clone()).ok();
-                if player.host.is_none() {
-                    player.state.update(cx, |state, _| state.host_gone());
+                player.restart_pending = false;
+                if player.quitting || player.host.is_some() {
+                    return;
+                }
+                match WebHost::spawn(&crate::paths::web_host(), player.heard.clone()) {
+                    Ok(host) => {
+                        player.host = Some(host);
+                        player.state.update(cx, |state, cx| {
+                            state.host_starting();
+                            cx.notify();
+                        });
+                    }
+                    Err(_) => {
+                        // Creation failed before there was a pipe to report Heard::Gone.
+                        // The state is still Gone: don't repeatedly clear its account/page work.
+                        player.restart_host(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1142,22 +1170,32 @@ impl Player {
                     self.listener_paused = true;
                     self.send(Command::Pause { generation });
                 }
-                if let Some(seek) = &self.seeking {
-                    let waited = seek.requested_at.elapsed().as_secs_f64();
-                    if playback::settle_seek(progress.position, seek.position, waited).settled {
-                        self.seeking = None;
-                    }
+                // An ad's position is not confirmation of a seek in the song.
+                if !progress.advertisement
+                    && self
+                        .seeking
+                        .is_some_and(|seek| seek.is_settled_by(progress.position, Instant::now()))
+                {
+                    self.seeking = None;
                 }
                 self.progress = Some(progress);
                 self.advertising(progress.advertisement, cx);
-                let verdict = self.end.observe(
-                    true,
-                    progress.advertisement,
-                    progress.state,
-                    progress.position,
-                    progress.duration,
-                    self.listener_paused,
-                );
+                let verdict = if self.seeking.is_some() {
+                    self.end.observe_while_seeking(
+                        progress.advertisement,
+                        progress.state,
+                        self.listener_paused,
+                    )
+                } else {
+                    self.end.observe(
+                        true,
+                        progress.advertisement,
+                        progress.state,
+                        progress.position,
+                        progress.duration,
+                        self.listener_paused,
+                    )
+                };
                 if verdict.resume {
                     self.send(Command::Play { generation });
                 }
@@ -1165,12 +1203,17 @@ impl Player {
                     self.ended(cx);
                 } else {
                     if !self.end.handled {
-                        self.place.observe(
-                            progress.state,
-                            progress.position,
-                            progress.buffering,
-                            progress.advertisement,
-                        );
+                        if self.seeking.is_some() {
+                            self.place
+                                .observe_while_seeking(progress.state, progress.advertisement);
+                        } else {
+                            self.place.observe(
+                                progress.state,
+                                progress.position,
+                                progress.buffering,
+                                progress.advertisement,
+                            );
+                        }
                         if progress.playing() {
                             self.asked = false;
                             self.listen(cx);
@@ -2093,6 +2136,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_host_spawn_retries_up_to_the_limit_without_playing(cx: &mut gpui::TestAppContext) {
+        let (state, player) = queue_of(&["s0", "s1"], cx);
+        let queue = state.read_with(cx, |state, _| state.queue());
+        // The fixture's program path does not exist, so creation can fail without any child
+        // exiting or another Heard::Gone arriving.
+        player.update(cx, |player, cx| {
+            player.listener_paused = true;
+            player.hear(Heard::Gone, cx);
+            assert_eq!(player.restarts, 1);
+            player.restart_host(cx);
+            assert_eq!(player.restarts, 1, "only one restart may be pending");
+        });
+        told(&player, cx);
+        cx.run_until_parked();
+        pass(&player, 1, None, cx);
+        player.read_with(cx, |player, _| {
+            assert!(player.host.is_none());
+            assert_eq!(
+                player.restarts, 2,
+                "a failed spawn has no Gone event to retry it"
+            );
+            assert!(player.restart_pending);
+        });
+        pass(&player, 5, None, cx);
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.restarts, RESTARTS);
+            assert!(!player.restart_pending);
+            assert!(player.host.is_none());
+            assert!(player.generation.is_none());
+            assert!(player.listener_paused, "the listener's pause is preserved");
+            assert!(!player.is_loading());
+            assert_eq!(
+                player.problem.as_deref(),
+                Some("The playback host could not restart. Restart Goosic.")
+            );
+        });
+        assert!(told(&player, cx).is_empty());
+        assert!(carry_out(&state, &player, cx).is_empty());
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.queue().entries, queue.entries);
+            assert_eq!(state.queue().current, queue.current);
+        });
+    }
+
+    #[gpui::test]
+    fn quitting_cancels_a_pending_host_restart(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        player.update(cx, |player, cx| {
+            player.hear(Heard::Gone, cx);
+            // The app-quit callback sets this before GPUI waits for remaining tasks.
+            player.quitting = true;
+        });
+        cx.run_until_parked();
+        pass(&player, 5, None, cx);
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.restarts, 1);
+            assert!(!player.restart_pending);
+            assert!(player.host.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn the_sleep_timer_pauses_a_song_still_loading_for_good(cx: &mut gpui::TestAppContext) {
         let (state, player) = queue_of(&["s0", "s1"], cx);
         pass(&player, 2, None, cx);
@@ -2775,6 +2880,47 @@ mod tests {
         });
         told(&player, cx);
         assert_eq!(loaded_at(&press_play(&player, cx)), Some(0.));
+    }
+
+    #[gpui::test]
+    fn a_stale_end_cannot_advance_the_queue_during_a_manual_seek(cx: &mut gpui::TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state, cx));
+        let sample = |sample_sequence, state, position| Update::Acknowledged {
+            state: PlaybackState {
+                account_id: None,
+                owner: Owner::OfficialWebView,
+                generation: 1,
+                sample_sequence,
+            },
+            progress: Progress {
+                state,
+                position,
+                duration: 200.,
+                advertisement: false,
+                buffering: false,
+            },
+        };
+        player.update(cx, |player, cx| {
+            player.generation = Some(1);
+            player.apply(sample(1, "playing", 198.), cx);
+            assert!(player.end.heard);
+            player.seek(30., cx);
+
+            player.apply(sample(2, "playing", 199.), cx);
+            player.apply(sample(3, "paused", 199.5), cx);
+            player.apply(sample(4, "ended", 200.), cx);
+            assert!(player.seeking.is_some());
+            assert!(player.end.heard && !player.end.handled);
+            assert_eq!(player.position(), 30.);
+            assert_eq!(player.place.load(), 30.);
+
+            player.apply(sample(5, "playing", 30.), cx);
+            assert!(player.seeking.is_none());
+            player.apply(sample(6, "ended", 200.), cx);
+            assert!(player.end.handled);
+        });
     }
 
     #[test]
