@@ -117,20 +117,35 @@ impl MiniPlayer {
                     cx.notify();
                 },
             )),
-        );
+        )
+        .debug_selector(|| "mini-volume-trigger".to_owned());
         let row = div().relative().flex().flex_1().items_center();
         if self.volume_open {
             let set = self.player.clone();
             return row.gap(Space::S).px(Space::S).child(speaker).child(
-                div().flex_1().occlude().child(
-                    Slider::new("mini-volume-slider", "Volume", volume as f32)
-                        .value_text(format!("{:.0}%", volume * 100.))
-                        .on_change(move |value, _, cx| {
-                            set.update(cx, |player, cx| {
-                                player.set_volume_position(value.into(), cx)
-                            });
-                        }),
-                ),
+                div()
+                    .id("mini-volume-content")
+                    .flex_1()
+                    .occlude()
+                    .on_key_down(cx.listener(|mini, event: &gpui::KeyDownEvent, window, cx| {
+                        if is_volume_escape(&event.keystroke) {
+                            // The speaker is the tab stop immediately before the slider. Move
+                            // focus there before removing the slider from the window.
+                            window.focus_prev(cx);
+                            mini.volume_open = false;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        Slider::new("mini-volume-slider", "Volume", volume as f32)
+                            .value_text(format!("{:.0}%", volume * 100.))
+                            .on_change(move |value, _, cx| {
+                                set.update(cx, |player, cx| {
+                                    player.set_volume_position(value.into(), cx)
+                                });
+                            }),
+                    ),
             );
         }
         let (more, show) = (self.choose.clone(), self.choose.clone());
@@ -172,6 +187,10 @@ impl MiniPlayer {
                     .on_click(|_, window, _| window.remove_window()),
             ))
     }
+}
+
+fn is_volume_escape(key: &gpui::Keystroke) -> bool {
+    key.key == "escape" && !key.modifiers.modified()
 }
 
 /// The song's name, or the controls, over the same place.
@@ -294,6 +313,14 @@ impl Render for MiniPlayer {
         )
         .on_key_down(
             cx.listener(move |mini, event: &gpui::KeyDownEvent, window, cx| {
+                if mini.volume_open && is_volume_escape(&event.keystroke) {
+                    // If focus is elsewhere (including the volume trigger), keep it there.
+                    // The slider handles its own Escape before this listener.
+                    mini.volume_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 let control = !mini.focus.is_focused(window) && !song_has_focus(window);
                 let mac = cfg!(target_os = "macos");
                 if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
@@ -423,6 +450,58 @@ mod tests {
         });
         cx.run_until_parked();
         (mini, pressed, cx)
+    }
+
+    #[gpui::test]
+    fn escape_closes_volume_and_restores_keyboard_focus_to_its_trigger(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        // Hover reveals the controls; clicking the real trigger gives it the keyboard.
+        cx.simulate_mouse_move(gpui::point(px(80.), px(24.)), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let trigger = cx.debug_bounds("mini-volume-trigger").unwrap().center();
+        cx.simulate_click(trigger, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(mini.read_with(cx, |mini, _| mini.volume_open));
+        let speaker = cx.update(|window, cx| window.focused(cx)).unwrap();
+
+        cx.simulate_keystrokes("tab");
+        assert_ne!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(speaker.clone())
+        );
+        cx.simulate_keystrokes("shift-escape");
+        assert!(mini.read_with(cx, |mini, _| mini.volume_open));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!mini.read_with(cx, |mini, _| mini.volume_open));
+        assert_eq!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(speaker.clone())
+        );
+        assert_eq!(mini.read_with(cx, |mini, _| mini.pane), Some(Panel::UpNext));
+
+        // Return reopens the slider using the restored trigger; Escape on the trigger also closes
+        // it, but must not move focus or send a shortcut to the main window.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(mini.read_with(cx, |mini, _| mini.volume_open));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!mini.read_with(cx, |mini, _| mini.volume_open));
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(speaker));
+        assert!(pressed.borrow().is_empty());
+
+        // The pointer can still toggle the same speaker in both layouts.
+        for was_open in [false, true] {
+            let trigger = cx.debug_bounds("mini-volume-trigger").unwrap().center();
+            cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+            cx.simulate_click(trigger, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(mini.read_with(cx, |mini, _| mini.volume_open), !was_open);
+        }
     }
 
     #[gpui::test]

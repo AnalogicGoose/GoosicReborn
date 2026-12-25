@@ -340,6 +340,14 @@ struct PendingRadio {
     station_revision: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct WaitingForRadio {
+    play_sequence: u64,
+    /// A natural end respects later changes to Autoplay; an explicit Next is
+    /// still the listener's choice even if they turn Autoplay off.
+    natural: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Cleared {
     removed: Vec<Entry>,
@@ -367,9 +375,9 @@ pub struct QueueEngine {
     /// Bumped whenever the station is replaced, so a late page for the old one is dropped.
     station_revision: u64,
     pending_radio: Option<PendingRadio>,
-    /// A move ran out of songs and is waiting for recommendations. Holds the play it was made
-    /// from: anything chosen in the meantime supersedes it.
-    awaiting_more: Option<u64>,
+    /// The hearing a move was made from and whether it was automatic:
+    /// another song supersedes it, and turning Autoplay off cancels a natural end.
+    awaiting_more: Option<WaitingForRadio>,
     radio_account: Option<String>,
     recently_played: VecDeque<String>,
     refused: HashSet<String>,
@@ -438,6 +446,9 @@ impl QueueEngine {
                 self.shuffle = shuffle;
                 self.repeat = repeat;
                 self.autoplay = autoplay;
+                if !autoplay {
+                    self.cancel_automatic_wait();
+                }
             }
             Command::SetRadioAccount { account_id } => self.set_radio_account(&mut out, account_id),
             Command::Launch {
@@ -503,6 +514,8 @@ impl QueueEngine {
                 self.autoplay = enabled;
                 if enabled {
                     self.cleared_on_purpose = false;
+                } else {
+                    self.cancel_automatic_wait();
                 }
             }
             Command::SetSleepAtEnd { enabled } => self.sleep_at_end = enabled,
@@ -805,8 +818,27 @@ impl QueueEngine {
             out.notice("The queue has finished.");
             return;
         }
-        self.awaiting_more = Some(self.play_sequence);
+        // A natural end may arrive while an explicit Next is already waiting.
+        // It must not turn that existing manual request back into autoplay.
+        if !natural
+            || !self
+                .awaiting_more
+                .is_some_and(|wait| wait.play_sequence == self.play_sequence && !wait.natural)
+        {
+            self.awaiting_more = Some(WaitingForRadio {
+                play_sequence: self.play_sequence,
+                natural,
+            });
+        }
         self.request_radio(out);
+    }
+
+    /// A recommendation page may still arrive and populate Up Next, but it
+    /// must no longer start playback on behalf of a cancelled natural end.
+    fn cancel_automatic_wait(&mut self) {
+        if self.awaiting_more.is_some_and(|wait| wait.natural) {
+            self.awaiting_more = None;
+        }
     }
 
     // ---- Radio -------------------------------------------------------------------------------
@@ -827,7 +859,10 @@ impl QueueEngine {
         self.station = Some(Station::new(station.seed.clone(), account));
         self.station_revision += 1;
         self.pending_radio = None;
-        if self.awaiting_more == Some(self.play_sequence) {
+        if self
+            .awaiting_more
+            .is_some_and(|wait| wait.play_sequence == self.play_sequence)
+        {
             self.request_radio(out);
         }
         self.revision += 1;
@@ -910,7 +945,7 @@ impl QueueEngine {
             .chain(self.recently_played.iter().cloned())
             .chain(self.refused.iter().cloned())
             .collect();
-        let first_new = self.entries.len();
+        let previous_len = self.entries.len();
         for (input, track) in tracks.into_iter().enumerate() {
             if track.video_id.is_empty() || !seen.insert(track.video_id.clone()) {
                 continue;
@@ -922,18 +957,12 @@ impl QueueEngine {
             }
             self.entries.push(Entry { id, track });
         }
-        let grew = self.entries.len() > first_new;
+        let grew = self.entries.len() > previous_len;
         if grew {
             self.revision += 1;
         }
 
-        if self.awaiting_more.take() == Some(self.play_sequence) {
-            if grew {
-                self.point(out, first_new);
-            } else {
-                out.notice("The queue has finished.");
-            }
-        } else if grew {
+        if !self.finish_waiting_move(out) && grew {
             // A short page leaves the lookahead short. Only a page that added something asks
             // again, so a station answering with nothing new cannot spin.
             self.top_up(out);
@@ -952,13 +981,41 @@ impl QueueEngine {
         if let Some(seed) = fallback {
             // The account's reader could not answer; the anonymous catalog still can.
             self.station = Some(Station::new(seed, None));
-            self.request_radio(out);
+            // If the listener already queued a next song, the failed personal
+            // request need not delay that authorized move through another fetch.
+            // point() will top up from the anonymous station if needed.
+            if self.next_queued_index().is_none() || !self.finish_waiting_move(out) {
+                self.request_radio(out);
+            }
             return;
         }
         out.notice("Could not load recommendations.");
-        if self.awaiting_more.take() == Some(self.play_sequence) {
+        self.finish_waiting_move(out);
+    }
+
+    /// Fulfills only the move that is still waiting on this hearing. Songs the
+    /// listener queued while recommendations were in flight are already ahead
+    /// of the returned page, and may even exist when the page was empty or failed.
+    fn finish_waiting_move(&mut self, out: &mut Output) -> bool {
+        if !self
+            .awaiting_more
+            .take()
+            .is_some_and(|wait| wait.play_sequence == self.play_sequence)
+        {
+            return false;
+        }
+        if let Some(next) = self.next_queued_index() {
+            self.point(out, next);
+        } else {
             out.notice("The queue has finished.");
         }
+        true
+    }
+
+    fn next_queued_index(&self) -> Option<usize> {
+        self.current
+            .and_then(|current| current.checked_add(1))
+            .filter(|next| *next < self.entries.len())
     }
 
     // ---- Editing -----------------------------------------------------------------------------

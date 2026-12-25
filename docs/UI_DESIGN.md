@@ -413,7 +413,11 @@ time and a thicker track without enlarging the whole bar. Drag sends a bounded s
 keyboard and assistive actions also adjust position. While seeking, live ticks must not pull
 the thumb away from the pointer. Seeking and track changes honor advertisement and transition
 restrictions. A pending command can show progress in its control while preserving the control's
-geometry and symbol identity.
+geometry and symbol identity. A finite known timeline exposes its numeric range; an adjustable
+one also accepts bounded absolute accessibility value requests in seconds. On native Linux,
+verify the AT-SPI Value setter with a local fixture; on macOS/Windows verify their native range
+controls. A read-only, ad-restricted or unknown-duration timeline must never seek from such a
+request. An internal accessibility-tree test is not proof of a native adapter's behavior.
 
 Clicking Volume opens a small material capsule as an overlay at the player's trailing side.
 It contains the volume slider and a speaker that closes it on a second click. Opening or closing
@@ -513,6 +517,14 @@ warm and cool regions can appear in several places. Animate the finished artwork
 colour boundaries travel visibly behind the controls over a few seconds. An off-centre pivot
 creates that travel. Size the moving layer for the viewport so its edges stay outside the window
 as it turns. Missing or unreadable artwork leaves the dark fallback.
+
+A cover or its colour field may carry into a pending same-profile transition, but an
+explicitly failed fetch or decode retires both the old image and its colours immediately.
+The surface then falls back to its neutral base. The same failed URL is not fetched on
+each drawing or playback tick; an explicit new track request, return to a page or
+changed source can retry it. An account/profile transition or blocked session retires
+old pixels before requesting any other cover, and a late decode cannot restore the
+previous attempt. Reduced motion settles a successful replacement at once.
 
 The artwork and backdrop read as one picture. GPUI samples the nearest part of each border
 from a softly blurred copy of the full cover. A red sleeve on the left continues as red beside

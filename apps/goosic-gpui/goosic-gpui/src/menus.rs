@@ -355,9 +355,8 @@ impl Menus {
             if let From::Row(row) = from {
                 if state.can_edit_page() {
                     if !state.is_reordered() {
-                        let count = state.page.as_ref().map_or(0, |page| page.tracks.len());
-                        // A row that has gone is after the last.
-                        let place = state.place_of(row).unwrap_or(count);
+                        // A vanished row, missing target identity or incomplete end cannot be moved.
+                        let place = state.place_of(row);
                         let shift = |up: bool| {
                             let row = row.clone();
                             asks(&self.state, move |state| {
@@ -369,11 +368,15 @@ impl Menus {
                         menu = menu
                             .item(
                                 item("row-up", "Move Up", Icon::ChevronUpDown, shift(true))
-                                    .disabled(place == 0),
+                                    .disabled(!place.is_some_and(|place| {
+                                        state.can_move_in_page_playlist(place, true)
+                                    })),
                             )
                             .item(
                                 item("row-down", "Move Down", Icon::ChevronDown, shift(false))
-                                    .disabled(place + 1 >= count),
+                                    .disabled(!place.is_some_and(|place| {
+                                        state.can_move_in_page_playlist(place, false)
+                                    })),
                             );
                     }
                     let row = row.clone();
