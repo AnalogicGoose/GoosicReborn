@@ -39,6 +39,7 @@
 
 use std::time::Duration;
 
+pub mod album_spine;
 pub mod artwork;
 pub mod artwork_field;
 pub mod bridge;
@@ -48,12 +49,14 @@ pub mod discord;
 pub mod framing;
 pub mod hero;
 pub mod immersive;
+pub mod listening_inbox;
 pub mod login;
 pub mod lyrics;
 pub mod lyrics_motion;
 pub mod media;
 pub mod navigation;
 pub mod official_seek;
+pub mod on_air;
 pub mod page_swap;
 pub mod playback;
 pub mod player_text;

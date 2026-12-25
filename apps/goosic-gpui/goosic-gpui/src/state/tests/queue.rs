@@ -250,3 +250,23 @@ fn a_moved_song_keeps_the_playing_one_and_stops_at_the_ends() {
     state.move_in_queue(u64::MAX, 0);
     assert_eq!(state.queue().entries, before);
 }
+
+#[test]
+fn a_pin_shuffle_preview_applies_once_without_a_play_order() {
+    use goosic_shell_support::queue_engine::PinnedShuffleDraft;
+    let mut state = album(&["a", "b", "c", "d"]);
+    state.play_from_page(0);
+    state.take_orders();
+    let before = state.queue();
+    let mut draft = PinnedShuffleDraft::new(&before, 19).unwrap();
+    draft.toggle_pin(before.entries[3]);
+    draft.make_preview();
+    let expected = draft.preview().unwrap().to_vec();
+    assert!(state.apply_pinned_shuffle(&draft));
+    assert_eq!(state.queue().entries, expected);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert!(played(&mut state).is_empty());
+    assert!(!state.apply_pinned_shuffle(&draft));
+    assert_eq!(state.queue().entries, expected);
+    assert!(played(&mut state).is_empty());
+}

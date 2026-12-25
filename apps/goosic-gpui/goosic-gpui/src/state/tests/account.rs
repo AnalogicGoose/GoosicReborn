@@ -121,6 +121,44 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn local_inbox_uses_only_the_confirmed_canonical_active_profile() {
+    let mut state = ShellState::default();
+    assert!(state.inbox_profile().is_none());
+    state.hear(Event::Ready {
+        engine: Engine::WKWebView,
+    });
+    assert!(state.inbox_profile().is_none());
+    state.take_snapshot(snapshot(1, false));
+    assert_eq!(state.inbox_profile(), Some(GUEST_PROFILE_ID));
+    state.take_snapshot(snapshot(2, true));
+    assert_eq!(state.inbox_profile().unwrap().to_string(), PROFILE);
+    let mut renewed = snapshot(3, true);
+    let other = "33333333-3333-4333-8333-333333333333";
+    renewed.accounts[0].webkit_profile_id = other.into();
+    state.take_snapshot(renewed);
+    assert_eq!(
+        state.inbox_profile().unwrap().to_string(),
+        other,
+        "account ID is unchanged, profile is not"
+    );
+    state.session_expired = true;
+    assert!(state.inbox_profile().is_none());
+    state.session_expired = false;
+    state.accounts_failed = true;
+    assert!(state.inbox_profile().is_none());
+    state.accounts_failed = false;
+    state.open_profile = Some(GUEST_PROFILE_ID.to_string());
+    assert!(
+        state.inbox_profile().is_none(),
+        "no guest fallback from a signed-in scope"
+    );
+    state.take_snapshot(snapshot(4, false));
+    assert_eq!(state.inbox_profile(), Some(GUEST_PROFILE_ID));
+    state.host_gone();
+    assert!(state.inbox_profile().is_none());
+}
+
+#[test]
 fn no_profile_opens_until_it_is_known_whose() {
     let mut state = ShellState::default();
     state.hear(Event::Ready {

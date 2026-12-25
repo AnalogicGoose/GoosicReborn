@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{icon, Button, Icon, ListRow, Size, Space, TextRole, Theme};
 use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
+use goosic_shell_support::queue_engine::PinnedShuffleDraft;
 use gpui::{
     div, prelude::*, px, uniform_list, Context, Entity, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window,
@@ -47,6 +48,8 @@ pub struct QueuePanel {
     scroll: UniformListScrollHandle,
     /// The clock Clear and Undo are timed by.
     started: Instant,
+    shuffle_draft: Option<PinnedShuffleDraft>,
+    shuffle_changed: bool,
 }
 
 impl QueuePanel {
@@ -57,6 +60,8 @@ impl QueuePanel {
             immersive: false,
             scroll: UniformListScrollHandle::new(),
             started: Instant::now(),
+            shuffle_draft: None,
+            shuffle_changed: false,
         }
     }
 
@@ -113,11 +118,54 @@ impl QueuePanel {
         .detach();
     }
 
+    fn begin_shuffle(&mut self, cx: &mut Context<Self>) {
+        let queue = self.state.read(cx).queue();
+        let seed = goosic_shell_support::playback::random_index(usize::MAX) as u64;
+        self.shuffle_draft = PinnedShuffleDraft::new(&queue, seed);
+        self.shuffle_changed = false;
+        cx.notify();
+    }
+
+    fn pin(&mut self, entry: u64, cx: &mut Context<Self>) {
+        let queue = self.state.read(cx).queue();
+        if let Some(draft) = &mut self.shuffle_draft {
+            if draft.matches(&queue) {
+                draft.toggle_pin(entry);
+            }
+        }
+        cx.notify();
+    }
+
+    fn preview_shuffle(&mut self, cx: &mut Context<Self>) {
+        let queue = self.state.read(cx).queue();
+        if let Some(draft) = &mut self.shuffle_draft {
+            if draft.matches(&queue) {
+                draft.make_preview();
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_shuffle(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.shuffle_draft.take() {
+            self.shuffle_changed = !self.state.update(cx, |state, cx| {
+                let applied = state.apply_pinned_shuffle(&draft);
+                cx.notify();
+                applied
+            });
+        }
+        cx.notify();
+    }
+
     fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.state.read(cx);
         let queue = state.queue();
-        let Some((entry, track)) = queue
-            .entries
+        let order = self
+            .shuffle_draft
+            .as_ref()
+            .and_then(PinnedShuffleDraft::preview)
+            .unwrap_or(&queue.entries);
+        let Some((entry, track)) = order
             .get(index)
             .and_then(|entry| Some((*entry, state.queue_track(*entry)?)))
         else {
@@ -132,14 +180,38 @@ impl QueuePanel {
             )
             .explicit(track.explicit)
             .selected(current)
-            .position(index + 1, queue.entries.len())
-            .song()
-            .on_click(cx.listener(move |panel, _, _, cx| {
-                panel.ask(cx, |state| state.jump_to(entry));
-            }));
+            .position(index + 1, order.len());
         if !self.immersive {
             row = row.small();
         }
+        // The editor is explicitly a selection/preview surface, not a
+        // playback surface. Neither a pin click nor a preview row can start music.
+        if let Some(draft) = &self.shuffle_draft {
+            let pinned = draft.is_pinned(entry);
+            row = row.selected(current || pinned);
+            if draft.can_pin(entry) {
+                row = row
+                    .trailing(if pinned { "Pinned" } else { "Pin" })
+                    .on_click(cx.listener(move |panel, _, _, cx| panel.pin(entry, cx)));
+            } else if pinned {
+                row = row.trailing("Pinned");
+            } else if current {
+                row = row.trailing_icon(Icon::VolumeHigh);
+            } else {
+                row = row.trailing(track.duration.clone());
+            }
+            return div()
+                .id(("queue-item", entry))
+                .debug_selector(move || format!("pin-shuffle-row-{entry}"))
+                .w_full()
+                .px(px(10.))
+                .py(if self.immersive { px(2.) } else { px(6.) })
+                .child(row)
+                .into_any_element();
+        }
+        row = row.song().on_click(cx.listener(move |panel, _, _, cx| {
+            panel.ask(cx, |state| state.jump_to(entry));
+        }));
         row = if current {
             row.trailing_icon(Icon::VolumeHigh)
         } else if self.immersive {
@@ -214,6 +286,14 @@ impl Render for QueuePanel {
         let undo = queue
             .undo_deadline
             .is_some_and(|deadline| self.now() < deadline);
+        if self
+            .shuffle_draft
+            .as_ref()
+            .is_some_and(|draft| !draft.matches(&queue))
+        {
+            self.shuffle_draft = None;
+            self.shuffle_changed = true;
+        }
         let count = queue.entries.len();
         let scale = window.scale_factor();
         let list = if count == 0 {
@@ -296,7 +376,37 @@ impl Render for QueuePanel {
                                     .truncate()
                                     .child(queue.up_next_text.clone()),
                             )
-                            .child(
+                            .when(self.shuffle_changed, |header| {
+                                header.child(div().text_size(small.size).text_color(small.color)
+                                    .child("Queue changed. Start a new shuffle preview."))
+                            })
+                            .when_some(self.shuffle_draft.as_ref(), |header, draft| {
+                                let previewing = draft.preview().is_some();
+                                header
+                                    .child(div().text_size(small.size).text_color(small.color)
+                                        .child(if previewing {
+                                            "Preview • Music continues in the original order until applied."
+                                        } else {
+                                            "Select upcoming songs to keep in their slots."
+                                        }))
+                                    .child(div().flex().gap(Space::S)
+                                        .child(div().debug_selector(|| "pinned-shuffle-primary".into()).child(if previewing {
+                                            Button::new("apply-pinned-shuffle", "Apply")
+                                                .on_click(cx.listener(|panel, _, _, cx| panel.apply_shuffle(cx)))
+                                        } else {
+                                            Button::new("preview-pinned-shuffle", "Preview")
+                                                .disabled(!draft.can_preview())
+                                                .on_click(cx.listener(|panel, _, _, cx| panel.preview_shuffle(cx)))
+                                        }))
+                                        .child(div().debug_selector(|| "pinned-shuffle-cancel".into())
+                                            .child(Button::new("cancel-pinned-shuffle", "Cancel")
+                                            .on_click(cx.listener(|panel, _, _, cx| {
+                                                panel.shuffle_draft = None;
+                                                cx.notify();
+                                            })))))
+                            })
+                            .when(self.shuffle_draft.is_none(), |header| {
+                                header.child(
                                 div()
                                     .flex()
                                     .gap(Space::S)
@@ -315,9 +425,107 @@ impl Render for QueuePanel {
                                             }),
                                         ))
                                     }),
-                            )
+                                )
+                                .when(PinnedShuffleDraft::available(&queue), |header| {
+                                    header.child(div().debug_selector(|| "pin-and-shuffle".into())
+                                        .child(Button::new("pin-and-shuffle", "Pin & Shuffle")
+                                        .icon(Icon::Shuffle)
+                                        .on_click(cx.listener(|panel, _, _, cx| panel.begin_shuffle(cx)))))
+                                })
+                            })
                     }),
             )
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use goosic_shell_support::catalog::Track;
+    use gpui::{size, Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn press(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn preview_and_apply_from_up_next_do_not_choose_a_song(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for id in ["alpha", "bravo", "charlie", "delta", "echo"] {
+                state.enqueue(
+                    Track {
+                        id: id.into(),
+                        video_id: id.into(),
+                        title: id.into(),
+                        subtitle: String::new(),
+                        artist: String::new(),
+                        artist_id: None,
+                        album: String::new(),
+                        album_id: None,
+                        duration: "3:00".into(),
+                        explicit: false,
+                        is_video: false,
+                        thumbnail: None,
+                    },
+                    false,
+                );
+            }
+            state.take_orders();
+        });
+        let before = state.read_with(cx, |state, _| state.queue());
+        let (panel, cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        cx.simulate_resize(size(px(320.), px(600.)));
+        cx.run_until_parked();
+        press(cx, "pin-and-shuffle");
+        press(cx, "pin-shuffle-row-2");
+        assert!(panel.read_with(cx, |panel, _| panel
+            .shuffle_draft
+            .as_ref()
+            .unwrap()
+            .is_pinned(2)));
+        press(cx, "pinned-shuffle-primary");
+        let preview = panel.read_with(cx, |panel, _| {
+            panel
+                .shuffle_draft
+                .as_ref()
+                .unwrap()
+                .preview()
+                .unwrap()
+                .to_vec()
+        });
+        assert_eq!(state.read_with(cx, |state, _| state.queue()), before);
+        press(cx, "pinned-shuffle-primary");
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            preview
+        );
+        assert_eq!(preview[1], before.entries[1]);
+        state.update(cx, |state, _| {
+            assert!(!state
+                .take_orders()
+                .iter()
+                .any(|order| matches!(order, goosic_gpui::state::Order::Play(_))));
+        });
+        press(cx, "pin-and-shuffle");
+        press(cx, "pinned-shuffle-cancel");
+        assert!(panel.read_with(cx, |panel, _| panel.shuffle_draft.is_none()));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            preview
+        );
     }
 }

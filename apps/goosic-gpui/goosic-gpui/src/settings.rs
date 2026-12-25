@@ -7,7 +7,7 @@ use goosic_gpui_kit::{
 };
 use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::updates::UpdateChannel;
-use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, ClipboardItem, Entity, SharedString, Window};
 
 use crate::appearance;
 use crate::dialog::Ask;
@@ -447,18 +447,81 @@ pub fn page(
         theme,
     ));
 
-    groups.push(group(
-        "Sharing",
-        vec![row(
-            "Discord status",
-            Some("Show the song playing on your Discord profile while Discord is open."),
-            Switch::new("discord", "Discord status", preferences.discord_status)
-                .bare()
-                .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
-            theme,
-        )],
+    let mut sharing = vec![row(
+        "Discord status",
+        Some("Show the song playing on your Discord profile while Discord is open."),
+        Switch::new("discord", "Discord status", preferences.discord_status)
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
         theme,
-    ));
+    )];
+    if let Some(air) = cx.try_global::<crate::on_air::View>() {
+        let available = air.path.is_some() && state.inbox_profile().is_some();
+        sharing.push(row(
+            "On Air",
+            Some("Share the current title and artist with local text-file readers for this session only."),
+            if available || air.enabled {
+                Switch::new("on-air", "On Air", air.enabled)
+                    .bare()
+                    .on_change(|enabled, _, cx| {
+                        if let Some(session) = crate::session::Session::running(cx) {
+                            session.update(cx, |session, cx| session.set_on_air(enabled, cx));
+                        }
+                    })
+                    .into_any_element()
+            } else {
+                Button::new("on-air-unavailable", "Unavailable")
+                    .disabled(true)
+                    .into_any_element()
+            },
+            theme,
+        ));
+        let status = if air.failed {
+            "Could not update the file. Previous text may remain."
+        } else if air.pending {
+            "Updating the file…"
+        } else if air.written.is_empty() {
+            "Nothing is shared."
+        } else {
+            air.written.as_str()
+        };
+        let clear = if air.failed {
+            Button::new("on-air-clear", "Clear and Disable")
+                .on_click(|_, _, cx| {
+                    if let Some(session) = crate::session::Session::running(cx) {
+                        session.update(cx, |session, cx| session.set_on_air(false, cx));
+                    }
+                })
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        sharing.push(row_saying(
+            "Output preview",
+            Some(status.to_owned().into()),
+            clear,
+            theme,
+        ));
+        if let Some(path) = &air.path {
+            let path = path.to_string_lossy().into_owned();
+            let copy = path.clone();
+            sharing.push(row_saying(
+                "OBS text-file path",
+                Some(path.into()),
+                Button::new("on-air-copy-path", "Copy Path").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+                theme,
+            ));
+        }
+        sharing.push(row(
+            "Privacy",
+            Some("Goosic writes no music or listening history. A crash may leave the last title and artist in the file until next launch. Disable On Air before sharing your screen."),
+            div(),
+            theme,
+        ));
+    }
+    groups.push(group("Sharing", sharing, theme));
 
     let active = state.account().map(|account| account.id.clone());
     let known = state.account_metadata_available();

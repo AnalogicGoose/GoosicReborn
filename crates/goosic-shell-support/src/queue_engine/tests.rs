@@ -1077,3 +1077,78 @@ fn a_restore_command_speaks_camel_case_json() {
         }
     ));
 }
+
+#[test]
+fn pinned_shuffle_keeps_history_duplicates_and_exact_slots() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "c", "d", "e"], Some(1));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 98).unwrap();
+    draft.toggle_pin(before.entries[0]); // already heard, ignored
+    draft.toggle_pin(before.entries[3]); // second instance of c
+    draft.toggle_pin(before.entries[5]); // closer
+    assert!(!draft.is_pinned(before.entries[0]));
+    let mut second = draft.clone();
+    assert!(draft.reorder_for(&before).is_none());
+    draft.make_preview();
+    second.make_preview();
+    assert_eq!(draft.preview(), second.preview());
+    assert_eq!(e.snapshot(), before);
+    let order = draft.reorder_for(&before).unwrap();
+    assert_ne!(order, before.entries);
+    assert_eq!(&order[..2], &before.entries[..2]);
+    assert_eq!(order[3], before.entries[3]);
+    assert_eq!(order[5], before.entries[5]);
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, before.entries);
+    let outcome = e.handle(Command::Reorder {
+        entries: order.clone(),
+    });
+    assert!(outcome.effects.is_empty());
+    assert_eq!(e.snapshot().entries, order);
+    assert_eq!(playing(&e).as_deref(), Some("b"));
+    assert!(!e.snapshot().shuffle);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+}
+
+#[test]
+fn pinned_shuffle_rejects_stale_current_radio_shuffle_and_account_reset() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "d", "e"], Some(0));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 0).unwrap();
+    draft.make_preview();
+    e.handle(Command::Next);
+    // Playback can advance without any queue revision change.
+    assert_eq!(e.snapshot().revision, before.revision);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+    e.handle(Command::ToggleShuffle);
+    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
+    e.handle(Command::Reset);
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+    e.handle(Command::StartRadio { track: track("a") });
+    e.handle(Command::AddToQueue { track: track("b") });
+    e.handle(Command::AddToQueue { track: track("c") });
+    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
+}
+
+#[test]
+fn pinned_shuffle_requires_two_unlocked_upcoming_entries_and_valid_revision() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "d"], Some(0));
+    let before = e.snapshot();
+    let mut draft = PinnedShuffleDraft::new(&before, 3).unwrap();
+    draft.toggle_pin(before.entries[1]);
+    draft.toggle_pin(before.entries[2]);
+    assert!(!draft.can_preview());
+    draft.make_preview();
+    assert!(draft.preview().is_none());
+    draft.toggle_pin(before.entries[2]);
+    draft.make_preview();
+    assert!(draft.preview().is_some());
+    e.handle(Command::Remove {
+        entry: before.entries[3],
+    });
+    assert!(draft.reorder_for(&e.snapshot()).is_none());
+}
