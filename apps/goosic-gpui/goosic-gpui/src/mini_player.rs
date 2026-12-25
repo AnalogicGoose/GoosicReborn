@@ -6,8 +6,8 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, song_has_focus, Icon, IconButton, Motion, Size, Slider, Space,
-    TextRole, Theme,
+    artwork, focus_navigation, song_has_focus, Artwork, Icon, IconButton, Motion, Size, Slider,
+    Space, TextRole, Theme,
 };
 use gpui::{
     div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
@@ -17,7 +17,7 @@ use crate::covers::Covers;
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
-use crate::page::{cover, Choice, OnChoose};
+use crate::page::{track_cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, volume_icon, Transport};
 use crate::queue_panel::QueuePanel;
@@ -209,11 +209,14 @@ impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
-        let url = {
-            let song = self.player.read(cx).song.as_ref();
-            song.and_then(|song| song.thumbnail.clone())
-        };
-        let art = cover(url.as_deref(), COVER, window.scale_factor());
+        let art = self
+            .player
+            .read(cx)
+            .song
+            .as_ref()
+            .map_or(Artwork::Empty, |track| {
+                track_cover(track, COVER, window.scale_factor())
+            });
         let (name, small) = (
             theme.text(TextRole::PlayerTitle),
             theme.text(TextRole::PlayerSubtitle),

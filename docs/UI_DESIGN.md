@@ -382,7 +382,12 @@ through loading and retries.
 
 The normal player order is Shuffle, Previous, Play/Pause, Next, Repeat; current artwork and
 track title/subtitle above a thin timeline, the artwork at the playing cover's own shape, as
-in the full player; then More, Lyrics, Queue and Volume. The compact
+in the full player; then More, Lyrics, Queue and Volume. GPUI preserves the explicitly
+rectangular dimensions in an artwork URL when choosing a size bucket. Square album art
+keeps its familiar fill; a video or known rectangular track picture fits wholly inside the
+existing player, mini-player, playlist and queue slots, and video shelves retain their
+wide slot. A watch/playlist item labeled Song can still have a video-frame thumbnail: the
+display fit changes, not its metadata or artwork source. The compact
 layout may wrap persistent controls or omit secondary transport from its first row while
 keeping its actions available. Lyrics and Queue remain visible in normal narrow layouts.
 Do not silently drop them to make the bar fit. The idle state says Nothing playing and invites
@@ -455,7 +460,10 @@ the queue. Progress reports do not reorder visible rows.
 The queue survives a restart. It comes back positioned on the song the listener was on and
 paused: restoring never plays, and the first sound still waits for the listener and the lease. A
 queue returns only into the account it was built under, with the guest counted as an account of
-its own. The file's format and rules are shared in `goosic_shell_support::saved_queue`, and the
+its own. If the account read fails, GPUI may still browse anonymously, but it preserves the
+checkpoint and does not restore or overwrite it until the identity is confirmed. A new queue the
+listener chooses in the meantime supersedes the pending restore, still subject to account changes.
+The file's format and rules are shared in `goosic_shell_support::saved_queue`, and the
 engine restores through `Command::Restore`. Every shell does this: the GTK shell in
 `$XDG_DATA_HOME/goosic/queue.json`, macOS in `Application Support/Goosic/queue.json` and Windows
 in `%LOCALAPPDATA%\Goosic\queue.json`. Play on a restored queue starts the song it is on.

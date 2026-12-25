@@ -21,7 +21,7 @@ use gpui::{
     ScrollHandle, SharedString, Window,
 };
 
-use crate::artwork::{pixels_for, sized_artwork_url};
+use crate::artwork::{keep_track_picture_whole, pixels_for, sized_artwork_url};
 use crate::bleed::Bleed;
 use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
@@ -133,6 +133,22 @@ pub fn cover(url: Option<&str>, size: Pixels, scale: f32) -> Artwork {
         .map_or(Artwork::Empty, |url| Artwork::Image(url.into()))
 }
 
+/// The same fixed slot for a playable track, with a contain fit only for a video or
+/// an explicitly rectangular/frame source. Never substitute a different cover.
+fn track_cover_source(url: Option<&str>, video: bool, size: Pixels, scale: f32) -> Artwork {
+    let whole = url.is_some_and(|url| keep_track_picture_whole(url, video));
+    let art = cover(url, size, scale);
+    if whole {
+        art.keep_whole()
+    } else {
+        art
+    }
+}
+
+pub fn track_cover(track: &Track, size: Pixels, scale: f32) -> Artwork {
+    track_cover_source(track.thumbnail.as_deref(), track.is_video, size, scale)
+}
+
 /// Album rows are numbered and leave the album out, since every row shares it; a playlist's have
 /// a column for it.
 ///
@@ -184,8 +200,7 @@ fn rows(
             let lead = if numbered {
                 Lead::Number(i + 1)
             } else {
-                let url = track.thumbnail.as_deref();
-                Lead::Cover(cover(url, Size::ROW_ARTWORK, showing.scale))
+                Lead::Cover(track_cover(track, Size::ROW_ARTWORK, showing.scale))
             };
             let detail = if (numbered || albums) && !track.artist.is_empty() {
                 track.artist.clone()
@@ -270,10 +285,16 @@ fn cards<'a>(
         } else {
             Size::CARD
         };
+        let artwork = match &card.action {
+            Some(CardAction::Play(track)) => {
+                track_cover_source(card.thumbnail.as_deref(), track.is_video, art, scale)
+            }
+            _ => cover(card.thumbnail.as_deref(), art, scale),
+        };
         let mut view = Card::new(
             ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
             card.title.clone(),
-            cover(card.thumbnail.as_deref(), art, scale),
+            artwork,
         )
         .round(artist)
         .position(i + 1, count);
@@ -499,11 +520,7 @@ fn pick(
             format!("Explicit · {line}")
         };
     }
-    let art = cover(
-        track.thumbnail.as_deref(),
-        Size::TRACK_COLUMN_ARTWORK,
-        scale,
-    );
+    let art = track_cover(track, Size::TRACK_COLUMN_ARTWORK, scale);
     let row = ListRow::new(id, track.title.clone())
         .subtitle(line)
         .artwork(art, false)
@@ -1249,6 +1266,42 @@ mod tests {
             let used = each * count as f32 + Space::M * (count - 1) as f32;
             assert!(used <= px(width + 0.5), "{count} tiles overflow {width}");
         }
+    }
+
+    #[test]
+    fn playlist_song_frame_keeps_its_picture_whole_without_changing_track_kind() {
+        let mut track = Track {
+            id: "synthetic".into(),
+            video_id: "synthetic".into(),
+            title: "Synthetic track".into(),
+            subtitle: String::new(),
+            artist: "Example".into(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: "2:40".into(),
+            explicit: false,
+            is_video: false,
+            thumbnail: Some("https://i.ytimg.com/vi/synthetic/hqdefault.jpg".into()),
+        };
+        // Queue/playlist items may be catalogued as songs despite a video-frame thumbnail.
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::WholeImage(_)
+        ));
+        assert!(!track.is_video);
+        track.thumbnail = Some("https://lh3.googleusercontent.com/synthetic=w512-h512".into());
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::Image(_)
+        ));
+        track.thumbnail = Some("https://lh3.googleusercontent.com/synthetic=w640-h360".into());
+        assert!(matches!(
+            track_cover(&track, px(40.), 2.),
+            Artwork::WholeImage(_)
+        ));
+        track.thumbnail = Some("https://example.test/synthetic".into());
+        assert!(matches!(track_cover(&track, px(40.), 2.), Artwork::Empty));
     }
 
     #[test]

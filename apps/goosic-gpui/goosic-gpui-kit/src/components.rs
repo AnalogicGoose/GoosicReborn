@@ -785,10 +785,30 @@ pub enum Artwork {
     /// Loaded from a URL or file. The shell decides what may be loaded (the artwork allow-list
     /// is a rule in goosic-shell-support), never the kit.
     Image(ImageSource),
+    /// A rectangular recording or video frame remains whole in the normal slot.
+    /// This changes the picture fit, never control or row geometry.
+    WholeImage(ImageSource),
     /// A two-colour gradient, for placeholders and previews.
     Gradient { from: Hsla, to: Hsla, angle: f32 },
     /// Nothing yet: a neutral tile.
     Empty,
+}
+
+impl Artwork {
+    pub fn keep_whole(self) -> Self {
+        match self {
+            Self::Image(source) => Self::WholeImage(source),
+            other => other,
+        }
+    }
+
+    fn fit(&self) -> ObjectFit {
+        if matches!(self, Self::WholeImage(_)) {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        }
+    }
 }
 
 /// The picture itself, `size` square, for screens that place one outside a card or a row.
@@ -804,9 +824,10 @@ pub fn picture(
     radius: Pixels,
     theme: &Theme,
 ) -> gpui::AnyElement {
+    let fit = art.fit();
     match art {
-        Artwork::Image(source) => img(source)
-            .object_fit(ObjectFit::Cover)
+        Artwork::Image(source) | Artwork::WholeImage(source) => img(source)
+            .object_fit(fit)
             .w(width)
             .h(height)
             .rounded(radius)
@@ -1624,7 +1645,7 @@ impl RenderOnce for ListRow {
             .when_some(self.icon, |row, which| {
                 let size = if entry { ENTRY_ICON } else { px(18.) };
                 row.child(match self.thumbnail {
-                    Some(art @ Artwork::Image(_)) => {
+                    Some(art @ (Artwork::Image(_) | Artwork::WholeImage(_))) => {
                         picture(art, (size, size), px(4.), &theme).into_any_element()
                     }
                     _ => draw_glyph(which.into(), size, theme.colors.text_primary),
@@ -1833,6 +1854,33 @@ impl RenderOnce for Heading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_track_art_fits_the_fixed_player_slot_without_changing_square_default() {
+        let square = Artwork::Image("synthetic.png".into());
+        assert!(matches!(square.fit(), ObjectFit::Cover));
+        let whole = square.keep_whole();
+        assert!(matches!(whole.fit(), ObjectFit::Contain));
+        let slot = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(40.), px(40.)));
+        let wide = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(640), gpui::DevicePixels(360)),
+        );
+        assert_eq!(wide.size, gpui::size(px(40.), px(22.5)));
+        assert_eq!(wide.origin, gpui::point(px(0.), px(8.75)));
+        let tall = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(360), gpui::DevicePixels(640)),
+        );
+        assert_eq!(tall.size, gpui::size(px(22.5), px(40.)));
+        assert_eq!(tall.origin, gpui::point(px(8.75), px(0.)));
+        let square = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(512)),
+        );
+        assert_eq!(square, slot);
+        assert!(matches!(Artwork::Empty.keep_whole(), Artwork::Empty));
+    }
 
     #[test]
     fn a_shelf_arrow_moves_three_cards_and_stops_at_the_ends() {

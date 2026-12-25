@@ -267,6 +267,7 @@ impl ShellState {
     pub fn cancel_pending_navigation_except_search(&mut self) -> Result<(), Unavailable> {
         // Search has its own provider. This slot only holds anonymous browse requests.
         self.pending = None;
+        self.cancel_deferred_play();
         Ok(())
     }
 

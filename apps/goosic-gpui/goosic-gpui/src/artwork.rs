@@ -110,13 +110,10 @@ pub fn pixels_for(logical: f32, scale_factor: f32) -> u32 {
     }
 }
 
-/// Presentation: which size bucket to request. Candidate to move into `goosic-shell-support`.
-///
-/// `url` with its size token set to the bucket that holds `pixels` (square), or `None` when the
-/// URL is not fetchable. The host serves any size named in the last segment, `=w226-h226-...` or
-/// `=s226-...`; only that leading token changes, so crop and format options after it are kept.
-/// A URL with neither token (a `i.ytimg.com` frame, say) is returned unchanged. This is the rule
-/// `goosic-catalog` applies when it parses a response, kept in step with it.
+/// Presentation: which size bucket to request. The longest explicit side is set
+/// to the bucket that holds the requested pixel extent. Square art stays square;
+/// a rectangular source keeps its supplied proportion. Crop and format options
+/// are kept. A URL with no size token (a YouTube video frame, say) is unchanged.
 pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     if !is_fetchable(url) {
         return None;
@@ -127,6 +124,58 @@ pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
         .find(|bucket| *bucket >= pixels)
         .unwrap_or(BUCKETS[BUCKETS.len() - 1]);
     Some(with_size(url, edge))
+}
+
+/// Only a positive, explicit w<n>-h<n> pair is evidence of a rectangular source.
+/// An unknown or malformed size must never create an invented aspect ratio.
+fn explicit_dimensions(url: &str) -> Option<(u64, u64)> {
+    let (_, options) = url.rsplit_once('=')?;
+    let mut tokens = options.split('-');
+    let width = tokens.next()?.strip_prefix('w')?;
+    let height = tokens.next()?.strip_prefix('h')?;
+    let positive = |value: &str| {
+        if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u64>().ok().filter(|n| *n > 0)
+    };
+    Some((positive(width)?, positive(height)?))
+}
+
+/// Round the sides to pixels without exceeding the chosen longest-side bucket.
+/// Use a wide intermediate so even hostile numeric hints cannot overflow.
+fn bucket_dimensions((width, height): (u64, u64), edge: u32) -> (u32, u32) {
+    let longest = u128::from(width.max(height).max(1));
+    let scale = |side: u64| {
+        ((u128::from(side) * u128::from(edge) + longest / 2) / longest)
+            .clamp(1, u128::from(edge.max(1))) as u32
+    };
+    (scale(width), scale(height))
+}
+
+/// Album artwork keeps its normal square fill. A track explicitly marked as video,
+/// a source with rectangular size tokens, or a known YouTube video-frame URL remains
+/// whole. Playlist/watch rows may label a video as Song; this is only a display hint,
+/// never a change to its kind, metadata, or official artwork source.
+pub fn keep_track_picture_whole(url: &str, video: bool) -> bool {
+    if !is_fetchable(url) {
+        return false;
+    }
+    if video || explicit_dimensions(url).is_some_and(|(w, h)| w != h) {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    video_frame_path(host, parsed.path())
+}
+
+fn video_frame_path(host: &str, path: &str) -> bool {
+    (host == "ytimg.com" || host.ends_with(".ytimg.com"))
+        && (path.starts_with("/vi/") || path.starts_with("/vi_webp/"))
 }
 
 fn with_size(url: &str, edge: u32) -> String {
@@ -150,7 +199,10 @@ fn with_size(url: &str, edge: u32) -> String {
             None if rest.strip_prefix('h').is_some_and(digits) => "",
             _ => rest,
         };
-        join(format!("w{edge}-h{edge}"), rest)
+        let (width, height) = explicit_dimensions(url)
+            .map(|ratio| bucket_dimensions(ratio, edge))
+            .unwrap_or((edge, edge));
+        join(format!("w{width}-h{height}"), rest)
     } else {
         url.to_owned()
     }
@@ -393,6 +445,109 @@ mod tests {
             rewrite("https://lh3.googleusercontent.com/a", 300),
             "https://lh3.googleusercontent.com/a"
         );
+    }
+
+    #[test]
+    fn rectangular_dimensions_keep_their_ratio_and_square_keeps_its_bucket() {
+        let base = "https://lh3.googleusercontent.com/synthetic";
+        let rewrite = |options: &str, edge| with_size(&format!("{base}={options}"), edge);
+        assert_eq!(
+            rewrite("w640-h360-l90-rj", 544),
+            format!("{base}=w544-h306-l90-rj")
+        );
+        assert_eq!(rewrite("w360-h640-p", 544), format!("{base}=w306-h544-p"));
+        assert_eq!(rewrite("w400-h300", 320), format!("{base}=w320-h240"));
+        assert_eq!(rewrite("w60-h60-l90", 226), format!("{base}=w226-h226-l90"));
+        assert_eq!(rewrite("s60-c-k", 226), format!("{base}=s226-c-k"));
+    }
+
+    #[test]
+    fn a_wide_fetch_uses_the_existing_longest_edge_bucket() {
+        let base = "https://lh3.googleusercontent.com/synthetic";
+        assert_eq!(
+            sized_artwork_url(&format!("{base}=w640-h360"), 300),
+            Some(format!("{base}=w320-h180"))
+        );
+    }
+
+    #[test]
+    fn invalid_or_extreme_dimensions_do_not_invent_an_aspect_or_overflow() {
+        let base = "https://lh3.googleusercontent.com/synthetic";
+        for invalid in ["w0-h360", "w640-h0", "w18446744073709551616-h360", "w640"] {
+            let original = format!("{base}={invalid}");
+            assert!(explicit_dimensions(&original).is_none());
+            assert_eq!(with_size(&original, 226), format!("{base}=w226-h226"));
+        }
+        assert_eq!(bucket_dimensions((u64::MAX, 1), 1440), (1440, 1));
+        assert_eq!(bucket_dimensions((1, u64::MAX), 1440), (1, 1440));
+        assert_eq!(bucket_dimensions((u64::MAX, u64::MAX), 1440), (1440, 1440));
+        // Unknown suffix remains untouched, not treated as a numeric height.
+        assert_eq!(
+            with_size(&format!("{base}=w640-hx-rj"), 226),
+            format!("{base}=w226-h226-hx-rj")
+        );
+    }
+
+    #[test]
+    fn only_recognized_video_or_rectangular_track_sources_are_contained() {
+        assert!(!keep_track_picture_whole(
+            "https://lh3.googleusercontent.com/synthetic=w512-h512",
+            false
+        ));
+        assert!(!keep_track_picture_whole(
+            "https://lh3.googleusercontent.com/synthetic=s120-c",
+            false
+        ));
+        assert!(!keep_track_picture_whole(
+            "https://lh3.googleusercontent.com/synthetic=w0-h360",
+            false
+        ));
+        assert!(keep_track_picture_whole(
+            "https://lh3.googleusercontent.com/synthetic=w360-h640",
+            false
+        ));
+        assert!(keep_track_picture_whole(
+            "https://lh3.googleusercontent.com/synthetic=w512-h512",
+            true
+        ));
+        // The playlist/watch parser can label this video frame as Song.
+        assert!(keep_track_picture_whole(
+            "https://i.ytimg.com/vi/synthetic/hqdefault.jpg",
+            false
+        ));
+        assert!(keep_track_picture_whole(
+            "https://i.ytimg.com/vi_webp/synthetic/hqdefault.webp",
+            false
+        ));
+        assert!(!keep_track_picture_whole(
+            "https://i.ytimg.com/other/synthetic.jpg",
+            false
+        ));
+        assert!(!keep_track_picture_whole(
+            "https://evilytimg.com/vi/synthetic/hqdefault.jpg",
+            true
+        ));
+        assert!(!keep_track_picture_whole(
+            "http://i.ytimg.com/vi/synthetic/hqdefault.jpg",
+            true
+        ));
+    }
+
+    #[test]
+    fn video_frame_path_hint_checks_host_and_path_boundaries() {
+        assert!(video_frame_path(
+            "i.ytimg.com",
+            "/vi/synthetic/hqdefault.jpg"
+        ));
+        assert!(video_frame_path(
+            "i.ytimg.com",
+            "/vi_webp/synthetic/img.webp"
+        ));
+        assert!(!video_frame_path(
+            "evilytimg.com",
+            "/vi/synthetic/hqdefault.jpg"
+        ));
+        assert!(!video_frame_path("i.ytimg.com", "/other/synthetic.jpg"));
     }
 
     #[test]

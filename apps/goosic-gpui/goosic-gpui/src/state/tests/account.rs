@@ -1083,3 +1083,178 @@ fn acknowledged_add_replaces_a_pre_edit_refresh_and_waits_for_the_authoritative_
     assert_eq!(state.route, route);
     assert!(!state.refreshing());
 }
+
+fn deferred_play_fixture() -> (ShellState, EntityReference) {
+    use super::super::navigation::Direction;
+    let (mut state, _) = signed_in();
+    state
+        .browse(playlist("PL0").key(), Direction::Push)
+        .unwrap();
+    answer(&mut state, &["current"], &["0"], None);
+    (state, EntityReference::Playlist("PL1".into()))
+}
+
+#[test]
+fn ordinary_open_of_the_same_target_does_not_inherit_deferred_play() {
+    for cancellation in [0, 1, 2] {
+        let (mut state, target) = deferred_play_fixture();
+        state.play_entity(target.clone(), "Mine".into(), true);
+        let old = asked(&mut state);
+        match cancellation {
+            1 => assert!(state.stay_here()),
+            2 => state.cancel_pending_navigation_except_search().unwrap(),
+            _ => {}
+        }
+        state.open_entity(target, "Mine".into()).unwrap();
+        let new = asked(&mut state);
+        assert_ne!(old, new);
+        state.hear(Event::Page {
+            request_id: old,
+            page: Box::new(CatalogPage {
+                tracks: vec![song("target")],
+                ..Default::default()
+            }),
+            entries: vec![Some("1".into())],
+            cursor: None,
+        });
+        state.hear(Event::Page {
+            request_id: new,
+            page: Box::new(CatalogPage {
+                tracks: vec![song("target")],
+                ..Default::default()
+            }),
+            entries: vec![Some("1".into())],
+            cursor: None,
+        });
+        assert_eq!(shown(&state), ["target"]);
+        assert!(state.queue().entries.is_empty());
+        assert!(!state
+            .take_orders()
+            .iter()
+            .any(|order| matches!(order, Order::Play(_))));
+    }
+}
+
+#[test]
+fn deferred_play_cannot_cross_an_account_or_webview_profile() {
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target.clone(), "Mine".into(), true);
+    let _old = asked(&mut state);
+    state.started = true;
+    // A renewal can keep the account slot ID while replacing its WebView profile UUID.
+    let mut next = snapshot(2, true);
+    next.accounts[0].webkit_profile_id = NEW_PROFILE.into();
+    assert!(state.take_snapshot(next));
+    state.open_entity(target, "Mine".into()).unwrap();
+    answer(&mut state, &["target"], &["1"], None);
+    assert_eq!(shown(&state), ["target"]);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+}
+
+#[test]
+fn explicit_play_and_its_retry_keep_only_their_own_play_intent() {
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target.clone(), "Mine".into(), false);
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert_eq!(
+        state
+            .take_orders()
+            .iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target, "Mine".into(), false);
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    assert!(state.failed().is_some());
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+    assert_eq!(
+        state
+            .take_orders()
+            .iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let (mut state, target) = deferred_play_fixture();
+    state.play_entity(target, "Mine".into(), true);
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    state.cancel_pending_navigation_except_search().unwrap();
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert!(
+        state.queue().entries.is_empty(),
+        "cancelled failed play is only a page retry"
+    );
+}
+
+#[test]
+fn explicit_play_from_cache_is_consumed_once_and_ordinary_retry_never_arms_it() {
+    let (mut state, target) = deferred_play_fixture();
+    state.open_entity(target.clone(), "Mine".into()).unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    state
+        .open_entity(EntityReference::Playlist("PL2".into()), "Mine".into())
+        .unwrap();
+    answer(&mut state, &["other"], &["9"], None);
+    state.play_entity(target, "Mine".into(), false);
+    let sent = state.take_orders();
+    assert_eq!(
+        sent.iter()
+            .filter(|order| matches!(order, Order::Play(_)))
+            .count(),
+        1
+    );
+    let refresh = sent
+        .iter()
+        .find_map(|order| match order {
+            Order::Host(Command::Read { request_id, .. }) => Some(*request_id),
+            _ => None,
+        })
+        .unwrap();
+    state.hear(Event::Page {
+        request_id: refresh,
+        page: Box::new(CatalogPage {
+            tracks: vec![song("a"), song("b")],
+            ..Default::default()
+        }),
+        entries: vec![Some("1".into()), Some("2".into())],
+        cursor: None,
+    });
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+    assert_eq!(state.current_track().unwrap().video_id, "a");
+
+    let (mut state, target) = deferred_play_fixture();
+    state.open_entity(target, "Mine".into()).unwrap();
+    let request_id = asked(&mut state);
+    state.hear(Event::Error {
+        request_id: Some(request_id),
+        code: Code::Unavailable,
+    });
+    state.retry_page().unwrap();
+    answer(&mut state, &["a", "b"], &["1", "2"], None);
+    assert!(state.queue().entries.is_empty());
+    assert!(!state
+        .take_orders()
+        .iter()
+        .any(|order| matches!(order, Order::Play(_))));
+}

@@ -759,10 +759,10 @@ impl ShellState {
         }
         let key = Place::Entity { entity, title }.key();
         if self.route == key && self.page.is_some() {
+            self.cancel_deferred_play();
             return self.play_page(shuffle);
         }
-        self.play_when_shown = Some((key.clone(), shuffle));
-        let _ = self.browse(key, Direction::Push);
+        let _ = self.browse_to_play(key, shuffle);
     }
 
     /// ShellViewModel.Queue.cs:621 IsQueueEntry

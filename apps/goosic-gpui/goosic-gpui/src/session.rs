@@ -61,7 +61,7 @@ pub struct Session {
     pub state: Entity<ShellState>,
     pub player: Entity<Player>,
     discord: Presence,
-    queue_saved: (u64, Option<u64>),
+    queue_saved: Option<(u64, Option<u64>)>,
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,
@@ -185,7 +185,7 @@ impl Session {
                 state: state.clone(),
                 player: player.clone(),
                 discord: Presence::default(),
-                queue_saved: (0, None),
+                queue_saved: None,
                 saving: None,
                 main: None,
                 opening_main: false,
@@ -600,10 +600,12 @@ impl Session {
         let version = self.state.read(cx).queue_version();
         if version != self.queue_saved {
             self.queue_saved = version;
-            self.saving = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(QUEUE_SETTLES).await;
-                let _ = this.update(cx, |session, cx| session.save_queue(cx));
-            }));
+            self.saving = version.map(|_| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(QUEUE_SETTLES).await;
+                    let _ = this.update(cx, |session, cx| session.save_queue(cx));
+                })
+            });
         }
     }
 

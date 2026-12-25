@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::menus::{with_menu, From, Kind};
-use crate::page::{cover, OnChoose};
+use crate::page::{track_cover, OnChoose};
 
 /// A song on its way to another place in the queue, and what follows the pointer meanwhile.
 #[derive(Clone)]
@@ -126,10 +126,7 @@ impl QueuePanel {
         let current = queue.current == Some(index);
         let mut row = ListRow::new(("queue-row", entry), track.title.clone())
             .subtitle(track.artist.clone())
-            .artwork(
-                cover(track.thumbnail.as_deref(), Size::ROW_ARTWORK, scale),
-                false,
-            )
+            .artwork(track_cover(track, Size::ROW_ARTWORK, scale), false)
             .explicit(track.explicit)
             .selected(current)
             .position(index + 1, queue.entries.len())
