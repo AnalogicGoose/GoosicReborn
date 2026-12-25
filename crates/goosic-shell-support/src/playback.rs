@@ -362,6 +362,13 @@ impl StallRecovery {
         *self = Self::default();
     }
 
+    /// The old stall is over: the song moved, or the listener chose another position in it.
+    /// A seek must not renew the automatic reseeks and reload already spent on the same song.
+    pub fn clear_stall(&mut self) {
+        self.reseeked_at = None;
+        self.gave_up = false;
+    }
+
     /// Whether recovery has given up on this song, so its stall is the listener's to see.
     pub fn gave_up(&self) -> bool {
         self.gave_up
@@ -395,9 +402,7 @@ impl StallRecovery {
         now: Instant,
     ) -> StallStep {
         if !stalled {
-            // Back: the next stall in this song starts over from a seek, if any are left.
-            self.reseeked_at = None;
-            self.gave_up = false;
+            self.clear_stall();
             return StallStep::Wait;
         }
         if is_advertisement || self.gave_up {
@@ -490,10 +495,15 @@ impl SongPlace {
         }
     }
 
-    /// Takes in one believed sample.
-    pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+    /// While a manual seek settles, keep the requested place but still track ad handoff.
+    pub fn observe_while_seeking(&mut self, state: &str, is_advertisement: bool) {
         // Only the page going on by itself ends one: an emptied page no longer names it.
         self.in_advertisement = is_advertisement || (self.in_advertisement && state != "playing");
+    }
+
+    /// Takes in one believed sample.
+    pub fn observe(&mut self, state: &str, position: f64, buffering: bool, is_advertisement: bool) {
+        self.observe_while_seeking(state, is_advertisement);
         if is_advertisement || !has_started(state, position, buffering, false) {
             return;
         }
@@ -884,6 +894,20 @@ impl EndGuard {
         EndVerdict { advance, resume }
     }
 
+    /// An unsettled seek may still report the old position or an old terminal state. Keep
+    /// tracking advertisement handoffs, but leave the current play's end bookkeeping untouched.
+    pub fn observe_while_seeking(
+        &mut self,
+        advertisement: bool,
+        state: &str,
+        listener_paused: bool,
+    ) -> EndVerdict {
+        EndVerdict {
+            advance: false,
+            resume: self.ads.observe(advertisement, state, listener_paused),
+        }
+    }
+
     /// The page moved past the requested play on its own after it was heard. Answers whether this
     /// is the first end recorded for it, so the queue advances once.
     pub fn page_ended(&mut self, is_current: bool) -> bool {
@@ -1090,14 +1114,19 @@ impl StartWatch {
             None if self.silent < NO_REPORT_GIVE_UP_AFTER_SECONDS => StartStep::Wait,
             None => StartStep::Keep(StartProblem::NoPage),
             Some(true) => StartStep::Keep(StartProblem::Advertisement),
-            Some(false) => {
-                self.refusals = self.refusals.saturating_add(1);
-                if self.refusals < REFUSALS_IN_A_ROW {
-                    StartStep::Skip
-                } else {
-                    StartStep::Keep(StartProblem::WouldNotPlay)
-                }
-            }
+            Some(false) => self.refused_track(),
+        }
+    }
+
+    /// A content track explicitly refused by the page counts just like a timed-out start.
+    /// Only the first two consecutive refusals may advance; a real start clears this count.
+    /// The refusal must describe the current load, never an advertisement or a stale load.
+    pub fn refused_track(&mut self) -> StartStep {
+        self.refusals = self.refusals.saturating_add(1);
+        if self.refusals < REFUSALS_IN_A_ROW {
+            StartStep::Skip
+        } else {
+            StartStep::Keep(StartProblem::WouldNotPlay)
         }
     }
 
@@ -1505,6 +1534,22 @@ mod start_watch_tests {
     }
 
     #[test]
+    fn an_explicit_page_refusal_counts_with_start_timeouts() {
+        let mut start = StartWatch::default();
+        assert_eq!(start.refused_track(), StartStep::Skip);
+        let timeout = watch(&mut start, [Some("paused"); 60]).pop().unwrap().1;
+        assert_eq!(timeout, StartStep::Skip);
+        start.begin();
+        assert_eq!(
+            start.refused_track(),
+            StartStep::Keep(StartProblem::WouldNotPlay)
+        );
+        assert!(start.observe("playing", 0.5, false, false));
+        start.begin();
+        assert_eq!(start.refused_track(), StartStep::Skip);
+    }
+
+    #[test]
     fn the_watch_ends_with_a_start_or_with_the_listener() {
         let mut watch = StartWatch::default();
         assert!(!watch.observe("playing", 0.0, false, false));
@@ -1628,6 +1673,47 @@ mod tests {
                 .observe(true, false, "ended", 200.0, 200.0, false)
                 .advance
         );
+    }
+
+    #[test]
+    fn stale_end_samples_do_not_consume_the_play_while_seeking_back() {
+        for state in ["paused", "ended"] {
+            let mut guard = EndGuard::default();
+            guard.observe(true, false, "playing", 198.0, 200.0, false);
+            let requested_at = Instant::now();
+            let seek = PendingSeek {
+                position: 30.0,
+                requested_at,
+            };
+            assert!(!seek.is_settled_by(199.5, requested_at + Duration::from_millis(100)));
+            assert!(!guard.observe_while_seeking(false, state, false).advance);
+            assert!(guard.heard && !guard.handled);
+
+            assert!(seek.is_settled_by(30.0, requested_at + Duration::from_millis(200)));
+            guard.observe(true, false, "playing", 30.0, 200.0, false);
+            assert!(
+                guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+            assert!(
+                !guard
+                    .observe(true, false, "ended", 200.0, 200.0, false)
+                    .advance
+            );
+        }
+    }
+
+    #[test]
+    fn a_seek_does_not_suppress_the_advertisement_handoff() {
+        let mut guard = EndGuard::default();
+        guard.observe(true, false, "playing", 198.0, 200.0, false);
+        let ad = guard.observe_while_seeking(true, "ended", false);
+        assert_eq!(ad, EndVerdict::default());
+        let after = guard.observe_while_seeking(false, "paused", false);
+        assert!(after.resume && !after.advance);
+        assert!(guard.heard && !guard.handled);
+        assert!(!guard.observe_while_seeking(false, "paused", false).resume);
     }
 
     #[test]
@@ -2010,6 +2096,27 @@ mod tests {
         // Back. From here the song's clock is believed, wherever it goes.
         place.observe("playing", 4.0, false, false);
         assert_eq!(place.load(), 4.0);
+    }
+
+    #[test]
+    fn a_pending_seek_keeps_the_requested_place_until_its_position_is_confirmed() {
+        let mut place = SongPlace::default();
+        place.observe("playing", 198.0, false, false);
+        place.move_to(30.0);
+        place.observe_while_seeking("playing", false);
+        // If the host vanishes before acknowledgement, keep the target requested by the listener.
+        assert_eq!(place.load(), 30.0);
+        place.observe("playing", 31.0, false, false);
+        assert_eq!(place.load(), 31.0);
+    }
+
+    #[test]
+    fn a_pending_seek_still_remembers_an_interrupted_advertisement() {
+        let mut place = SongPlace::default();
+        place.move_to(30.0);
+        place.observe_while_seeking("playing", true);
+        place.observe_while_seeking("paused", false);
+        assert_eq!(place.load(), 0.0);
     }
 
     #[test]

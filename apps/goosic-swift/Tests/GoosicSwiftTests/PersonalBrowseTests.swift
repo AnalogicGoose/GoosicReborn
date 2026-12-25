@@ -71,7 +71,11 @@ final class CatalogPageSourceTests: XCTestCase {
             program.contains("shape === \"\(CatalogPageShape.shelves.rawValue)\""),
             "the reader does not test for the shape Swift sends for a shelf page"
         )
-        // The fourth argument has to exist, or every shape Swift sends is ignored.
-        XCTAssertTrue(program.contains("function browse(browseId, title, continuation, shape)"))
+        // Swift passes exactly four arguments. Keep shape in the fourth slot and the GPUI
+        // artwork projection off by default; the fixture tests the actual four-argument call.
+        XCTAssertTrue(
+            program.contains("function browse(browseId, title, continuation, shape, gpuiArtwork = false)"),
+            "the legacy browse call must still read shape and leave GPUI artwork disabled"
+        )
     }
 }

@@ -64,6 +64,69 @@ fn upcoming(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn artist_continuations_list_count_and_queue_each_top_song_once() {
+    use goosic_protocol::{ArtistHeader, CatalogShelf, ShelfLayout};
+
+    let mut state = ShellState::default();
+    let route = Place::Entity {
+        entity: EntityReference::Artist("UCartist".into()),
+        title: "Test artist".into(),
+    }
+    .key();
+    let first = state.begin_page(route.clone(), Direction::Push);
+    assert!(state.finish_page(
+        first,
+        Some(CatalogPage {
+            artist: Some(ArtistHeader::default()),
+            tracks: vec![song("a"), song("b")],
+            next_cursor: Some("more".into()),
+            ..Default::default()
+        })
+    ));
+    let next = state.begin_page(route, Direction::Continue);
+    assert!(state.finish_page(
+        next,
+        Some(CatalogPage {
+            tracks: vec![song("b"), song("c")],
+            shelves: vec![CatalogShelf {
+                id: "top".into(),
+                title: "Top songs".into(),
+                items: vec![song("c"), song("d"), song("e")],
+                layout: ShelfLayout::List,
+            }],
+            ..Default::default()
+        })
+    ));
+    let ids: Vec<_> = state
+        .rows()
+        .into_iter()
+        .map(|(_, track)| track.video_id)
+        .collect();
+    assert_eq!(ids, ["a", "b", "c", "d", "e"]);
+    assert_eq!(state.song_count().as_deref(), Some("5 songs"));
+    assert!(state.page.as_ref().unwrap().listed_shelves().is_empty());
+    state.play_page(false);
+    assert_eq!(played(&mut state), ["a"]);
+    assert_eq!(upcoming(&state), ["b", "c", "d", "e"]);
+}
+
+#[test]
+fn continued_playlists_keep_intentional_duplicate_songs() {
+    let mut state = showing(EntityReference::Playlist("PL-1".into()), &["a", "b"]);
+    let next = state.begin_page(state.route.clone(), Direction::Continue);
+    assert!(state.finish_page(
+        next,
+        Some(CatalogPage {
+            tracks: vec![song("b"), song("c")],
+            ..Default::default()
+        })
+    ));
+    state.play_page(false);
+    assert_eq!(upcoming(&state), ["b", "b", "c"]);
+    assert_eq!(state.song_count().as_deref(), Some("4 songs"));
+}
+
+#[test]
 fn an_album_plays_on_from_the_row_that_was_chosen() {
     let mut state = album(&["a", "b", "c", "d"]);
     assert!(!state.page_is_queued());

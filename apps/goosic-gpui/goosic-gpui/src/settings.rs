@@ -461,7 +461,8 @@ pub fn page(
     ));
 
     let active = state.account().map(|account| account.id.clone());
-    let busy = state.account_busy();
+    let known = state.account_metadata_available();
+    let busy = state.account_busy() || !known;
     let mut accounts: Vec<AnyElement> = state
         .accounts
         .iter()
@@ -469,9 +470,10 @@ pub fn page(
         .map(|account| {
             let on = active.as_ref() == Some(&account.id);
             let ended = on && state.session_expired;
-            let detail = match (on, ended) {
-                (_, true) => "Session ended",
-                (true, _) => "In use",
+            let detail = match (known, on, ended) {
+                (false, _, _) => "Last saved account",
+                (_, _, true) => "Session ended",
+                (_, true, _) => "In use",
                 _ => "Signed in",
             };
             let mut who = AccountRow::new(
@@ -529,25 +531,40 @@ pub fn page(
         })
         .collect();
     let add = entity.clone();
-    accounts.push(row(
-        if active.is_some() {
-            "Another account"
-        } else {
-            "You're browsing as a guest"
-        },
-        Some(
-            "Sign-in data stays inside each account's isolated web profile and never enters the \
-             playback service.",
-        ),
-        Button::new("add-account", "Add Account…")
-            .disabled(busy)
-            .on_click(move |_, _, cx| {
-                ask(&add, cx, |state| {
-                    let _ = state.sign_in();
-                })
-            }),
-        theme,
-    ));
+    if !known {
+        accounts.push(row(
+            if state.accounts_failed {
+                "Accounts unavailable"
+            } else {
+                "Checking accounts…"
+            },
+            Some("Retry account status. If the problem continues, restart Goosic."),
+            Button::new("retry-accounts", "Retry")
+                .disabled(state.accounts_refreshing() || state.account_busy())
+                .on_click(move |_, _, cx| ask(&add, cx, |state| state.retry_accounts())),
+            theme,
+        ));
+    } else {
+        accounts.push(row(
+            if active.is_some() {
+                "Another account"
+            } else {
+                "You're browsing as a guest"
+            },
+            Some(
+                "Sign-in data stays inside each account's isolated web profile and never enters the \
+                 playback service.",
+            ),
+            Button::new("add-account", "Add Account…")
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    ask(&add, cx, |state| {
+                        let _ = state.sign_in();
+                    })
+                }),
+            theme,
+        ));
+    }
     groups.push(group("Accounts", accounts, theme));
 
     let mut advanced = vec![row(

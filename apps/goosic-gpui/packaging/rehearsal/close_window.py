@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Asks the X11 window with this exact title to close, as a window manager's close button would
-(WM_DELETE_WINDOW). With --find it only says whether such a window is mapped. Rehearsals only."""
+(WM_DELETE_WINDOW). With --find it only says whether such a window is mapped: 0 found, 3 absent, 2 display unavailable. Rehearsals only."""
 import ctypes, ctypes.util, sys
 
 x = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11") or "libX11.so.6")
@@ -78,7 +78,7 @@ def main():
         x.XSendEvent(display, window, 0, 0, ctypes.byref(event))
         x.XFlush(display)
         return 0
-    return 1
+    return 3 if find else 1
 
 
 sys.exit(main())

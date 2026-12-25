@@ -154,13 +154,26 @@ impl Who {
     pub fn of(state: &ShellState) -> Who {
         let account = state.account();
         let detail = match account {
+            _ if state.accounts_failed => "Account status unavailable",
+            _ if !state.account_metadata_available() => "Checking account status…",
             _ if state.account_busy() => "Changing account…",
             Some(_) if state.session_expired => "Session ended",
             Some(_) => "YouTube Music",
             None => "Browsing as a guest",
         };
         Who {
-            name: account.map(|account| account.display_name.clone()),
+            name: account
+                .map(|account| account.display_name.clone())
+                .or_else(|| {
+                    (!state.account_metadata_available()).then(|| {
+                        if state.accounts_failed {
+                            "Accounts unavailable"
+                        } else {
+                            "Checking accounts…"
+                        }
+                        .into()
+                    })
+                }),
             detail,
             picture: account.and_then(|account| account.avatar_url.clone()),
             playlists: state
@@ -370,10 +383,14 @@ impl Sidebar {
                     .rounded_full()
                     .occlude()
                     .child(
-                        IconButton::new("account", Icon::Account, format!("Account: {name}"))
-                            .size(ACCOUNT)
-                            .style(ButtonStyle::Glass)
-                            .on_click(move |_, window, cx| account(window, cx)),
+                        IconButton::new(
+                            "account",
+                            Icon::Account,
+                            format!("Account: {name}, {}", self.who.detail),
+                        )
+                        .size(ACCOUNT)
+                        .style(ButtonStyle::Glass)
+                        .on_click(move |_, window, cx| account(window, cx)),
                     )
                     .when(matches!(picture, Artwork::Image(_)), |circle| {
                         circle.child(
@@ -507,6 +524,46 @@ mod tests {
     use gpui::{point, Modifiers, Render, TestAppContext, WindowControlArea};
 
     use super::*;
+
+    #[test]
+    fn the_account_control_distinguishes_guest_from_unavailable_metadata() {
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        let mut state = ShellState::default();
+        assert_eq!(Who::of(&state).name.as_deref(), Some("Checking accounts…"));
+        state.accounts_failed = true;
+        assert_eq!(
+            Who::of(&state).name.as_deref(),
+            Some("Accounts unavailable")
+        );
+
+        state.accounts = Some(AccountsSnapshot::default());
+        state.accounts_failed = false;
+        let guest = Who::of(&state);
+        assert!(guest.name.is_none());
+        assert_eq!(guest.detail, "Browsing as a guest");
+
+        state.accounts = Some(AccountsSnapshot {
+            epoch: 1,
+            active_account_id: Some("example".into()),
+            accounts: vec![AccountSummary {
+                id: "example".into(),
+                webkit_profile_id: "fixture".into(),
+                display_name: "Example".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        });
+        let account = Who::of(&state);
+        assert_eq!(account.name.as_deref(), Some("Example"));
+        assert_eq!(account.detail, "YouTube Music");
+
+        state.accounts_failed = true;
+        let cached = Who::of(&state);
+        assert_eq!(cached.name.as_deref(), Some("Example"));
+        assert_eq!(cached.detail, "Account status unavailable");
+    }
 
     struct Docked(Rc<std::cell::Cell<u32>>);
 

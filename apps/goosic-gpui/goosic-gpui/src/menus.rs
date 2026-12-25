@@ -622,85 +622,101 @@ impl Menus {
         let busy = state.account_busy();
         let active = state.account().cloned();
         let mut menu = menu;
-        for account in state.accounts.iter().flat_map(|all| &all.accounts) {
-            let on = active.as_ref().is_some_and(|one| one.id == account.id);
-            let id = account.id.clone();
-            menu = menu.item(
-                MenuItem::new(
-                    gpui::SharedString::from(format!("account-{id}")),
-                    account.display_name.clone(),
-                )
-                .icon(if on { Icon::Check } else { Icon::Account })
-                .disabled(busy)
-                .on_click({
-                    let act = asks(&self.state, move |state| {
-                        let _ = state.switch_account(Some(id.clone()));
-                    });
-                    move |window, cx| act(window, cx)
-                }),
-            );
-        }
-        if state.session_expired {
+        if !state.account_metadata_available() {
             menu = menu.item(
                 item(
-                    "sign-in-again",
-                    "Sign In Again…",
-                    Icon::Account,
+                    "retry-accounts",
+                    if state.accounts_failed {
+                        "Accounts unavailable — Retry"
+                    } else {
+                        "Checking accounts…"
+                    },
+                    Icon::Info,
+                    asks(&self.state, |state| state.retry_accounts()),
+                )
+                .disabled(state.accounts_refreshing() || busy),
+            );
+        } else {
+            for account in state.accounts.iter().flat_map(|all| &all.accounts) {
+                let on = active.as_ref().is_some_and(|one| one.id == account.id);
+                let id = account.id.clone();
+                menu = menu.item(
+                    MenuItem::new(
+                        gpui::SharedString::from(format!("account-{id}")),
+                        account.display_name.clone(),
+                    )
+                    .icon(if on { Icon::Check } else { Icon::Account })
+                    .disabled(busy)
+                    .on_click({
+                        let act = asks(&self.state, move |state| {
+                            let _ = state.switch_account(Some(id.clone()));
+                        });
+                        move |window, cx| act(window, cx)
+                    }),
+                );
+            }
+            if state.session_expired {
+                menu = menu.item(
+                    item(
+                        "sign-in-again",
+                        "Sign In Again…",
+                        Icon::Account,
+                        asks(&self.state, |state| {
+                            let _ = state.sign_in_again();
+                        }),
+                    )
+                    .disabled(busy),
+                );
+            }
+            if active.is_some() {
+                menu = menu.item(
+                    item(
+                        "guest",
+                        "Browse as a Guest",
+                        Icon::Account,
+                        asks(&self.state, |state| {
+                            let _ = state.switch_account(None);
+                        }),
+                    )
+                    .disabled(busy),
+                );
+            }
+            let known = state
+                .accounts
+                .as_ref()
+                .is_some_and(|all| !all.accounts.is_empty());
+            menu = menu.item(
+                item(
+                    "sign-in",
+                    if known {
+                        "Add Another Account…"
+                    } else {
+                        "Sign In with Google…"
+                    },
+                    if known { Icon::Plus } else { Icon::Account },
                     asks(&self.state, |state| {
-                        let _ = state.sign_in_again();
+                        let _ = state.sign_in();
                     }),
                 )
                 .disabled(busy),
             );
-        }
-        if active.is_some() {
-            menu = menu.item(
-                item(
-                    "guest",
-                    "Browse as a Guest",
-                    Icon::Account,
-                    asks(&self.state, |state| {
-                        let _ = state.switch_account(None);
-                    }),
-                )
-                .disabled(busy),
-            );
-        }
-        let known = state
-            .accounts
-            .as_ref()
-            .is_some_and(|all| !all.accounts.is_empty());
-        menu = menu.item(
-            item(
-                "sign-in",
-                if known {
-                    "Add Another Account…"
-                } else {
-                    "Sign In with Google…"
-                },
-                if known { Icon::Plus } else { Icon::Account },
-                asks(&self.state, |state| {
-                    let _ = state.sign_in();
-                }),
-            )
-            .disabled(busy),
-        );
-        menu = menu.item(MenuItem::separator());
-        if let Some(account) = active {
-            menu = menu.item(
-                item(
-                    "sign-out",
-                    "Sign Out…",
-                    Icon::SignOut,
-                    chooses(&self.choose, move || {
-                        Choice::Ask(Ask::SignOut(
-                            account.id.clone(),
-                            account.display_name.clone(),
-                        ))
-                    }),
-                )
-                .disabled(busy),
-            );
+            menu = menu.item(MenuItem::separator());
+            if let Some(account) = active {
+                menu = menu.item(
+                    item(
+                        "sign-out",
+                        "Sign Out…",
+                        Icon::SignOut,
+                        chooses(&self.choose, move || {
+                            Choice::Ask(Ask::SignOut(
+                                account.id.clone(),
+                                account.display_name.clone(),
+                            ))
+                        }),
+                    )
+                    .disabled(busy),
+                );
+            }
         }
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut menu = menu.item(
@@ -726,6 +742,9 @@ impl Menus {
 
     fn manage(&self, menu: Menu, id: &str, cx: &Context<Self>) -> Option<Menu> {
         let state = self.state.read(cx);
+        if !state.account_metadata_available() {
+            return None;
+        }
         let account = state
             .accounts
             .iter()
