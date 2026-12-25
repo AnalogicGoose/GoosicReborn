@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
         SettingsIndex.Visibility = key is null ? Visibility.Visible : Visibility.Collapsed;
         SettingsAccountSection.Visibility = Show(key == "account");
         SettingsGeneralSection.Visibility = Show(key == "general");
+        ShowChristmasSetting();
         SettingsPlaybackSection.Visibility = Show(key == "playback");
         SettingsWindowsSection.Visibility = Show(key == "windows");
         SettingsUpdatesSection.Visibility = Show(key == "updates");

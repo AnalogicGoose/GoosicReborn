@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
         WireArtistHero();
         WireUpdates();
         WireShellSettings();
+        WireChristmas();
         HighlightNavigation("home");
         Title = "Goosic";
 
