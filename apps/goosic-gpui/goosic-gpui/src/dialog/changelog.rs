@@ -11,7 +11,7 @@ use super::{releases_page, Button, ButtonStyle, ChangelogFilter, Dialog};
 use super::{Block, Context, Radius, ReleaseNotes, Space, Theme, Window};
 use crate::whats_new::showcase::{self, Showcase, ShowcaseImage, ICON};
 use crate::whats_new::{ReleaseChannel, Section};
-use gpui::{div, prelude::*, px, SharedString};
+use gpui::{div, prelude::*, px};
 
 /// The bar over the page, which the picture's head fades out under.
 const BAR: Pixels = px(56.);
@@ -75,12 +75,12 @@ fn over_colours(of_window: &Theme) -> Theme {
     theme
 }
 
-fn small(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+fn small(text: impl IntoElement, theme: &Theme) -> gpui::Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(theme.colors.text_secondary)
-        .child(text.into())
+        .child(text)
 }
 
 fn title(id: &'static str, content: &str, size: Pixels, level: usize) -> gpui::Stateful<gpui::Div> {
@@ -117,7 +117,11 @@ fn cover_copy<'a>(notes: &'a ReleaseNotes, editorial: Option<&'a str>) -> (&'a s
     }
 }
 
-fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::Div {
+fn metadata(
+    notes: &ReleaseNotes,
+    title_as_cover: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     // The archived headline can include a platform. Don't lose that qualification when a
     // tagline leads the page, or repeat the exact same headline twice when no tagline exists.
     let version = if title_as_cover {
@@ -126,7 +130,14 @@ fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::
         notes.headline.clone()
     };
     let installed = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
+    let mut said = format!("{version}. {}.", notes.channel.label());
+    if installed {
+        said.push_str(" Installed.");
+    }
     div()
+        .id("changelog-edition-metadata")
+        .role(Role::Group)
+        .aria_label(said)
         .flex()
         .flex_wrap()
         .items_center()
@@ -137,7 +148,10 @@ fn metadata(notes: &ReleaseNotes, title_as_cover: bool, theme: &Theme) -> gpui::
 }
 
 /// Notes at one size, with a hanging bullet so that a wrapped line lines up with the words above.
-fn block(block: &Block, text: Pixels, theme: &Theme) -> gpui::Div {
+///
+/// Each part is a text of its own to a screen reader, `index` within its chapter.
+fn block(index: usize, block: &Block, text: Pixels, theme: &Theme) -> gpui::Div {
+    let words = |words: &str| gpui::text!(id = ("release-body", index), words.to_owned());
     let line = || {
         div()
             .text_size(text)
@@ -145,12 +159,12 @@ fn block(block: &Block, text: Pixels, theme: &Theme) -> gpui::Div {
             .text_color(theme.colors.text_secondary)
     };
     match block {
-        Block::Paragraph(words) => line().child(words.clone()),
-        Block::Bullet(words) => div()
+        Block::Paragraph(part) => line().child(words(part)),
+        Block::Bullet(part) => div()
             .flex()
             .gap(Space::S)
             .child(line().flex_none().w(px(10.)).child("•"))
-            .child(line().flex_1().min_w_0().child(words.clone())),
+            .child(line().flex_1().min_w_0().child(words(part))),
     }
 }
 
@@ -165,7 +179,12 @@ fn tagline(section: &Section) -> Option<(&str, &[Block])> {
     }
 }
 
-fn chapter(index: usize, section: &Section, sheet: Sheet, theme: &Theme) -> gpui::Div {
+fn chapter(
+    index: usize,
+    section: &Section,
+    sheet: Sheet,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     let heading = |size: Pixels| {
         div()
             .id(("changelog-chapter", index))
@@ -177,7 +196,7 @@ fn chapter(index: usize, section: &Section, sheet: Sheet, theme: &Theme) -> gpui
             .font_weight(FontWeight::BOLD)
             .child(section.title.clone())
     };
-    let chapter = div().flex().flex_col();
+    let chapter = div().id(("release-section", index)).flex().flex_col();
     match tagline(section) {
         Some((line, rest)) => chapter
             .gap(Space::S)
@@ -187,14 +206,19 @@ fn chapter(index: usize, section: &Section, sheet: Sheet, theme: &Theme) -> gpui
                     .text_size(px(17.))
                     .line_height(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(line.to_owned()),
+                    .child(gpui::text!(id = "release-tagline", line.to_owned())),
             )
-            .children(rest.iter().map(|part| block(part, px(15.), theme))),
+            .children(
+                rest.iter()
+                    .enumerate()
+                    .map(|(i, part)| block(i, part, px(15.), theme)),
+            ),
         None => chapter.gap(Space::XS).child(heading(px(15.))).children(
             section
                 .blocks
                 .iter()
-                .map(|part| block(part, px(13.), theme)),
+                .enumerate()
+                .map(|(i, part)| block(i, part, px(13.), theme)),
         ),
     }
 }
@@ -226,9 +250,9 @@ fn edition(
         .flex_col()
         .gap(Space::M)
         .when(!brief, |words| words.text_left())
-        .children(intro.iter().map(|words| {
+        .children(intro.iter().enumerate().map(|(i, words)| {
             let size = if brief { px(17.) } else { px(15.) };
-            block(&Block::Paragraph(words.clone()), size, theme)
+            block(i, &Block::Paragraph(words.clone()), size, theme)
         }));
     div()
         .flex_none()
@@ -275,11 +299,10 @@ fn edition(
                                 .enumerate()
                                 .map(|(index, section)| chapter(index, section, sheet, theme)),
                         )
-                        .children(
-                            showcase
-                                .image
-                                .map(|image| small(format!("Pictured: {}", image.caption), theme)),
-                        ),
+                        .children(showcase.image.map(|image| {
+                            let words = format!("Pictured: {}", image.caption);
+                            small(gpui::text!(id = "changelog-figure-caption", words), theme)
+                        })),
                 ),
         )
 }
@@ -312,14 +335,13 @@ fn plain(notes: &ReleaseNotes, sheet: Sheet, theme: &Theme) -> gpui::Div {
                             px(28.),
                             2,
                         ))
-                        .children(
-                            notes.intro.iter().map(|words| {
-                                block(&Block::Paragraph(words.clone()), px(15.), theme)
-                            }),
-                        ),
+                        .children(notes.intro.iter().enumerate().map(|(i, words)| {
+                            block(i, &Block::Paragraph(words.clone()), px(15.), theme)
+                        })),
                 )
                 .children(notes.sections.iter().enumerate().map(|(index, section)| {
                     div()
+                        .id(("release-section", index))
                         .flex()
                         .flex_col()
                         .gap(Space::XS)
@@ -338,7 +360,8 @@ fn plain(notes: &ReleaseNotes, sheet: Sheet, theme: &Theme) -> gpui::Div {
                             section
                                 .blocks
                                 .iter()
-                                .map(|part| block(part, px(13.), theme)),
+                                .enumerate()
+                                .map(|(i, part)| block(i, part, px(13.), theme)),
                         )
                 })),
         )

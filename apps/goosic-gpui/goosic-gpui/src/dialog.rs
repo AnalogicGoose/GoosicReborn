@@ -97,7 +97,7 @@ fn channel_badge(channel: ReleaseChannel, theme: &Theme) -> impl IntoElement {
         .child(channel.label())
 }
 
-fn note_block(block: &Block, theme: &Theme) -> gpui::Div {
+fn note_block(index: usize, block: &Block, theme: &Theme) -> gpui::Div {
     let body = theme.text(TextRole::Body);
     let text =
         div()
@@ -109,7 +109,9 @@ fn note_block(block: &Block, theme: &Theme) -> gpui::Div {
                 theme.colors.text_secondary
             });
     match block {
-        Block::Paragraph(paragraph) => text.child(paragraph.clone()),
+        Block::Paragraph(paragraph) => {
+            text.child(gpui::text!(id = ("release-body", index), paragraph.clone()))
+        }
         // A hanging bullet, so a wrapped line lines up with the words above it.
         Block::Bullet(item) => div()
             .flex()
@@ -123,18 +125,24 @@ fn note_block(block: &Block, theme: &Theme) -> gpui::Div {
                     .text_color(theme.colors.text_secondary)
                     .child("•"),
             )
-            .child(text.flex_1().min_w_0().child(item.clone())),
+            .child(
+                text.flex_1()
+                    .min_w_0()
+                    .child(gpui::text!(id = ("release-body", index), item.clone())),
+            ),
     }
 }
 
-fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
+fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Stateful<gpui::Div>> {
     let body = theme.text(TextRole::Body);
     let line = px(20.);
     notes
         .sections
         .iter()
-        .map(|section| {
+        .enumerate()
+        .map(|(section_index, section)| {
             div()
+                .id(("release-section", section_index))
                 .flex()
                 .flex_col()
                 .gap(Space::XS)
@@ -144,9 +152,18 @@ fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Div> {
                         .line_height(line)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.colors.text_primary)
-                        .child(section.title.clone()),
+                        .child(gpui::text!(
+                            id = "release-section-heading",
+                            section.title.clone()
+                        )),
                 )
-                .children(section.blocks.iter().map(|block| note_block(block, theme)))
+                .children(
+                    section
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(index, block)| note_block(index, block, theme)),
+                )
         })
         .collect()
 }
