@@ -558,6 +558,25 @@ sessions are perceivable without relying on a disappearing animation. Do not sho
 before a confirmed mutation, turn an advertisement into an unexplained playback failure, or
 use saved content to imply a successful refresh.
 
+### Christmas greeting
+
+The native Mac and Windows apps offer one Christmas greeting per year, from December 24
+through December 31 on the listener’s local calendar. The main window waits for existing
+dialogs, menus and the full or mini player, rather than taking focus away from them. Dismissing
+the greeting returns to the same app; the greeting requests no playback transition. Settings ›
+General offers **View Greeting** from December 1 through January 6 and, in debug mode,
+year-round. Reopening there does not start another automatic greeting.
+
+On macOS it is a sheet; on Windows it is a native dialog. The scene stays night-blue even
+in light appearance. Goosic’s own frosted bough and blue play-mark bauble sit above the words.
+The lights swell gently and the snow falls clear of the text. Keep the heading, greeting and
+**Back to the Music** button readable together at narrow sizes. Escape, Return and the button
+are the dismissal paths. The artwork is decorative, not a collection of accessibility stops.
+Reduced motion, an inactive window, macOS Low Power Mode or Windows Efficiency mode should
+leave a still scene. Acceptance means checking the foreground scene, dismissal, a second
+launch, the Settings replay and a still scene on the actual platform; a compile or screenshot
+of a background window is not evidence of motion.
+
 ## Accessibility, motion and performance
 
 The November 2 Apple Music video is a motion reference for page fades,
