@@ -18,16 +18,5 @@ pub fn load() -> Option<String> {
 /// Nothing to keep leaves an empty file, not none, or the native app's queue would come back.
 pub fn save(queue: Option<&str>) {
     let Some(path) = path() else { return };
-    let result = (|| {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        // Whole or not at all: a crash in the middle leaves the last file.
-        let partial = path.with_extension("partial");
-        std::fs::write(&partial, queue.unwrap_or_default())?;
-        std::fs::rename(partial, &path)
-    })();
-    if let Err(error) = result {
-        log::warn!("the queue was not saved: {error}");
-    }
+    crate::files::save(path, queue.unwrap_or_default().into());
 }

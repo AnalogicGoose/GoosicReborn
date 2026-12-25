@@ -159,6 +159,7 @@ impl Session {
                 }),
                 cx.on_app_quit(|session, cx| {
                     session.save_queue(cx);
+                    crate::files::finish();
                     #[cfg(not(target_os = "macos"))]
                     {
                         session.tray = None;
