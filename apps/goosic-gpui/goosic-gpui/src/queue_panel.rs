@@ -1,6 +1,7 @@
 //! Up Next: every song in the queue, in the order it plays, beside the page (NativeMacQueuePanel).
 //! A press plays from there; dragging, Alt+Up and Alt+Down, or a row's menu move a song.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
@@ -45,8 +46,14 @@ pub struct QueuePanel {
     /// In the full player: larger, with a line between songs and a handle to drag each by.
     immersive: bool,
     scroll: UniformListScrollHandle,
-    /// The clock Clear and Undo are timed by.
-    started: Instant,
+}
+
+/// The clock Clear and Undo are timed by. There is one queue and up to three of these panels (beside
+/// the page, in the full player and in the mini player), so they share it: a deadline set by one is
+/// read by the others.
+fn clock() -> f64 {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    STARTED.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 impl QueuePanel {
@@ -56,7 +63,6 @@ impl QueuePanel {
             choose,
             immersive: false,
             scroll: UniformListScrollHandle::new(),
-            started: Instant::now(),
         }
     }
 
@@ -73,7 +79,7 @@ impl QueuePanel {
     }
 
     fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
+        clock()
     }
 
     fn ask(&self, cx: &mut Context<Self>, ask: impl FnOnce(&mut ShellState)) {
@@ -319,5 +325,23 @@ impl Render for QueuePanel {
                     }),
             )
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mini player's panel opens long after the one beside the page. Undo is offered in both
+    /// for as long as it works, whichever cleared Up Next.
+    #[gpui::test]
+    fn every_panel_times_undo_by_the_same_clock(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| ShellState::default());
+        let choose: OnChoose = std::rc::Rc::new(|_, _, _| {});
+        let beside = cx.new(|_| QueuePanel::new(state.clone(), choose.clone()));
+        std::thread::sleep(Duration::from_millis(200));
+        let mini = cx.new(|_| QueuePanel::new(state.clone(), choose.clone()));
+        let (early, late) = cx.update(|cx| (beside.read(cx).now(), mini.read(cx).now()));
+        assert!((late - early).abs() < 0.1, "{early} and {late}");
     }
 }
