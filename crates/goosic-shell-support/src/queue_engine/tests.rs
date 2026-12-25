@@ -679,6 +679,39 @@ fn any_other_change_ends_the_undo() {
 }
 
 #[test]
+fn undo_does_not_reappear_after_leaving_and_returning_to_the_cleared_song() {
+    let mut engine = engine();
+    ordered(&mut engine, &["a", "b", "c", "d"], Some(1));
+    let cleared = engine.handle(Command::ClearUpcoming { now: 100.0 });
+    assert_eq!(cleared.snapshot.undo_deadline, Some(110.0));
+
+    // Returning to the beginning of the same song is not a change of entry.
+    let restarted = engine.handle(Command::Previous { position: 12.0 });
+    assert_eq!(restarted.snapshot.undo_deadline, Some(110.0));
+    assert_eq!(restarted.effects, [Effect::SeekToStart]);
+
+    let left = engine.handle(Command::Previous { position: 1.0 });
+    assert_eq!(playing(&engine).as_deref(), Some("a"));
+    assert_eq!(left.snapshot.undo_deadline, None);
+    assert_eq!(left.snapshot.revision, cleared.snapshot.revision);
+
+    let back = engine.handle(Command::Next);
+    assert_eq!(playing(&engine).as_deref(), Some("b"));
+    assert_eq!(back.snapshot.revision, cleared.snapshot.revision);
+    assert_eq!(back.snapshot.undo_deadline, None);
+    assert!(engine
+        .handle(Command::UndoClear { now: 104.0 })
+        .effects
+        .is_empty());
+    assert_eq!(video_ids(&engine), ["a", "b"]);
+
+    // Expiring Undo must not release the deliberate-clear autoplay latch.
+    let ended = engine.handle(Command::Ended);
+    assert!(radio_request(&ended).is_none());
+    assert_eq!(video_ids(&engine), ["a", "b"]);
+}
+
+#[test]
 fn clearing_drops_a_pending_radio_page() {
     let mut engine = engine();
     let first = engine.handle(Command::StartRadio {

@@ -461,10 +461,10 @@ impl Player {
                 let now = std::time::SystemTime::now();
                 let gap = now.duration_since(last).unwrap_or_default();
                 last = now;
-                let alive = this.update(cx, |player, _| {
+                let alive = this.update(cx, |player, cx| {
                     if gap > SLEPT {
                         let now = player.now();
-                        player.hold.sleeping(player.generation.is_some());
+                        player.mark_sleep(cx);
                         player.hold.woke(now);
                     }
                 });
@@ -476,11 +476,24 @@ impl Player {
         .detach();
     }
 
+    /// A track can be chosen while its Rust lease is still in flight. Hold it as well: a late
+    /// grant will load the official page under the existing pause latch, and any unsolicited
+    /// playing sample after it loads is repaused by the normal sleep hold.
+    fn mark_sleep(&mut self, cx: &mut Context<Self>) {
+        let pending = self.generation.is_none() && self.awaiting_start && self.song.is_some();
+        self.hold.sleeping(self.generation.is_some() || pending);
+        if pending {
+            self.listener_paused = true;
+            self.asked = false;
+            cx.notify();
+        }
+    }
+
     /// The computer is going to sleep. A song the listener had already paused is held too, so that
     /// nothing starts it on waking.
     #[cfg(target_os = "macos")]
     pub fn sleeping(&mut self, cx: &mut Context<Self>) {
-        self.hold.sleeping(self.generation.is_some());
+        self.mark_sleep(cx);
         self.pause(cx);
     }
 
@@ -831,6 +844,10 @@ impl Player {
                 Some(song) if !self.awaiting_start => self.claim(song, cx),
                 _ => {
                     self.listener_paused = !self.listener_paused;
+                    if !self.listener_paused {
+                        // Explicit Play releases a sleep hold even before Rust grants the lease.
+                        self.hold.release();
+                    }
                     self.watch_resumed_start(cx);
                 }
             }
@@ -2506,6 +2523,72 @@ mod tests {
         };
         pass(&player, 120, Some(buffering), cx);
         assert_eq!(told(&player, cx), []);
+    }
+
+    /// Sleep in the narrow window between selecting a track and receiving its lease. The host
+    /// may claim that its page started despite the queued pause, but cannot clear the sleep hold.
+    #[gpui::test]
+    fn sleeping_during_an_inflight_lease_holds_the_granted_page(cx: &mut gpui::TestAppContext) {
+        for already_paused in [false, true] {
+            let (_, player) = playing_one(cx);
+            player.update(cx, |player, cx| {
+                player.awaiting_start = true;
+                player.leasing = true;
+                player.generation = None;
+                player.listener_paused = already_paused;
+                player.mark_sleep(cx);
+                assert!(player.hold.held);
+                assert!(player.listener_paused);
+                player.hold.woke(player.now());
+                assert!(!player.hold.allows_system_play(player.now()));
+                player.apply(
+                    Update::Granted {
+                        request: player.request,
+                        generation: 2,
+                    },
+                    cx,
+                );
+            });
+            assert!(matches!(
+                told(&player, cx).as_slice(),
+                [
+                    Command::Load { generation: 2, .. },
+                    Command::Pause { generation: 2 }
+                ]
+            ));
+            report(&player, at("playing", 1.), cx);
+            assert!(told(&player, cx).contains(&Command::Pause { generation: 2 }));
+            assert!(!player.read_with(cx, |player, _| player.is_playing()));
+        }
+    }
+
+    #[gpui::test]
+    fn explicit_play_while_the_lease_is_pending_releases_the_sleep_hold(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, player) = playing_one(cx);
+        player.update(cx, |player, cx| {
+            player.awaiting_start = true;
+            player.leasing = true;
+            player.generation = None;
+            player.mark_sleep(cx);
+            player.hold.woke(player.now());
+            assert!(player.hold.held);
+            player.toggle(cx);
+            assert!(!player.hold.held);
+            assert!(!player.listener_paused);
+            player.apply(
+                Update::Granted {
+                    request: player.request,
+                    generation: 2,
+                },
+                cx,
+            );
+        });
+        assert!(matches!(
+            told(&player, cx).as_slice(),
+            [Command::Load { generation: 2, .. }]
+        ));
     }
 
     /// The computer slept and woke. Nothing may start by itself, also not by being loaded again.
