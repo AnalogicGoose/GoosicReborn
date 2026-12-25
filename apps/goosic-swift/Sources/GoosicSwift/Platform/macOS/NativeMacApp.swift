@@ -193,6 +193,8 @@ private enum NativeMacApplicationIcon {
 final class NativeMacModelStore: Combine.ObservableObject {
     let model: GoosicAppModel
     @Combine.Published var searchFocusRequest = 0
+    /// The Christmas greeting is up, by itself or from the settings.
+    @Combine.Published var christmasGreetingShown = false
     private var observation: AnyCancellable?
     /// Writes the queue as Goosic quits, so the last few seconds of changes are kept too.
     private var termination: NSObjectProtocol?
@@ -420,6 +422,18 @@ private struct NativeMacRootView: SwiftUI.View {
         } message: {
             SwiftUI.Text("This cannot be undone.")
         }
+        .sheet(isPresented: $store.christmasGreetingShown) {
+            NativeMacChristmasGreeting(reduceMotion: reduceMotion)
+        }
+        .task {
+            // The window settles and the listener's settings arrive before the greeting does.
+            try? await Task.sleep(for: .milliseconds(1_200))
+            greet()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            // After the change of window is done, so what was open has really closed.
+            Task { @MainActor in greet() }
+        }
         .modifier(NativeMacTransparentToolbar())
         // Every menu shows its icons, as Music's do; macOS menus drop them unless asked.
         .labelStyle(.titleAndIcon)
@@ -430,6 +444,18 @@ private struct NativeMacRootView: SwiftUI.View {
         .environment(\.goosicReduceMotion, reduceMotion)
         .modifier(NativeMacWindowActivity())
         .preferredColorScheme(model.theme.colorScheme)
+    }
+
+    /// Says Merry Christmas, once a year and only while nothing else has the listener's
+    /// attention. What finds something open waits for the main window to be come back to.
+    private func greet() {
+        let today = ChristmasGreeting.today()
+        guard today.isDue(), !store.christmasGreetingShown, !fullPlayerShowing,
+              !model.usesDebugSidebarFixture, RunLoop.main.currentMode != .eventTracking,
+              let window = NSApp.keyWindow, window.identifier?.rawValue.hasPrefix("main") == true,
+              window.attachedSheet == nil else { return }
+        today.remember()
+        store.christmasGreetingShown = true
     }
 
     /// The detail column: the page, the player bar floating over it, and the now-playing rail.

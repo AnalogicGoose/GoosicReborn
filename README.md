@@ -61,19 +61,20 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.8** (macOS and Windows) &#x2014; a mini player that floats above your other windows, recovery for songs that stall, a queue that survives a restart, and steadier lyrics.
-- **Latest experimental:** **0.5.0 beta 1** (macOS, Windows, and Linux) &#x2014; one new app on all three, with a new full player, a floating sidebar, and an AppImage for Linux.
+- **In preparation, not a download:** [0.4.9 Christmas Update](docs/RELEASE_0.4.9.md) for macOS and Windows. The published stable and experimental versions are listed separately here.
+- **Latest experimental:** **0.5.0 beta 3** (macOS, Windows, and Linux) &#x2014; one new app on all three, with a new full player, a floating sidebar, and an AppImage for Linux.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64) | Experimental only | AppImage in [0.5.0 beta 1](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.1). There is no 0.4.8 stable package for Linux; the last 0.4.8 Flatpak is in [0.4.8 beta 7](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7) (see [Linux shell notes](docs/LINUX_SHELL.md)) |
+| **Linux** (x86_64) | Experimental only | AppImage in [0.5.0 beta 3](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.3). There is no 0.4.8 stable package for Linux; the last 0.4.8 Flatpak is in [0.4.8 beta 7](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.7) (see [Linux shell notes](docs/LINUX_SHELL.md)) |
 
 To run the experimental Linux AppImage:
 
 ```sh
-chmod +x Goosic-0.5.0-beta.1-linux-x86_64.AppImage
-./Goosic-0.5.0-beta.1-linux-x86_64.AppImage
+chmod +x Goosic-0.5.0-beta.3-linux-x86_64.AppImage
+./Goosic-0.5.0-beta.3-linux-x86_64.AppImage
 ```
 
 <details>
@@ -82,7 +83,7 @@ chmod +x Goosic-0.5.0-beta.1-linux-x86_64.AppImage
 
 - **Windows:** Run the setup executable, or extract the portable ZIP before launching. The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning.
 - **macOS:** Extract the ZIP and move Goosic to Applications. The app is ad hoc signed; macOS may block its first launch.
-- **Linux:** The AppImage is unsigned; verify its checksum in `SHA256SUMS-linux.txt` on the 0.5.0 beta 1 release page. Coming from the Flatpak, open the AppImage once and it copies your accounts, sign-ins and settings.
+- **Linux:** The AppImage is unsigned; verify its checksum in `SHA256SUMS-linux.txt` on the 0.5.0 beta 3 release page. Coming from the Flatpak, open the AppImage once and it copies your accounts, sign-ins and settings.
 - **Verification:** Check the release notes for first-launch instructions and SHA-256 checksums, and verify the publisher and download source before overriding a system warning.
 - **In-app updates:** Installed Windows copies update through Goosic (the portable ZIP reports updates but does not install them). On macOS, use **Goosic &rarr; Check for Updates** (Sparkle). On Linux, the 0.4.8 beta Flatpak finds new releases and opens the download for you; Linux has no stable release yet, so choose Experimental there. If a copy is damaged or stops finding updates, Settings can fetch the newest release again.
 - **Update channels:** All three apps offer **Stable** and **Experimental** channels; experimental releases may be less reliable. A Linux alpha copy left on Stable is not offered betas &#x2014; choose Experimental in Settings to move onto them.

@@ -9,6 +9,7 @@ use std::ffi::c_char;
 
 use goosic_protocol::Owner;
 use goosic_shell_support::catalog::Track;
+use goosic_shell_support::christmas::{greeting_due, greeting_offered, Day};
 use goosic_shell_support::media::{
     CommandAvailability, MediaPlaybackState, MediaSnapshot, NowPlaying,
 };
@@ -17,6 +18,27 @@ use goosic_shell_support::playback::{AdPlaybackRecovery, EndGuard, SleepHold};
 use goosic_shell_support::{artwork, bridge, hero, login};
 
 use crate::{borrow, hand_over};
+
+// ---- The Christmas greeting -------------------------------------------------------------------
+
+/// The year to remember once the greeting has opened by itself, or 0 when it is not due.
+/// `last_greeted` is the year remembered before, or 0 for none.
+#[no_mangle]
+pub extern "C" fn goosic_christmas_greeting_due(
+    year: i32,
+    month: u8,
+    day: u8,
+    last_greeted: i32,
+) -> i32 {
+    let last_greeted = (last_greeted != 0).then_some(last_greeted);
+    greeting_due(Day { year, month, day }, last_greeted).unwrap_or(0)
+}
+
+/// Whether the greeting is offered among the settings.
+#[no_mangle]
+pub extern "C" fn goosic_christmas_greeting_offered(year: i32, month: u8, day: u8) -> bool {
+    greeting_offered(Day { year, month, day })
+}
 
 // ---- Page scripts ----------------------------------------------------------------------------
 
@@ -577,6 +599,15 @@ mod tests {
         let value = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
         unsafe { goosic_string_free(raw) };
         value
+    }
+
+    #[test]
+    fn the_christmas_greeting_crosses_with_no_year_as_zero() {
+        assert_eq!(goosic_christmas_greeting_due(2026, 12, 25, 0), 2026);
+        assert_eq!(goosic_christmas_greeting_due(2026, 12, 25, 2026), 0);
+        assert_eq!(goosic_christmas_greeting_due(2026, 12, 23, 0), 0);
+        assert!(goosic_christmas_greeting_offered(2026, 12, 1));
+        assert!(!goosic_christmas_greeting_offered(2027, 1, 7));
     }
 
     #[test]

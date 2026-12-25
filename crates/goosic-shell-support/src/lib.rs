@@ -31,6 +31,7 @@
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
+//! | [`christmas`] | (new) | when the Christmas greeting opens by itself, and when it is offered again |
 //! | [`page_swap`] | `TrackEnd.swift`, C# `PlaybackOrder.IsSameSong` | a page that switches video before the requested track plays |
 
 use std::time::Duration;
@@ -38,6 +39,7 @@ use std::time::Duration;
 pub mod artwork;
 pub mod bridge;
 pub mod catalog;
+pub mod christmas;
 pub mod client;
 pub mod framing;
 pub mod hero;
