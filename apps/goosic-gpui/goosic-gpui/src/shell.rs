@@ -1065,7 +1065,7 @@ impl Shell {
         let on_settings = place == Some(Place::Route(Route::Settings));
         // What only an account has, with no account to ask or one whose session has ended.
         let wants_account = place.as_ref().is_some_and(Place::needs_account)
-            && (!state.signed_in() || state.session_expired);
+            && (!state.account_metadata_available() || !state.signed_in() || state.session_expired);
         let is_collection = matches!(
             &place,
             Some(Place::Entity {
@@ -1122,6 +1122,12 @@ impl Shell {
                 scale: window.scale_factor(),
                 art: over_art.then_some(&self.art).filter(|_| !is_artist),
             });
+        // A biography is useful even when there are no top songs or shelves. During navigation
+        // keep the placeholder rather than borrowing facts or actions from the previous artist.
+        let artist_header = is_artist.then(|| {
+            let details = showing.as_ref().filter(|_| settled);
+            page::artist(&title, details, hero_height, &choose, &page_theme)
+        });
         let showing = showing.filter(|showing| {
             let library = matches!(showing.place, Place::Library(_));
             settled && !wants_account && (library || !showing.page.is_empty())
@@ -1134,18 +1140,12 @@ impl Shell {
         let subtitle = theme.text(TextRole::PageSubtitle);
         let mut wants_more = false;
         let mut sections = Vec::new();
-        if is_artist {
+        if let Some(header) = artist_header {
             sections.push(
                 div()
                     .pl(hero_left)
                     .pr(panel)
-                    .child(page::artist(
-                        &title,
-                        showing.as_ref(),
-                        hero_height,
-                        &choose,
-                        &page_theme,
-                    ))
+                    .child(header)
                     .into_any_element(),
             );
         }
@@ -1154,7 +1154,14 @@ impl Shell {
             _ if on_settings => settings_page,
             _ if wants_account && !loading => {
                 let ended = state.session_expired;
-                let (title, detail, label) = if ended {
+                let unavailable = !state.account_metadata_available();
+                let (title, detail, label) = if unavailable {
+                    (
+                        if state.accounts_failed { "Accounts unavailable" } else { "Checking accounts…" },
+                        "Try reading your account status again. If the problem continues, restart Goosic.",
+                        "Retry",
+                    )
+                } else if ended {
                     (
                         "Your session ended",
                         "Sign in again to see your library.",
@@ -1170,6 +1177,10 @@ impl Shell {
                 };
                 let sign_in = cx.listener(move |shell: &mut Shell, _, _, cx| {
                     shell.ask(cx, |state| {
+                        if unavailable {
+                            state.retry_accounts();
+                            return;
+                        }
                         let _ = if ended {
                             state.sign_in_again()
                         } else {
@@ -1183,7 +1194,7 @@ impl Shell {
                     Some(
                         Button::new("page-sign-in", label)
                             .style(ButtonStyle::Primary)
-                            .disabled(state.account_busy())
+                            .disabled(state.account_busy() || (unavailable && state.accounts_refreshing()))
                             .on_click(sign_in)
                             .into_any_element(),
                     ),
@@ -1799,6 +1810,58 @@ mod tests {
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn artist_biography_stays_reachable_without_songs(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let name = "Example Artist";
+        for has_song in [true, false] {
+            let page = CatalogPage {
+                id: "UCfixture".into(),
+                title: name.into(),
+                artist: Some(goosic_protocol::ArtistHeader {
+                    description: Some("A biography for this test.".into()),
+                    ..Default::default()
+                }),
+                tracks: has_song.then(|| song("fixture")).into_iter().collect(),
+                ..Default::default()
+            };
+            state.update(cx, |state, cx| {
+                state.route = Place::Entity {
+                    entity: EntityReference::Artist(page.id.clone()),
+                    title: name.into(),
+                }
+                .key();
+                state.page = Some(PageView::from_wire(&page));
+                cx.notify();
+            });
+            cx.run_until_parked();
+
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let button = |label: &str| {
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|node| &node["aria"])
+                    .find(|aria| aria["role"] == "Button" && aria["label"] == label)
+            };
+            let can_click = |aria: &serde_json::Value| {
+                aria["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+            };
+            assert!(
+                button("About").is_some_and(can_click),
+                "About should open with or without top songs (has_song={has_song})"
+            );
+            assert_eq!(can_click(button("Play Example Artist").unwrap()), has_song);
+            assert!(button("Subscribe").is_none(), "guest artist page");
+        }
     }
 
     fn focused(cx: &mut VisualTestContext) -> Option<FocusHandle> {
