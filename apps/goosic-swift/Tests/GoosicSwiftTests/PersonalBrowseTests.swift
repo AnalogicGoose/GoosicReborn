@@ -71,7 +71,8 @@ final class CatalogPageSourceTests: XCTestCase {
             program.contains("shape === \"\(CatalogPageShape.shelves.rawValue)\""),
             "the reader does not test for the shape Swift sends for a shelf page"
         )
-        // The fourth argument has to exist, or every shape Swift sends is ignored.
-        XCTAssertTrue(program.contains("function browse(browseId, title, continuation, shape)"))
+        // The fourth argument has to exist, or every shape Swift sends is ignored. What follows it
+        // is another shell's, and optional.
+        XCTAssertTrue(program.contains("function browse(browseId, title, continuation, shape"))
     }
 }

@@ -324,8 +324,13 @@ Download here.
     fn bundled_releases_are_sorted_newest_first_with_channels() {
         let releases = all();
         assert!(releases.len() >= 30);
-        assert_eq!(releases[0].version, "0.5.0-beta.2");
-        assert_eq!(releases[0].channel, ReleaseChannel::Experimental);
+        // Compared with each other, not with a version that every release would have to edit.
+        let version = |release: &ReleaseNotes| {
+            goosic_shell_support::updates::parse_release_version(&release.version)
+        };
+        let newest = releases.iter().filter_map(version).max();
+        assert!(newest.is_some());
+        assert_eq!(version(&releases[0]), newest);
         assert_eq!(releases.last().unwrap().version, "0.1.0");
         assert_eq!(releases.last().unwrap().channel, ReleaseChannel::Stable);
 
