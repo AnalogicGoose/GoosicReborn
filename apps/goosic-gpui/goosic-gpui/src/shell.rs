@@ -8,9 +8,9 @@ use std::time::Duration;
 use goosic_gpui::state::{Place, ShellState};
 use goosic_gpui_kit::motion::{arrive, blend, follow};
 use goosic_gpui_kit::{
-    decor, focus_navigation, focus_region, glass_surface, themed, tokens, Artwork, Button,
-    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
-    Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    decor, focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Artwork,
+    Button, ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView,
+    Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -243,6 +243,7 @@ impl Shell {
                     .session
                     .update(cx, |session, _| session.remember_bounds(bounds));
             }),
+            cx.on_focus_lost(window, Self::focus_lost),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
         let focus = cx.focus_handle();
@@ -600,6 +601,16 @@ impl Shell {
         }
     }
 
+    /// What had the keyboard is no longer drawn: its page was replaced, its row was removed or
+    /// scrolled away. A key would reach nothing, not even the window's own shortcuts, so the
+    /// keyboard goes to the question that is open or else to the window.
+    fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.dialog {
+            Some(dialog) => dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx)),
+            None => self.take_focus(window, cx),
+        }
+    }
+
     fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.player.read(cx).song.is_none() {
             return self.say("Choose a song to start listening.".into(), cx);
@@ -754,7 +765,9 @@ impl Shell {
         }
         let field = self.find.read(cx).focus_handle().is_focused(window)
             || self.search.read(cx).is_typing(window, cx);
-        let bare = self.focus.is_focused(window) || self.full.read(cx).is_focused(window);
+        let bare = self.focus.is_focused(window)
+            || self.full.read(cx).is_focused(window)
+            || song_has_focus(window);
         let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
@@ -1577,6 +1590,10 @@ fn fades(id: &'static str, content: impl IntoElement) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage, CatalogShelf, ShelfLayout};
+    use goosic_shell_support::catalog::{PageView, Track};
+    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
     use super::*;
 
     #[test]
@@ -1587,5 +1604,399 @@ mod tests {
         // On one side of it, a collapse and an open overlay are both kept.
         assert_eq!(after_resize(px(1300.), true, false), (true, false));
         assert_eq!(after_resize(px(700.), false, true), (false, true));
+    }
+
+    fn song(name: &str) -> CatalogItem {
+        CatalogItem {
+            kind: CatalogItemKind::Song,
+            id: name.into(),
+            title: name.into(),
+            subtitle: String::new(),
+            artist: None,
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration: None,
+            thumbnail: None,
+            video_id: Some(name.into()),
+            explicit: false,
+            color: None,
+        }
+    }
+
+    fn turn_to(shell: &Entity<Shell>, album: &str, songs: &[&str], cx: &mut VisualTestContext) {
+        let place = Place::Entity {
+            entity: EntityReference::Album(album.into()),
+            title: album.into(),
+        };
+        let page = CatalogPage {
+            id: album.into(),
+            title: album.into(),
+            tracks: songs.iter().map(|name| song(name)).collect(),
+            ..Default::default()
+        };
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        state.update(cx, |state, cx| {
+            *state = ShellState::default();
+            state.route = place.key();
+            state.page = Some(PageView::from_wire(&page));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// The window on an album of two songs, with no service or web host behind it.
+    fn open(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        std::env::set_var("GOOSIC_SERVICE_PATH", "/nowhere/goosic-service");
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            crate::artwork::install(cx);
+            crate::updater::install(cx);
+            goosic_gpui_kit::init(cx);
+            crate::preferences::Preferences::hold(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let session = cx.update(Session::start);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(session, window, cx));
+        // Nothing moves, or what a test finds would hang on how fast the machine is. The window
+        // takes its theme once more as it opens, so a theme set before that would be lost.
+        cx.update(|window, cx| {
+            let mut theme = cx.global::<Theme>().clone();
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            window.refresh();
+        });
+        turn_to(&shell, "first", &["one", "two"], cx);
+        (shell, cx)
+    }
+
+    fn focused(cx: &mut VisualTestContext) -> Option<FocusHandle> {
+        cx.update(|window, cx| window.focused(cx))
+    }
+
+    /// Everything Tab stops at, in its order.
+    fn stops(cx: &mut VisualTestContext) -> Vec<FocusHandle> {
+        let mut found = Vec::new();
+        loop {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            let at = focused(cx).unwrap();
+            if found.contains(&at) {
+                return found;
+            }
+            found.push(at);
+        }
+    }
+
+    /// Whether the window acts on a key of its own.
+    fn hears(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        let before = shell.read_with(cx, |shell, _| shell.expanded);
+        cx.simulate_keystrokes("secondary-b");
+        shell.read_with(cx, |shell, _| shell.expanded) != before
+    }
+
+    fn play(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        let track = Track::from_catalog(&song("one"));
+        let player = shell.read_with(cx, |shell, _| shell.player.clone());
+        player.update(cx, |player, cx| player.show(track.as_ref(), cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_window_hears_keys_once_what_had_the_keyboard_is_gone(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let all = stops(cx);
+        turn_to(&shell, "second", &[], cx);
+        let kept = stops(cx);
+        let of_the_page = all.iter().position(|stop| !kept.contains(stop)).unwrap();
+        turn_to(&shell, "first", &["one", "two"], cx);
+        let row = stops(cx).swap_remove(of_the_page);
+        cx.update(|window, cx| window.focus(&row, cx));
+        cx.run_until_parked();
+        // While it is there the keyboard is its own.
+        turn_to(&shell, "first", &["one", "two"], cx);
+        assert_eq!(focused(cx), Some(row));
+        assert!(hears(&shell, cx));
+
+        turn_to(&shell, "second", &[], cx);
+        assert!(hears(&shell, cx), "the page took the keyboard with it");
+        let window = shell.read_with(cx, |shell, _| shell.focus.clone());
+        assert_eq!(focused(cx).as_ref(), Some(&window));
+        cx.simulate_keystrokes("tab");
+        assert_ne!(focused(cx), Some(window));
+    }
+
+    #[gpui::test]
+    fn an_open_question_keeps_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Delete("PL1".into(), "Mix".into()), window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(!hears(&shell, cx), "the page behind it heard a key");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn return_deletes_nothing_once_the_question_was_handed_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let asks = [
+            Ask::Delete("PL1".into(), "Mix".into()),
+            Ask::SignOut("1".into(), "Someone".into()),
+        ];
+        for ask in asks {
+            for handed_back in [false, true] {
+                let ask = ask.clone();
+                shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+                cx.run_until_parked();
+                if handed_back {
+                    cx.update(|window, cx| window.blur(cx));
+                    cx.run_until_parked();
+                }
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let asking = shell.read_with(cx, |shell, _| shell.dialog.is_some());
+                assert_eq!(asking, handed_back);
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_opened_over_another_has_the_keyboard(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Account, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        let menu = focused(cx);
+        cx.simulate_keystrokes("escape");
+        let right = |at, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+            cx.run_until_parked();
+        };
+        // Down the middle of the page, where the songs' own menus are.
+        let view = cx.update(|window, _| window.viewport_size());
+        let mut songs = Vec::new();
+        for y in (60..f32::from(view.height) as i32 - 120).step_by(12) {
+            let at = gpui::point(view.width / 2., px(y as f32));
+            right(at, cx);
+            if focused(cx) == menu {
+                songs.push(at);
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            }
+        }
+        // The lower first: its menu opens downwards and leaves the upper song in reach.
+        let (upper, lower) = (songs[0], *songs.last().unwrap());
+        assert_ne!(upper, lower);
+        right(lower, cx);
+        assert_eq!(focused(cx), menu);
+        right(upper, cx);
+        assert_eq!(focused(cx), menu, "the second menu hears no key");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_ne!(focused(cx), menu);
+    }
+
+    #[gpui::test]
+    fn the_volume_keys_leave_the_keyboard_on_a_song(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx);
+        let mut songs = 0;
+        for stop in stops(cx) {
+            cx.update(|window, cx| window.focus(&stop, cx));
+            cx.run_until_parked();
+            if !cx.update(|window, _| song_has_focus(window)) {
+                continue;
+            }
+            songs += 1;
+            cx.simulate_keystrokes("secondary-up secondary-down");
+            assert_eq!(focused(cx).as_ref(), Some(&stop));
+            cx.simulate_keystrokes("down");
+            assert_ne!(focused(cx), Some(stop));
+        }
+        assert_eq!(songs, 2);
+    }
+
+    #[gpui::test]
+    fn a_page_replaced_behind_another_window_leaves_this_one_its_keys(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let song = stops(cx).into_iter().find(|stop| {
+            cx.update(|window, cx| window.focus(stop, cx));
+            cx.run_until_parked();
+            cx.update(|window, _| song_has_focus(window))
+        });
+        assert_eq!(focused(cx), song);
+        cx.deactivate_window();
+        turn_to(&shell, "second", &[], cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(hears(&shell, cx));
+    }
+
+    /// Chooses Full-Screen Player, the last thing in the player's More.
+    fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        shell.update_in(cx, |shell, window, cx| {
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_menu_leaves_the_keyboard_where_its_choice_put_it(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        play(&shell, cx);
+        let button = stops(cx).pop().unwrap();
+        cx.update(|window, cx| window.focus(&button, cx));
+        full_player_from_more(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.full_open);
+            assert!(shell.full.read(cx).is_focused(window), "under the player");
+        });
+        full_player_from_more(&shell, cx);
+        shell.update_in(cx, |shell, window, _| {
+            assert!(!shell.full_open);
+            assert!(shell.focus.is_focused(window), "in the player that left");
+        });
+
+        // Closed without a choice, it gives the keyboard back.
+        cx.update(|window, cx| window.focus(&button, cx));
+        shell.update_in(cx, |shell, window, cx| {
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        assert_ne!(focused(cx).as_ref(), Some(&button));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(focused(cx), Some(button));
+    }
+
+    #[gpui::test]
+    fn search_has_the_keyboard_wherever_it_is_opened_from(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        for full in [false, true] {
+            turn_to(&shell, "first", &["one", "two"], cx);
+            play(&shell, cx);
+            shell.update_in(cx, |shell, window, cx| {
+                if full {
+                    shell.enter_full(window, cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            });
+            cx.run_until_parked();
+            assert_eq!(shell.read_with(cx, |shell, _| shell.full_open), full);
+            shell.update_in(cx, |shell, window, cx| {
+                shell.press(Shortcut::Search, window, cx)
+            });
+            cx.run_until_parked();
+            shell.update_in(cx, |shell, window, cx| {
+                assert!(shell.search.read(cx).is_typing(window, cx), "full: {full}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn space_on_a_song_of_the_page_is_the_windows(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        state.update(cx, |state, cx| {
+            let page = CatalogPage {
+                shelves: vec![CatalogShelf {
+                    id: "picks".into(),
+                    title: "Quick picks".into(),
+                    items: vec![song("three")],
+                    layout: ShelfLayout::List,
+                }],
+                tracks: vec![song("one"), song("two")],
+                ..Default::default()
+            };
+            state.page = Some(PageView::from_wire(&page));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Only a key that nothing in the window took gets this far.
+        let left = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _heard = cx.update(|_, cx| {
+            let left = left.clone();
+            cx.observe_keystrokes(move |_, _, _| left.set(left.get() + 1))
+        });
+        let mut rows = 0;
+        for stop in stops(cx) {
+            cx.update(|window, cx| window.focus(&stop, cx));
+            cx.run_until_parked();
+            let row = cx.update(|window, _| song_has_focus(window));
+            left.set(0);
+            cx.simulate_keystrokes("space");
+            assert_eq!(left.get(), usize::from(!row), "a control keeps its Space");
+            rows += usize::from(row);
+        }
+        assert_eq!(rows, 3, "the two songs and the quick pick, not the sidebar");
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.state.read(cx).queue().entries.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn space_on_a_sidebar_entry_opens_it(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let route = |shell: &Shell, cx: &gpui::App| shell.state.read(cx).route.clone();
+        let liked = Place::Entity {
+            entity: EntityReference::Playlist("LM".into()),
+            title: "Liked Music".into(),
+        };
+        let count = stops(cx).len();
+        for place in 1..=count {
+            // From the start each time: a press may collapse the sidebar or leave the page.
+            turn_to(&shell, "first", &["one", "two"], cx);
+            shell.update_in(cx, |shell, window, cx| {
+                shell.expanded = true;
+                shell.take_focus(window, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for _ in 0..place {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("space");
+            let keystroke = Keystroke::parse("space").unwrap();
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            if shell.read_with(cx, route) == liked.key() {
+                break;
+            }
+        }
+        assert_eq!(shell.read_with(cx, route), liked.key());
+    }
+
+    #[gpui::test]
+    fn escape_closes_a_menu_and_leaves_the_full_player(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        play(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            let at = gpui::point(px(100.), px(100.));
+            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+        });
+        cx.run_until_parked();
+        for full in [true, false] {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(shell.read_with(cx, |shell, _| shell.full_open), full);
+        }
     }
 }
