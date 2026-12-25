@@ -4,7 +4,7 @@ name: CI
 # deployed and integrated trees, including direct syncs into the Linux track.
 on:
     push:
-        branches: [main, development, platform/linux, feature/gpui-shell]
+        branches: [main, development, "release/[0-9]+.[0-9]+", platform/linux, feature/gpui-shell]
     pull_request:
     # Only the default branch writes the build caches, and the default branch is `main`,
     # which builds solely at a deployment. A cache nobody refreshes is a cache nobody has, so

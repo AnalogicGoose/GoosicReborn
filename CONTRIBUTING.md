@@ -26,8 +26,8 @@ new work goes there. The SwiftUI app in `apps/goosic-swift` and the WinUI app in
 
 Read [AGENTS.md](AGENTS.md) for project invariants and [docs/BRANCHING.md](docs/BRANCHING.md)
 for the branch workflow. Branch from `development` and target it with your pull request, on every
-platform. While `development` is at a beta version it takes fixes only, so a feature waits until
-that version ships as stable. Explain the problem, your change, and how you
+platform. The exception is a fix to a version in its betas or already released: branch from its
+`release/<x.y>` and target that. Explain the problem, your change, and how you
 tested it. Include screenshots or a recording for visual changes when possible.
 
 For application code changes, run `make test` where supported, along with any relevant platform

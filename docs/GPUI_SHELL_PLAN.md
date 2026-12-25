@@ -5,7 +5,7 @@
 > integration branch `feature/gpui-shell` is merged into `development`
 > ([pull request 436](https://github.com/AnalogicGoose/GoosicReborn/pull/436)), so work branches are
 > now cut from `development` and return to it, and wherever this plan says `feature/gpui-shell`, read
-> `development`. The release train applies: while the version is a beta, fixes only.
+> `development`. Features go there and fixes to a release into its `release/<x.y>`.
 >
 > What is left before it can be a stable release is parity: [`PARITY.md`](../apps/goosic-gpui/PARITY.md)
 > for Windows and Linux, where nothing has been ticked yet, and

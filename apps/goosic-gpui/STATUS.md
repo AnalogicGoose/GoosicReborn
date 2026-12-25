@@ -10,8 +10,8 @@ resumes from it alone. **Awaiting live check** collects what only a real Windows
 desktop can confirm, for the owner to run in batches.
 
 **Now (2026-12-22):** the shell ships on macOS, Windows and Linux in 0.5.0 beta 1.
-`feature/gpui-shell` is merged into `development` (#436), which is frozen: fixes only, on branches cut
-from `development`. No gate has been claimed, because each needs checks on real machines that have
+`feature/gpui-shell` is merged into `development` (#436). Fixes to 0.5.0 go into `release/0.5` once it is
+cut, and features into `development`; AGENTS.md, section 10, has the rules. No gate has been claimed, because each needs checks on real machines that have
 not been made. A section dated before today is that lead's last word, not the present state.
 
 ## Claude (FRIDAY): rendering, design, screens, orchestration. Team: Sonnet

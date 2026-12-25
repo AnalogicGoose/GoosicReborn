@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs a release from the trunk to a draft, and the Mac update feed after it is published.
+# Runs a release from its release branch to a draft, and the Mac update feed after it is published.
 #
 # A version is x.y.z, or x.y.z-beta.N for the Nth beta of it (Apple's scheme); a beta is always
 # published as an experimental release.
@@ -17,6 +17,15 @@
 #                                      workflow runs this on publication; run it by hand only
 #                                      when that workflow could not.
 #
+#   sh tools/release.sh cut <x.y> [<commit>]
+#                                      start release/<x.y> from development, or from a commit of
+#                                      it. The first beta of a new x.y.0 does this by itself.
+#   sh tools/release.sh carry <x.y>    merge release/<x.y> into development once CI is green. The
+#                                      Carry fixes forward workflow runs this on every push there.
+#
+# Every version x.y.z ships from release/<x.y>, which takes fixes only, while development stays
+# open for features. See "The release cycle" in docs/RELEASING.md.
+#
 # The feed step signs with the private key in SPARKLE_PRIVATE_KEY when that is set, which is how
 # the workflow passes its secret, and otherwise with the key in this Mac's keychain.
 #
@@ -33,14 +42,24 @@ set -eu
 
 usage() {
     echo "Usage: sh tools/release.sh [prepare|ship|feed] <x.y.z | x.y.z-beta.N>" >&2
+    echo "       sh tools/release.sh cut <x.y> [<commit>] | carry <x.y>" >&2
     exit 2
 }
 
 case "${1:-}" in
-    prepare | ship | feed) step=$1; version=${2:-} ;;
+    prepare | ship | feed | cut | carry) step=$1; version=${2:-} ;;
     *) step=release; version=${1:-} ;;
 esac
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$' || usage
+case $step in
+    cut | carry) pattern='^[0-9]+\.[0-9]+$' ;;
+    *) pattern='^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$' ;;
+esac
+printf '%s\n' "$version" | grep -Eq "$pattern" || usage
+# The branch this version ships from.
+case $step in
+    cut | carry) lane="release/$version" ;;
+    *) lane=${version%-beta.*}; lane="release/${lane%.*}" ;;
+esac
 tag="v$version"
 # What a person reads: 0.4.7-beta.2 is "0.4.7 beta 2".
 label=$(printf '%s' "$version" | sed 's/-beta\./ beta /')
@@ -143,37 +162,81 @@ warn_about_mac_feed() {
         || echo "Warning: installed Macs were never offered $last_label. Run: sh tools/release.sh feed ${last#v}" >&2
 }
 
+lane_exists() { git rev-parse --verify --quiet "refs/remotes/origin/$lane" >/dev/null; }
+
+# Starts release/<x.y>. A fix still waiting on an older release branch would be missing from the
+# new one, so every one of them must have reached development first.
+start_lane() {
+    from=${1:-origin/development}
+    ! lane_exists || { echo "$lane already exists."; return 0; }
+    git merge-base --is-ancestor "$from" origin/development \
+        || { echo "$from is not part of development." >&2; exit 1; }
+    for older in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/release \
+        | grep -E '^release/[0-9]+\.[0-9]+$'); do
+        git merge-base --is-ancestor "origin/$older" "$from" \
+            || { echo "$older has fixes $from lacks. Run: sh tools/release.sh carry ${older#release/}" >&2; exit 1; }
+    done
+    git push --quiet origin "$(git rev-parse "$from^{commit}"):refs/heads/$lane"
+    git fetch --quiet origin
+    say "$lane is open for fixes; development stays open for features."
+}
+
+# Brings a release branch's fixes into development, so no bug fixed in a release returns in the
+# next one. A conflict needs a person or an assistant who knows both sides.
+carry() {
+    lane_exists || { echo "There is no $lane." >&2; exit 1; }
+    if git merge-base --is-ancestor "origin/$lane" origin/development; then
+        echo "development already has everything in $lane."
+        return 0
+    fi
+    number=$(ensure_pr "$lane" development "Carry $lane into development" \
+        "Brings the fixes made for the release into development. Opened by \`tools/release.sh carry\`.")
+    if ! git merge-tree --write-tree origin/development "origin/$lane" >/dev/null 2>&1; then
+        echo "$lane conflicts with development, so #$number needs a hand. Cut fix/carry-$version from" >&2
+        echo "development, merge origin/$lane into it, keep both intentions, and open it into development." >&2
+        exit 4
+    fi
+    merge_when_green "$number"
+}
+
 prepare() {
     notes="docs/RELEASE_$version.md"
     warn_about_mac_feed
     # The release train decides whether this version may go out yet: betas a day apart, and
     # stable only after its last beta's quiet days. A repeat of a release already frozen skips
     # it, so an interrupted run can always be resumed.
-    if [ "$(workspace_version origin/development)" != "$version" ]; then
+    if ! lane_exists || [ "$(workspace_version "origin/$lane")" != "$version" ]; then
         sh tools/release-train.sh release "$version"
     fi
     # Before the freeze, while the version's name can still change.
     say "Asking earlier versions whether they would offer $version"
     sh tools/check-updaters.sh "$version"
 
-    # Freeze the version on development, with its notes.
-    if [ "$(workspace_version origin/development)" = "$version" ]; then
-        echo "development is already at $version."
+    if ! lane_exists; then
+        case $version in
+            *.0-beta.1) start_lane ;;
+            *) echo "There is no $lane to ship $version from. Start it: sh tools/release.sh cut ${lane#release/}" >&2; exit 1 ;;
+        esac
+    fi
+
+    # Freeze the version on its release branch, with its notes.
+    if [ "$(workspace_version "origin/$lane")" = "$version" ]; then
+        echo "$lane is already at $version."
     else
-        if ! git cat-file -e "origin/development:$notes" 2>/dev/null && [ ! -f "$notes" ]; then
+        if ! git cat-file -e "origin/$lane:$notes" 2>/dev/null && [ ! -f "$notes" ]; then
             echo "Write $notes first; the release publishes it as the notes." >&2
             exit 1
         fi
         case $version in
             *-beta.*)
                 if [ -f "$notes" ]; then first=$(head -n 1 "$notes")
-                else first=$(git show "origin/development:$notes" 2>/dev/null | head -n 1); fi
+                else first=$(git show "origin/$lane:$notes" 2>/dev/null | head -n 1); fi
                 printf '%s\n' "$first" | grep -q '<!-- channel: experimental -->' \
                     || { echo "A beta is experimental: start $notes with <!-- channel: experimental -->." >&2; exit 1; }
                 ;;
         esac
         branch="release/$version"
-        work_on "$branch"
+        work_on "$branch" "$lane"
         [ -f "$worktree/$notes" ] || cp "$notes" "$worktree/$notes"
         if [ "$(workspace_version "$branch")" != "$version" ]; then
             (cd "$worktree" && sh tools/bump-version.sh "$version" >/dev/null)
@@ -189,18 +252,18 @@ deploy pull request opens, so the deployment carries the final number."
         )
         cleanup
         worktree=""
-        number=$(ensure_pr "$branch" development "Freeze the version at $version" \
+        number=$(ensure_pr "$branch" "$lane" "Freeze the version at $version" \
             "Moves every version default to $version and adds \`$notes\`. Opened by \`tools/release.sh\`.")
         merge_when_green "$number"
         git fetch --quiet origin
     fi
 
-    [ "$(workspace_version origin/development)" = "$version" ] \
-        || { echo "development is not at $version yet." >&2; exit 1; }
+    [ "$(workspace_version "origin/$lane")" = "$version" ] \
+        || { echo "$lane is not at $version yet." >&2; exit 1; }
 
     # The deploy pull request is reviewed once by Codex. Its diff covers everything since
     # the last release.
-    deploy=$(ensure_pr development main "Deploy $version" \
+    deploy=$(ensure_pr "$lane" main "Deploy $version" \
         "Deploys $version. Notes: \`docs/RELEASE_$version.md\`. Opened by \`tools/release.sh\`, which ships it once CI is green and Codex finds nothing.")
     ask_codex "$deploy"
     say "Deploy pull request: $(gh pr view "$deploy" --json url --jq .url)"
@@ -249,7 +312,7 @@ wait_for_codex() {
             clean) echo "Codex found no major issues."; return 0 ;;
             findings)
                 echo "Codex has findings on #$1: $(gh pr view "$1" --json url --jq .url)" >&2
-                echo "Fix the ones that block the release on development, then run this again." >&2
+                echo "Fix the ones that block the release on $lane, then run this again." >&2
                 exit 3
                 ;;
         esac
@@ -271,10 +334,10 @@ release() {
 }
 
 ship() {
-    deploy=$(open_pr development main)
-    [ -n "$deploy" ] || { echo "No open deploy pull request from development into main." >&2; exit 1; }
-    [ "$(workspace_version origin/development)" = "$version" ] \
-        || { echo "development is not at $version." >&2; exit 1; }
+    deploy=$(open_pr "$lane" main)
+    [ -n "$deploy" ] || { echo "No open deploy pull request from $lane into main." >&2; exit 1; }
+    [ "$(workspace_version "origin/$lane")" = "$version" ] \
+        || { echo "$lane is not at $version." >&2; exit 1; }
     merge_when_green "$deploy"
     say "Deployed. The release workflow tags $tag and builds the draft."
     echo "Follow it with: gh run list --workflow Release --limit 1"
@@ -413,4 +476,4 @@ EOF
     say "Installed Macs are now offered $version."
 }
 
-"$step"
+if [ "$step" = cut ]; then start_lane "${3:-}"; else "$step"; fi
