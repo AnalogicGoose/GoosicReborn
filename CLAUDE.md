@@ -13,6 +13,7 @@ touch anything:
 
 1. **Which branch this belongs on.** Cut a short-lived `feature/<slug>` or `fix/<slug>` from
    `development` and open the pull request back into it, whatever platform the change is for.
+   A fix to a version in its betas or already shipped is cut from `release/<x.y>` instead.
    `main` is deployment only, and `platform/linux` only keeps the superseded GTK shell.
 2. **What is not yours to change.** `goosic-core` is the single playback authority, the
    service's stdout is protocol-only, catalog reads are anonymous, credentials never cross
@@ -31,10 +32,12 @@ touch anything:
 5. **Work in your own checkout.** Run `sh tools/agent-worktree.sh claude <branch>` and work
    from the directory it prints. The main checkout is the user's, and other assistants have
    theirs; section 9 of `AGENTS.md` says what stays shared.
-6. **The release train is not optional.** When `development`'s version is a beta, it is frozen:
-   fixes only, and a `feature/` branch that changes the app waits until the version ships as
-   stable. `tools/release.sh` and the Release train workflow enforce the cycle; only the user
-   may approve an override. Section 10 of `AGENTS.md` has the rules.
-7. **`make test` must pass**, and CI repeats it on Linux, macOS, and Windows. Code behind a
+6. **Features and fixes have a lane each.** Features go into `development`, which is always open.
+   Fixes to the version being released go into `release/<x.y>`, on a branch cut from it, and are
+   carried into `development` by a workflow. Scripts check both, and the waits before a release;
+   only the user may approve an override. Section 10 of `AGENTS.md` has the rules.
+7. **Finish a fix before finding another bug, and close an issue only with its proof.** Section 11
+   of `AGENTS.md` has the rules for bug hunts.
+8. **`make test` must pass**, and CI repeats it on Linux, macOS, and Windows. Code behind a
    `#if` is invisible to the compiler you are running, so a green local build proves less
    than it looks.

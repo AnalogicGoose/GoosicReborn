@@ -1177,6 +1177,8 @@ internal sealed class OfficialPlaybackHost
                 (() => {
                   if (location.hostname !== 'music.youtube.com') return;
                   let preferred = {{level}}, intendedMute = {{muted}};
+                  // Above any rounding the audio sink adds on the way back, far below anything audible.
+                  const TOLERANCE = 0.001;
                   // The player's own saved level, so its first choice is already the right one.
                   try {
                     const now = Date.now();
@@ -1195,7 +1197,10 @@ internal sealed class OfficialPlaybackHost
                   function apply(media) {
                     const isMuted = muted.get.call(media);
                     if (intendedMute && !isMuted) muted.set.call(media, true);
-                    if (volume.get.call(media) !== preferred) volume.set.call(media, preferred);
+                    const currentVolume = volume.get.call(media);
+                    if (preferred === 0 ? currentVolume !== 0 : Math.abs(currentVolume - preferred) > TOLERANCE) {
+                      volume.set.call(media, preferred);
+                    }
                     if (!intendedMute && isMuted) muted.set.call(media, false);
                   }
                   Object.defineProperty(proto, 'volume', {

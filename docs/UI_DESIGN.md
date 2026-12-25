@@ -273,6 +273,31 @@ belong to collection browsing and must not silently change the playback queue. S
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
 
+In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
+fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
+the picture: its outermost edge is drawn out past all four sides, goes out of focus at once and fades
+over about a quarter of the cover's width. Only the edge is drawn out. A mirror image would show a
+sleeve's printed frame, or a face, a second time. The words keep clear of most of that fade.
+
+Behind it is a field of the cover's own colours. It fills the whole page, starts from the colours at
+the cover's borders and changes gradually away from them. It is still, whether or not the collection
+is playing, because a page is read while music plays and the full player already moves. The cover is
+part of the page and scrolls with the words beside it, and the colours stay with it until it has
+gone, leaving no blurred copy of it behind the songs. The field is made once for a page and only
+moved, or on an artist's page faded, as it scrolls: making it for each step cost the window its frame
+rate. The docked sidebar and the side panel show the
+same field, a step darker, over their glass: the glass alone keeps the depth of what is beneath it
+and little of its hue, and stood beside the page as a grey column. What slides beneath them still
+shows through faintly, except with reduced transparency or in Performance mode, where they are solid.
+Their words are the page's, white, in either theme. The page is drawn in the dark appearance
+whatever the app's theme, and the field is held to one depth throughout so that white text can be
+read anywhere on it. A pale cover therefore stands out from its page more than a deep one does. The
+maker's name is white rather than the accent, which not every cover leaves readable. A cover with
+black borders gives a black page, and needs nothing drawn out. The words stand beside the cover, or
+under it where there is no room. A collection with no cover, or whose cover cannot be loaded, keeps
+the ordinary page and a framed placeholder. The SwiftUI and WinUI shells keep framed covers until the
+GPUI shell replaces them.
+
 An artist page opens with a hero, in the manner of an Apple Music artist page. The artist's
 banner fills the content area edge to edge, under the floating toolbar, cropped to fill rather
 than stretched and anchored at its top, where faces are. Its height follows the window's width
@@ -306,6 +331,15 @@ scrim with an opaque band of the page colour, reduced motion removes the colour 
 animation, and increased contrast strengthens the scrim; the name and the three buttons stay
 readable over any picture. [ARTIST_PAGE.md](ARTIST_PAGE.md) is the implementation guide for
 each shell.
+
+The GPUI shell keeps that layout and gives the page the colours an album's has. The whole banner is
+shown, and its foot carries on past itself as a cover's edges do, over a still field that takes the
+banner's own colours down the page, rather than ending in one flat colour. The banner darkens towards
+its foot for the name over it. The picture still stays in place while the page scrolls over it and
+dissolves, and the colours let go of it as it does. A portrait keeps its circle, with its colours
+around it. An album's cover does not stay on the page of an artist opened from it: only its colours
+fade out while the artist loads. With no picture the page is the default colour alone. The field is opaque, so reduced
+transparency changes nothing here, and increased contrast darkens it.
 
 Owned-playlist operations expose create, rename, description, privacy, remove/reorder songs,
 add to playlist and deletion according to actual capability and account state. Destructive,
@@ -677,7 +711,14 @@ table above reads:
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
-- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere, drawn as a solid surface under reduced transparency.
+- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
+  drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
+  button that scrolls with the page is a translucent fill with a hairline, whatever its width and
+  whichever of the two draws the glass. AppKit's stands between layers of the window, and with some
+  of it in the page the player's changed layers as songs passed beneath it, was put up anew each time
+  and flickered; SparkGlass has no such fault, and follows so that a page looks the same on every
+  system. The button that appears on a cover under the pointer is white on a dark disc in either
+  theme, because that fill cannot be seen on every cover.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
@@ -728,7 +769,8 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
   its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
   system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
-  and not the regular glass of a control, which is lighter and takes in no colour.
+  and not the regular glass of a control, which is lighter and takes in no colour. Beside an album,
+  a playlist or an artist the docked sidebar carries the page's own colours over it.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
@@ -750,6 +792,24 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   not be read.
 - **Settings:** a page in the window, where the Mac has a window of its own. Its entry is in the
   account's menu.
+- **What's New and Changelog:** packaged builds open What's New once per version when the main
+  window is ready, recording it as seen only after the dialog opens. What's New stays about the
+  running build. The full Changelog (Settings → General → Changelog) opens on the newest stable
+  release within the active channel's filter. Opening it from What's New keeps that issue if
+  visible. One sheet holds a version index and one readable, scrollable release, not a stack
+  of every release. All / Stable / Experimental remain available. A release stands on its own
+  colours, over the whole sheet and dark enough everywhere for white words, whatever the window's
+  appearance; nothing behind the sheet shows through it. There are no dividers, boxes or numbers. A
+  stable release opens with a wide picture whose head and foot run into the page, as an artist's
+  does, then its version, its own first line in large centred type, and its changes in one column:
+  title, the line that says what it means for the listener, then the paragraph. A remark
+  without such a line, as on what is still unchecked, keeps its place in smaller type. The picture shows what the
+  release was about, from that release, with no real song or account in it; without one the page
+  takes the icon's colours. Experimental builds keep their complete notes at one size over the same
+  colours, with no picture. Releases cross-fade when another is chosen, and at once with reduced
+  motion. The picture leaves with the scroll and fades, and the words pass under a bar of the sheet's
+  own colours. At narrow widths the version index becomes a horizontal strip.
+  Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

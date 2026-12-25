@@ -130,11 +130,11 @@ jobs:
                 # None of these has WebKitGTK, and each keeps its certificates and libraries its own way.
                 include:
                     - system: ubuntu:24.04
-                      setup: apt-get update && apt-get install -y --no-install-recommends xvfb imagemagick sqlite3 procps ca-certificates fontconfig fonts-dejavu-core libgl1 libegl1 libvulkan1 mesa-vulkan-drivers
+                      setup: apt-get update && apt-get install -y --no-install-recommends xvfb imagemagick sqlite3 procps ca-certificates fontconfig fonts-dejavu-core libgl1 libegl1 libvulkan1 mesa-vulkan-drivers python3 libx11-6
                     - system: fedora:latest
-                      setup: dnf install -y xorg-x11-server-Xvfb ImageMagick sqlite procps-ng which findutils tar fontconfig dejavu-sans-fonts mesa-libGL mesa-libEGL vulkan-loader mesa-vulkan-drivers
+                      setup: dnf install -y xorg-x11-server-Xvfb ImageMagick sqlite procps-ng which findutils tar fontconfig dejavu-sans-fonts mesa-libGL mesa-libEGL vulkan-loader mesa-vulkan-drivers python3 libX11
                     - system: archlinux:latest
-                      setup: pacman -Syu --noconfirm xorg-server-xvfb imagemagick sqlite procps-ng which fontconfig ttf-dejavu mesa vulkan-icd-loader vulkan-swrast libglvnd
+                      setup: pacman -Syu --noconfirm xorg-server-xvfb imagemagick sqlite procps-ng which fontconfig ttf-dejavu mesa vulkan-icd-loader vulkan-swrast libglvnd python libx11
         steps:
             - run: ${{ matrix.setup }}
             - uses: actions/checkout@v7

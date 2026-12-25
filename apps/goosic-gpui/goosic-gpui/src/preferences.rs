@@ -1,15 +1,21 @@
 //! What this shell remembers on this computer that the service has no setting for, as the Mac keeps
 //! it in its defaults and WinUI in `ShellPreferences`. It sits beside the service's settings file.
 //!
-//! A file that cannot be read starts over, and one that cannot be written is only forgotten when
-//! Goosic quits: nothing here is worth stopping a listener for.
+//! A file that cannot be read starts over, a setting that cannot be read is its default, and a
+//! file that cannot be written is only forgotten when Goosic quits: nothing here is worth stopping
+//! a listener for.
 
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+fn default_close_to_tray() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub recent_searches: Vec<String>,
@@ -23,6 +29,26 @@ pub struct Preferences {
     pub debug_mode: bool,
     /// The playing song is shown on the listener's Discord profile.
     pub discord_status: bool,
+    /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+    /// The last packaged version whose What's New dialog the listener has seen.
+    pub last_seen_version: Option<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            recent_searches: Vec::new(),
+            glass_tint: None,
+            reduce_transparency: false,
+            performance_mode: false,
+            debug_mode: false,
+            discord_status: false,
+            close_to_tray: default_close_to_tray(),
+            last_seen_version: None,
+        }
+    }
 }
 
 /// The one copy every screen reads, and the file it is kept in.
@@ -64,7 +90,17 @@ impl Preferences {
         let Some(bytes) = path.and_then(|path| std::fs::read(path).ok()) else {
             return Self::first();
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        Self::read(&bytes)
+    }
+
+    /// A setting kept in a shape this build does not know, as a newer one may, costs only itself.
+    fn read(bytes: &[u8]) -> Self {
+        let mut kept: Map<String, Value> = serde_json::from_slice(bytes).unwrap_or_default();
+        kept.retain(|name, value| {
+            let alone = Map::from_iter([(name.clone(), value.clone())]);
+            Self::deserialize(Value::Object(alone)).is_ok()
+        });
+        Self::deserialize(Value::Object(kept)).unwrap_or_default()
     }
 
     /// Before this shell has kept anything: what the native app it replaces kept.
@@ -77,19 +113,10 @@ impl Preferences {
 
     fn save(&self, path: Option<&Path>) {
         let Some(path) = path else { return };
-        if let Err(error) = self.write(path) {
-            log::warn!("shell preferences were not saved: {error}");
+        match serde_json::to_vec_pretty(self) {
+            Ok(bytes) => crate::files::save(path.to_owned(), bytes),
+            Err(error) => log::warn!("shell preferences were not saved: {error}"),
         }
-    }
-
-    /// Whole or not at all: a crash in the middle leaves the last file.
-    fn write(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let partial = path.with_extension("partial");
-        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(partial, path)
     }
 }
 
@@ -108,13 +135,51 @@ mod tests {
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
             glass_tint: Some(0.25),
+            close_to_tray: false,
+            last_seen_version: Some("0.5.0-beta.2".into()),
             ..Default::default()
         };
+        assert!(Preferences::default().close_to_tray);
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         kept.save(Some(&path));
+        crate::files::finish();
         assert_eq!(Preferences::load(Some(&path)), kept);
+        std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
+        let legacy = Preferences::load(Some(&path));
+        assert!(legacy.debug_mode && legacy.close_to_tray);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A later build may keep a setting in another shape, as Performance mode is about to be, and
+    /// going back to this one must cost that setting alone.
+    #[test]
+    fn a_setting_of_another_shape_leaves_the_others_as_they_were() {
+        let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("shell.json");
+        std::fs::write(
+            &path,
+            br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
+                "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
+                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
+        )
+        .unwrap();
+        let read = Preferences::load(Some(&path));
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(
+            read,
+            Preferences {
+                recent_searches: vec!["one".into()],
+                glass_tint: Some(0.25),
+                reduce_transparency: true,
+                performance_mode: false,
+                debug_mode: true,
+                discord_status: true,
+                close_to_tray: false,
+                last_seen_version: Some("0.5.0-beta.2".into()),
+            }
+        );
     }
 }

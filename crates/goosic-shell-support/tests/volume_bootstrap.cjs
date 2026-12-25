@@ -64,4 +64,147 @@ const untouched = new wrong.Media();
 untouched.volume = 0.8;
 untouched.play();
 assert.deepEqual(untouched.playedAt, [0.8, false]);
-console.log('volume bootstrap tests passed');
+
+// PulseAudio/PipeWire quantization simulation: writing volume returns a slightly shifted float
+// and fires `volumechange`. The tolerance check must prevent a feedback loop.
+const quantized = (() => {
+  const videos = [];
+  const audios = [];
+  const listeners = {};
+  let writes = 0;
+  class QuantizedMedia {
+    constructor() { this._volume = 1; this._muted = false; }
+    get volume() { return this._volume; }
+    set volume(value) {
+      writes += 1;
+      if (writes > 10) throw new Error('volumechange feedback loop detected');
+      this._volume = Math.min(1, value + 0.00000035);
+      listeners.volumechange?.({ target: this });
+    }
+    get muted() { return this._muted; }
+    set muted(value) { this._muted = value; }
+    play() {}
+  }
+  const window = {};
+  window.top = window;
+  const document = {
+    getElementsByTagName: tag => tag === 'video' ? videos : audios,
+    getElementById: () => null,
+    addEventListener: (name, handler) => { listeners[name] = handler; },
+  };
+  class MutationObserver {
+    observe() {}
+  }
+  const context = vm.createContext({
+    window,
+    location: { origin: 'https://music.youtube.com' },
+    document,
+    HTMLMediaElement: QuantizedMedia,
+    MutationObserver,
+  });
+  vm.runInContext(`(${source})(0.25, false)`, context);
+  const media = new QuantizedMedia();
+  videos.push(media);
+  return {
+    window,
+    media,
+    listeners,
+    getWrites: () => writes,
+    resetWrites: () => { writes = 0; },
+  };
+})();
+
+quantized.resetWrites();
+quantized.window.goosicSetVolumePreference(0.2441860465116279, false);
+assert.equal(quantized.getWrites(), 1);
+
+// Intercepted page write to a different level never reaches the native setter while already matched.
+quantized.resetWrites();
+quantized.media.volume = 0.9;
+assert.equal(quantized.getWrites(), 0);
+assert.ok(Math.abs(quantized.media.volume - 0.2441860465116279) < 0.001);
+
+// Native drift (e.g. engine resetting volume directly) corrects once and stops within tolerance.
+quantized.resetWrites();
+quantized.media._volume = 0.9;
+quantized.listeners.volumechange({ target: quantized.media });
+assert.equal(quantized.getWrites(), 1);
+assert.ok(Math.abs(quantized.media.volume - 0.2441860465116279) < 0.001);
+
+// True zero is muted even when the sink reflects a small residual.
+quantized.resetWrites();
+quantized.window.goosicSetVolumePreference(0, false);
+assert.equal(quantized.getWrites(), 1);
+quantized.resetWrites();
+quantized.media._volume = 0.0005;
+quantized.listeners.volumechange({ target: quantized.media });
+assert.equal(quantized.getWrites(), 0);
+assert.equal(quantized.media.muted, true);
+
+// Exercise delayed native events in the shared GPUI volume bootstrap.
+function delayed(script, offset) {
+  const tasks = [], writes = [], listeners = {};
+  class Media {
+    constructor() { this.v = 1; this.m = false; }
+    get volume() { return this.v; }
+    set volume(value) {
+      writes.push(['volume', value]);
+      this.v = value;
+      tasks.push(() => {
+        this.v = Math.min(1, value + offset);
+        listeners.volumechange?.({ target: this });
+      });
+    }
+    get muted() { return this.m; }
+    set muted(value) {
+      writes.push(['muted', value]);
+      this.m = value;
+      tasks.push(() => listeners.volumechange?.({ target: this }));
+    }
+    play() {}
+  }
+  const media = new Media(), window = {};
+  window.top = window;
+  const document = {
+    getElementsByTagName: tag => tag === 'video' ? [media] : [],
+    addEventListener: (name, handler) => { listeners[name] = handler; },
+  };
+  class MutationObserver { observe() {} }
+  vm.runInNewContext(script, {
+    window, document, HTMLMediaElement: Media, MutationObserver,
+    location: { hostname: 'music.youtube.com', origin: 'https://music.youtube.com' },
+  });
+  const flush = () => {
+    for (let count = 0; tasks.length; count++) {
+      assert.ok(count < 32, 'queued native events did not settle');
+      tasks.shift()();
+    }
+  };
+  flush();
+  writes.length = 0;
+  return { set: window.goosicSetVolumePreference, media, writes, flush };
+}
+for (const offset of [0, 0.00000035]) {
+  const run = delayed('(' + source + ')(0, false)', offset);
+  assert.equal(run.media.muted, true);
+  assert.equal(run.media.volume, offset);
+  for (const slider of [0.05, 0.1, 0.05, 0.01]) {
+    const gain = slider ** 3;
+    run.set(gain, false);
+    run.flush();
+    assert.equal(run.media.volume, gain + offset);
+    assert.equal(run.media.muted, false);
+  }
+  assert.deepEqual(run.writes.slice(0, 2), [['volume', 0.05 ** 3], ['muted', false]]);
+  run.writes.length = 0;
+  run.set(0, false);
+  run.flush();
+  assert.deepEqual(run.writes, [['muted', true], ['volume', 0]]);
+  run.writes.length = 0;
+  run.set(0, false);
+  run.media.muted = false;
+  run.flush();
+  assert.equal(run.media.muted, true);
+  assert.deepEqual(run.writes, []);
+}
+console.log('volume bootstrap tests passed (GPUI)');

@@ -188,17 +188,12 @@ unsafe fn show(
         }
         let places = layers.get(index).map_or(&[][..], |(_, places)| places);
         let mut free: Vec<usize> = (0..layer.glasses.len()).collect();
-        for place in places {
-            let nearest = free
-                .iter()
-                .enumerate()
-                .map(|(at, glass)| {
-                    let shown = layer.glasses[*glass].shown;
-                    (at, shown.map_or(1e7, |shown| place.distance(&shown)))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
+        for (place, nearest) in places.iter().zip(nearest(places, &layer.glasses)) {
             let glass = match nearest {
-                Some((at, _)) => free.swap_remove(at),
+                Some(glass) => {
+                    free.retain(|other| *other != glass);
+                    glass
+                }
                 None => {
                     // SAFETY: the class exists, or no glass would have been asked for.
                     let view: Retained<NSView> =
@@ -221,6 +216,30 @@ unsafe fn show(
             layer.glasses[glass].hide();
         }
     }
+}
+
+/// The view each of `places` is shown in, or `None` for a new one. The closest pairs are made first:
+/// a button that appears must not take the player's view, which would leave the player to blink as
+/// a new one is made for it.
+fn nearest(places: &[Place], glasses: &[GlassView]) -> Vec<Option<usize>> {
+    let mut pairs: Vec<(f64, usize, usize)> = places
+        .iter()
+        .enumerate()
+        .flat_map(|(at, place)| {
+            glasses.iter().enumerate().map(move |(glass, view)| {
+                let distance = view.shown.map_or(1e7, |shown| place.distance(&shown));
+                (distance, at, glass)
+            })
+        })
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut found = vec![None; places.len()];
+    for (_, at, glass) in pairs {
+        if found[at].is_none() && !found.contains(&Some(glass)) {
+            found[at] = Some(glass);
+        }
+    }
+    found
 }
 
 impl GlassView {

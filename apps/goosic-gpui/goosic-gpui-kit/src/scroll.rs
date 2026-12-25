@@ -32,7 +32,9 @@ pub struct Fades {
 pub fn fades_for(offset: f32, max_offset: f32) -> Fades {
     // Half a point of slack so sub-pixel rests do not flicker a fade on.
     const EPS: f32 = 0.5;
-    let scrolled = (-offset).max(0.);
+    // A wheel turned past the end is only brought back as that frame is laid out, after this is
+    // asked, and a page left alone since would keep the fade of a place it never scrolled to.
+    let scrolled = (-offset).min(max_offset).max(0.);
     Fades {
         start: scrolled > EPS,
         end: max_offset > EPS && scrolled < max_offset - EPS,
@@ -262,6 +264,12 @@ mod tests {
     #[test]
     fn content_that_fits_fades_nowhere() {
         assert_eq!(fades_for(0., 0.), Fades::default());
+    }
+
+    #[test]
+    fn a_wheel_turned_past_the_end_fades_no_more_than_the_end_does() {
+        assert_eq!(fades_for(-120., 0.), Fades::default());
+        assert_eq!(fades_for(-620., 500.), fades_for(-500., 500.));
     }
 
     #[test]

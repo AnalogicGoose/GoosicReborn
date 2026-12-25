@@ -62,6 +62,10 @@ pub struct Updates {
     pub status: Status,
     /// The release found at launch, until the shell has said so.
     news: Option<String>,
+    /// An available release waiting to be shown in the in-app Update popup.
+    prompt: Option<FeedOffer>,
+    /// A build the listener dismissed with "Not Now" this session.
+    dismissed_build: Option<u64>,
     /// The channel the status is about.
     channel: Option<UpdateChannel>,
     /// Counts the checks, so that one overtaken by a change of channel is not listened to.
@@ -77,12 +81,42 @@ impl Updates {
         cx.global_mut::<Self>().news.take()
     }
 
+    pub fn has_prompt(&self) -> bool {
+        self.prompt.is_some()
+    }
+
+    pub fn take_prompt(cx: &mut App) -> Option<FeedOffer> {
+        cx.global::<Self>().prompt.as_ref()?;
+        cx.global_mut::<Self>().prompt.take()
+    }
+
+    pub fn dismiss_prompt(build: u64, cx: &mut App) {
+        let updates = cx.global_mut::<Self>();
+        updates.dismissed_build = Some(build);
+        updates.prompt = None;
+    }
+
+    pub fn open_prompt(offer: FeedOffer, cx: &mut App) {
+        let updates = cx.global_mut::<Self>();
+        updates.dismissed_build = None;
+        updates.prompt = Some(offer);
+    }
+
+    fn record_offer(&mut self, offer: FeedOffer, asked: bool) {
+        if asked || self.dismissed_build != Some(offer.build) {
+            self.prompt = Some(offer.clone());
+        }
+        self.status = Status::Available(offer);
+    }
+
     /// Whether another channel was followed until now. What it offered goes, and so does the answer to
     /// a check still under way.
     fn turn_to(&mut self, channel: UpdateChannel) -> bool {
         self.checks += 1;
         self.status = Status::Unknown;
         self.news = None;
+        self.prompt = None;
+        self.dismissed_build = None;
         self.channel.replace(channel).is_some()
     }
 
@@ -148,7 +182,7 @@ pub fn follow(channel: UpdateChannel, cx: &mut App) {
     let updates = cx.global::<Updates>();
     // A download the listener asked for is finished, whatever they choose meanwhile.
     let downloading = matches!(updates.status, Status::Downloading(..));
-    if updates.channel == Some(channel) || downloading || !updates_itself() {
+    if updates.channel == Some(channel) || downloading || CURRENT.is_none() {
         return;
     }
     if cx.global_mut::<Updates>().turn_to(channel) {
@@ -177,6 +211,9 @@ pub fn check(channel: UpdateChannel, asked: bool, cx: &mut App) {
     }
     let updates = cx.global_mut::<Updates>();
     updates.status = Status::Checking;
+    if asked {
+        updates.dismissed_build = None;
+    }
     updates.checks += 1;
     let ticket = updates.checks;
     let found = cx.background_executor().spawn(async move { find(channel) });
@@ -187,28 +224,20 @@ pub fn check(channel: UpdateChannel, asked: bool, cx: &mut App) {
                 return;
             }
             let updates = cx.global_mut::<Updates>();
-            updates.status = match found {
-                Ok(Some(offer)) => {
-                    if !asked {
-                        updates.news = Some(format!(
-                            "Goosic {} is available. Install it from Settings.",
-                            offer.title
-                        ));
-                    }
-                    Status::Available(offer)
-                }
-                Ok(None) => Status::Current,
+            match found {
+                Ok(Some(offer)) => updates.record_offer(offer, asked),
+                Ok(None) => updates.status = Status::Current,
                 Err(error) => {
                     log::warn!("update check failed: {error}");
-                    if asked {
+                    updates.status = if asked {
                         Status::Failed(
                             "Couldn’t reach GitHub to check for updates. Try again later.",
                         )
                     } else {
                         Status::Unknown
-                    }
+                    };
                 }
-            };
+            }
         });
     })
     .detach();
@@ -219,8 +248,18 @@ pub fn install_offered(cx: &mut App) {
     let Status::Available(offer) = cx.global::<Updates>().status.clone() else {
         return;
     };
+    install_offer(offer, cx);
+}
+
+/// Downloads `offer`, puts it in this copy's place and starts it.
+pub fn install_offer(offer: FeedOffer, cx: &mut App) {
+    if cx.global::<Updates>().busy() {
+        return;
+    }
     let Some(target) = installed() else { return };
-    cx.global_mut::<Updates>().status = Status::Downloading(offer.clone(), 0);
+    let updates = cx.global_mut::<Updates>();
+    updates.prompt = None;
+    updates.status = Status::Downloading(offer.clone(), 0);
     let (tell, mut told) = mpsc::unbounded::<u8>();
     let work = {
         let offer = offer.clone();
@@ -420,9 +459,42 @@ mod tests {
         let under_way = updates.checks;
         updates.status = Status::Checking;
         updates.news = Some("news".into());
+        updates.dismissed_build = Some(50001);
         assert!(updates.turn_to(UpdateChannel::Stable));
         assert!(matches!(updates.status, Status::Unknown) && updates.news.is_none());
+        assert!(!updates.has_prompt() && updates.dismissed_build.is_none());
         assert_ne!(updates.checks, under_way);
+    }
+
+    #[test]
+    fn dismissing_a_build_suppresses_automatic_reprompt_until_asked_or_newer() {
+        let offer = |build: u64| {
+            FeedOffer {
+            build,
+            version: format!("0.5.0-beta.{build}"),
+            title: format!("0.5.0 beta {build}"),
+            page: "https://github.com/AnalogicGoose/GoosicReborn/releases".into(),
+            name: format!("Goosic-0.5.0-beta.{build}-windows-x64-setup.exe"),
+            url: "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.2/a.exe".into(),
+            sha256: "ab".repeat(32),
+        }
+        };
+        let mut updates = Updates::default();
+        updates.record_offer(offer(2), false);
+        assert!(updates.has_prompt());
+        updates.dismissed_build = Some(2);
+        updates.prompt = None;
+
+        updates.record_offer(offer(2), false);
+        assert!(!updates.has_prompt());
+
+        updates.record_offer(offer(2), true);
+        assert!(updates.has_prompt());
+
+        updates.dismissed_build = Some(2);
+        updates.prompt = None;
+        updates.record_offer(offer(3), false);
+        assert!(updates.has_prompt());
     }
 
     #[test]
