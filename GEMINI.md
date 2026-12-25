@@ -19,6 +19,9 @@ and do everything from the directory it prints. [docs/PARALLEL_AGENTS.md](docs/P
 explains why, and what is still shared: only one assistant runs the live app or a release at a
 time.
 
-Before you merge, check the release train (AGENTS.md, section 10). When `development`'s version
-is a beta, development takes fixes only, and features wait on their branches until it ships as
-stable. Only the user may approve an override.
+Know your lane before you start (AGENTS.md, section 10). Features go into `development`, which is
+always open. Fixes to the version being released go into `release/<x.y>`, on a branch cut from it,
+never from `development`. Only the user may approve an override.
+
+Hunting for bugs (AGENTS.md, section 11): finish the fixes you have open before looking for more,
+and close an issue only with a comment that names the fix, its test and the version that has it.

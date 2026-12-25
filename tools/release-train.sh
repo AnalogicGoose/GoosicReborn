@@ -4,16 +4,17 @@
 #
 #   sh tools/release-train.sh release <x.y.z | x.y.z-beta.N>
 #       May this version be released now? tools/release.sh asks before it freezes anything.
-#       - A beta of a new version waits until the previous version has shipped as stable.
+#       - The first beta of a new x.y.0 waits until the version before it has shipped as stable.
+#         A patch answers only to its own x.y, so 0.5.1 can ship while 0.6.0 is in its betas.
 #       - Beta N+1 waits at least a day after beta N was published.
 #       - A stable version follows its own last beta, at least three days after that beta was
-#         published, and only when nothing but documentation has changed since that beta.
+#         published, and only when nothing but documentation has changed on its release branch since.
 #   sh tools/release-train.sh pull-request <head-branch> <base-branch>
 #       May this pull request merge now? The Release train workflow asks for every pull
-#       request, from a checkout of its merge result. While development is frozen at a beta, a
-#       feature/ branch that changes the app (crates/, apps/ or the Cargo files) cannot merge
-#       into development or a platform branch. fix/ branches can, and so can a change to
-#       documentation, tools or workflows, which no listener runs.
+#       request, from a checkout of its merge result. development is always open. A release
+#       branch, release/<x.y>, takes fixes only: a feature/ branch that changes the app (crates/,
+#       apps/ or the Cargo files) is refused, and so is any branch cut from development, which
+#       would bring every feature merged there into the release.
 #
 # GOOSIC_TRAIN_OVERRIDE, set to a reason, lets the check pass and prints the reason. It exists
 # for an emergency the owner has approved, never as a way past a refusal. The workflow sets it
@@ -52,7 +53,12 @@ published() {
 check_release() {
     version=$1
     base=${version%-beta.*}
+    lane="release/${base%.*}"
     list=$(published)
+    case $version in
+        *.0-beta.1) ;;
+        *) list=$(printf '%s\n' "$list" | grep -F "v${base%.*}." || true) ;;
+    esac
     newest=$(printf '%s\n' "$list" | head -n 1 | cut -d' ' -f1)
     newest_age=$(printf '%s\n' "$list" | head -n 1 | cut -d' ' -f2)
     newest_version=${newest#v}
@@ -75,15 +81,17 @@ check_release() {
         *)
             case $newest_version in
                 "$base"-beta.*) ;;
-                *) refuse "A stable version ships as its own last beta, and the newest release is $newest, not a beta of $base." ;;
+                *) refuse "A stable version ships as its own last beta, and the newest release of ${base%.*} is ${newest:-none}, not a beta of $base." ;;
             esac
             [ "$newest_age" -ge "$quiet_hours" ] \
                 || refuse "$newest was published ${newest_age}h ago. Stable follows ${quiet_hours}h of daily use with no new bug."
             git rev-parse --quiet --verify "refs/tags/$newest" >/dev/null \
                 || git fetch --quiet origin "refs/tags/$newest:refs/tags/$newest"
-            changed=$(git diff --name-only "$newest" origin/development -- . \
+            git fetch --quiet origin "+refs/heads/$lane:refs/remotes/origin/$lane" \
+                || refuse "there is no $lane to ship $version from."
+            changed=$(git diff --name-only "$newest" "origin/$lane" -- . \
                 ':(exclude)docs' ':(exclude)updates' ':(exclude,glob)**/*.md')
-            [ -z "$changed" ] || refuse "development changed since $newest, so stable would ship code nobody has used:
+            [ -z "$changed" ] || refuse "$lane changed since $newest, so stable would ship code nobody has used:
 $changed
 Release the next beta and give it its ${quiet_hours}h."
             ;;
@@ -93,19 +101,24 @@ Release the next beta and give it its ${quiet_hours}h."
 
 check_pull_request() {
     head=$1 base=$2
-    case $base in development | platform/*) ;; *) echo "Release train: $base is not on the train."; return ;; esac
-    git fetch --quiet origin development "$base"
-    frozen=$(workspace_version origin/development)
-    case $frozen in
-        *-beta.*)
-            app=$(git diff --name-only "origin/$base...HEAD" -- crates apps Cargo.toml Cargo.lock)
-            case $head in
-                feature/*) [ -z "$app" ] || refuse "development is frozen at $frozen, so it takes fixes only. $head is a feature: it waits on its branch and merges the day ${frozen%-beta.*} ships as stable." ;;
-            esac
-            echo "Release train: development is frozen at $frozen; $head is a fix or changes no app code, so it may merge."
-            ;;
-        *) echo "Release train: development is open for features." ;;
+    if ! printf '%s\n' "$base" | grep -Eq '^release/[0-9]+\.[0-9]+$'; then
+        echo "Release train: $base is open."
+        return
+    fi
+    git fetch --quiet origin "+refs/heads/development:refs/remotes/origin/development" \
+        "+refs/heads/$base:refs/remotes/origin/$base"
+    app=$(git diff --name-only "origin/$base...HEAD" -- crates apps Cargo.toml Cargo.lock)
+    case $head in
+        feature/*) [ -z "$app" ] || refuse "$base takes fixes only, and $head is a feature. Open it into development." ;;
     esac
+    # Only development's own line of merges counts: a fix cut from the release branch may have
+    # been merged into development as well, and is still a fix.
+    trunk=$(mktemp)
+    git rev-list --first-parent origin/development "^origin/$base" > "$trunk"
+    strays=$(git rev-list "origin/$base..HEAD" | grep -Fxc -f "$trunk" || true)
+    rm -f "$trunk"
+    [ "$strays" -eq 0 ] || refuse "$head carries $strays commits of development into $base, features included. Cut the fix from $base instead."
+    echo "Release train: $head may merge into $base."
 }
 
 case "${1:-}" in

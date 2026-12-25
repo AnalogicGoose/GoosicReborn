@@ -179,6 +179,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
                 ambient_reflection: built.material.ambient_reflection,
                 interaction: interaction_energy(built.interaction),
                 detail: if regular { grade.detail } else { 1. },
+                button: matches!(surface, Glass::Capsule | Glass::Control),
                 sidebar_page: None,
                 opacity: 1.,
             };

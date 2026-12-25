@@ -140,6 +140,28 @@ impl ShellState {
         self.signed_in() && !self.session_expired
     }
 
+    /// A successful account read (including an empty guest snapshot) is different
+    /// from an inaccessible service or a failed refresh of saved metadata.
+    pub fn account_metadata_available(&self) -> bool {
+        self.accounts.is_some() && !self.accounts_failed
+    }
+
+    pub fn accounts_refreshing(&self) -> bool {
+        self.accounts_read.is_some()
+    }
+
+    /// Retry metadata, not sign-in. A disconnected service cannot be recovered by
+    /// opening another Google sign-in window.
+    pub fn retry_accounts(&mut self) {
+        if self.accounts_refreshing() {
+            return;
+        }
+        if self.refresh_accounts().is_err() {
+            self.accounts_failed = true;
+            self.say("Accounts are unavailable. Restart Goosic and try again.");
+        }
+    }
+
     /// A change of account is under way, so its controls wait.
     pub fn account_busy(&self) -> bool {
         self.work.is_some()
@@ -156,6 +178,12 @@ impl ShellState {
     fn may_change_account(&mut self) -> Result<(), Unavailable> {
         if self.work.is_some() {
             return Err(Unavailable("account"));
+        }
+        if !self.account_metadata_available() {
+            self.say(
+                "Account status is unavailable. Retry accounts before signing in or switching.",
+            );
+            return Err(Unavailable("accounts"));
         }
         if self.advertisement {
             self.say("Accounts can change once the advertisement finishes.");

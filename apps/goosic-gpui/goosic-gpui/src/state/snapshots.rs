@@ -186,6 +186,52 @@ mod tests {
     }
 
     #[test]
+    fn account_failure_is_not_guest_and_does_not_replace_last_saved_account() {
+        let mut state = ShellState::default();
+        let fail = |state: &mut ShellState| {
+            let ticket = Uuid::new_v4();
+            state.accounts_read = Some(ticket);
+            assert!(state.apply_reply(Reply::Accounts(ticket, None)));
+        };
+
+        state.hear(crate::web_host::protocol::Event::Ready {
+            engine: crate::web_host::protocol::Engine::WKWebView,
+        });
+        assert!(!state.account_metadata_available());
+        fail(&mut state);
+        assert!(state.accounts_failed && !state.account_metadata_available());
+        assert!(state.sign_in().is_err());
+        assert!(state.accounts.is_none());
+        state.retry_accounts();
+        assert!(state.accounts_failed && !state.accounts_refreshing());
+
+        assert!(apply(&mut state, AccountsSnapshot::default()));
+        assert!(state.account_metadata_available() && !state.signed_in());
+
+        let known = active(2);
+        assert!(apply(&mut state, known.clone()));
+        assert!(state.account_metadata_available() && state.signed_in());
+
+        fail(&mut state);
+        assert!(!state.account_metadata_available());
+        assert_eq!(state.accounts, Some(known.clone()));
+        assert_eq!(state.account().unwrap().display_name, "Example");
+        assert!(state.sign_in().is_err());
+        assert!(state.sign_in_again().is_err());
+        assert!(state.switch_account(None).is_err());
+        assert!(state.remove_account(&known.accounts[0].id).is_err());
+
+        // A stale service response cannot recover the metadata, but a current
+        // snapshot at exactly the same epoch must clear a transient failure.
+        assert!(!apply(&mut state, active(1)));
+        assert!(!state.account_metadata_available());
+        assert_eq!(state.accounts, Some(known.clone()));
+        assert!(apply(&mut state, known.clone()));
+        assert!(state.account_metadata_available());
+        assert_eq!(state.accounts, Some(known));
+    }
+
+    #[test]
     fn settings_initialise_the_shared_queue_and_survive_a_failed_refresh() {
         let mut state = ShellState::default();
         assert!(state.load_settings().is_err());

@@ -20,6 +20,7 @@ use gpui::{
 
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
+use crate::keys::{is_space, SONG};
 use crate::motion::{self, blend, follow, hover_fill, touched, Marker, Touched};
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
@@ -971,6 +972,9 @@ impl RenderOnce for Card {
         };
         // The Mac shrinks the whole card; a cover this large needs less to say as much.
         let scale = touch.scale(0.96);
+        // White on a dark disc in either theme, as over a song's artwork: a cover can be any colour,
+        // and the page's own fill is too light to be seen on one.
+        let disc = gpui::black().opacity(if theme.reduce_transparency { 1. } else { 0.55 });
         let badge = self
             .badge
             .filter(|_| touch.hover > 0. && !self.round)
@@ -985,11 +989,13 @@ impl RenderOnce for Card {
                     .justify_center()
                     .rounded_full()
                     .opacity(touch.hover)
-                    .child(glass_surface(Glass::Control, &theme))
+                    .bg(disc)
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.14))
                     .child(pressed_glyph(
                         which,
                         px(18.),
-                        theme.colors.text_primary,
+                        gpui::white(),
                         0.7 + 0.3 * touch.hover,
                         1.,
                     ))
@@ -1415,6 +1421,7 @@ pub struct ListRow {
     selected: bool,
     marked: Option<Marker>,
     position: Option<(usize, usize)>,
+    song: bool,
     on_click: Option<OnClick>,
 }
 
@@ -1437,8 +1444,16 @@ impl ListRow {
             selected: false,
             marked: None,
             position: None,
+            song: false,
             on_click: None,
         }
+    }
+
+    /// Pressing the row plays a song: Return does it too, and Space is left to the window, which
+    /// pauses with it. Any other row is a button, which both press.
+    pub fn song(mut self) -> Self {
+        self.song = true;
+        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -1534,6 +1549,7 @@ impl RenderOnce for ListRow {
         let hover = theme.colors.fill_hover;
         let on_click = self.on_click;
         let interactive = on_click.is_some();
+        let song = self.song;
         let (focus, ring) = focus_state(&self.id, window, cx);
         let entry = self.icon.is_some() && !self.compact;
         let (height, radius) = if entry {
@@ -1589,12 +1605,17 @@ impl RenderOnce for ListRow {
                 row.child(hover_fill(&id, radius, hover))
                     .cursor_pointer()
                     .track_focus(&focus)
+                    .when(song, |row| row.key_context(SONG))
             })
             .when(interactive && ring, |row| {
                 row.child(focus_ring(&theme, radius))
             })
             .when_some(on_click, |row, handler| {
-                row.on_click(move |event, window, cx| handler(event, window, cx))
+                row.on_click(move |event, window, cx| {
+                    if !(song && is_space(event)) {
+                        handler(event, window, cx);
+                    }
+                })
             })
             .when_some(self.icon, |row, which| {
                 let size = if entry { ENTRY_ICON } else { px(18.) };

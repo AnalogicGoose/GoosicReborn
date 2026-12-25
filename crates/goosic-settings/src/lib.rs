@@ -10,7 +10,9 @@
 
 pub mod legacy;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -236,6 +238,9 @@ impl SettingsStore {
     /// Opens the store at `path`, creating nothing until something is saved.
     pub fn open(path: PathBuf) -> Result<Self, SettingsError> {
         let document = match std::fs::read(&path) {
+            // What a power cut can leave of a file that never reached the disk: nothing, or on
+            // NTFS its length in zeros. There is nothing in it to protect or to misread.
+            Ok(bytes) if bytes.iter().all(|byte| *byte == 0) => SettingsDocument::default(),
             Ok(bytes) => {
                 // The version is read from a permissive envelope first. A document from a newer
                 // build may have a shape this one cannot decode at all, and "too new" is a far
@@ -355,18 +360,53 @@ impl SettingsStore {
         Ok(&self.document.preferences)
     }
 
-    /// Writes the document atomically, so an interrupted write cannot truncate the settings.
+    /// Writes the document atomically, so an interrupted write cannot truncate the settings. It is
+    /// on the disk before it takes the old one's place, or a power cut could leave it empty there.
     fn save(&self) -> Result<(), SettingsError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(SettingsError::Unwritable)?;
         }
         let encoded = serde_json::to_vec_pretty(&self.document)
             .map_err(|error| SettingsError::Unwritable(std::io::Error::other(error)))?;
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, &encoded).map_err(SettingsError::Unwritable)?;
-        std::fs::rename(&temporary, &self.path).map_err(SettingsError::Unwritable)?;
-        Ok(())
+        // Two Goosics can be open, a beta beside the stable one. Were they to write one temporary
+        // file, either could put the other's half into place, and that reads as damaged.
+        static WRITTEN: AtomicU64 = AtomicU64::new(0);
+        let temporary = self.path.with_extension(format!(
+            "json.{}-{}.tmp",
+            std::process::id(),
+            WRITTEN.fetch_add(1, Ordering::Relaxed)
+        ));
+        write(&temporary, &encoded)
+            .and_then(|()| std::fs::rename(&temporary, &self.path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&temporary);
+                SettingsError::Unwritable(error)
+            })
     }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    sync(&file)
+}
+
+/// Waits until the disk has the file. A file system that has no such thing still keeps settings.
+/// The GPUI shell's `files.rs` does the same for its own.
+fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    match file.sync_all() {
+        Err(error) if cannot_sync(&error) => Ok(()),
+        result => result,
+    }
+}
+
+/// A Mac asks the disk itself, and a home folder on a server can answer that with "not a terminal",
+/// which Rust has no kind for. The number means something else on Windows.
+fn cannot_sync(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    const ENOTTY: i32 = 25;
+    matches!(error.kind(), Unsupported | InvalidInput)
+        || cfg!(unix) && error.raw_os_error() == Some(ENOTTY)
 }
 
 #[cfg(test)]
@@ -521,6 +561,59 @@ mod tests {
         let error = SettingsStore::open(path.clone()).unwrap_err();
         assert_eq!(error.code(), "settingsMalformed");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json at all");
+    }
+
+    /// What a power cut can leave of a file that was renamed before it reached the disk: nothing,
+    /// or on NTFS the right length in zeros. There is nothing in either to protect.
+    #[test]
+    fn a_file_with_nothing_in_it_opens_as_defaults_and_is_written_again() {
+        for left in [&b""[..], &[0; 512][..]] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("settings.json");
+            std::fs::write(&path, left).unwrap();
+            let mut opened = SettingsStore::open(path)
+                .unwrap_or_else(|error| panic!("{} bytes of nothing: {error}", left.len()));
+            assert_eq!(opened.preferences(), &Preferences::default());
+            opened
+                .update(PreferencesPatch {
+                    volume: Some(0.25),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(store(directory.path()).preferences().volume, 0.25);
+        }
+    }
+
+    /// Another Goosic's half-written file would be put into place as this one's, and the next to
+    /// open it would find it damaged.
+    #[test]
+    fn saving_leaves_alone_what_another_goosic_is_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let theirs = directory.path().join("settings.json.tmp");
+        std::fs::write(&theirs, "half").unwrap();
+        store(directory.path())
+            .update(PreferencesPatch::default())
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(theirs).unwrap(), "half");
+        let files = std::fs::read_dir(directory.path()).unwrap().count();
+        assert_eq!(files, 2, "nothing half written is left behind");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_system_that_cannot_sync_still_keeps_settings() {
+        let cannot = std::fs::File::open("/dev/null").unwrap();
+        assert!(cannot.sync_all().is_err());
+        assert!(sync(&cannot).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_fails_is_not_one_that_cannot_sync() {
+        let answers = |code| cannot_sync(&std::io::Error::from_raw_os_error(code));
+        assert!(answers(25), "a Mac's home folder on a server");
+        assert!(!answers(5), "a failing disk");
+        assert!(!answers(28), "a full disk");
     }
 
     fn legacy_database(directory: &Path) -> PathBuf {

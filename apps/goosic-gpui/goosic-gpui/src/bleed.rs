@@ -1,30 +1,67 @@
-//! The full player's cover, which has no frame: towards its edges it loses its detail and then
-//! itself, into the artwork's colours behind it. GPUI cannot mask a picture, so the edges are drawn
+//! A cover with no frame, in the full player and at the top of a page: towards its edges it loses
+//! its detail and then itself, into the artwork's colours behind it. GPUI cannot mask a picture, so the edges are drawn
 //! into a copy of it, once for each song and away from the window's thread. The colours are the
 //! same cover's, moving (`artwork_field`), and at the cover's edge they are its own.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goosic_gpui_kit::{Motion, Theme};
+use goosic_gpui_kit::{motion::blend, Motion, Radius, Theme};
 use goosic_shell_support::artwork_field::{compose, Scene, Texture};
 use gpui::{
-    div, img, prelude::*, relative, AnyElement, Context, ImgResourceLoader, ObjectFit, Pixels,
-    RenderImage, Resource, Task, Window,
+    div, img, prelude::*, relative, AnyElement, Context, Hsla, ImgResourceLoader, ObjectFit,
+    Pixels, RenderImage, Resource, Task, Window,
 };
 
-use crate::artwork::sized_artwork_url;
+use crate::artwork::{is_fetchable, sized_artwork_url};
+use crate::hero::page_tint;
 
 /// Request and retain at most this many pixels along the longest edge.
 const LONGEST: u32 = 1080;
+/// The same for a cover on a page, which is much smaller than the player's.
+const LONGEST_ON_PAGE: u32 = 720;
+/// The same for a banner, which is as wide as the window. YouTube Music serves them at this size.
+const LONGEST_BANNER: u32 = 2880;
 /// How many pixels across the moving colours are made. They hold no detail.
 const FIELD: usize = 112;
+/// How many a sheet's are enlarged to. GPUI clips to rectangles alone, so the corners of a sheet's
+/// colours are the picture's own, and nothing of it can lie outside them.
+const SHEET_FIELD: u32 = 504;
 /// How often they are made again: they are soft and slow, and more could not be seen.
 pub const FIELD_FRAME: Duration = Duration::from_millis(33);
 
+/// What becomes of a picture's edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cut {
+    /// All four fade away, for the full player's cover.
+    #[default]
+    Edges,
+    /// The whole picture is kept, and carries on past all four, for a cover on a page: it is
+    /// smaller there, and a fade as wide as the player's would take too much of it.
+    Whole,
+    /// The same past its foot alone, for a banner that runs to the window's other edges.
+    Foot,
+    /// Past its head and its foot, for a picture across a sheet with rounded corners, which its
+    /// colours have too.
+    Sheet,
+    /// Nothing: a portrait, drawn as a circle.
+    Circle,
+}
+
+/// What is around the picture in its copy, in the copy's pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Around {
+    sides: u32,
+    top: u32,
+    foot: u32,
+}
+
 struct Pictures {
     cover: Arc<RenderImage>,
+    around: Around,
     colors: Texture,
+    /// The one colour a page takes from it.
+    tint: Option<Hsla>,
 }
 
 struct Field {
@@ -38,6 +75,7 @@ struct Field {
 #[derive(Default)]
 pub struct Bleed {
     url: Option<String>,
+    cut: Cut,
     now: Option<Pictures>,
     /// The last song's, until the next has come in over it.
     before: Option<Pictures>,
@@ -45,8 +83,10 @@ pub struct Bleed {
     part: f32,
     aspect: f64,
     baking: Option<Task<()>>,
-    /// The colours as last made, and when.
-    field: Option<Field>,
+    /// The picture could not be fetched or read.
+    failed: bool,
+    /// The colours as last made, and when. A page that fades between two keeps both.
+    fields: [Option<Field>; 2],
 }
 
 impl Bleed {
@@ -55,6 +95,31 @@ impl Bleed {
             .iter()
             .chain(&self.before)
             .any(|pictures| !pictures.colors.is_black())
+    }
+
+    /// Whether there is a picture to take colours from, now or on its way out.
+    pub fn has_colours(&self) -> bool {
+        self.now.is_some() || self.before.is_some()
+    }
+
+    pub fn cut(&self) -> Cut {
+        self.cut
+    }
+
+    /// Whether the picture asked for will never come.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// The colour a page takes from the picture, coming in with it over `base`.
+    pub fn tint(&self, base: Hsla) -> Hsla {
+        let of = |pictures: &Option<Pictures>| {
+            pictures.as_ref().and_then(|held| held.tint).unwrap_or(base)
+        };
+        if self.now.is_none() && self.url.is_some() {
+            return of(&self.before);
+        }
+        blend(of(&self.before), of(&self.now), self.part)
     }
 
     /// Width over height, square until the picture is known.
@@ -70,11 +135,54 @@ impl Bleed {
     pub fn show<V: 'static>(
         &mut self,
         url: Option<&str>,
+        cut: Cut,
         of: fn(&mut V) -> &mut Bleed,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let wanted = url.and_then(|url| sized_artwork_url(url, LONGEST));
+        if self.cut != cut {
+            // The last picture would be drawn in the new one's shape while it left.
+            self.rest(window, cx);
+            self.cut = cut;
+        }
+        let wanted = url.and_then(|url| match cut {
+            // A size is a square, which would crop a banner.
+            Cut::Foot => is_fetchable(url).then(|| url.to_owned()),
+            Cut::Edges | Cut::Circle => sized_artwork_url(url, LONGEST),
+            Cut::Whole => sized_artwork_url(url, LONGEST_ON_PAGE),
+            // Bundled: see `show_bundled`.
+            Cut::Sheet => None,
+        });
+        self.want(wanted, window, cx);
+        if let (Some(url), None, None) = (self.url.clone(), &self.now, &self.baking) {
+            let resource = Resource::Uri(url.into());
+            let loaded = window.use_asset::<ImgResourceLoader>(&resource, cx);
+            self.failed |= matches!(loaded, Some(Err(_)));
+            if let Some(Ok(cover)) = loaded {
+                cx.remove_asset::<ImgResourceLoader>(&resource);
+                self.bake_later(move || bake(&cover, cut), of, cx);
+            }
+        }
+        self.arrive(window, cx);
+    }
+
+    /// The same for a picture that comes with the app, by its name.
+    pub fn show_bundled<V: 'static>(
+        &mut self,
+        (name, bytes): (&'static str, &'static [u8]),
+        of: fn(&mut V) -> &mut Bleed,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        self.cut = Cut::Sheet;
+        self.want(Some(name.to_owned()), window, cx);
+        if self.now.is_none() && self.baking.is_none() && !self.failed {
+            self.bake_later(move || bake(&decoded(bytes)?, Cut::Sheet), of, cx);
+        }
+        self.arrive(window, cx);
+    }
+
+    fn want(&mut self, wanted: Option<String>, window: &mut Window, cx: &mut gpui::App) {
         if self.url != wanted {
             let old = self.now.take();
             if let Some(old) = old {
@@ -83,28 +191,38 @@ impl Bleed {
             self.changed = wanted.is_none().then(Instant::now);
             self.url = wanted;
             self.baking = None;
+            self.failed = false;
         }
-        if let (Some(url), None, None) = (self.url.clone(), &self.now, &self.baking) {
-            let resource = Resource::Uri(url.clone().into());
-            if let Some(Ok(cover)) = window.use_asset::<ImgResourceLoader>(&resource, cx) {
-                cx.remove_asset::<ImgResourceLoader>(&resource);
-                self.baking = Some(cx.spawn(async move |this, cx| {
-                    let baked = cx.background_spawn(async move { bake(&cover) }).await;
-                    let _ = this.update(cx, |view, cx| {
-                        let bleed = of(view);
-                        if bleed.url.as_ref() != Some(&url) {
-                            return;
-                        }
-                        if let Some((pictures, aspect)) = baked {
-                            bleed.now = Some(pictures);
-                            bleed.aspect = aspect;
-                            bleed.changed = Some(Instant::now());
-                        }
-                        cx.notify();
-                    });
-                }));
-            }
-        }
+    }
+
+    fn bake_later<V: 'static>(
+        &mut self,
+        make: impl FnOnce() -> Option<(Pictures, f64)> + Send + 'static,
+        of: fn(&mut V) -> &mut Bleed,
+        cx: &mut Context<V>,
+    ) {
+        let url = self.url.clone();
+        self.baking = Some(cx.spawn(async move |this, cx| {
+            let baked = cx.background_spawn(async move { make() }).await;
+            let _ = this.update(cx, |view, cx| {
+                let bleed = of(view);
+                if bleed.url != url {
+                    return;
+                }
+                if let Some((pictures, aspect)) = baked {
+                    bleed.now = Some(pictures);
+                    bleed.aspect = aspect;
+                    bleed.changed = Some(Instant::now());
+                } else {
+                    bleed.failed = true;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// How far the picture has come in over the last.
+    fn arrive(&mut self, window: &mut Window, cx: &mut gpui::App) {
         let still = cx.global::<Theme>().reduce_motion;
         self.part = 1.;
         if let Some(changed) = self.changed {
@@ -124,15 +242,20 @@ impl Bleed {
         }
     }
 
-    /// Lets the pictures go, for when the player is closed.
+    /// Lets the pictures go, for when the player is closed or another kind of page is shown. One on
+    /// its way out has no address any more, and goes too.
     pub fn rest(&mut self, window: &mut Window, cx: &mut gpui::App) {
-        if self.url.is_some() {
+        if self.url.is_some() || self.now.is_some() || self.before.is_some() {
             release(self.now.take(), window, cx);
             release(self.before.take(), window, cx);
-            if let Some(field) = self.field.take() {
-                cx.drop_image(field.picture, Some(window));
-            }
+            self.forget_fields(window, cx);
             *self = Self::default();
+        }
+    }
+
+    fn forget_fields(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        for field in self.fields.iter_mut().filter_map(Option::take) {
+            cx.drop_image(field.picture, Some(window));
         }
     }
 
@@ -145,17 +268,87 @@ impl Bleed {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Option<AnyElement> {
+        self.make(0, scene, moving, window, cx);
+        self.made(0)
+    }
+
+    /// Makes the colours for `scene`, unless they are the ones held. That takes long enough to be
+    /// felt when it is done for every frame, and gives every part of the window its pictures anew,
+    /// so what only scrolls or fades moves or fades what was made. During any other change, such as
+    /// a window being resized, they are made again as often as they are while they move.
+    pub fn make(
+        &mut self,
+        at: usize,
+        scene: Scene,
+        moving: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if !self.has_motion() {
+            return self.forget_fields(window, cx);
+        }
         let (now, before) = (self.now.as_ref(), self.before.as_ref());
-        let shown = match (now, before) {
+        // A new cover of the same size still needs new colours, even with motion off.
+        let Some(cover_id) = now.or(before).map(|held| held.cover.id) else {
+            return;
+        };
+        // One cover's colours are the same however far it has come in.
+        let part = if now.is_some() && before.is_some() {
+            self.part
+        } else {
+            1.
+        };
+        if let Some(held) = self.fields[at]
+            .as_ref()
+            .filter(|held| held.cover_id == cover_id)
+        {
+            let same = held.scene == scene && held.part == part;
+            if same || held.made.elapsed() < FIELD_FRAME {
+                if !same && !moving {
+                    window.request_animation_frame();
+                }
+                return;
+            }
+        }
+        let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
+        let rows = (rows as usize).clamp(16, FIELD * 2);
+        let pixels = compose(
+            now.map(|held| &held.colors),
+            before.map(|held| &held.colors),
+            part,
+            scene,
+            (FIELD, rows),
+        );
+        let Some(mut picture) = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels)
+        else {
+            return;
+        };
+        if self.cut == Cut::Sheet {
+            let tall = SHEET_FIELD * rows as u32 / FIELD as u32;
+            let filter = image::imageops::FilterType::Triangle;
+            picture = image::imageops::resize(&picture, SHEET_FIELD, tall, filter);
+        }
+        let field = Field {
+            picture: Arc::new(RenderImage::new(vec![image::Frame::new(picture)])),
+            made: Instant::now(),
+            cover_id,
+            scene,
+            part,
+        };
+        if let Some(old) = self.fields[at].replace(field) {
+            cx.drop_image(old.picture, Some(window));
+        }
+    }
+
+    /// The colours [`Self::make`] last made, over all of their parent.
+    pub fn made(&self, at: usize) -> Option<AnyElement> {
+        let shown = match (&self.now, &self.before) {
             (None, None) => return None,
             (Some(_), None) => self.part,
             (None, Some(_)) if self.url.is_none() => 1. - self.part,
             _ => 1.,
         };
         if !self.has_motion() {
-            if let Some(field) = self.field.take() {
-                cx.drop_image(field.picture, Some(window));
-            }
             return Some(
                 div()
                     .absolute()
@@ -165,37 +358,20 @@ impl Bleed {
                     .into_any_element(),
             );
         }
-        // A new cover of the same size still needs new colours, even with motion off.
-        let cover_id = now.or(before)?.cover.id;
-        let fresh = self.field.as_ref().is_some_and(|field| {
-            field.cover_id == cover_id
-                && ((moving && field.made.elapsed() < FIELD_FRAME)
-                    || (field.scene == scene && field.part == self.part))
-        });
-        if !fresh {
-            let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
-            let rows = (rows as usize).clamp(16, FIELD * 2);
-            let pixels = compose(
-                now.map(|held| &held.colors),
-                before.map(|held| &held.colors),
-                self.part,
-                scene,
-                (FIELD, rows),
+        let picture = &self.fields[at].as_ref()?.picture;
+        if self.cut == Cut::Sheet {
+            return Some(
+                img(picture.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+                    .rounded(Radius::POPOVER)
+                    .opacity(shown)
+                    .into_any_element(),
             );
-            let picture = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels)?;
-            let picture = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
-            let field = Field {
-                picture,
-                made: Instant::now(),
-                cover_id,
-                scene,
-                part: self.part,
-            };
-            if let Some(old) = self.field.replace(field) {
-                cx.drop_image(old.picture, Some(window));
-            }
         }
-        let picture = &self.field.as_ref()?.picture;
         // Its outermost pixels would be blended with their neighbours in memory, so they lie
         // outside the window.
         let past = 1. / FIELD as f32;
@@ -220,15 +396,24 @@ impl Bleed {
         )
     }
 
-    /// Keep the outgoing picture in proportion even when the next cover has a different shape.
+    /// The picture as large as fits the space, with what carries on past its edges lying outside it.
+    /// The outgoing picture keeps its proportions even when the next has a different shape.
     pub fn picture(&self, (width, height): (Pixels, Pixels)) -> AnyElement {
         let draw = |pictures: &Pictures| {
+            let around = pictures.around;
+            let size = pictures.cover.size(0);
+            let (wide, tall) = (size.width.0 as f32, size.height.0 as f32);
+            let own_wide = (wide - (around.sides * 2) as f32).max(1.);
+            let own_tall = (tall - (around.top + around.foot) as f32).max(1.);
+            let scale = (width / own_wide).min(height / own_tall);
             img(pictures.cover.clone())
                 .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .object_fit(ObjectFit::Contain)
+                .left((width - scale * own_wide) / 2. - scale * around.sides as f32)
+                .top((height - scale * own_tall) / 2. - scale * around.top as f32)
+                .w(scale * wide)
+                .h(scale * tall)
+                .object_fit(ObjectFit::Fill)
+                .when(self.cut == Cut::Circle, |picture| picture.rounded_full())
         };
         let leaving = if self.now.is_some() || self.url.is_none() {
             1. - self.part
@@ -251,43 +436,289 @@ fn release(pictures: Option<Pictures>, window: &mut Window, cx: &mut gpui::App) 
     }
 }
 
-fn bake(cover: &RenderImage) -> Option<(Pictures, f64)> {
+fn bake(cover: &RenderImage, cut: Cut) -> Option<(Pictures, f64)> {
     let size = cover.size(0);
     let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
     let pixels = cover.as_bytes(0)?;
     let colors = Texture::new(pixels, width, height)?;
     let aspect = width as f64 / height as f64;
-    let picture = dissolved(pixels, width as u32, height as u32, colors.is_black())?;
+    // A black surround stays black all the way down the page.
+    let tint = if colors.is_black() {
+        Some(gpui::black())
+    } else {
+        page_tint(pixels, width, height)
+    };
+    let (wide, tall) = (width as u32, height as u32);
+    let mut around = Around::default();
+    let picture = match cut {
+        // Black carries on by itself.
+        Cut::Edges | Cut::Whole if colors.is_black() => dissolved(pixels, wide, tall, BLACK)?,
+        Cut::Edges => dissolved(pixels, wide, tall, WIDE)?,
+        Cut::Whole => {
+            let picture = bounded(pixels, wide, tall, LONGEST_ON_PAGE)?;
+            let reach = (picture.width().min(picture.height()) as f32 * CARRIED) as u32;
+            around = Around {
+                sides: reach,
+                top: reach,
+                foot: reach,
+            };
+            carried(&picture, around)
+        }
+        Cut::Foot => {
+            let picture = bounded(pixels, wide, tall, LONGEST_BANNER)?;
+            let last = picture.height();
+            around.foot = (last as f32 * CARRIED) as u32;
+            shaded(carried(&picture, around), last)
+        }
+        Cut::Sheet => {
+            let picture = bounded(pixels, wide, tall, LONGEST_BANNER)?;
+            let of = |part: f32| (picture.height() as f32 * part) as u32;
+            around.top = of(HEAD);
+            around.foot = of(CARRIED);
+            carried(&picture, around)
+        }
+        Cut::Circle => bounded(pixels, wide, tall, LONGEST)?,
+    };
     let cover = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
-    Some((Pictures { cover, colors }, aspect))
+    Some((
+        Pictures {
+            cover,
+            around,
+            colors,
+            tint,
+        },
+        aspect,
+    ))
 }
+
+/// A bundled picture as GPUI holds one, blue first.
+fn decoded(bytes: &[u8]) -> Option<RenderImage> {
+    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    for pixel in picture.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(RenderImage::new(vec![image::Frame::new(picture)]))
+}
+
+/// A copy no longer than `longest` along either edge.
+fn bounded(pixels: &[u8], width: u32, height: u32, longest: u32) -> Option<image::RgbaImage> {
+    if width.max(height) <= longest {
+        return image::RgbaImage::from_raw(width, height, pixels.to_vec());
+    }
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
+    let scale = longest as f32 / width.max(height) as f32;
+    let resized = |edge: u32| ((edge as f32 * scale).round() as u32).max(1);
+    Some(image::imageops::resize(
+        &source,
+        resized(width),
+        resized(height),
+        image::imageops::FilterType::Triangle,
+    ))
+}
+
+fn smooth(part: f32) -> f32 {
+    let part = part.clamp(0., 1.);
+    part * part * (3. - 2. * part)
+}
+
+/// How far a picture carries on past its edges, as a part of its shorter side.
+pub const CARRIED: f32 = 0.24;
+/// The same past the head of a picture on a sheet, which is less than the bar above it.
+pub const HEAD: f32 = 0.14;
+/// The size of the most blurred copy a carried edge is made from. It holds no shapes.
+const SOFTEST: u32 = 12;
+
+/// How slowly the picture is walked back into while its edge is carried out. Straight out from the
+/// edge alone would be stripes; as fast as a mirror would, a sleeve's frame or a face shows twice.
+const DRAWN_OUT: i64 = 6;
+
+/// The whole picture, untouched, with its edges carried on into the space `around` it. What is
+/// there is the outermost part of the picture, drawn out, so that nothing breaks off at the edge.
+/// It goes out of focus at once and then fades away.
+fn carried(picture: &image::RgbaImage, around: Around) -> image::RgbaImage {
+    use image::imageops::{blur, resize, FilterType::Triangle};
+
+    let (width, height) = picture.dimensions();
+    // Each copy is half the last and as much softer. The first is made in one step, however large the
+    // picture, because none of it is ever seen sharp.
+    let mut copies = vec![blur(&reduced(picture), 1.)];
+    while let Some(last) = copies
+        .last()
+        .filter(|last| last.width().min(last.height()) > SOFTEST)
+    {
+        let half = |edge: u32| (edge / 2).max(1);
+        copies.push(blur(
+            &resize(last, half(last.width()), half(last.height()), Triangle),
+            1.,
+        ));
+    }
+    // How far outside, as a part of the space there, and the place inside whose colour it has.
+    let fold = |at: u32, before: u32, size: u32, after: u32| {
+        let at = i64::from(at) - i64::from(before);
+        let size = i64::from(size);
+        let (out, inside) = if at < 0 {
+            (-at as f32 / before as f32, (-at - 1) / DRAWN_OUT)
+        } else if at >= size {
+            let out = at - size + 1;
+            (out as f32 / after as f32, size - 1 - (out - 1) / DRAWN_OUT)
+        } else {
+            (0., at)
+        };
+        (out, inside.clamp(0, size - 1) as u32)
+    };
+    let beyond = |(out_x, x): (f32, u32), (out_y, y): (f32, u32)| {
+        let away = out_x.hypot(out_y);
+        if away >= 1. {
+            return [0; 4];
+        }
+        let place = (
+            (x as f32 + 0.5) / width as f32,
+            (y as f32 + 0.5) / height as f32,
+        );
+        // Which two copies are between them as soft as this.
+        let softness = (1. - (1. - away).powi(3)) * copies.len() as f32;
+        let level = (softness as usize).min(copies.len());
+        let part = softness - level as f32;
+        let of = |level: usize| match level {
+            0 => picture.get_pixel(x, y).0.map(f32::from),
+            level => between(&copies[level.min(copies.len()) - 1], place),
+        };
+        let (sharper, softer) = (of(level), of(level + 1));
+        let mut pixel: [f32; 4] =
+            std::array::from_fn(|i| sharper[i] + (softer[i] - sharper[i]) * part);
+        pixel[3] *= 1. - smooth(away);
+        pixel.map(|channel| channel.round() as u8)
+    };
+    let mut out =
+        image::RgbaImage::new(width + around.sides * 2, height + around.top + around.foot);
+    let across = out.width() as usize * 4;
+    let own = around.sides as usize * 4..(around.sides + width) as usize * 4;
+    let draw = |at: u32, row: &mut [u8]| {
+        let down = fold(at, around.top, height, around.foot);
+        let beside = down.0 == 0.;
+        if beside {
+            let from = down.1 as usize * own.len();
+            row[own.clone()].copy_from_slice(&picture.as_raw()[from..from + own.len()]);
+        }
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if !(beside && own.contains(&(x * 4))) {
+                *pixel = beyond(fold(x as u32, around.sides, width, around.sides), down);
+            }
+        }
+    };
+    // A banner's foot is close to a million pixels, and the page waits for it. The rows are dealt
+    // out one by one, since those of the picture itself are only copied.
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+    let mut dealt: Vec<Vec<(u32, &mut [u8])>> = (0..workers).map(|_| Vec::new()).collect();
+    for (at, row) in out.chunks_exact_mut(across).enumerate() {
+        dealt[at % workers].push((at as u32, row));
+    }
+    std::thread::scope(|scope| {
+        for rows in dealt {
+            scope.spawn(|| rows.into_iter().for_each(|(at, row)| draw(at, row)));
+        }
+    });
+    out
+}
+
+/// A copy of about 256 pixels along the shorter side, and at most half the picture's size.
+fn reduced(picture: &image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = picture.dimensions();
+    let step = (width.min(height) / 256).max(2);
+    // Four of the pixels each stands for are enough, as it is blurred next.
+    let near = |at: u32, size: u32| {
+        let from = at * step;
+        [from, from + step / 2].map(|at| at.min(size - 1))
+    };
+    let size = |edge: u32| (edge / step).max(1);
+    image::RgbaImage::from_fn(size(width), size(height), |x, y| {
+        let mut sum = [0u32; 4];
+        for y in near(y, height) {
+            for x in near(x, width) {
+                let pixel = picture.get_pixel(x, y).0;
+                for (sum, channel) in sum.iter_mut().zip(pixel) {
+                    *sum += u32::from(channel);
+                }
+            }
+        }
+        image::Rgba(sum.map(|sum| (sum / 4) as u8))
+    })
+}
+
+/// A picture's colour at a place from 0 to 1, between its pixels.
+fn between(picture: &image::RgbaImage, (x, y): (f32, f32)) -> [f32; 4] {
+    let (width, height) = picture.dimensions();
+    let near = |at: f32, size: u32| {
+        let at = (at * size as f32 - 0.5).clamp(0., (size - 1) as f32);
+        let first = at as u32;
+        (first, (first + 1).min(size - 1), at.fract())
+    };
+    let (left, right, across) = near(x, width);
+    let (top, bottom, down) = near(y, height);
+    let at = |x, y| picture.get_pixel(x, y).0.map(f32::from);
+    let corners = [
+        at(left, top),
+        at(right, top),
+        at(left, bottom),
+        at(right, bottom),
+    ];
+    std::array::from_fn(|i| {
+        let [a, b, c, d] = corners.map(|corner| corner[i]);
+        let (upper, lower) = (a + (b - a) * across, c + (d - c) * across);
+        upper + (lower - upper) * down
+    })
+}
+
+/// Darkens a banner towards its foot, at the row `foot`, and past it, for the white words there.
+/// Faces are in its upper part, which stays as it is.
+fn shaded(mut picture: image::RgbaImage, foot: u32) -> image::RgbaImage {
+    let across = picture.width() as usize * 4;
+    for (y, row) in picture.chunks_exact_mut(across).enumerate() {
+        let light = 1. - 0.5 * smooth((y as f32 / foot as f32 - 0.3) / 0.55);
+        if light >= 1. {
+            continue;
+        }
+        let darker: [u8; 256] =
+            std::array::from_fn(|channel| (channel as f32 * light).round() as u8);
+        for pixel in row.as_chunks_mut::<4>().0 {
+            for channel in &mut pixel[..3] {
+                *channel = darker[usize::from(*channel)];
+            }
+        }
+    }
+    picture
+}
+
+/// How far in from its edges a picture fades, as parts of its shorter side.
+#[derive(Clone, Copy)]
+struct Fade {
+    /// Where the corners begin to round.
+    radius: f32,
+    /// How wide the change is, and how much wider where the picture is dark.
+    feather: f32,
+    dark: f32,
+}
+
+const WIDE: Fade = Fade {
+    radius: 0.28,
+    feather: 0.2,
+    dark: 0.075,
+};
+/// Black artwork already matches the entire backdrop. A narrow blend keeps lettering near the
+/// perimeter legible while hiding compression noise at the edge.
+const BLACK: Fade = Fade {
+    radius: 0.08,
+    feather: 0.05,
+    dark: 0.,
+};
 
 /// Only soften the perimeter. Measure both axes in pixels so that a wide frame and a portrait
 /// fade equally on all four sides. Start earlier in the corners to avoid a square outline.
-fn dissolved(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    black_border: bool,
-) -> Option<image::RgbaImage> {
-    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
-    let mut picture = if width.max(height) > LONGEST {
-        let scale = LONGEST as f32 / width.max(height) as f32;
-        let resized = |edge: u32| ((edge as f32 * scale).round() as u32).max(1);
-        image::imageops::resize(
-            &source,
-            resized(width),
-            resized(height),
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        image::RgbaImage::from_raw(width, height, pixels.to_vec())?
-    };
+fn dissolved(pixels: &[u8], width: u32, height: u32, fade: Fade) -> Option<image::RgbaImage> {
+    let mut picture = bounded(pixels, width, height, LONGEST)?;
     let (width, height) = picture.dimensions();
     let short = width.min(height) as f32;
-    // Black artwork already matches the entire backdrop. A narrow blend keeps lettering
-    // near the perimeter legible while hiding compression noise at the edge.
-    let radius = if black_border { 0.08 } else { 0.28 } * short;
+    let radius = fade.radius * short;
     let edge = |i: u32, size: u32| (radius - i.min(size - 1 - i) as f32).max(0.);
     for (x, y, pixel) in picture.enumerate_pixels_mut() {
         let dx = edge(x, width);
@@ -300,12 +731,7 @@ fn dissolved(
         // light details such as lettering printed close to the edge.
         let brightest = pixel[0].max(pixel[1]).max(pixel[2]);
         let dark = (1. - f32::from(brightest) / 64.).max(0.);
-        let fade = if black_border {
-            0.05
-        } else {
-            0.20 + 0.075 * dark
-        };
-        let feather = (short * fade).max(1.);
+        let feather = (short * (fade.feather + fade.dark * dark)).max(1.);
         let t = (distance / feather).clamp(0., 1.);
         let alpha = t * t * (3. - 2. * t);
         pixel[3] = (pixel[3] as f32 * alpha).round() as u8;
@@ -317,10 +743,166 @@ fn dissolved(
 mod tests {
     use super::*;
 
+    /// A page showing the picture at an address.
+    struct Page {
+        art: Bleed,
+        wanted: (Option<&'static str>, Cut),
+    }
+
+    impl gpui::Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (url, cut) = self.wanted;
+            self.art.show(url, cut, |page| &mut page.art, window, cx);
+            self.art.picture((gpui::px(100.), gpui::px(100.)))
+        }
+    }
+
+    #[gpui::test]
+    fn an_album_cover_is_never_left_where_an_artist_s_banner_goes(cx: &mut gpui::TestAppContext) {
+        const COVER: &str = "https://lh3.googleusercontent.com/cover=w544-h544";
+        const BANNER: &str = "https://lh3.googleusercontent.com/banner=w2880-h1200";
+        cx.update(|cx| cx.set_global(Theme::new(true)));
+        let cover = RenderImage::new(vec![image::Frame::new(busy(64, 64))]);
+        let (page, cx) = cx.add_window_view(|_, _| Page {
+            art: Bleed {
+                url: sized_artwork_url(COVER, LONGEST_ON_PAGE),
+                cut: Cut::Whole,
+                now: bake(&cover, Cut::Whole).map(|(pictures, _)| pictures),
+                ..Default::default()
+            },
+            wanted: (Some(COVER), Cut::Whole),
+        });
+        page.read_with(cx, |page, _| assert!(page.art.now.is_some()));
+        // The artist is asked for, and the cover starts to leave.
+        page.update(cx, |page, cx| {
+            page.wanted = (None, Cut::Whole);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| assert!(page.art.before.is_some()));
+        // The artist arrives before it has left.
+        page.update(cx, |page, cx| {
+            page.wanted = (Some(BANNER), Cut::Foot);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.now.is_none() && page.art.before.is_none());
+        });
+    }
+
+    impl Bleed {
+        /// One that holds a picture already.
+        pub fn holding(cut: Cut) -> Self {
+            let cover = RenderImage::new(vec![image::Frame::new(busy(64, 64))]);
+            Self {
+                url: Some("https://lh3.googleusercontent.com/cover".into()),
+                cut,
+                now: bake(&cover, cut).map(|(pictures, _)| pictures),
+                part: 1.,
+                ..Default::default()
+            }
+        }
+
+        /// Which colours are held.
+        pub fn field_ids(&self) -> [Option<gpui::ImageId>; 2] {
+            self.fields
+                .each_ref()
+                .map(|field| field.as_ref().map(|field| field.picture.id))
+        }
+    }
+
+    /// Every pixel different from its neighbours.
+    fn busy(width: u32, height: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90, 255])
+        })
+    }
+
+    #[test]
+    fn a_cover_on_a_page_is_kept_whole_and_carried_on_past_its_edges() {
+        let cover = busy(100, 100);
+        let around = Around {
+            sides: 24,
+            top: 24,
+            foot: 24,
+        };
+        let out = carried(&cover, around);
+        assert_eq!(out.dimensions(), (148, 148));
+        for (x, y, pixel) in cover.enumerate_pixels() {
+            assert_eq!(out.get_pixel(x + 24, y + 24), pixel);
+        }
+        for i in 0..148 {
+            for (x, y) in [(i, 0), (0, i), (147, i), (i, 147)] {
+                assert!(out.get_pixel(x, y)[3] < 3, "{x} {y}");
+            }
+        }
+        // Nothing breaks off at the edge, and it only fades from there.
+        assert!(out.get_pixel(23, 74)[3] > 245);
+        assert!((1..24).all(|x| out.get_pixel(x, 74)[3] >= out.get_pixel(x - 1, 74)[3]));
+        // The corners are rounded.
+        assert_eq!(out.get_pixel(5, 5)[3], 0);
+    }
+
+    #[test]
+    fn a_frame_around_a_cover_is_not_seen_twice() {
+        let framed = image::RgbaImage::from_fn(200, 200, |x, y| {
+            let frame = x.min(y).min(199 - x).min(199 - y) < 12;
+            image::Rgba(if frame {
+                [230, 230, 230, 255]
+            } else {
+                [20, 20, 20, 255]
+            })
+        });
+        let around = Around {
+            sides: 48,
+            top: 48,
+            foot: 48,
+        };
+        let out = carried(&framed, around);
+        // Where a mirror would have the inside again, near enough to still be seen.
+        assert!((20..48).all(|x| out.get_pixel(x, 148)[0] > 120));
+    }
+
+    #[test]
+    fn a_plain_cover_carries_on_in_its_own_colour() {
+        let plain = image::RgbaImage::from_pixel(60, 40, image::Rgba([40, 80, 120, 255]));
+        let around = Around {
+            sides: 9,
+            top: 9,
+            foot: 9,
+        };
+        let out = carried(&plain, around);
+        assert!(out
+            .pixels()
+            .filter(|pixel| pixel[3] > 0)
+            .all(|pixel| pixel.0[..3] == [40, 80, 120]));
+    }
+
+    #[test]
+    fn a_banner_carries_on_past_its_foot_alone() {
+        let banner = image::RgbaImage::from_pixel(48, 100, image::Rgba([200, 200, 200, 255]));
+        let around = Around {
+            foot: 24,
+            ..Default::default()
+        };
+        let out = shaded(carried(&banner, around), 100);
+        assert_eq!(out.dimensions(), (48, 124));
+        for x in [0, 24, 47] {
+            assert_eq!(out.get_pixel(x, 0).0, [200, 200, 200, 255]);
+            assert_eq!(out.get_pixel(x, 30).0, [200, 200, 200, 255]);
+            assert_eq!(out.get_pixel(x, 99)[3], 255);
+            assert!(out.get_pixel(x, 123)[3] < 3);
+            // Dark enough for the name, and no lighter below it.
+            assert!(out.get_pixel(x, 75)[0] < 125);
+            assert_eq!(out.get_pixel(x, 110)[0], 100);
+        }
+    }
+
     #[test]
     fn the_center_stays_sharp_and_only_the_perimeter_dissolves() {
         let cover = [40, 80, 120, 255].repeat(200 * 200);
-        let out = dissolved(&cover, 200, 200, false).unwrap();
+        let out = dissolved(&cover, 200, 200, WIDE).unwrap();
         let (width, height) = out.dimensions();
         assert_eq!((width, height), (200, 200));
         let at = |x, y| out.get_pixel(x, y).0;
@@ -345,15 +927,15 @@ mod tests {
         let mut data = [0, 0, 0, 255].repeat(100 * 100);
         data[(50 * 100 + 20) * 4] = 200;
         data[(50 * 100 + 50) * 4 + 3] = 120;
-        let out = dissolved(&data, 100, 100, false).unwrap();
+        let out = dissolved(&data, 100, 100, WIDE).unwrap();
         assert!(out.get_pixel(79, 50)[3] < 220);
         assert_eq!(out.get_pixel(20, 50)[3], 255);
         assert_eq!(out.get_pixel(50, 50)[3], 120);
         data[(50 * 100 + 6) * 4] = 200;
-        let black = dissolved(&data, 100, 100, true).unwrap();
+        let black = dissolved(&data, 100, 100, BLACK).unwrap();
         assert_eq!(black.get_pixel(6, 50)[3], 255);
         assert_eq!(black.get_pixel(0, 50)[3], 0);
-        assert!(dissolved(&[0; 4], 9, 9, false).is_none());
+        assert!(dissolved(&[0; 4], 9, 9, WIDE).is_none());
     }
 
     #[test]
@@ -361,14 +943,14 @@ mod tests {
         let mut tall = [9, 9, 9, 255].repeat(100 * 300);
         tall[(12 * 100 + 50) * 4] = 200;
         tall[(287 * 100 + 50) * 4] = 230;
-        let out = dissolved(&tall, 100, 300, false).unwrap();
+        let out = dissolved(&tall, 100, 300, WIDE).unwrap();
         let (width, height) = out.dimensions();
         assert_eq!((width, height), (100, 300));
         assert_eq!(out.get_pixel(50, 12)[0], 200);
         assert_eq!(out.get_pixel(50, 287)[0], 230);
         let cover = [9, 9, 9, 255].repeat(1920 * 1080);
         for (w, h) in [(1920, 1080), (1080, 1920)] {
-            let out = dissolved(&cover, w, h, false).unwrap();
+            let out = dissolved(&cover, w, h, WIDE).unwrap();
             let (width, height) = out.dimensions();
             assert_eq!(width.max(height), LONGEST);
             assert_eq!(width.min(height), 608);

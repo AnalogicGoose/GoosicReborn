@@ -9,7 +9,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App};
+use gpui::App;
 
 const LOOK_EVERY: Duration = Duration::from_millis(700);
 /// Longer than an update takes to hand over from the copy it replaces.
@@ -81,20 +81,14 @@ fn hold_in(folder: &Path, wait: Duration) -> Option<Option<Held>> {
     }
 }
 
-/// Brings `window` forward whenever another copy asks.
-pub fn answer(held: Held, window: AnyWindowHandle, cx: &mut App) {
+/// Runs `on_show` whenever another copy asks.
+pub fn answer(held: Held, on_show: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(LOOK_EVERY).await;
         if !held.asked() {
             continue;
         }
-        let shown = window.update(cx, |_, window, cx| {
-            window.activate_window();
-            cx.activate(true);
-        });
-        if shown.is_err() {
-            return;
-        }
+        cx.update(|cx| on_show(cx));
     })
     .detach();
 }
@@ -127,13 +121,15 @@ mod tests {
         let folder = folder("answering");
         let first = hold_in(&folder, WAIT).unwrap().unwrap();
         let request = first.request.clone();
-        let window = cx.add_window(|_, _| gpui::Empty);
-        cx.update(|cx| answer(first, window.into(), cx));
-        for _ in 0..2 {
+        let shown = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = shown.clone();
+        cx.update(|cx| answer(first, move |_| count.set(count.get() + 1), cx));
+        for expected in 1..=2 {
             std::fs::write(&request, []).unwrap();
             cx.executor().advance_clock(LOOK_EVERY * 2);
             cx.run_until_parked();
             assert!(!request.exists());
+            assert_eq!(shown.get(), expected);
             assert!(hold_in(&folder, Duration::ZERO).is_none());
             let _ = std::fs::remove_file(&request);
         }

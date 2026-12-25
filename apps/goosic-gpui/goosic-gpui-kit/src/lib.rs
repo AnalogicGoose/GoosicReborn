@@ -50,7 +50,7 @@ pub use components::{
 };
 pub use glass::glass_surface;
 pub use icons::{icon, Assets, Icon};
-pub use keys::{focus_navigation, focus_region, init};
+pub use keys::{focus_navigation, focus_region, init, song_has_focus};
 pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;

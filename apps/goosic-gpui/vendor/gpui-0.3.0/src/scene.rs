@@ -98,6 +98,23 @@ impl Scene {
             .collect()
     }
 
+    /// Whether a glass about to be painted belongs to a button that scrolls with the page: one
+    /// painted before any other glass. It is part of the page then, and drawn as such on every
+    /// system. Of the platform's glass, a view would follow the page a frame late, and with one in
+    /// the page, whatever scrolls beneath the glass over the page would lie in a layer of its own or
+    /// not from one frame to the next, and that glass would be taken down and put up again each
+    /// time, which is seen.
+    pub fn is_button_in_page(
+        &self,
+        shape: Bounds<ScaledPixels>,
+        button: bool,
+        scale: f32,
+    ) -> bool {
+        let small = ScaledPixels(SMALL_GLASS * scale);
+        (button || shape.size.width <= small && shape.size.height <= small)
+            && self.glasses.is_empty()
+    }
+
     /// Whether anything painted after `from` and before `to` shows within `area`.
     fn covers(&self, area: Bounds<ScaledPixels>, from: DrawOrder, to: DrawOrder) -> bool {
         macro_rules! any {
@@ -531,6 +548,9 @@ impl PrimitiveKind {
             Self::MonochromeSprite => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
+            // GOOSIC-SPIKE: overlapping glasses must keep distinct draw orders so each samples the
+            // glass painted beneath it instead of sharing one blur pass.
+            Self::Glass => Self::NativeView,
             kind => kind,
         }
     }
@@ -1289,6 +1309,8 @@ pub struct GlassParams {
     pub ambient_reflection: f32,
     pub interaction: f32,
     pub detail: f32,
+    /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
+    pub button: bool,
     pub sidebar_page: Option<[f32; 3]>,
     /// How opaque the whole surface is; `paint_glass` sets it from the element's opacity.
     pub opacity: f32,
