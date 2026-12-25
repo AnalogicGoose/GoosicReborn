@@ -29,6 +29,8 @@ pub struct Lyrics {
     pub video_id: Option<String>,
     pub words: Words,
     ticket: u64,
+    /// A correction can be pending while the first answer remains on screen.
+    pending: bool,
     /// The length the page reports for the recording that plays, in whole seconds, and the song
     /// it is for. YouTube Music may play another cut than the catalog row lists, such as a music
     /// video with an intro, and a length off by that intro matches the wrong lyrics.
@@ -43,7 +45,24 @@ impl Lyrics {
         // The ticket stays, so an answer on its way is not taken for a later one.
         self.video_id = None;
         self.words = Words::None;
+        self.pending = false;
         self.asked = None;
+    }
+
+    /// Starts a request. A second look for this same recording replaces usable words only when
+    /// it finds better ones; another song must start with a clean slate.
+    fn begin(&mut self, track: &Track) -> (u64, LyricsQuery) {
+        let lyrics = query(track, self.measured_for(&track.video_id));
+        if self.video_id.as_deref() != Some(track.video_id.as_str())
+            || !matches!(self.words, Words::Found(_))
+        {
+            self.words = Words::Loading;
+        }
+        self.ticket += 1;
+        self.pending = true;
+        self.video_id = Some(track.video_id.clone());
+        self.asked = Some(lyrics.duration_seconds);
+        (self.ticket, lyrics)
     }
 
     fn measured_for(&self, video_id: &str) -> Option<u32> {
@@ -100,21 +119,17 @@ impl ShellState {
         if !again && self.lyrics.video_id.as_deref() == Some(track.video_id.as_str()) {
             return;
         }
-        self.lyrics.ticket += 1;
-        self.lyrics.video_id = Some(track.video_id.clone());
-        self.lyrics.words = Words::Failed;
-        self.lyrics.asked = None;
+        let (ticket, lyrics) = self.lyrics.begin(&track);
         let Some(connection) = &self.connection else {
+            self.lyrics.asked = None;
+            self.lyrics_answered(ticket, LyricsAnswer::Failed);
             return;
         };
-        let (ticket, replies) = (self.lyrics.ticket, connection.replies.clone());
-        let lyrics = query(&track, self.lyrics.measured_for(&track.video_id));
-        self.lyrics.asked = Some(lyrics.duration_seconds);
+        let replies = connection.replies.clone();
         let payload = RequestPayload {
             lyrics: Some(lyrics),
             ..Default::default()
         };
-        self.lyrics.words = Words::Loading;
         connection
             .client
             .send("lyrics.get", payload, move |result| {
@@ -147,6 +162,7 @@ impl ShellState {
         }
         // Whatever is still on its way is not wanted any more.
         self.lyrics.ticket += 1;
+        self.lyrics.pending = false;
         self.lyrics.video_id = Some(video_id.to_owned());
         self.lyrics.words = Words::Found(document.into());
         self.lyrics.asked = None;
@@ -177,11 +193,18 @@ impl ShellState {
     }
 
     pub(super) fn lyrics_answered(&mut self, ticket: u64, answer: LyricsAnswer) -> bool {
-        if ticket != self.lyrics.ticket || self.lyrics.words != Words::Loading {
+        if ticket != self.lyrics.ticket || !std::mem::take(&mut self.lyrics.pending) {
+            return false;
+        }
+        if self.current_track().map(|track| track.video_id.as_str())
+            != self.lyrics.video_id.as_deref()
+        {
             return false;
         }
         self.lyrics.words = match answer {
             LyricsAnswer::Found(document) => Words::Found(document.into()),
+            // No better match: keep the same document and the view's scroll position.
+            _ if matches!(self.lyrics.words, Words::Found(_)) => return false,
             LyricsAnswer::Missing => Words::Missing,
             LyricsAnswer::Failed => Words::Failed,
         };
@@ -200,11 +223,11 @@ mod tests {
     fn track(artist: &str, subtitle: &str, duration: &str) -> Track {
         Track {
             id: "v".into(),
-            title: "Blinding Lights".into(),
+            title: "Fixture song".into(),
             subtitle: subtitle.into(),
             artist: artist.into(),
             artist_id: None,
-            album: "After Hours".into(),
+            album: "Fixture album".into(),
             album_id: None,
             duration: duration.into(),
             video_id: "v".into(),
@@ -212,6 +235,89 @@ mod tests {
             is_video: false,
             thumbnail: None,
         }
+    }
+
+    fn document(line: &str) -> LyricsDocument {
+        LyricsDocument {
+            source: "Fixture".into(),
+            synced: false,
+            lines: vec![goosic_protocol::LyricsLine {
+                at_ms: -1,
+                end_ms: None,
+                text: line.into(),
+                words: vec![],
+            }],
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn losing_the_service_during_a_length_correction_keeps_the_words() {
+        let mut state = ShellState::default();
+        state.play_from_shelf(track("Fixture", "", "3:20"));
+        let original = Words::Found(document("First result").into());
+        state.lyrics.video_id = Some("v".into());
+        state.lyrics.words = original.clone();
+        state.lyrics.asked = Some(Some(200));
+
+        assert!(state.measured_length("v", 212.0));
+        assert_eq!(state.lyrics.words, original);
+        assert!(!state.measured_length("v", 212.0));
+    }
+
+    #[test]
+    fn only_a_successful_correction_replaces_the_visible_document() {
+        let song = track("Fixture", "", "3:20");
+        let mut state = ShellState::default();
+        state.play_from_shelf(song.clone());
+        let (first, query) = state.lyrics.begin(&song);
+        assert_eq!(query.duration_seconds, Some(200));
+        assert_eq!(state.lyrics.words, Words::Loading);
+        assert!(state.lyrics_answered(first, LyricsAnswer::Found(document("Initial row"))));
+        let original = match &state.lyrics.words {
+            Words::Found(shared) => shared.clone(),
+            _ => panic!("first lookup should have words"),
+        };
+        state.lyrics.measured = Some((song.video_id.clone(), 212));
+        for unsuccessful in [LyricsAnswer::Missing, LyricsAnswer::Failed] {
+            let (correction, query) = state.lyrics.begin(&song);
+            assert_eq!(query.duration_seconds, Some(212));
+            assert!(matches!(&state.lyrics.words, Words::Found(doc) if Rc::ptr_eq(doc, &original)));
+            assert!(!state.lyrics_answered(first, LyricsAnswer::Missing));
+            assert!(!state.lyrics_answered(correction, unsuccessful));
+            assert!(matches!(&state.lyrics.words, Words::Found(doc) if Rc::ptr_eq(doc, &original)));
+        }
+        let (last, _) = state.lyrics.begin(&song);
+        let replacement = document("Corrected row");
+        assert!(state.lyrics_answered(last, LyricsAnswer::Found(replacement.clone())));
+        assert_eq!(state.lyrics.words, Words::Found(replacement.into()));
+        assert!(!state.lyrics_answered(last, LyricsAnswer::Failed));
+    }
+
+    #[test]
+    fn a_correction_cannot_replace_an_import_or_another_songs_words() {
+        let song = track("Fixture", "", "3:20");
+        let mut state = ShellState::default();
+        state.play_from_shelf(song.clone());
+        let (initial, _) = state.lyrics.begin(&song);
+        assert!(state.lyrics_answered(initial, LyricsAnswer::Found(document("Initial row"))));
+        let (correction, _) = state.lyrics.begin(&song);
+        let imported = document("User fixture");
+        assert!(state.import_lyrics(&song.video_id, imported.clone()));
+        assert!(!state.lyrics_answered(correction, LyricsAnswer::Found(document("Late match"))));
+        assert!(!state.measured_length(&song.video_id, 212.0));
+        assert_eq!(state.lyrics.words, Words::Found(imported.into()));
+
+        let other = Track {
+            video_id: "other".into(),
+            ..song
+        };
+        state.play_from_shelf(other.clone());
+        let (next, _) = state.lyrics.begin(&other);
+        assert_eq!(state.lyrics.words, Words::Loading);
+        assert!(!state.lyrics_answered(correction, LyricsAnswer::Found(document("Earlier track"))));
+        assert!(state.lyrics_answered(next, LyricsAnswer::Missing));
+        assert_eq!(state.lyrics.words, Words::Missing);
     }
 
     #[test]
