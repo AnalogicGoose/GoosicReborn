@@ -1,0 +1,70 @@
+name: Christmas screenshots
+on:
+    push:
+        branches: ['test-build/christmas-winui']
+permissions:
+    contents: read
+jobs:
+    shot:
+        runs-on: windows-latest
+        timeout-minutes: 25
+        steps:
+            -   uses: actions/checkout@v7
+            -   uses: dtolnay/rust-toolchain@stable
+            -   uses: Swatinem/rust-cache@v2
+                with:
+                    save-if: false
+            -   uses: actions/setup-dotnet@v6
+                with:
+                    dotnet-version: '9.0.x'
+            -   run: cargo build -p goosic-service
+            -   run: dotnet build apps/goosic-windows/Goosic.Windows -c Debug -p:Platform=x64
+            -   run: dotnet test apps/goosic-windows/Goosic.Windows.Tests/Goosic.Windows.Tests.csproj
+            -   name: Open it and look
+                shell: pwsh
+                run: |
+                    Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+                    New-Item -ItemType Directory shots | Out-Null
+                    function Shot($n) {
+                        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                        $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                        $g = [System.Drawing.Graphics]::FromImage($i)
+                        $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                        $i.Save("$pwd/shots/$n.png"); $g.Dispose(); $i.Dispose()
+                    }
+                    function Same($a, $b) { (Get-FileHash "shots/$a.png").Hash -eq (Get-FileHash "shots/$b.png").Hash }
+                    $prefs = "$env:LOCALAPPDATA/Goosic/windows-shell.json"
+                    function Prefs { if (Test-Path $prefs) { Get-Content $prefs } else { '(none)' } }
+                    $env:GOOSIC_SERVICE_PATH = "$pwd/target/debug/goosic-service.exe"
+                    $env:GOOSIC_TODAY = '2026-12-25'
+                    $exe = (Get-ChildItem -Recurse apps/goosic-windows/Goosic.Windows/bin -Filter Goosic.Windows.exe | Select-Object -First 1).FullName
+                    $exe
+                    $shell = New-Object -ComObject WScript.Shell
+                    function Open($n, $theme) {
+                        $env:GOOSIC_THEME = $theme
+                        $script:p = Start-Process $exe -PassThru
+                        Start-Sleep 14
+                        $shell.AppActivate($p.Id) | Out-Null
+                        Start-Sleep 4
+                        Shot $n
+                        "$n exited: $($p.HasExited) prefs: $(Prefs)"
+                    }
+                    Open 'first' 'Light'
+                    Start-Sleep 2; Shot 'first-later'
+                    "moving between shots: $(-not (Same 'first' 'first-later'))"
+                    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 2; Shot 'after-escape'
+                    Stop-Process -Id $p.Id -Force; Start-Sleep 2
+                    Open 'second-launch' 'Dark'
+                    Stop-Process -Id $p.Id -Force; Start-Sleep 2
+                    Set-Content $prefs '{"efficiencyMode":true,"window":{"X":40,"Y":40,"Width":640,"Height":640,"Maximized":false,"SidebarHidden":false}}'
+                    Open 'narrow-still' 'Dark'
+                    Start-Sleep 2; Shot 'narrow-still-later'
+                    "still when efficiency mode is on: $(Same 'narrow-still' 'narrow-still-later')"
+                    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2; Shot 'after-return'
+                    Stop-Process -Id $p.Id -Force
+                    Get-Content "$env:LOCALAPPDATA/Goosic/*.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'christmas|fail|exception' | Select-Object -Last 20
+            -   uses: actions/upload-artifact@v4
+                if: always()
+                with:
+                    name: shots
+                    path: shots
