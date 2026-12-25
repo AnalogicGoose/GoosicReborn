@@ -61,6 +61,40 @@ impl Clock {
         motion::display_position(self.from, elapsed, self.frozen, self.rate)
     }
 
+    /// When the column next needs to draw without a fresh player sample.
+    fn next_tick(
+        &self,
+        document: &LyricsDocument,
+        now: Instant,
+        sweep: Option<Duration>,
+    ) -> Option<Duration> {
+        if self.frozen || !document.synced {
+            return None;
+        }
+        // A new sample, not another render, extends the clock's one-second horizon.
+        let limit = Duration::from_secs_f64(motion::INTERPOLATION_LIMIT_SECONDS);
+        let left = limit.saturating_sub(now.saturating_duration_since(self.at));
+        if left.is_zero() {
+            return None;
+        }
+        if let Some(frame) = sweep {
+            return Some(frame.min(left));
+        }
+
+        let ms = self.seconds(now) * 1000.;
+        let next = motion::upcoming_changes(&document.lines, true, ms.round() as i64, self.rate)
+            .into_iter()
+            .next()?;
+        let last = (self.seconds(self.at + limit) * 1000.).round() as i64;
+        if next > last {
+            return None;
+        }
+        // Lyric timestamps are media time. A clock slewing toward its last sample needs
+        // a correspondingly shorter or longer wall timer.
+        let wait = Duration::from_secs_f64((next as f64 - ms) / (1000. * self.rate));
+        Some(wait.max(Duration::from_millis(1)).min(left))
+    }
+
     fn hear(&mut self, position: f64, running: bool, now: Instant) {
         if self.heard == (position, running) {
             return;
@@ -316,26 +350,17 @@ impl LyricsView {
                 resting && motion::interlude_after(lines, synced, index).is_some()
                     || motion::empty_line(lines, synced, index).is_some()
             });
-        self.tick = None;
-        if synced && !self.clock.frozen {
-            let wait = if (sweeping || interlude) && !still {
-                Some(if theme.performance {
-                    PLAIN_SWEEP
-                } else {
-                    SWEEP
-                })
-            } else {
-                motion::upcoming_changes(lines, synced, whole, self.clock.rate)
-                    .first()
-                    .map(|next| Duration::from_millis((next - whole).max(1) as u64))
-            };
-            self.tick = wait.map(|wait| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                })
-            });
-        }
+        let sweep = ((sweeping || interlude) && !still).then_some(if theme.performance {
+            PLAIN_SWEEP
+        } else {
+            SWEEP
+        });
+        self.tick = self.clock.next_tick(document, now, sweep).map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
 
         let (top, bottom) = motion::padding(
             f32::from(self.scroll.bounds().size.height).into(),
@@ -686,6 +711,117 @@ impl Render for LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn boundary(at_ms: i64) -> LyricsDocument {
+        LyricsDocument {
+            source: "Fixture".into(),
+            synced: true,
+            truncated: false,
+            lines: vec![goosic_protocol::LyricsLine {
+                at_ms,
+                end_ms: None,
+                text: "Fixture row".into(),
+                words: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn without_fresh_samples_the_column_only_schedules_reachable_changes() {
+        let mut clock = Clock::new();
+        let start = Instant::now();
+        clock.hear(10., true, start);
+        let elapsed = |ms| start + Duration::from_millis(ms);
+        // The clock ends at 11.000. A line at 11.001 must not wake it every millisecond.
+        assert_eq!(clock.next_tick(&boundary(11_001), elapsed(995), None), None);
+        assert_eq!(
+            clock.next_tick(&boundary(11_000), elapsed(995), None),
+            Some(Duration::from_millis(5))
+        );
+        // A timed-word sweep gets a last frame at the cap, then sleeps until another sample.
+        assert_eq!(
+            clock.next_tick(&boundary(10_995), elapsed(995), Some(SWEEP)),
+            Some(Duration::from_millis(5))
+        );
+        assert_eq!(
+            clock.next_tick(&boundary(10_995), elapsed(1000), Some(SWEEP)),
+            None
+        );
+        clock.hear(11., true, elapsed(1000));
+        assert_eq!(
+            clock.next_tick(&boundary(11_100), elapsed(1000), None),
+            Some(Duration::from_millis(100))
+        );
+        clock.hear(11., false, elapsed(1020));
+        assert_eq!(
+            clock.next_tick(&boundary(11_100), elapsed(1021), Some(SWEEP)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn stalled_lyrics_stay_on_the_last_reachable_row_without_a_timer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        state.update(cx, |state, _| {
+            let fixture = goosic_shell_support::catalog::Track {
+                id: "fixture".into(),
+                title: "Fixture".into(),
+                subtitle: String::new(),
+                artist: String::new(),
+                artist_id: None,
+                album: String::new(),
+                album_id: None,
+                duration: String::new(),
+                video_id: "fixture".into(),
+                explicit: false,
+                is_video: false,
+                thumbnail: None,
+            };
+            state.play_from_shelf(fixture);
+            let mut document = boundary(10_000);
+            document.lines.extend(boundary(11_001).lines);
+            assert!(state.import_lyrics("fixture", document));
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
+        view.update(cx, |view, cx| {
+            // One second of clock motion is allowed; the second row is one millisecond beyond it.
+            view.clock
+                .hear(10., true, Instant::now() - Duration::from_secs(3));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.active, Some(0));
+            assert!(
+                view.tick.is_none(),
+                "no wall-clock timer can reach the second row"
+            );
+        });
+    }
+
+    #[test]
+    fn a_line_or_rest_uses_the_slewing_clocks_wall_time() {
+        let start = Instant::now();
+        let mut clock = Clock::new();
+        clock.hear(10., true, start);
+        for (rate, boundary_ms) in [(0.85, 10_850), (1.15, 11_150)] {
+            clock.rate = rate;
+            assert_eq!(
+                clock.next_tick(&boundary(boundary_ms), start, None),
+                Some(Duration::from_secs(1))
+            );
+        }
+    }
 
     #[test]
     fn the_clock_runs_between_samples_and_waits_while_paused() {

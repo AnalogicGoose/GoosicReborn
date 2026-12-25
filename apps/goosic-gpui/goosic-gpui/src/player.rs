@@ -927,9 +927,9 @@ impl Player {
             requested_at: Instant::now(),
         });
         self.place.move_to(position);
-        // A near-threshold stall timer from before this seek must not reseek back to the old spot.
+        // Forget the old spot's timer, not the retries already spent on this song and lease.
         self.watch.reset();
-        self.recovery.reset();
+        self.recovery.clear_stall();
         cx.notify();
     }
 
@@ -1332,7 +1332,13 @@ impl Player {
                 outcome,
             } if Some(generation) == self.generation => match outcome {
                 Moved::Ended if self.end.page_ended(true) => self.ended(cx),
-                Moved::Refused => self.refused(cx),
+                // An early switch the host cannot adopt is a refusal without waiting for the
+                // start deadline. It must spend the same refusal budget as that deadline.
+                Moved::Refused => match self.start.refused_track() {
+                    StartStep::Skip => self.refused(cx),
+                    StartStep::Keep(problem) => self.keep(problem.message(), cx),
+                    _ => unreachable!("a refused track either skips or keeps its place"),
+                },
                 Moved::Ended => {}
             },
             Event::Error {
@@ -1899,6 +1905,68 @@ mod tests {
         kept_on(&state, &player, "s2", StartProblem::WouldNotPlay, cx);
     }
 
+    /// An early switch to an unrelated recording (or too many substitute versions) is a refusal
+    /// just like a timed-out start. It may arrive before any sample from the requested song.
+    fn page_refused(player: &Entity<Player>, cx: &mut gpui::TestAppContext) {
+        player.update(cx, |player, cx| {
+            let generation = player.generation.expect("a current lease");
+            player.hear(
+                Heard::Event(Event::MovedOn {
+                    generation,
+                    outcome: Moved::Refused,
+                }),
+                cx,
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn explicit_page_refusals_do_not_drain_the_queue(cx: &mut gpui::TestAppContext) {
+        let (state, player) = queue_of(&["s0", "s1", "s2", "s3"], cx);
+        for next in ["s1", "s2"] {
+            page_refused(&player, cx);
+            assert_eq!(carry_out(&state, &player, cx), [next]);
+        }
+        page_refused(&player, cx);
+        assert!(carry_out(&state, &player, cx).is_empty());
+        kept_on(&state, &player, "s2", StartProblem::WouldNotPlay, cx);
+    }
+
+    #[gpui::test]
+    fn explicit_and_timed_out_refusals_share_the_same_limit(cx: &mut gpui::TestAppContext) {
+        let (state, player) = queue_of(&["s0", "s1", "s2", "s3"], cx);
+        page_refused(&player, cx);
+        assert_eq!(carry_out(&state, &player, cx), ["s1"]);
+        pass(&player, 24, Some(at("paused", 0.)), cx);
+        assert_eq!(carry_out(&state, &player, cx), ["s2"]);
+        page_refused(&player, cx);
+        assert!(carry_out(&state, &player, cx).is_empty());
+        kept_on(&state, &player, "s2", StartProblem::WouldNotPlay, cx);
+    }
+
+    #[gpui::test]
+    fn a_real_start_clears_the_explicit_refusal_count(cx: &mut gpui::TestAppContext) {
+        let (state, player) = queue_of(&["s0", "s1", "s2", "s3", "s4"], cx);
+        for _ in 0..2 {
+            page_refused(&player, cx);
+            assert_eq!(carry_out(&state, &player, cx).len(), 1);
+        }
+        report(&player, at("playing", 0.5), cx);
+        player.update(cx, |player, cx| {
+            let generation = player.generation.expect("a current lease");
+            player.hear(
+                Heard::Event(Event::MovedOn {
+                    generation,
+                    outcome: Moved::Ended,
+                }),
+                cx,
+            );
+        });
+        assert_eq!(carry_out(&state, &player, cx), ["s3"]);
+        page_refused(&player, cx);
+        assert_eq!(carry_out(&state, &player, cx), ["s4"]);
+    }
+
     /// A page may take longer to arrive than a song may take to start.
     #[gpui::test]
     fn a_page_that_takes_long_to_arrive_is_let_play(cx: &mut gpui::TestAppContext) {
@@ -2239,6 +2307,45 @@ mod tests {
         });
         // Play is a new wish, from where the song was.
         assert_eq!(loaded_at(&press_play(&player, cx)), Some(40.));
+    }
+
+    /// A timeline or lyric seek in the same song is not a new lease or a request to retry playback.
+    #[gpui::test]
+    fn a_manual_seek_between_page_losses_does_not_grant_another_reload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, player) = queue_of(&["s0", "s1"], cx);
+        told(&player, cx);
+        pass(&player, 2, Some(at("playing", 30.)), cx);
+        pass(&player, 16, None, cx);
+        assert_eq!(loaded_at(&told(&player, cx)), Some(30.));
+        pass(&player, 2, Some(at("playing", 31.)), cx);
+        let generation = player.read_with(cx, |player, _| player.generation.unwrap());
+        player.update(cx, |player, cx| player.seek(80., cx));
+        assert_eq!(
+            told(&player, cx),
+            [Command::Seek {
+                generation,
+                position: 80.
+            }]
+        );
+        pass(&player, 2, Some(at("playing", 81.)), cx);
+        pass(&player, 16, None, cx);
+        assert_eq!(
+            loaded_at(&told(&player, cx)),
+            None,
+            "a seek extended this lease's retry budget"
+        );
+        assert_eq!(carry_out(&state, &player, cx), Vec::<String>::new());
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.problem.as_deref(),
+                Some(PlaybackInterruption::Stalled.message(false))
+            );
+            assert!(!player.is_playing() && !player.is_loading());
+        });
+        // An explicit Play, unlike a seek, may bring the song back from where it stopped.
+        assert_eq!(loaded_at(&press_play(&player, cx)), Some(81.));
     }
 
     /// Paused from the system's own controls, and the page says nothing more before that is noticed.
