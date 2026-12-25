@@ -185,6 +185,36 @@ impl CommandAvailability {
     }
 }
 
+/// Explicit transport requests are never a toggle. The host may not have acknowledged the
+/// previous listener intent yet, so even a confirmed sample cannot reverse it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportAction {
+    Play,
+    Pause,
+}
+
+pub fn explicit_transport(
+    command: MediaCommand,
+    available: CommandAvailability,
+    confirmed: MediaPlaybackState,
+    listener_paused: bool,
+    pending: bool,
+) -> Option<TransportAction> {
+    if pending || !available.allows(command) {
+        return None;
+    }
+    match (command, confirmed) {
+        (MediaCommand::Play | MediaCommand::TogglePlayPause, MediaPlaybackState::Paused) => {
+            Some(TransportAction::Play)
+        }
+        (
+            MediaCommand::Pause | MediaCommand::Stop | MediaCommand::TogglePlayPause,
+            MediaPlaybackState::Playing,
+        ) if !listener_paused => Some(TransportAction::Pause),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +262,70 @@ mod tests {
         MediaCommand::Stop,
         MediaCommand::ChangeVolume,
     ];
+
+    #[test]
+    fn explicit_play_and_pause_do_not_reverse_an_in_flight_intent() {
+        use MediaPlaybackState::{Paused, Playing};
+        use TransportAction::{Pause, Play};
+        let mut playing = snapshot();
+        let can_playing = CommandAvailability::from_snapshot(&playing);
+        assert_eq!(
+            explicit_transport(MediaCommand::Pause, can_playing, Playing, false, false),
+            Some(Pause)
+        );
+        assert_eq!(
+            explicit_transport(MediaCommand::Pause, can_playing, Playing, true, false),
+            None
+        );
+        assert_eq!(
+            explicit_transport(MediaCommand::Play, can_playing, Playing, false, false),
+            None
+        );
+        playing.is_paused = true;
+        let can_paused = CommandAvailability::from_snapshot(&playing);
+        assert_eq!(
+            explicit_transport(MediaCommand::Play, can_paused, Paused, true, false),
+            Some(Play)
+        );
+        assert_eq!(
+            explicit_transport(MediaCommand::Play, can_paused, Paused, false, true),
+            None
+        );
+        assert_eq!(
+            explicit_transport(MediaCommand::Pause, can_paused, Paused, false, false),
+            None
+        );
+        assert_eq!(
+            explicit_transport(MediaCommand::Play, can_paused, Playing, true, false),
+            None
+        );
+        assert_eq!(
+            explicit_transport(
+                MediaCommand::TogglePlayPause,
+                can_paused,
+                Paused,
+                false,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            explicit_transport(
+                MediaCommand::TogglePlayPause,
+                can_paused,
+                Paused,
+                true,
+                false
+            ),
+            Some(Play)
+        );
+        playing.transition = PlaybackTransition::Releasing;
+        let releasing = CommandAvailability::from_snapshot(&playing);
+        assert_eq!(
+            explicit_transport(MediaCommand::Play, releasing, Paused, true, false),
+            None
+        );
+    }
 
     #[test]
     fn the_system_is_told_the_position_again_only_when_its_own_count_is_wrong() {
