@@ -21,7 +21,7 @@ with reduced motion, macOS Low Power Mode or Windows Efficiency mode.
 
 ## What has been checked
 
-On a [foreground Mac](https://github.com/AnalogicGoose/GoosicReborn/actions/runs/51854231532/job/160313976989), the snow moved with Reduce Motion off and held still with it on. The greeting opened automatically, Escape closed it, Settings opened it again, and Return dismissed it. It did not repeat after relaunch.
+On a [foreground Mac using the original native sheet](https://github.com/AnalogicGoose/GoosicReborn/actions/runs/51856805457), the snow moved with Reduce Motion off and held still with it on. The greeting opened automatically, Escape closed it, Settings opened it again, and Return dismissed it. It did not repeat after relaunch.
 
 On the [packaged Windows app](https://github.com/AnalogicGoose/GoosicReborn/actions/runs/51855274347/job/160317343875), the bough, blue ornament and snow were visible in both a 1000×696 light window and a 640×640 dark window. The wide greeting animated; Efficiency mode held the narrow greeting still. Both keyboard dismissals worked and the greeting stayed dismissed after restarting. These checks used clean desktop sessions without an account or music playing.
 
