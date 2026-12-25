@@ -2,6 +2,7 @@
 
 mod archive;
 mod changelog;
+mod christmas;
 mod stage;
 
 use std::rc::Rc;
@@ -37,6 +38,8 @@ pub enum Ask {
     SignOut(String, String),
     WhatsNew,
     Changelog,
+    /// Goosic's own greeting, over the whole window.
+    Christmas,
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
 }
@@ -56,6 +59,7 @@ pub struct Dialog {
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
     stage: crate::bleed::Bleed,
+    greeting: Option<christmas::Greeting>,
     archive_nav_focus: FocusHandle,
     archive_filter_focus: FocusHandle,
     archive_reader_focus: FocusHandle,
@@ -229,6 +233,7 @@ impl Dialog {
                 None,
             )
         });
+        let greeting = matches!(ask, Ask::Christmas).then(Default::default);
         let nav_scroll = ScrollHandle::new();
         if let Some(a) = &archive {
             nav_scroll.scroll_to_item(a.selected);
@@ -242,6 +247,7 @@ impl Dialog {
             nav_scroll,
             archive,
             stage: Default::default(),
+            greeting,
             archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -285,6 +291,11 @@ impl Dialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn ask(&self) -> &Ask {
+        &self.ask
+    }
+
+    #[cfg(test)]
     pub(crate) fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.contains_focused(window, cx)
     }
@@ -301,7 +312,12 @@ impl Dialog {
         let dialog = cx.entity();
         window.defer(cx, move |window, cx| {
             // Its pictures would stay in the window's memory after it.
-            dialog.update(cx, |dialog, cx| dialog.stage.rest(window, cx));
+            dialog.update(cx, |dialog, cx| {
+                dialog.stage.rest(window, cx);
+                if let Some(greeting) = &mut dialog.greeting {
+                    greeting.rest(window, cx);
+                }
+            });
             close(window, cx)
         });
     }
@@ -318,13 +334,13 @@ impl Dialog {
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
+        if !self.ready(cx) || self.leave(cx) {
             return;
         }
         let name = self.name(cx);
         let privacy = PRIVACIES[self.privacy].0;
         match &self.ask {
-            Ask::WhatsNew | Ask::Changelog => {}
+            Ask::WhatsNew | Ask::Changelog | Ask::Christmas => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
@@ -341,7 +357,7 @@ impl Dialog {
                         Ask::Rename(id, _) => state.rename_playlist(id, &name),
                         Ask::Delete(id, title) => state.delete_playlist(id, title),
                         Ask::SignOut(id, _) => state.remove_account(id),
-                        Ask::WhatsNew | Ask::Changelog => Ok(()),
+                        Ask::WhatsNew | Ask::Changelog | Ask::Christmas => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -352,7 +368,20 @@ impl Dialog {
         self.close(window, cx);
     }
 
-    fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The greeting fades before it goes. Every other question is gone at once.
+    fn leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(greeting) = &mut self.greeting else {
+            return false;
+        };
+        greeting.leave();
+        cx.notify();
+        true
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave(cx) {
+            return;
+        }
         #[cfg(not(target_os = "macos"))]
         if let Ask::Update(offer) = &self.ask {
             crate::updater::Updates::dismiss_prompt(offer.build, cx);
@@ -392,13 +421,20 @@ impl Render for Dialog {
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
                 .into_any_element(),
+            Ask::Christmas => self.render_christmas(&theme, window, cx).into_any_element(),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(offer) => self
                 .render_update(offer.clone(), shown, &theme, cx)
                 .into_any_element(),
             _ => self.render_standard(shown, &theme, cx).into_any_element(),
         };
-        let is_changelog = matches!(self.ask, Ask::Changelog);
+        // The Changelog covers most of the page, so the page steps further back. The greeting
+        // covers all of it, and comes and goes in its own time.
+        let (scrim, shown) = match self.ask {
+            Ask::Christmas => (0., 1.),
+            Ask::Changelog => (0.4, shown),
+            _ => (0.28, shown),
+        };
         deferred(
             div()
                 .id("dialog-scrim")
@@ -409,8 +445,7 @@ impl Render for Dialog {
                 .occlude()
                 .flex()
                 .items_center()
-                // The Changelog covers most of the page, so the page steps further back.
-                .bg(gpui::black().opacity(if is_changelog { 0.4 } else { 0.28 }))
+                .bg(gpui::black().opacity(scrim))
                 .justify_center()
                 .opacity(shown)
                 .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
@@ -473,6 +508,7 @@ impl Dialog {
             ),
             Ask::WhatsNew => ("What's New".into(), None, "Done"),
             Ask::Changelog => ("Changelog".into(), None, "Done"),
+            Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
         };
