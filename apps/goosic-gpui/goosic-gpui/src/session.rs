@@ -55,6 +55,8 @@ pub struct Session {
     pub state: Entity<ShellState>,
     pub player: Entity<Player>,
     discord: Presence,
+    on_air: crate::on_air::Output,
+    on_air_account: Option<Option<String>>,
     queue_saved: (u64, Option<u64>),
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
@@ -109,7 +111,6 @@ fn keeps_running_on_close(
 }
 
 impl Session {
-    #[cfg(target_os = "macos")]
     pub fn running(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<Running>().map(|running| running.0.clone())
     }
@@ -136,11 +137,13 @@ impl Session {
         #[cfg(not(target_os = "macos"))]
         let (tray_events, mut tray_rx) = mpsc::unbounded();
 
+        let on_air = crate::on_air::Output::start(cx);
         let entity = cx.new(|cx: &mut Context<Self>| {
             let mut subscriptions = vec![
                 cx.observe(&state, |session, _, cx| session.state_changed(cx)),
                 cx.observe(&player, |session, _, cx| {
                     session.tell_discord(cx);
+                    session.refresh_on_air(cx);
                     #[cfg(target_os = "macos")]
                     session.refresh_menu_bar(cx);
                     #[cfg(not(target_os = "macos"))]
@@ -158,6 +161,7 @@ impl Session {
                     }
                 }),
                 cx.on_app_quit(|session, cx| {
+                    session.on_air.finish(cx);
                     session.save_queue(cx);
                     crate::files::finish();
                     #[cfg(not(target_os = "macos"))]
@@ -177,6 +181,8 @@ impl Session {
                 state: state.clone(),
                 player: player.clone(),
                 discord: Presence::default(),
+                on_air,
+                on_air_account: None,
                 queue_saved: (0, None),
                 saving: None,
                 main: None,
@@ -537,6 +543,7 @@ impl Session {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_on_air(cx);
         let volume = self
             .state
             .read(cx)
@@ -612,6 +619,58 @@ impl Session {
             duration: player.duration(),
         });
         self.discord.show(playing);
+    }
+
+    fn on_air_allowed(&self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        !self.quitting
+            && !state.account_busy()
+            && state.account_metadata_available()
+            && !state.session_expired
+    }
+
+    fn on_air_caption(&self, cx: &App) -> String {
+        let player = self.player.read(cx);
+        let Some(progress) = player.progress else {
+            return String::new();
+        };
+        goosic_shell_support::on_air::caption(
+            player.song.as_ref(),
+            player.is_playing() && !player.is_loading(),
+            progress.advertisement,
+            progress.buffering,
+        )
+    }
+
+    pub fn set_on_air(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let allowed = self.on_air_allowed(cx);
+        let caption = self.on_air_caption(cx);
+        let enabled = enabled && allowed;
+        self.on_air_account = enabled.then(|| {
+            self.state
+                .read(cx)
+                .account()
+                .map(|account| account.id.clone())
+        });
+        self.on_air.set_enabled(enabled, caption, cx);
+    }
+
+    fn refresh_on_air(&mut self, cx: &mut Context<Self>) {
+        let allowed = self.on_air_allowed(cx)
+            && self.on_air_account.as_ref().is_some_and(|account| {
+                *account
+                    == self
+                        .state
+                        .read(cx)
+                        .account()
+                        .map(|active| active.id.clone())
+            });
+        let caption = if allowed && cx.global::<crate::on_air::View>().enabled {
+            self.on_air_caption(cx)
+        } else {
+            String::new()
+        };
+        self.on_air.sync(allowed, caption, cx);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -806,6 +865,103 @@ mod tests {
             is_video: false,
             thumbnail: None,
         }
+    }
+
+    #[gpui::test]
+    fn on_air_follows_accepted_playback_and_does_not_follow_an_account(cx: &mut TestAppContext) {
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        use std::{fs, thread, time::Instant};
+
+        let folder =
+            std::env::temp_dir().join(format!("goosic-session-on-air-{}", uuid::Uuid::new_v4()));
+        let file = folder.join("now-playing.txt");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&file, "Old session").unwrap();
+
+        let session = start(cx);
+        let (state, player) = session.update(cx, |session, cx| {
+            session.on_air = crate::on_air::Output::at(Some(file.clone()), cx);
+            (session.state.clone(), session.player.clone())
+        });
+        let wait_for = |cx: &mut TestAppContext, expected: &str| {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                session.update(cx, |session, cx| session.on_air.drain_reports(cx));
+                let acknowledged = cx.read(|cx| {
+                    let view = cx.global::<crate::on_air::View>();
+                    !view.pending && !view.failed && view.written == expected
+                });
+                if acknowledged && fs::read_to_string(&file).ok().as_deref() == Some(expected) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the output did not reach the requested state"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for(cx, "");
+        state.update(cx, |state, cx| {
+            state.accounts = Some(AccountsSnapshot::default());
+            state.accounts_failed = false;
+            cx.notify();
+        });
+        let mut track = song("synthetic-id");
+        track.title = "Evening Water".into();
+        track.artist = "The Harbor Lights".into();
+        player.update(cx, |player, cx| {
+            player.show(Some(&track), cx);
+            player.accept(1, Progress::at("playing", 1.), cx);
+        });
+        cx.run_until_parked();
+        // Merely listening must not turn on the file.
+        wait_for(cx, "");
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        let send = |cx: &mut TestAppContext, sequence, progress| {
+            player.update(cx, |player, cx| player.accept(sequence, progress, cx));
+            cx.run_until_parked();
+        };
+        send(cx, 2, Progress::at("paused", 2.));
+        wait_for(cx, "");
+        // An old playing sample does not restore a title after the accepted pause.
+        send(cx, 1, Progress::at("playing", 1.));
+        wait_for(cx, "");
+        send(cx, 3, Progress::at("playing", 3.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        let mut advertisement = Progress::at("playing", 4.);
+        advertisement.advertisement = true;
+        send(cx, 4, advertisement);
+        wait_for(cx, "");
+        send(cx, 5, Progress::at("playing", 5.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        session.update(cx, |session, cx| session.set_on_air(false, cx));
+        wait_for(cx, "");
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        // Simulate a new account snapshot even if no preceding busy state was observable.
+        state.update(cx, |state, cx| {
+            state.accounts = Some(AccountsSnapshot {
+                active_account_id: Some("test-account".into()),
+                accounts: vec![AccountSummary {
+                    id: "test-account".into(),
+                    webkit_profile_id: "test-profile".into(),
+                    display_name: "Test Account".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+                epoch: 1,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        session.update(cx, |session, cx| session.on_air.finish(cx));
+        wait_for(cx, "");
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// The window with a song in its player, which `accept` then plays.

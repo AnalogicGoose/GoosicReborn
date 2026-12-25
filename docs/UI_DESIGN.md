@@ -120,13 +120,31 @@ Use platform accessibility sizing when it requires more space. Do not shrink tex
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
 compact arrangement; opening a temporary control must not select a different arrangement.
 
+## Quick Actions
+
+In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens a small, centered
+command palette. The player's More menu also offers Quick Actions. It searches only the names of
+existing app commands, not the catalog, and does not capture keys outside the app. The current
+page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
+move the highlighted available command, Return runs it, and Escape closes the palette and restores
+the original focus. Mouse clicks choose the same command. The palette uses the shared card
+material and neutral selection, with no new playback or account permissions. Timer choices use
+the same mutually exclusive timed/end-of-song/cancel behavior as the player menu.
+
 ## Navigation and account placement
 
 The leading navigation presents Search and Home first, followed by Discover, Library and
 Playlists groups. Discover contains Explore, Charts, Moods & genres and New releases.
 Library exposes Liked Music, Artists, Albums and History. Playlists contains All
 Playlists and account playlist entries with their artwork. Account identity and account actions
-anchor the bottom of navigation. Where Settings opens differs by platform: Windows keeps it as
+anchor the bottom of navigation. The GPUI account menu also exposes Listening Inbox, a small
+local dialog for explicitly kept YouTube Music song, album and playlist links and the listener's
+own labels and notes. The song and collection context menus can prefill only an eligible link;
+they do not keep catalog titles, artwork or any other catalog data. Manual paste is also available.
+Saving or removing a link changes neither the playback queue nor the online library. Opening a
+saved link explicitly hands it to the default browser, whose sign-in is independent. The inbox is
+separate per confirmed WebView profile; when the account is uncertain or changes, the dialog hides
+its data and must be reopened. Renewing or removing a profile erases its old local inbox. Where Settings opens differs by platform: Windows keeps it as
 the last navigation destination, while on macOS it is not a navigation row and opens from the
 account menu and the app menu's Settings command.
 
@@ -272,6 +290,14 @@ pick — start a station from the chosen song (`launch_kind_for` in `goosic-shel
 belong to collection browsing and must not silently change the playback queue. Song counts
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
+
+In GPUI, Album Spine is a quiet read-only strip just above an album’s track list. Segments follow
+the album’s own order and represent duration only when the full album and every length are known.
+A text label identifies the confirmed track; an approximate album-end time appears only while the
+queue exactly matches that complete ordered album, with repeat and shuffle off. Partial lists or
+unknown durations use equal-sized segments and a clear explanation. At narrow widths or for very
+long albums, retain text and the keyboard-accessible track rows instead of squeezing the strip.
+There is no extra playback action or scrubber in the strip.
 
 In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
 fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
@@ -448,6 +474,14 @@ history and playback. Undo remains available for ten seconds and expires on a qu
 or listening-context change. Clearing invalidates pending radio replies so they cannot refill
 the queue. Progress reports do not reorder visible rows.
 
+In GPUI, an ordered queue with at least two upcoming songs offers **Pin & Shuffle**. The
+editor lets listeners mark exact upcoming slots, previews the order of unlocked songs, and
+applies only that preview. Neither selecting a pin nor inspecting the preview plays a song.
+The current track and played history stay put. A changed queue or playing entry invalidates
+the draft; Cancel leaves it untouched. The editor is not offered during ordinary shuffle or
+radio, and the pins disappear when the one-shot edit ends. All three GPUI presentations use
+the same panel and rule.
+
 The queue survives a restart. It comes back positioned on the song the listener was on and
 paused: restoring never plays, and the first sound still waits for the listener and the lease. A
 queue returns only into the account it was built under, with the guest counted as an account of
@@ -598,6 +632,12 @@ Organize by connection/updates, playback, appearance or startup behavior, integr
 advanced diagnostics and accounts as appropriate to actual capability. Do not distribute a
 platform-only setting to another shell as a dead control. Shared settings such as autoplay,
 shuffle, artwork background, explicit filtering, theme and reduced motion keep the same meaning.
+On Air is an explicitly enabled, session-only exception to saved settings. Under Sharing, the
+listener can copy the fixed local text-file path for a reader such as OBS. Its preview reports
+what was actually written: only title and artist on one line, never artwork, lyrics, audio or
+account data. Pausing, advertisements and buffering clear it, and switching accounts disables it.
+File errors remain visible; a hard crash can leave stale text until the next launch.
+
 Defaults, current values and persistence follow the shared model. Settings groups belong to
 the content layer: use native grouped backgrounds or standard materials rather than applying
 Liquid Glass to entire cards of explanatory text.

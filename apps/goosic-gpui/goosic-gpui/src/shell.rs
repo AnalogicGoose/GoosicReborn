@@ -34,6 +34,7 @@ use crate::page_art::{self, Behind, Room};
 use crate::player::Player;
 use crate::player_bar::PlayerBar;
 use crate::queue_panel::QueuePanel;
+use crate::quick_actions::{self, QuickActions};
 use crate::search::{self, Search};
 use crate::session::{Notice, Session};
 use crate::settings;
@@ -81,6 +82,8 @@ pub struct Shell {
     player: Entity<Player>,
     /// What the page was last built from.
     playing: Playing,
+    /// Album pages only rebuild when their visible ordinal or minutes change.
+    album_spine_stamp: Option<(Option<usize>, Option<u64>)>,
     /// The page the scroll position belongs to.
     shown: String,
     /// The picture of the album, playlist or artist on screen.
@@ -95,6 +98,8 @@ pub struct Shell {
     search: Entity<Search>,
     menus: Entity<Menus>,
     dialog: Option<Entity<Dialog>>,
+    quick: Option<Entity<QuickActions>>,
+    quick_return: Option<FocusHandle>,
     full: Entity<FullPlayer>,
     full_open: bool,
     /// What the side panel last showed, drawn while it closes.
@@ -242,7 +247,10 @@ impl Shell {
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
                     && shell.at(cx) == Route::Settings.raw_value();
-                if shell.playing != playing || counted {
+                let stamp = shell.album_spine(cx).map(|spine| spine.display_stamp());
+                let changed_spine = shell.album_spine_stamp != stamp;
+                shell.album_spine_stamp = stamp;
+                if shell.playing != playing || counted || changed_spine {
                     shell.playing = playing;
                     cx.notify();
                 }
@@ -302,6 +310,7 @@ impl Shell {
             state,
             player,
             playing,
+            album_spine_stamp: None,
             shown,
             art: Bleed::default(),
             about_open: false,
@@ -314,6 +323,8 @@ impl Shell {
             search,
             menus,
             dialog: None,
+            quick: None,
+            quick_return: None,
             full,
             full_open: false,
             last_panel: Panel::Lyrics,
@@ -637,6 +648,7 @@ impl Shell {
         if matches!(ask, Ask::NewPlaylist(_)) && !self.state.read(cx).signed_in() {
             return self.say("Sign in to make playlists.".into(), cx);
         }
+        self.finish_quick(None, window, cx);
         let shell = cx.entity().downgrade();
         let close = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |shell, cx| {
@@ -665,7 +677,10 @@ impl Shell {
     fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.dialog {
             Some(dialog) => dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx)),
-            None => self.take_focus(window, cx),
+            None => match &self.quick {
+                Some(quick) => quick.update(cx, |quick, cx| quick.take_focus(window, cx)),
+                None => self.take_focus(window, cx),
+            },
         }
     }
 
@@ -731,7 +746,57 @@ impl Shell {
         .detach();
     }
 
+    fn open_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.menus.read(cx).is_open() || self.quick.is_some() {
+            return;
+        }
+        self.quick_return = window.focused(cx);
+        let shell = cx.entity().downgrade();
+        let finish = Rc::new(move |action, window: &mut Window, cx: &mut gpui::App| {
+            let _ = shell.update(cx, |shell, cx| shell.finish_quick(action, window, cx));
+        });
+        let state = self.state.clone();
+        let player = self.player.clone();
+        self.quick = Some(cx.new(|cx| QuickActions::new(state, player, finish, window, cx)));
+        cx.notify();
+    }
+
+    fn finish_quick(
+        &mut self,
+        action: Option<quick_actions::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick.take().is_none() {
+            return;
+        }
+        if let Some(before) = self.quick_return.take() {
+            window.focus(&before, cx);
+        } else {
+            self.take_focus(window, cx);
+        }
+        cx.notify();
+        // Recheck the live model, then take the same path as the player's own menu and keys.
+        if let Some(action) =
+            action.filter(|a| a.available(&self.state.read(cx), &self.player.read(cx), cx))
+        {
+            match action {
+                quick_actions::Action::Key(key) => self.press(key, window, cx),
+                quick_actions::Action::Sleep(sleep) => {
+                    quick_actions::set_sleep(sleep, &self.state, &self.player, cx)
+                }
+            }
+        }
+    }
+
     pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        // Native menu-bar actions must not reach the window underneath the palette.
+        if self.quick.is_some() {
+            if pressed == Shortcut::QuickActions {
+                self.finish_quick(None, window, cx);
+            }
+            return;
+        }
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -763,6 +828,10 @@ impl Shell {
                             .toggle_rating(&song, goosic_gpui::web_host::protocol::Rating::Like);
                     });
                 }
+            }
+            Shortcut::QuickActions => {
+                // From More, the menu has to return its focus before the palette takes it.
+                cx.defer_in(window, |shell, window, cx| shell.open_quick(window, cx));
             }
             Shortcut::Search => {
                 self.leave_full(window, cx);
@@ -809,6 +878,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The palette's field needs unhandled character events to reach the input method.
+        // Do not let the window act on them or consume them here.
+        if self.quick.is_some() {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             if self.full_open {
@@ -926,6 +1000,53 @@ impl Shell {
                 .into_any_element()
         })
         .collect()
+    }
+
+    /// A read-only map from canonical album rows and the last accepted progress.
+    /// This is also called on player samples, but only on an album page and it only
+    /// invalidates the page when the displayed ordinal or minute actually changes.
+    fn album_spine(&self, cx: &gpui::App) -> Option<goosic_shell_support::album_spine::AlbumSpine> {
+        let state = self.state.read(cx);
+        let place = Place::parse(&state.route)?;
+        if !matches!(
+            place,
+            Place::Entity {
+                entity: EntityReference::Album(_),
+                ..
+            }
+        ) {
+            return None;
+        }
+        let page = state.page.as_ref()?;
+        let player = self.player.read(cx);
+        let queue = state.queue();
+        let ids: Vec<_> = queue
+            .entries
+            .iter()
+            .map(|entry| {
+                state
+                    .queue_track(*entry)
+                    .map(|track| track.video_id.as_str())
+            })
+            .collect();
+        let album_queue = goosic_shell_support::album_spine::AlbumQueue {
+            snapshot: &queue,
+            video_ids: &ids,
+            route: &state.route,
+        };
+        let mut media = player.snapshot(cx);
+        // The normal seek thumb is optimistic. Only use accepted sample position here.
+        if let Some(progress) = player.progress.as_ref() {
+            media.current_time = progress.position;
+        }
+        let confirmed =
+            !(player.problem.is_some() || state.account_busy() || state.session_expired);
+        Some(goosic_shell_support::album_spine::project(
+            &page.tracks,
+            !page.truncated && state.next_cursor.is_none() && page.all_tracks_id.is_none(),
+            Some(&album_queue),
+            confirmed.then_some(&media),
+        ))
     }
 
     /// The page, with what floats over its top.
@@ -1101,6 +1222,8 @@ impl Shell {
             .song
             .as_ref()
             .map(|song| (song.video_id.as_str(), player.is_playing()));
+        let album_spine = self.album_spine(cx);
+        self.album_spine_stamp = album_spine.as_ref().map(|spine| spine.display_stamp());
         let showing = place
             .as_ref()
             .zip(state.page.as_ref())
@@ -1109,6 +1232,7 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: &rows,
+                album_spine: album_spine.as_ref(),
                 sight: &self.sight,
                 kept,
                 busy,
@@ -1713,6 +1837,7 @@ impl Render for Shell {
         )
         .children(full)
         .child(self.menus.clone())
+        .children(self.quick.clone())
         .children(self.dialog.clone())
         .children(
             self.notice
@@ -1795,6 +1920,7 @@ mod tests {
             crate::artwork::install(cx);
             crate::updater::install(cx);
             goosic_gpui_kit::init(cx);
+            quick_actions::init(cx);
             crate::preferences::Preferences::hold(cx);
             cx.set_global(Theme::new(false));
         });
@@ -2101,6 +2227,83 @@ mod tests {
                 assert!(shell.search.read(cx).is_typing(window, cx), "full: {full}");
             });
         }
+    }
+
+    #[gpui::test]
+    fn quick_actions_opens_from_search_and_returns_focus_on_escape(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Search, window, cx)
+        });
+        cx.run_until_parked();
+        let before = focused(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        assert_ne!(focused(cx), before);
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(json.contains("Quick Actions"));
+        assert!(json.contains("Find an action"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
+        assert_eq!(focused(cx), before);
+    }
+
+    #[gpui::test]
+    fn quick_actions_keyboard_runs_only_the_selected_available_action(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("u p space n e x t enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.panel),
+            Some(Panel::UpNext)
+        );
+
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("n o n s e n s e enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.panel),
+            Some(Panel::UpNext)
+        );
+    }
+
+    #[gpui::test]
+    fn quick_actions_replaces_end_timer_and_keeps_other_windows_unchanged(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        play(&shell, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.enter_full(window, cx);
+            quick_actions::set_sleep(quick_actions::Sleep::End, &shell.state, &shell.player, cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.full_open));
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s l e e p space 3 0 enter");
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, _, cx| {
+            assert!(shell.full_open);
+            assert!(shell.quick.is_none());
+            assert!(!shell.state.read(cx).queue().sleep_at_end);
+            assert!(shell.player.read(cx).sleep_timer(cx).1);
+        });
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s l e e p space o f f enter");
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, _, cx| {
+            assert!(shell.full_open);
+            assert!(!shell.player.read(cx).sleep_timer(cx).1);
+        });
     }
 
     #[gpui::test]
