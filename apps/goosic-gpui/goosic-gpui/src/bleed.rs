@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::artwork::{is_fetchable, sized_artwork_url};
+use crate::artwork_attempt::{Attempt, Request, Scope};
 use crate::hero::page_tint;
 
 /// Request and retain at most this many pixels along the longest edge.
@@ -83,23 +84,25 @@ pub struct Bleed {
     part: f32,
     aspect: f64,
     baking: Option<Task<()>>,
-    /// The picture could not be fetched or read.
-    failed: bool,
+    /// Outcome and identity of the current presentation attempt.
+    attempt: Attempt,
     /// The colours as last made, and when. A page that fades between two keeps both.
     fields: [Option<Field>; 2],
 }
 
 impl Bleed {
     pub fn has_motion(&self) -> bool {
-        self.now
-            .iter()
-            .chain(&self.before)
-            .any(|pictures| !pictures.colors.is_black())
+        !self.attempt.failed()
+            && self
+                .now
+                .iter()
+                .chain(&self.before)
+                .any(|pictures| !pictures.colors.is_black())
     }
 
     /// Whether there is a picture to take colours from, now or on its way out.
     pub fn has_colours(&self) -> bool {
-        self.now.is_some() || self.before.is_some()
+        !self.attempt.failed() && (self.now.is_some() || self.before.is_some())
     }
 
     pub fn cut(&self) -> Cut {
@@ -108,11 +111,53 @@ impl Bleed {
 
     /// Whether the picture asked for will never come.
     pub fn failed(&self) -> bool {
-        self.failed
+        self.attempt.failed()
+    }
+
+    pub fn context(
+        &mut self,
+        scope: Scope,
+        request: Request,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let allowed = scope.allowed();
+        let failed = self.attempt.failed();
+        if self.attempt.context(scope, request) {
+            self.reset_source(failed, window, cx);
+        }
+        allowed
+    }
+
+    fn evict_failure(&self, failed: bool, cx: &mut gpui::App) {
+        if self.cut != Cut::Sheet {
+            if let Some(url) = self.url.as_ref().filter(|_| failed) {
+                cx.remove_asset::<ImgResourceLoader>(&Resource::Uri(url.clone().into()));
+            }
+        }
+    }
+
+    fn drop_pixels(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        release(self.now.take(), window, cx);
+        release(self.before.take(), window, cx);
+        self.forget_fields(window, cx);
+        self.aspect = 0.;
+        self.part = 1.;
+        self.changed = None;
+        self.baking = None;
+    }
+
+    fn reset_source(&mut self, failed: bool, window: &mut Window, cx: &mut gpui::App) {
+        self.evict_failure(failed, cx);
+        self.url = None;
+        self.drop_pixels(window, cx);
     }
 
     /// The colour a page takes from the picture, coming in with it over `base`.
     pub fn tint(&self, base: Hsla) -> Hsla {
+        if self.attempt.failed() {
+            return base;
+        }
         let of = |pictures: &Option<Pictures>| {
             pictures.as_ref().and_then(|held| held.tint).unwrap_or(base)
         };
@@ -124,7 +169,7 @@ impl Bleed {
 
     /// Width over height, square until the picture is known.
     pub fn aspect(&self) -> f64 {
-        if self.aspect > 0. {
+        if !self.attempt.failed() && self.aspect > 0. {
             self.aspect
         } else {
             1.
@@ -153,14 +198,26 @@ impl Bleed {
             // Bundled: see `show_bundled`.
             Cut::Sheet => None,
         });
+        if url.is_some() && wanted.is_none() {
+            if !self.attempt.failed() || self.url.is_some() {
+                self.reset_source(self.attempt.failed(), window, cx);
+                self.attempt.source_changed();
+                self.attempt.fail();
+            }
+            return;
+        }
         self.want(wanted, window, cx);
-        if let (Some(url), None, None) = (self.url.clone(), &self.now, &self.baking) {
-            let resource = Resource::Uri(url.into());
-            let loaded = window.use_asset::<ImgResourceLoader>(&resource, cx);
-            self.failed |= matches!(loaded, Some(Err(_)));
-            if let Some(Ok(cover)) = loaded {
-                cx.remove_asset::<ImgResourceLoader>(&resource);
-                self.bake_later(move || bake(&cover, cut), of, cx);
+        if !self.attempt.failed() {
+            if let (Some(url), None, None) = (self.url.clone(), &self.now, &self.baking) {
+                let resource = Resource::Uri(url.into());
+                match window.use_asset::<ImgResourceLoader>(&resource, cx) {
+                    Some(Ok(cover)) => {
+                        cx.remove_asset::<ImgResourceLoader>(&resource);
+                        self.bake_later(move || bake(&cover, cut), of, cx);
+                    }
+                    Some(Err(_)) => self.attempt.fail(),
+                    None => {}
+                }
             }
         }
         self.arrive(window, cx);
@@ -176,7 +233,7 @@ impl Bleed {
     ) {
         self.cut = Cut::Sheet;
         self.want(Some(name.to_owned()), window, cx);
-        if self.now.is_none() && self.baking.is_none() && !self.failed {
+        if self.now.is_none() && self.baking.is_none() && !self.attempt.failed() {
             self.bake_later(move || bake(&decoded(bytes)?, Cut::Sheet), of, cx);
         }
         self.arrive(window, cx);
@@ -184,6 +241,8 @@ impl Bleed {
 
     fn want(&mut self, wanted: Option<String>, window: &mut Window, cx: &mut gpui::App) {
         if self.url != wanted {
+            self.evict_failure(self.attempt.failed(), cx);
+            self.attempt.source_changed();
             let old = self.now.take();
             if let Some(old) = old {
                 release(self.before.replace(old), window, cx);
@@ -191,7 +250,6 @@ impl Bleed {
             self.changed = wanted.is_none().then(Instant::now);
             self.url = wanted;
             self.baking = None;
-            self.failed = false;
         }
     }
 
@@ -202,11 +260,12 @@ impl Bleed {
         cx: &mut Context<V>,
     ) {
         let url = self.url.clone();
+        let serial = self.attempt.serial();
         self.baking = Some(cx.spawn(async move |this, cx| {
             let baked = cx.background_spawn(async move { make() }).await;
             let _ = this.update(cx, |view, cx| {
                 let bleed = of(view);
-                if bleed.url != url {
+                if bleed.url != url || bleed.attempt.serial() != serial {
                     return;
                 }
                 if let Some((pictures, aspect)) = baked {
@@ -214,7 +273,7 @@ impl Bleed {
                     bleed.aspect = aspect;
                     bleed.changed = Some(Instant::now());
                 } else {
-                    bleed.failed = true;
+                    bleed.attempt.fail();
                 }
                 cx.notify();
             });
@@ -223,6 +282,10 @@ impl Bleed {
 
     /// How far the picture has come in over the last.
     fn arrive(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        if self.attempt.failed() {
+            self.drop_pixels(window, cx);
+            return;
+        }
         let still = cx.global::<Theme>().reduce_motion;
         self.part = 1.;
         if let Some(changed) = self.changed {
@@ -245,11 +308,14 @@ impl Bleed {
     /// Lets the pictures go, for when the player is closed or another kind of page is shown. One on
     /// its way out has no address any more, and goes too.
     pub fn rest(&mut self, window: &mut Window, cx: &mut gpui::App) {
-        if self.url.is_some() || self.now.is_some() || self.before.is_some() {
-            release(self.now.take(), window, cx);
-            release(self.before.take(), window, cx);
-            self.forget_fields(window, cx);
-            *self = Self::default();
+        if self.url.is_some()
+            || self.now.is_some()
+            || self.before.is_some()
+            || self.attempt.failed()
+        {
+            self.reset_source(self.attempt.failed(), window, cx);
+            self.attempt.source_changed(); // never accept a previous asynchronous bake after rest
+            self.cut = Cut::default();
         }
     }
 
@@ -342,6 +408,9 @@ impl Bleed {
 
     /// The colours [`Self::make`] last made, over all of their parent.
     pub fn made(&self, at: usize) -> Option<AnyElement> {
+        if self.attempt.failed() {
+            return None;
+        }
         let shown = match (&self.now, &self.before) {
             (None, None) => return None,
             (Some(_), None) => self.part,
@@ -415,6 +484,9 @@ impl Bleed {
                 .object_fit(ObjectFit::Fill)
                 .when(self.cut == Cut::Circle, |picture| picture.rounded_full())
         };
+        if self.attempt.failed() {
+            return div().w(width).h(height).into_any_element();
+        }
         let leaving = if self.now.is_some() || self.url.is_none() {
             1. - self.part
         } else {
@@ -789,6 +861,113 @@ mod tests {
         page.read_with(cx, |page, _| {
             assert!(page.art.now.is_none() && page.art.before.is_none());
         });
+    }
+
+    struct FailurePage {
+        art: Bleed,
+        wanted: &'static str,
+        request: u64,
+        profile: &'static str,
+        blocked: bool,
+    }
+
+    impl gpui::Render for FailurePage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let allowed = self.art.context(
+                Scope::new(Some(self.profile), self.blocked),
+                Request::Track(self.request),
+                window,
+                cx,
+            );
+            self.art.show(
+                allowed.then_some(self.wanted),
+                Cut::Edges,
+                |page| &mut page.art,
+                window,
+                cx,
+            );
+            self.art.picture((gpui::px(100.), gpui::px(100.)))
+        }
+    }
+
+    #[gpui::test]
+    fn failed_bleed_has_neutral_tint_and_no_cover_until_a_new_attempt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::atomic::Ordering;
+        const OLD: &str = "https://lh3.googleusercontent.com/synthetic-old=w544-h544";
+        const NEXT: &str = "https://lh3.googleusercontent.com/synthetic-next=w544-h544";
+        let (client, calls, mode) = crate::artwork::synthetic_artwork_client();
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            cx.set_http_client(client);
+        });
+        let (page, cx) = cx.add_window_view(|_, _| {
+            let cover = RenderImage::new(vec![image::Frame::new(busy(64, 64))]);
+            let mut art = Bleed {
+                url: sized_artwork_url(OLD, LONGEST),
+                cut: Cut::Edges,
+                now: bake(&cover, Cut::Edges).map(|(pictures, _)| pictures),
+                aspect: 2.,
+                part: 1.,
+                ..Default::default()
+            };
+            art.attempt.context(
+                Scope::new(Some("synthetic-profile-a"), false),
+                Request::Track(1),
+            );
+            FailurePage {
+                art,
+                wanted: OLD,
+                request: 1,
+                profile: "synthetic-profile-a",
+                blocked: false,
+            }
+        });
+        page.update(cx, |page, cx| {
+            page.wanted = NEXT;
+            page.request = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.failed() && !page.art.has_colours() && !page.art.has_motion());
+            assert!(page.art.before.is_none() && page.art.now.is_none());
+            assert!(page.art.field_ids().iter().all(Option::is_none));
+            assert_eq!(page.art.tint(gpui::black()), gpui::black());
+            assert_eq!(page.art.aspect(), 1.);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for _ in 0..12 {
+            page.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        mode.store(1, Ordering::SeqCst);
+        page.update(cx, |page, cx| {
+            page.request = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(!page.art.failed() && page.art.now.is_some());
+            assert!(page.art.before.is_none());
+            assert_eq!(page.art.part, 1.);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        page.update(cx, |page, cx| {
+            page.profile = "synthetic-profile-b";
+            page.blocked = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.before.is_none() && page.art.now.is_none());
+            assert!(!page.art.has_colours());
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2); // no network call through blocked scope
     }
 
     impl Bleed {

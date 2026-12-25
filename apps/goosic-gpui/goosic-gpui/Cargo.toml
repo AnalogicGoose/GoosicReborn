@@ -29,6 +29,10 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 sha2 = "0.11"
 http_client = { package = "gpui_http_client", version = "=0.3.0" }
 
+# Open the app-owned photo store lock without following links or blocking on a FIFO.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # AppKit for what GPUI does not wrap (mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
