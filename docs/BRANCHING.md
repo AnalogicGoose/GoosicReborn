@@ -3,6 +3,7 @@
 | Branch | Purpose |
 | --- | --- |
 | `development` | Integrates everything that ships: shared code, documentation, the GPUI shell, and the SwiftUI and WinUI apps. |
+| `release/<x.y>` | Holds one version while it is made ready: its betas, its stable release and its patches. Takes fixes only. |
 | `main` | Holds deployed versions and remains the default branch. |
 | `platform/linux` | Keeps the GTK shell, which the GPUI shell on `development` replaced in 0.5.0. |
 
@@ -13,14 +14,20 @@ land in one pull request. The GPUI shell was built on `feature/gpui-shell`, whic
 retired as well. Work on the superseded GTK shell, if any is ever needed, is cut from
 `platform/linux` and merges back there.
 
+A fix to a version that is in its betas or has shipped is the exception: cut it from
+`release/<x.y>` and open it back there. The *Carry fixes forward* workflow then merges the release
+branch into `development`. A branch cut from `development` must never be opened into a release
+branch, because it brings the features merged since, and the Release train check refuses it. See
+[The release cycle](RELEASING.md#the-release-cycle).
+
 Update a work branch when its pull request needs new dependencies or has a conflict. Releases build
-every platform from `development`, so `platform/linux` no longer takes part in one. Keep
+every platform from their release branch, so `platform/linux` no longer takes part in one. Keep
 long-lived branch history intact.
 
 ## CI
 
-Work branches run CI on pull requests. Push checks run on `development`, `main` and
-`platform/linux`, where the integrated trees live. A newer run for the same ref cancels the
+Work branches run CI on pull requests. Push checks run on `development`, the release
+branches, `main` and `platform/linux`, where the integrated trees live. A newer run for the same ref cancels the
 older one.
 
 CI tests GitHub's proposed merge. It compares that tree with the PR base and selects suites
@@ -55,14 +62,16 @@ ignore passing-tree tags so the scheduled run can refresh the caches.
 
 ## Deployment
 
-Deploy through a pull request from `development` into `main`. Use
+Deploy through a pull request from `release/<x.y>` into `main`. Use
 [RELEASING.md](RELEASING.md) to freeze the version, request the release review and build
 the draft. An urgent production fix can use a `hotfix/<slug>` branch from `main`. Merge the
-fix into `main`, then bring it into `development` before the next deployment.
+fix into `main`, then bring it into the current release branch, which carries it into
+`development`, before the next deployment.
 
 ## Pruning
 
 The weekly pruning workflow deletes finished work branches after a week when their exact
-commits are already in `development`, `main` or `platform/linux`. Both ends of open pull
+commits are already in `development`, `main` or `platform/linux`. A `release/<x.y>` branch is kept,
+since its version may still need a patch. Both ends of open pull
 requests are protected. Manual runs default to a dry run and show the candidate branch
 names and commit IDs.
