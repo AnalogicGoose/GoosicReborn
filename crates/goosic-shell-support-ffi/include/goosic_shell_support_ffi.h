@@ -39,6 +39,12 @@ bool goosic_login_is_completion_origin(const char *url);
 char *goosic_login_make_result(const char *account_id, const char *profile_id,
                                const char *metadata, const char *page_url);
 
+/* The Christmas greeting: the year to remember once it has opened by itself, or 0 when it is not
+   due, and whether the settings offer it. A year of 0 is "never greeted". */
+int32_t goosic_christmas_greeting_due(int32_t year, uint8_t month, uint8_t day,
+                                      int32_t last_greeted);
+bool goosic_christmas_greeting_offered(int32_t year, uint8_t month, uint8_t day);
+
 /* Playback rules asked on every sample, drag and frame. A NaN reads as "not known". */
 double goosic_volume_gain(double position);
 double goosic_volume_position(double gain);
