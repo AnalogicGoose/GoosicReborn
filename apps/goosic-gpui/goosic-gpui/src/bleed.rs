@@ -1,5 +1,5 @@
-//! A cover with no frame, in the full player and at the top of a page: towards its edges it loses its detail and then
-//! itself, into the artwork's colours behind it. GPUI cannot mask a picture, so the edges are drawn
+//! A cover with no frame, in the full player and at the top of a page: towards its edges it loses
+//! its detail and then itself, into the artwork's colours behind it. GPUI cannot mask a picture, so the edges are drawn
 //! into a copy of it, once for each song and away from the window's thread. The colours are the
 //! same cover's, moving (`artwork_field`), and at the cover's edge they are its own.
 
@@ -79,8 +79,8 @@ pub struct Bleed {
     baking: Option<Task<()>>,
     /// The picture could not be fetched or read.
     failed: bool,
-    /// The colours as last made, and when.
-    field: Option<Field>,
+    /// The colours as last made, and when. A page that fades between two keeps both.
+    fields: [Option<Field>; 2],
 }
 
 impl Bleed {
@@ -89,6 +89,11 @@ impl Bleed {
             .iter()
             .chain(&self.before)
             .any(|pictures| !pictures.colors.is_black())
+    }
+
+    /// Whether there is a picture to take colours from, now or on its way out.
+    pub fn has_colours(&self) -> bool {
+        self.now.is_some() || self.before.is_some()
     }
 
     pub fn cut(&self) -> Cut {
@@ -200,10 +205,14 @@ impl Bleed {
         if self.url.is_some() || self.now.is_some() || self.before.is_some() {
             release(self.now.take(), window, cx);
             release(self.before.take(), window, cx);
-            if let Some(field) = self.field.take() {
-                cx.drop_image(field.picture, Some(window));
-            }
+            self.forget_fields(window, cx);
             *self = Self::default();
+        }
+    }
+
+    fn forget_fields(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        for field in self.fields.iter_mut().filter_map(Option::take) {
+            cx.drop_image(field.picture, Some(window));
         }
     }
 
@@ -216,48 +225,74 @@ impl Bleed {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Option<AnyElement> {
-        let (now, before) = (self.now.as_ref(), self.before.as_ref());
-        if !self.has_motion() {
-            if let Some(field) = self.field.take() {
-                cx.drop_image(field.picture, Some(window));
-            }
-            return self.same_field();
-        }
-        // A new cover of the same size still needs new colours, even with motion off.
-        let cover_id = now.or(before)?.cover.id;
-        let fresh = self.field.as_ref().is_some_and(|field| {
-            field.cover_id == cover_id
-                && ((moving && field.made.elapsed() < FIELD_FRAME)
-                    || (field.scene == scene && field.part == self.part))
-        });
-        if !fresh {
-            let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
-            let rows = (rows as usize).clamp(16, FIELD * 2);
-            let pixels = compose(
-                now.map(|held| &held.colors),
-                before.map(|held| &held.colors),
-                self.part,
-                scene,
-                (FIELD, rows),
-            );
-            let picture = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels)?;
-            let picture = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
-            let field = Field {
-                picture,
-                made: Instant::now(),
-                cover_id,
-                scene,
-                part: self.part,
-            };
-            if let Some(old) = self.field.replace(field) {
-                cx.drop_image(old.picture, Some(window));
-            }
-        }
-        self.same_field()
+        self.make(0, scene, moving, window, cx);
+        self.made(0)
     }
 
-    /// The colours as [`Self::field`] last made them, for a second place that shows them.
-    pub fn same_field(&self) -> Option<AnyElement> {
+    /// Makes the colours for `scene`, unless they are the ones held. That takes long enough to be
+    /// felt when it is done for every frame, and gives every part of the window its pictures anew,
+    /// so what only scrolls or fades moves or fades what was made. During any other change, such as
+    /// a window being resized, they are made again as often as they are while they move.
+    pub fn make(
+        &mut self,
+        at: usize,
+        scene: Scene,
+        moving: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if !self.has_motion() {
+            return self.forget_fields(window, cx);
+        }
+        let (now, before) = (self.now.as_ref(), self.before.as_ref());
+        // A new cover of the same size still needs new colours, even with motion off.
+        let Some(cover_id) = now.or(before).map(|held| held.cover.id) else {
+            return;
+        };
+        // One cover's colours are the same however far it has come in.
+        let part = if now.is_some() && before.is_some() {
+            self.part
+        } else {
+            1.
+        };
+        if let Some(held) = self.fields[at]
+            .as_ref()
+            .filter(|held| held.cover_id == cover_id)
+        {
+            let same = held.scene == scene && held.part == part;
+            if same || held.made.elapsed() < FIELD_FRAME {
+                if !same && !moving {
+                    window.request_animation_frame();
+                }
+                return;
+            }
+        }
+        let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
+        let rows = (rows as usize).clamp(16, FIELD * 2);
+        let pixels = compose(
+            now.map(|held| &held.colors),
+            before.map(|held| &held.colors),
+            part,
+            scene,
+            (FIELD, rows),
+        );
+        let Some(picture) = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels) else {
+            return;
+        };
+        let field = Field {
+            picture: Arc::new(RenderImage::new(vec![image::Frame::new(picture)])),
+            made: Instant::now(),
+            cover_id,
+            scene,
+            part,
+        };
+        if let Some(old) = self.fields[at].replace(field) {
+            cx.drop_image(old.picture, Some(window));
+        }
+    }
+
+    /// The colours [`Self::make`] last made, over all of their parent.
+    pub fn made(&self, at: usize) -> Option<AnyElement> {
         let shown = match (&self.now, &self.before) {
             (None, None) => return None,
             (Some(_), None) => self.part,
@@ -274,7 +309,7 @@ impl Bleed {
                     .into_any_element(),
             );
         }
-        let picture = &self.field.as_ref()?.picture;
+        let picture = &self.fields[at].as_ref()?.picture;
         // Its outermost pixels would be blended with their neighbours in memory, so they lie
         // outside the window.
         let past = 1. / FIELD as f32;
@@ -674,6 +709,27 @@ mod tests {
         page.read_with(cx, |page, _| {
             assert!(page.art.now.is_none() && page.art.before.is_none());
         });
+    }
+
+    impl Bleed {
+        /// One that holds a picture already.
+        pub fn holding(cut: Cut) -> Self {
+            let cover = RenderImage::new(vec![image::Frame::new(busy(64, 64))]);
+            Self {
+                url: Some("https://lh3.googleusercontent.com/cover".into()),
+                cut,
+                now: bake(&cover, cut).map(|(pictures, _)| pictures),
+                part: 1.,
+                ..Default::default()
+            }
+        }
+
+        /// Which colours are held.
+        pub fn field_ids(&self) -> [Option<gpui::ImageId>; 2] {
+            self.fields
+                .each_ref()
+                .map(|field| field.as_ref().map(|field| field.picture.id))
+        }
     }
 
     /// Every pixel different from its neighbours.

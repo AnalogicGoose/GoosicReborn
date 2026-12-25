@@ -283,7 +283,9 @@ Behind it is a field of the cover's own colours. It fills the whole page, starts
 the cover's borders and changes gradually away from them. It is still, whether or not the collection
 is playing, because a page is read while music plays and the full player already moves. The cover is
 part of the page and scrolls with the words beside it, and the colours stay with it until it has
-gone, leaving no blurred copy of it behind the songs. The docked sidebar and the side panel show the
+gone, leaving no blurred copy of it behind the songs. The field is made once for a page and only
+moved, or on an artist's page faded, as it scrolls: making it for each step cost the window its frame
+rate. The docked sidebar and the side panel show the
 same field, a step darker, over their glass: the glass alone keeps the depth of what is beneath it
 and little of its hue, and stood beside the page as a grey column. What slides beneath them still
 shows through faintly, except with reduced transparency or in Performance mode, where they are solid.

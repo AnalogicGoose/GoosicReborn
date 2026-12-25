@@ -889,7 +889,7 @@ impl Shell {
     /// page, and what stands on it by its own layer, so that both always show the same colours.
     fn columns(
         &self,
-        art_tint: Option<gpui::Hsla>,
+        art: Option<(page_art::Stand, gpui::Hsla)>,
         theme: &Theme,
         window: &Window,
     ) -> Vec<AnyElement> {
@@ -912,8 +912,9 @@ impl Shell {
         .into_iter()
         .filter(|(shown, ..)| *shown)
         .map(|(_, glass, left, wide)| {
-            let colours =
-                art_tint.map(|tint| page_art::over_glass(&self.art, left, tint, theme, window));
+            let colours = art.map(|(stand, tint)| {
+                page_art::over_glass(&self.art, stand, left, tint, theme, window)
+            });
             div()
                 .absolute()
                 .top_0()
@@ -1012,27 +1013,27 @@ impl Shell {
         }
         let art_tint = self.art_tint(cx);
         let is_artist = art_tint.is_some() && matches!(asked, Some(EntityReference::Artist(_)));
-        let (art_theme, art_layer) = art_tint
-            .map(|tint| {
-                let theme = page_theme(&theme, tint);
-                let behind = Behind {
-                    scrolled,
-                    tint,
-                    theme: &theme,
+        let (mut art_theme, mut art_layer, mut art_stand) = (None, None, None);
+        if let Some(tint) = art_tint {
+            let theme = page_theme(&theme, tint);
+            let behind = Behind {
+                scrolled,
+                tint,
+                theme: &theme,
+            };
+            let art = &mut self.art;
+            let (layer, stand) = if is_artist {
+                let room = Room {
+                    left: hero_left,
+                    width: hero_width,
                 };
-                let art = &mut self.art;
-                let layer = if is_artist {
-                    let room = Room {
-                        left: hero_left,
-                        width: hero_width,
-                    };
-                    page_art::artist(art, room, hero_height, &behind, window, cx)
-                } else {
-                    page_art::collection(art, insets, width, &behind, window, cx)
-                };
-                (theme, layer)
-            })
-            .unzip();
+                page_art::artist(art, room, hero_height, &behind, window, cx)
+            } else {
+                page_art::collection(art, insets, width, &behind, window, cx)
+            };
+            (art_layer, art_stand) = (Some(layer), Some((stand, tint)));
+            art_theme = Some(theme);
+        }
         let over_art = art_layer.is_some();
 
         let state = self.state.read(cx);
@@ -1073,7 +1074,7 @@ impl Shell {
             })
         );
         let page_theme = art_theme.unwrap_or_else(|| theme.clone());
-        let columns = self.columns(art_tint, &page_theme, window);
+        let columns = self.columns(art_stand, &page_theme, window);
 
         self.sight.show(&key, window.viewport_size().height);
         let (tracks, rows) = state.listed_rows();
