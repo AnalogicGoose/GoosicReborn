@@ -1,16 +1,21 @@
 //! The mini player: a small window of its own that keeps above the others (NativeMacMiniPlayer).
-//! Pointing at it swaps the song's name for its controls; Lyrics and Up Next open under it.
+//! The desktop shows through it. Pointing at it swaps the cover and the song's name for its
+//! controls; Lyrics and Up Next open under it.
 //!
 //! It plays nothing itself. The main window's player does, and this asks for what it can do.
+
+use std::time::Duration;
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, song_has_focus, Artwork, Icon, IconButton, Motion, Size, Slider,
-    Space, TextRole, Theme,
+    artwork, focus_navigation, glass_surface, icon, set_see_through, song_has_focus, themed,
+    tooltip, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size, Slider, Space,
+    TextRole, Theme,
 };
 use gpui::{
-    div, prelude::*, px, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
+    div, prelude::*, px, AnyElement, App, Context, Corners, Decorations, Entity, FocusHandle, Hsla,
+    Pixels, Role, SharedString, Subscription, Task, Window, WindowBackgroundAppearance,
 };
 
 use crate::covers::Covers;
@@ -26,6 +31,17 @@ use crate::shortcuts::shortcut;
 
 const EXPANDED: Pixels = px(560.);
 const COVER: Pixels = px(40.);
+/// More's circle, and the buttons and glyphs in the capsule beside it.
+const CIRCLE: Pixels = px(34.);
+const BUTTON: Pixels = px(32.);
+const GLYPH: Pixels = px(18.);
+const CAPSULE_PADDING: Pixels = px(2.);
+/// A window button, as large as the Mac's.
+const LIGHT: Pixels = px(14.);
+/// How long the controls stay once the pointer has left.
+const LINGER: Duration = Duration::from_millis(350);
+/// The card's corners, where the system does not round its windows.
+const CORNER: Pixels = px(14.);
 
 /// The pane changes independently of the window. Only opening or closing the card
 /// asks the OS to resize it; swapping its content leaves a manually resized card alone.
@@ -48,6 +64,10 @@ pub struct MiniPlayer {
     pane: Option<Panel>,
     volume_open: bool,
     hovered: bool,
+    /// The moment the controls stay after the pointer has left.
+    leaving: Option<Task<()>>,
+    /// What the window was last asked to show behind the card.
+    appearance: Option<WindowBackgroundAppearance>,
     choose: OnChoose,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
@@ -62,12 +82,17 @@ impl MiniPlayer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
+        let menus =
+            cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx).mini());
         let choose: OnChoose = {
             let (menus, main) = (menus.clone(), choose);
             std::rc::Rc::new(move |choice, window, cx| match choice {
                 Choice::Menu(kind, at, above) => {
                     menus.update(cx, |menus, cx| menus.open(kind, at, above, window, cx))
+                }
+                Choice::ShowMain => {
+                    main(Choice::ShowMain, window, cx);
+                    window.remove_window();
                 }
                 other => main(other, window, cx),
             })
@@ -91,6 +116,8 @@ impl MiniPlayer {
             pane: None,
             volume_open: false,
             hovered: false,
+            leaving: None,
+            appearance: None,
             choose,
             focus,
             _subscriptions: subscriptions,
@@ -118,25 +145,86 @@ impl MiniPlayer {
         cx.notify();
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// More in a glass circle, then the glass capsule: Lyrics, Up Next and Volume. Volume turns the
+    /// capsule into a slider where it stands, `opened` of the way.
+    fn controls(
+        &self,
+        opened: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let volume = self.player.read(cx).volume_position();
-        let speaker = frame::on_band(
-            IconButton::new("mini-volume", volume_icon(volume), "Volume").on_click(cx.listener(
-                |mini, _, _, cx| {
-                    mini.volume_open = !mini.volume_open;
-                    cx.notify();
-                },
-            )),
-        )
-        .debug_selector(|| "mini-volume-trigger".to_owned());
-        let row = div().relative().flex().flex_1().items_center();
-        if self.volume_open {
-            let set = self.player.clone();
-            return row.gap(Space::S).px(Space::S).child(speaker).child(
+        let more = self.choose.clone();
+        let more = frame::on_band(
+            IconButton::new("mini-more", Icon::More, "More")
+                .size(CIRCLE)
+                .glyph_size(GLYPH)
+                .style(ButtonStyle::Glass)
+                .on_click(move |event, window, cx| {
+                    let menu = Choice::Menu(Kind::Player, event.position(), false);
+                    more(menu, window, cx)
+                }),
+        );
+        let speaker = IconButton::new("mini-volume", volume_icon(volume), "Volume")
+            .glyph_size(GLYPH)
+            .on_click(cx.listener(|mini, _, _, cx| {
+                mini.volume_open = !mini.volume_open;
+                cx.notify();
+            }));
+        let pane = |id: &'static str, icon: Icon, label: &'static str, pane: Panel| {
+            IconButton::new(id, icon, label)
+                .glyph_size(GLYPH)
+                .solid()
+                .selected(self.pane == Some(pane))
+                .fades(1. - opened)
+                .on_click(cx.listener(move |mini, _, window, cx| mini.toggle(pane, window, cx)))
+        };
+        let place = |from_right: f32| {
+            div()
+                .absolute()
+                .top(CAPSULE_PADDING)
+                .right(CAPSULE_PADDING + (BUTTON + CAPSULE_PADDING) * from_right)
+        };
+        let slider = slider_width(window.viewport_size().width);
+        let closed = BUTTON * 3. + CAPSULE_PADDING * 4.;
+        let open = BUTTON + CAPSULE_PADDING + slider + Space::M + Space::S;
+        let capsule = frame::on_band(glass_surface(Glass::Capsule, theme))
+            .relative()
+            .flex_none()
+            .h(BUTTON + CAPSULE_PADDING * 2.)
+            .w(closed + (open - closed) * opened)
+            .when(!self.volume_open, |capsule| {
+                capsule
+                    .child(place(2.).child(pane(
+                        "mini-lyrics",
+                        Icon::Lyrics,
+                        "Lyrics",
+                        Panel::Lyrics,
+                    )))
+                    .child(place(1.).child(pane(
+                        "mini-queue",
+                        Icon::Queue,
+                        "Up Next",
+                        Panel::UpNext,
+                    )))
+            })
+            // Tab goes from the speaker to its slider, though the slider stands before it.
+            .child(
+                place(0.)
+                    .debug_selector(|| "mini-volume-trigger".to_owned())
+                    .child(speaker),
+            );
+        let set = self.player.clone();
+        let capsule = capsule.when(self.volume_open, |capsule| {
+            capsule.child(
                 div()
                     .id("mini-volume-content")
-                    .flex_1()
-                    .occlude()
+                    .absolute()
+                    .top(CAPSULE_PADDING)
+                    .right(BUTTON + CAPSULE_PADDING + Space::S)
+                    .w(slider)
+                    .opacity(opened)
                     .on_key_down(cx.listener(|mini, event: &gpui::KeyDownEvent, window, cx| {
                         if is_volume_escape(&event.keystroke) {
                             // The speaker is the tab stop immediately before the slider. Move
@@ -156,47 +244,187 @@ impl MiniPlayer {
                                 });
                             }),
                     ),
-            );
-        }
-        let (more, show) = (self.choose.clone(), self.choose.clone());
-        row.justify_between()
-            .child(frame::on_band(
-                IconButton::new("mini-show", Icon::FullPlayer, "Show in Goosic").on_click(
-                    move |_, window, cx| {
-                        show(Choice::ShowMain, window, cx);
-                        window.remove_window();
-                    },
-                ),
-            ))
-            .child(frame::on_band(
-                IconButton::new("mini-more", Icon::More, "More").on_click(
-                    move |event, window, cx| {
-                        let menu = Choice::Menu(Kind::Player, event.position(), false);
-                        more(menu, window, cx)
-                    },
-                ),
-            ))
-            .child(frame::on_band(
-                IconButton::new("mini-lyrics", Icon::Lyrics, "Lyrics")
-                    .selected(self.pane == Some(Panel::Lyrics))
-                    .on_click(
-                        cx.listener(|mini, _, window, cx| mini.toggle(Panel::Lyrics, window, cx)),
-                    ),
-            ))
-            .child(frame::on_band(
-                IconButton::new("mini-queue", Icon::Queue, "Up Next")
-                    .selected(self.pane == Some(Panel::UpNext))
-                    .on_click(
-                        cx.listener(|mini, _, window, cx| mini.toggle(Panel::UpNext, window, cx)),
-                    ),
-            ))
-            .child(speaker)
-            .child(frame::on_band(
-                IconButton::new("mini-close", Icon::Close, "Close the mini player")
-                    .glyph_size(px(13.))
-                    .on_click(|_, window, _| window.remove_window()),
-            ))
+            )
+        });
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .gap(Space::S)
+            .children(window_buttons(window, &self.choose))
+            .child(div().flex_1())
+            .child(more)
+            .child(capsule)
     }
+
+    /// Swaps the song for the controls at once, and back once the pointer has been away for a
+    /// moment, so that brushing past an edge does not take them from under the hand.
+    fn point(&mut self, over: bool, cx: &mut Context<Self>) {
+        if over {
+            self.leaving = None;
+            self.hovered = true;
+            cx.notify();
+        } else if self.hovered && self.leaving.is_none() {
+            self.leaving = Some(cx.spawn(async move |mini, cx| {
+                cx.background_executor().timer(LINGER).await;
+                let _ = mini.update(cx, |mini, cx| {
+                    mini.leaving = None;
+                    mini.hovered = false;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+}
+
+/// How much of what is behind the window its own colour covers. The desktop is blurred where the
+/// system can do it, and then the text can be read with less of it covered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Backing {
+    Solid,
+    /// The desktop shows through, blurred.
+    Blurred,
+    /// The desktop shows through as it is.
+    Clear,
+}
+
+impl Backing {
+    fn of(window: &Window, theme: &Theme) -> Self {
+        // Nothing mixes the windows of an X11 desktop with no compositor. GPUI leaves the frame to
+        // the desktop there, and that is how to tell.
+        let mixed = !cfg!(target_os = "linux")
+            || matches!(window.window_decorations(), Decorations::Client { .. });
+        if theme.reduce_transparency || theme.performance || !mixed {
+            Backing::Solid
+        } else if blurs() {
+            Backing::Blurred
+        } else {
+            Backing::Clear
+        }
+    }
+
+    /// What lies between the desktop and the card. The old Mac card let about half of the desktop
+    /// through (`assets/release-showcase/mac-mini-player.jpg`). A tint darker, or lighter, than the
+    /// app's own page does that and still leaves the text its contrast over a white or black one.
+    fn tint(self, theme: &Theme) -> Hsla {
+        let covers = match self {
+            Backing::Solid => return theme.colors.background,
+            _ if theme.increase_contrast => 0.92,
+            Backing::Blurred => 0.58,
+            Backing::Clear => 0.8,
+        };
+        let tint = if theme.dark { 0x0C0C0C } else { 0xFFFFFF };
+        Hsla::from(gpui::rgb(tint)).opacity(covers)
+    }
+
+    fn appearance(self) -> WindowBackgroundAppearance {
+        match self {
+            Backing::Solid => WindowBackgroundAppearance::Opaque,
+            // Asked for everywhere: a compositor that cannot do it leaves the window clear.
+            _ => WindowBackgroundAppearance::Blurred,
+        }
+    }
+
+    /// The window's colours over this backing. Grey text goes grey on grey over a desktop, so
+    /// what stands back is the text's own colour, thinned, as the Mac's vibrancy has it.
+    fn theme(self, theme: &Theme) -> Theme {
+        let mut theme = theme.clone();
+        if self != Backing::Solid {
+            let colors = &mut theme.colors;
+            colors.text_secondary = colors.text_primary.opacity(0.78);
+            colors.hairline = colors.glass_border;
+        }
+        theme
+    }
+}
+
+/// Whether the system blurs what is behind a window. macOS and Windows do. Of the Linux desktops
+/// only KDE Plasma is known to, on Wayland, where GPUI can ask for it.
+fn blurs() -> bool {
+    // Development only: `GOOSIC_BLUR=1` or `0`, to look at either.
+    if let Some(held) = std::env::var_os("GOOSIC_BLUR") {
+        return held == "1";
+    }
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let set = |name| std::env::var(name).unwrap_or_default();
+    kde_on_wayland(&set("XDG_CURRENT_DESKTOP"), &set("WAYLAND_DISPLAY"))
+}
+
+fn kde_on_wayland(desktop: &str, wayland: &str) -> bool {
+    !wayland.is_empty() && desktop.split(':').any(|name| name == "KDE")
+}
+
+/// The slider in the capsule: 118 points, or what a narrow card has left beside its buttons.
+fn slider_width(card: Pixels) -> Pixels {
+    let buttons = LIGHT * 3. + Space::S * 4. + CIRCLE;
+    let capsule = BUTTON + CAPSULE_PADDING + Space::M + Space::S;
+    (card - Space::L * 2. - buttons - capsule).clamp(px(60.), px(118.))
+}
+
+/// The Mac's Close, Minimise and Zoom, which here goes back to the whole of Goosic. A Mac has its
+/// own, and gets only the room for them.
+fn window_buttons(window: &Window, choose: &OnChoose) -> Vec<AnyElement> {
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    type Press = Box<dyn Fn(&mut Window, &mut App)>;
+    let show = choose.clone();
+    let mut buttons: Vec<(&'static str, &'static str, u32, Icon, Press)> = vec![(
+        "mini-close",
+        "Close the mini player",
+        0xFF5F57,
+        Icon::Close,
+        Box::new(|window, _| window.remove_window()),
+    )];
+    if window.window_controls().minimize {
+        buttons.push((
+            "mini-minimize",
+            "Minimize",
+            0xFEBC2E,
+            Icon::WindowMinimize,
+            Box::new(|window, _| window.minimize_window()),
+        ));
+    }
+    buttons.push((
+        "mini-show",
+        "Show in Goosic",
+        0x28C840,
+        Icon::FullPlayer,
+        Box::new(move |window, cx| show(Choice::ShowMain, window, cx)),
+    ));
+    buttons
+        .into_iter()
+        .map(|(id, label, color, glyph, press)| {
+            frame::on_band(
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .tooltip(tooltip(label))
+                    .tab_index(0)
+                    .size(LIGHT)
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(gpui::rgb(color))
+                    .border_1()
+                    .border_color(gpui::black().opacity(0.14))
+                    .focus_visible(|light| light.border_color(gpui::white()))
+                    .active(|light| light.opacity(0.7))
+                    .child(
+                        icon(glyph)
+                            .size(px(10.))
+                            .text_color(gpui::black().opacity(0.6)),
+                    )
+                    .on_click(move |_, window, cx| press(window, cx)),
+            )
+            .into_any_element()
+        })
+        .collect()
 }
 
 fn is_volume_escape(key: &gpui::Keystroke) -> bool {
@@ -217,7 +445,20 @@ fn layer(shown: f32) -> gpui::Div {
 
 impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
+        let plain = cx.global::<Theme>();
+        let backing = Backing::of(window, plain);
+        let theme = backing.theme(plain);
+        let appearance = backing.appearance();
+        if self.appearance.replace(appearance) != Some(appearance) {
+            window.set_background_appearance(appearance);
+            set_see_through(window, backing != Backing::Solid, cx);
+        }
+        let corner = match window.window_decorations() {
+            Decorations::Client { tiling } if !tiling.is_tiled() => CORNER,
+            _ => px(0.),
+        };
+        // Where the compositor blurs behind the window, it follows the card's shape.
+        window.set_client_corner_radii(Corners::all(corner));
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let art = self
             .player
@@ -236,7 +477,16 @@ impl Render for MiniPlayer {
         let revealed = follow(
             "mini-reveals",
             if shows { 1. } else { 0. },
-            Motion::Hover,
+            Motion::PanelSwap,
+            window,
+            cx,
+        );
+        #[cfg(target_os = "macos")]
+        crate::mac::fade_window_buttons(window, revealed);
+        let volume_opened = follow(
+            "mini-volume-opens",
+            if self.volume_open { 1. } else { 0. },
+            Motion::PanelSwap,
             window,
             cx,
         );
@@ -252,15 +502,12 @@ impl Render for MiniPlayer {
             .aria_label(title.clone())
             .aria_description(subtitle.clone())
             // A finger cannot point at it first.
-            .on_click(cx.listener(|mini, _, _, cx| {
-                mini.hovered = true;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|mini, _, _, cx| mini.point(true, cx)))
             .flex_1()
             .min_w_0()
             .child(
                 div()
-                    .text_size(name.size)
+                    .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(name.weight)
                     .truncate()
@@ -278,24 +525,28 @@ impl Render for MiniPlayer {
             .relative()
             .flex_none()
             .h(COVER)
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(artwork(art, COVER, false, &theme))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(revealed < 1., |place| {
-                        let shown = (1. - revealed) * changed;
-                        place.child(layer(shown).child(words))
-                    })
-                    .when(revealed > 0., |place| {
-                        place.child(layer(revealed).child(self.controls(cx)))
-                    }),
-            );
+            .when(revealed < 1., |place| {
+                let cover = div()
+                    .flex_none()
+                    .rounded(Radius::ARTWORK)
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::black().opacity(0.18),
+                        offset: gpui::point(px(0.), px(1.)),
+                        blur_radius: px(3.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .child(artwork(art, COVER, false, &theme));
+                place.child(
+                    layer(1. - revealed)
+                        .gap(Space::M)
+                        .child(cover)
+                        .child(words.opacity(changed)),
+                )
+            })
+            .when(revealed > 0., |place| {
+                place.child(layer(revealed).child(self.controls(volume_opened, &theme, window, cx)))
+            });
         let pane = self.pane.map(|pane| {
             div()
                 .flex_1()
@@ -318,7 +569,7 @@ impl Render for MiniPlayer {
                 })
         });
         let keys = self.choose.clone();
-        focus_navigation(
+        let card = focus_navigation(
             div()
                 .image_cache(Covers::shared(cx))
                 .id("mini-player")
@@ -348,7 +599,8 @@ impl Render for MiniPlayer {
         .relative()
         .size_full()
         .overflow_hidden()
-        .bg(theme.colors.background)
+        .rounded(corner)
+        .bg(backing.tint(&theme))
         .text_color(theme.colors.text_primary)
         .font_family(".SystemUIFont")
         .flex()
@@ -358,7 +610,9 @@ impl Render for MiniPlayer {
             div()
                 .flex_none()
                 .h(Size::MINI_PLAYER_HEIGHT)
-                .p(Space::L)
+                .px(Space::L)
+                .pt(px(10.))
+                .pb(Space::M)
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -374,6 +628,7 @@ impl Render for MiniPlayer {
                             play: px(32.),
                             button: px(34.),
                             play_button: px(40.),
+                            quiet_modes: true,
                         },
                         cx,
                     )
@@ -391,13 +646,11 @@ impl Render for MiniPlayer {
                 .left_0()
                 .w_full()
                 .h(Size::MINI_PLAYER_HEIGHT)
-                .on_hover(cx.listener(|mini, over, _, cx| {
-                    mini.hovered = *over;
-                    cx.notify();
-                })),
+                .on_hover(cx.listener(|mini, over: &bool, _, cx| mini.point(*over, cx))),
         )
         .child(self.menus.clone())
-        .children(frame::edges(window, &theme))
+        .children(frame::edges(window, &theme, corner));
+        themed(theme, card)
     }
 }
 
@@ -463,6 +716,93 @@ mod tests {
         });
         cx.run_until_parked();
         (mini, pressed, cx)
+    }
+
+    /// How much `text` stands out over a desktop of `behind`, through the window.
+    fn contrast(theme: &Theme, backing: Backing, text: Hsla, behind: Hsla) -> f32 {
+        let over = |top: Hsla, under: gpui::Rgba| {
+            let top = gpui::Rgba::from(top);
+            let mix = |a: f32, b: f32| a * top.a + b * (1. - top.a);
+            gpui::Rgba {
+                r: mix(top.r, under.r),
+                g: mix(top.g, under.g),
+                b: mix(top.b, under.b),
+                a: 1.,
+            }
+        };
+        let light = |color: gpui::Rgba| {
+            let linear = |v: f32| match v {
+                v if v <= 0.04045 => v / 12.92,
+                v => ((v + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        };
+        let page = over(backing.tint(theme), behind.into());
+        let (text, page) = (light(over(text, page)), light(page));
+        (text.max(page) + 0.05) / (text.min(page) + 0.05)
+    }
+
+    #[test]
+    fn text_can_be_read_over_any_desktop() {
+        for dark in [false, true] {
+            for backing in [Backing::Solid, Backing::Blurred, Backing::Clear] {
+                let theme = backing.theme(&Theme::new(dark));
+                for behind in [gpui::white(), gpui::black()] {
+                    let title = contrast(&theme, backing, theme.colors.text_primary, behind);
+                    let artist = contrast(&theme, backing, theme.colors.text_secondary, behind);
+                    assert!(title >= 4.5, "{title} {dark} {backing:?}");
+                    assert!(artist >= 3., "{artist} {dark} {backing:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_plasma_on_wayland_is_taken_to_blur() {
+        assert!(kde_on_wayland("KDE", "wayland-0"));
+        assert!(!kde_on_wayland("KDE", ""));
+        assert!(!kde_on_wayland("ubuntu:GNOME", "wayland-0"));
+    }
+
+    #[test]
+    fn the_open_volume_leaves_the_narrowest_card_its_other_controls() {
+        for width in [px(280.), Size::MINI_PLAYER_WIDTH] {
+            let volume = BUTTON + CAPSULE_PADDING + slider_width(width) + Space::M + Space::S;
+            let beside = LIGHT * 3. + CIRCLE + Space::S * 4.;
+            assert!(volume + beside + Space::L * 2. <= width);
+        }
+        assert_eq!(slider_width(Size::MINI_PLAYER_WIDTH), px(118.));
+    }
+
+    #[gpui::test]
+    fn reduced_transparency_makes_the_window_solid(cx: &mut TestAppContext) {
+        let (mini, _, cx) = open(cx);
+        for reduce in [true, false] {
+            cx.update(|_, cx| cx.global_mut::<Theme>().reduce_transparency = reduce);
+            mini.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let asked = mini.read_with(cx, |mini, _| mini.appearance);
+            let solid = asked == Some(WindowBackgroundAppearance::Opaque);
+            // A test window on Linux has no compositor either.
+            assert_eq!(solid, reduce || cfg!(target_os = "linux"));
+        }
+    }
+
+    #[gpui::test]
+    fn the_controls_linger_when_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (mini, _, cx) = open(cx);
+        let hovered = |cx: &mut VisualTestContext| mini.read_with(cx, |mini, _| mini.hovered);
+        mini.update(cx, |mini, cx| mini.point(true, cx));
+        mini.update(cx, |mini, cx| mini.point(false, cx));
+        cx.executor().advance_clock(LINGER / 2);
+        assert!(hovered(cx));
+        // Coming back in time keeps them.
+        mini.update(cx, |mini, cx| mini.point(true, cx));
+        cx.executor().advance_clock(LINGER * 2);
+        assert!(hovered(cx));
+        mini.update(cx, |mini, cx| mini.point(false, cx));
+        cx.executor().advance_clock(LINGER * 2);
+        assert!(!hovered(cx));
     }
 
     #[test]

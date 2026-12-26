@@ -145,8 +145,8 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
 }
 
 /// The edges to resize by and a hairline round the window, where a Linux desktop leaves both to
-/// the application. Everywhere else the system has them.
-pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
+/// the application, whose corners are `radius` round. Everywhere else the system has them.
+pub fn edges(window: &Window, theme: &Theme, radius: gpui::Pixels) -> Vec<AnyElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return Vec::new();
     };
@@ -169,6 +169,7 @@ pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
         .left_0()
         .size_full()
         .border_1()
+        .rounded(radius)
         .border_color(theme.colors.hairline)
         .into_any_element()];
     let sides = [

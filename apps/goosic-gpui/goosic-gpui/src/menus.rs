@@ -67,6 +67,8 @@ pub struct Menus {
     state: Entity<ShellState>,
     player: Entity<Player>,
     choose: OnChoose,
+    /// Whether these are the mini player's, whose More also leads back to the main window.
+    mini: bool,
     open: Option<Open>,
     /// How many were opened. A right click elsewhere closes one menu and opens the next before
     /// anything is drawn, and only its number tells the next from the one that had the keyboard.
@@ -187,6 +189,7 @@ impl Menus {
             state,
             player,
             choose,
+            mini: false,
             open: None,
             opened: 0,
             next: None,
@@ -194,6 +197,12 @@ impl Menus {
             focus: None,
             _state: changed,
         }
+    }
+
+    /// For the mini player's window.
+    pub fn mini(mut self) -> Self {
+        self.mini = true;
+        self
     }
 
     pub fn is_open(&self) -> bool {
@@ -733,6 +742,16 @@ impl Menus {
     fn player(&self, menu: Menu, song: Option<&Track>, cx: &Context<Self>) -> Menu {
         let player = self.player.read(cx);
         let mut menu = menu;
+        if self.mini {
+            menu = menu
+                .item(item(
+                    "show-main",
+                    "Show in Goosic",
+                    Icon::FullPlayer,
+                    chooses(&self.choose, || Choice::ShowMain),
+                ))
+                .item(MenuItem::separator());
+        }
         if let Some(song) = song {
             menu = self
                 .song(menu, song, &From::Player, cx)

@@ -250,6 +250,7 @@ impl FullPlayer {
                         play: px(46.),
                         button: px(48.),
                         play_button: px(60.),
+                        quiet_modes: false,
                     },
                     cx,
                 )

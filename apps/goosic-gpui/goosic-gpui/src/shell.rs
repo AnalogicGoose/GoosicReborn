@@ -2030,7 +2030,7 @@ impl Render for Shell {
                 .map(|text| Toast::new("notice", text).shown(noticed)),
         )
         .children(frame::caption(window, &theme))
-        .children(frame::edges(window, &theme))
+        .children(frame::edges(window, &theme, px(0.)))
     }
 }
 

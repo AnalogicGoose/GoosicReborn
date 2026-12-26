@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSView, NSWindow, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSApplication, NSView, NSWindow, NSWindowButton, NSWorkspace, NSWorkspaceDidWakeNotification,
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
@@ -50,6 +50,23 @@ pub fn bring_back(window: &Window, cx: &App) {
             window.makeKeyAndOrderFront(None);
         })
         .detach();
+    }
+}
+
+/// Close, Minimise and Zoom, `shown` of the way. The mini player has them only while it is
+/// pointed at.
+pub fn fade_window_buttons(window: &Window, shown: f32) {
+    let Some(window) = native(window) else {
+        return;
+    };
+    for button in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = window.standardWindowButton(button) {
+            button.setAlphaValue(shown.into());
+        }
     }
 }
 

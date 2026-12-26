@@ -16,8 +16,8 @@ use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
 use goosic_shell_support::{ServiceClient, ServiceClientBuilder};
 use gpui::{
     px, size, App, AppContext as _, Bounds, Context, Entity, EventEmitter, Global, Pixels,
-    Subscription, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowId, WindowKind,
-    WindowOptions,
+    Subscription, Task, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowId, WindowKind, WindowOptions,
 };
 
 use goosic_gpui_kit::{tokens, Size, Space};
@@ -881,15 +881,16 @@ impl Session {
     }
 }
 
-/// How the mini player's window opens, over `bounds`.
+/// How the mini player's window opens, over `bounds`. It opens see-through, which a Windows window
+/// has to be from the start, and [`MiniPlayer`] makes it solid when it has to be.
 fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("Goosic Mini Player".into()),
             appears_transparent: true,
-            // Out of sight: it has a Close of its own among its controls.
-            traffic_light_position: Some(gpui::point(px(-100.), px(-100.))),
+            // In the middle of the card's header, where they come out with its controls.
+            traffic_light_position: Some(gpui::point(Space::L, px(23.))),
         }),
         // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
         // and on Wayland pressing the mini player's button again cannot bring it to the front.
@@ -897,6 +898,7 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
         window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
         kind: WindowKind::Floating,
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     }
 }
@@ -1480,6 +1482,10 @@ mod tests {
         );
         let options = mini_window(bounds);
         assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+        assert_eq!(
+            options.window_background,
+            WindowBackgroundAppearance::Blurred
+        );
         assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(at)) if at == bounds));
     }
 }

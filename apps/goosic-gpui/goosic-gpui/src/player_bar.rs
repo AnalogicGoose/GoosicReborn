@@ -40,6 +40,8 @@ pub struct Transport {
     pub play: Pixels,
     pub button: Pixels,
     pub play_button: Pixels,
+    /// Whether Shuffle and Repeat stand back until they are on.
+    pub quiet_modes: bool,
 }
 
 /// What is playing, and the line under it.
@@ -176,6 +178,7 @@ pub fn transport(
             IconButton::new("shuffle", Icon::Shuffle, "Shuffle")
                 .size(sizes.button)
                 .glyph_size(sizes.mode)
+                .quiet(sizes.quiet_modes)
                 .selected(queue.shuffle)
                 .on_click(ask(|state, _| state.toggle_shuffle())),
         )
@@ -208,6 +211,7 @@ pub fn transport(
             IconButton::new("repeat", repeat_icon, repeat)
                 .size(sizes.button)
                 .glyph_size(sizes.mode)
+                .quiet(sizes.quiet_modes)
                 .selected(queue.repeat != RepeatMode::Off)
                 .on_click(ask(|state, _| state.cycle_repeat())),
         )
@@ -329,6 +333,7 @@ impl RenderOnce for PlayerBar {
                 play: PLAY_GLYPH,
                 button: Size::CONTROL_HEIGHT,
                 play_button: Size::TRANSPORT,
+                quiet_modes: false,
             },
             cx,
         );

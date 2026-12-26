@@ -418,6 +418,8 @@ pub struct IconButton {
     glyph: Option<Pixels>,
     style: ButtonStyle,
     selected: Option<bool>,
+    solid: bool,
+    quiet: bool,
     disabled: bool,
     shown: f32,
     on_click: Option<OnClick>,
@@ -437,6 +439,8 @@ impl IconButton {
             glyph: None,
             style: ButtonStyle::Plain,
             selected: None,
+            solid: false,
+            quiet: false,
             disabled: false,
             shown: 1.,
             on_click: None,
@@ -479,6 +483,18 @@ impl IconButton {
         self
     }
 
+    /// Selected, it is a full circle with the glyph cut out of it, as in the mini player's capsule.
+    pub fn solid(mut self) -> Self {
+        self.solid = true;
+        self
+    }
+
+    /// Drawn like secondary text until it is selected: the mini player's Shuffle and Repeat.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -508,10 +524,16 @@ impl RenderOnce for IconButton {
             cx,
         );
         let id = self.id.clone();
-        let color = if selected {
+        let color = match (selected, self.solid) {
+            (true, true) => theme.colors.on_accent,
+            (true, false) => theme.colors.accent,
+            (false, _) if self.quiet => theme.colors.text_secondary,
+            (false, _) => theme.colors.text_primary,
+        };
+        let fill = if self.solid {
             theme.colors.accent
         } else {
-            theme.colors.text_primary
+            theme.colors.selection
         };
         let mut button = div()
             .id(self.id)
@@ -528,9 +550,7 @@ impl RenderOnce for IconButton {
             .rounded_full()
             .text_color(color)
             // The accent is the text colour, so a pressed toggle is told apart by its fill.
-            .when(chosen > 0., |button| {
-                button.bg(theme.colors.selection.opacity(chosen))
-            })
+            .when(chosen > 0., |button| button.bg(fill.opacity(chosen)))
             .opacity(self.shown)
             .tooltip(tooltip(self.label.clone()));
         if self.style == ButtonStyle::Glass {

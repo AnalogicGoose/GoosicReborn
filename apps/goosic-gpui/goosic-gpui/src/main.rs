@@ -3,6 +3,7 @@
 //! Development switches: `GOOSIC_KIT_GALLERY=1` opens the kit's gallery instead of the shell,
 //! `GOOSIC_START_ROUTE` opens on another page, `GOOSIC_WINDOW=1280x816` sets the size,
 //! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1),
+//! `GOOSIC_BLUR=1` or `0` has the mini player take the desktop behind it to be blurred or not,
 //! `GOOSIC_TODAY=2026-12-25` sets the date the Christmas greeting goes by, and
 //! `GOOSIC_DEMO_SONG=<video id>` plays one song until the queue is connected.
 

@@ -125,6 +125,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         draw_coordinator: Rc<DrawCoordinator>,
+        transparent: bool,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -147,7 +148,7 @@ impl WindowsWindowState {
         let font_params = system_font_rendering_params();
         #[cfg(feature = "d3d11")]
         let font_params = font_params.into();
-        let renderer = graphics.create_renderer(hwnd, font_params)?;
+        let renderer = graphics.create_renderer(hwnd, font_params, transparent)?;
         let callbacks = Callbacks::default();
         let input_handler = None;
         let pending_surrogate = None;
@@ -286,6 +287,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.draw_coordinator.clone(),
+            context.transparent,
         )?;
 
         Ok(Rc::new(Self {
@@ -441,6 +443,8 @@ struct WindowCreateContext {
     graphics: GraphicsSession,
     draw_coordinator: Rc<DrawCoordinator>,
     parent_hwnd: Option<HWND>,
+    /// GOOSIC-SPIKE: whether the window opens see-through.
+    transparent: bool,
 }
 
 impl WindowsWindow {
@@ -519,7 +523,8 @@ impl WindowsWindow {
 
             (dwexstyle, dwstyle)
         };
-        if graphics.uses_direct_composition() {
+        // GOOSIC-SPIKE: a window that opens see-through is composed, and so has no bitmap of its own.
+        if graphics.uses_direct_composition() || params.transparent {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
 
@@ -554,6 +559,7 @@ impl WindowsWindow {
             graphics,
             draw_coordinator,
             parent_hwnd,
+            transparent: params.transparent,
         };
         let creation_result = unsafe {
             CreateWindowExW(
