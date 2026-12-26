@@ -74,6 +74,57 @@ fn current_entry_id_tracks_the_selected_occurrence_without_a_snapshot() {
     assert_eq!(engine.current_entry_id(), None);
 }
 
+#[test]
+fn lightweight_controls_and_rows_match_every_snapshot_in_order() {
+    fn check(engine: &QueueEngine) {
+        let s = engine.snapshot();
+        let c = engine.controls();
+        assert_eq!(
+            (
+                c.len,
+                c.current,
+                c.shuffle,
+                c.repeat,
+                c.autoplay,
+                c.sleep_at_end
+            ),
+            (
+                s.entries.len(),
+                s.current,
+                s.shuffle,
+                s.repeat,
+                s.autoplay,
+                s.sleep_at_end
+            )
+        );
+        for i in (0..=s.entries.len()).chain(std::iter::once(usize::MAX)) {
+            assert_eq!(engine.entry_id_at(i), s.entries.get(i).copied());
+        }
+    }
+    let mut engine = engine();
+    check(&engine);
+    let ids = ordered(&mut engine, &["same", "two", "same", "three"], Some(2))
+        .snapshot
+        .entries;
+    check(&engine);
+    for change in [
+        Command::Jump { entry: ids[0] },
+        Command::ToggleShuffle,
+        Command::CycleRepeat,
+        Command::SetAutoplay { enabled: false },
+        Command::SetSleepAtEnd { enabled: true },
+        Command::Reorder {
+            entries: vec![ids[0], ids[3], ids[1], ids[2]],
+        },
+        Command::ClearUpcoming { now: 1. },
+        Command::UndoClear { now: 2. },
+        Command::Reset,
+    ] {
+        engine.handle(change);
+        check(&engine);
+    }
+}
+
 fn played_video(engine: &QueueEngine, outcome: &Outcome) -> Option<String> {
     outcome.effects.iter().find_map(|effect| match effect {
         Effect::Play { entry } => Some(engine.track(*entry).unwrap().video_id.clone()),

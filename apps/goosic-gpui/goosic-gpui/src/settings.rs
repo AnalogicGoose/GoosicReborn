@@ -560,7 +560,7 @@ pub(crate) fn page(
 ) -> Vec<AnyElement> {
     let state = entity.read(cx);
     let settings = state.settings.as_ref();
-    let queue = state.queue();
+    let queue = state.queue_controls();
     let preferences = Preferences::get(cx);
     let text = |read: fn(&goosic_protocol::SettingsSnapshot) -> &String, default: &str| {
         settings.map_or(default.to_owned(), |settings| read(settings).clone())

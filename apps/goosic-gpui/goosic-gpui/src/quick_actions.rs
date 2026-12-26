@@ -73,7 +73,7 @@ impl Action {
         match self {
             Self::Key(Toggle) => player.can_toggle(),
             Self::Key(Next | Previous) => {
-                !state.queue().entries.is_empty() && state.can_change_track()
+                state.queue_controls().len != 0 && state.can_change_track()
             }
             Self::Key(FullPlayer) | Self::Focus(_) | Self::Sleep(Sleep::End) => {
                 player.song.is_some()

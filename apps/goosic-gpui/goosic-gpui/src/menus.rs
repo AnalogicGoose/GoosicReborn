@@ -1347,7 +1347,7 @@ impl Menus {
         }
         let songs: Vec<Track> = state.rows().into_iter().map(|(_, song)| song).collect();
         if let Some(first) = songs.first().cloned() {
-            let playing = state.queue().current.is_some();
+            let playing = state.queue_controls().current.is_some();
             if !matches!(entity, EntityReference::Artist(_)) {
                 menu = menu.item(
                     item(
@@ -1783,7 +1783,7 @@ impl Menus {
 
     fn sleep(&self, menu: Menu, cx: &Context<Self>) -> Menu {
         let (_, on) = self.player.read(cx).sleep_timer(cx);
-        let at_end = self.state.read(cx).queue().sleep_at_end;
+        let at_end = self.state.read(cx).queue_controls().sleep_at_end;
         let set = |minutes: Option<u64>, at_end: bool| -> Act {
             let (state, player) = (self.state.clone(), self.player.clone());
             Rc::new(move |_, cx| {

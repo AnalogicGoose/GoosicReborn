@@ -252,6 +252,17 @@ pub struct Added {
     pub entry: u64,
 }
 
+/// Allocation-free snapshot for controls that do not render the play order or queue header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueControls {
+    pub len: usize,
+    pub current: Option<usize>,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub autoplay: bool,
+    pub sleep_at_end: bool,
+}
+
 /// The queue as a shell draws it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -660,6 +671,23 @@ impl QueueEngine {
     /// materialize the queue or format any display text.
     pub fn current_entry_id(&self) -> Option<u64> {
         self.current_entry().map(|entry| entry.id)
+    }
+
+    /// Read controls independently of queue length; no IDs or display text are copied.
+    pub fn controls(&self) -> QueueControls {
+        QueueControls {
+            len: self.entries.len(),
+            current: self.current,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            autoplay: self.autoplay,
+            sleep_at_end: self.sleep_at_end,
+        }
+    }
+
+    /// Identifies one occurrence in current play order, even when video IDs repeat.
+    pub fn entry_id_at(&self, index: usize) -> Option<u64> {
+        self.entries.get(index).map(|entry| entry.id)
     }
 
     /// The queue as it stands.

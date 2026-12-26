@@ -140,7 +140,7 @@ pub fn transport(
     sizes: Transport,
     cx: &App,
 ) -> gpui::Div {
-    let queue = state.read(cx).queue();
+    let queue = state.read(cx).queue_controls();
     let advertisement = state.read(cx).advertisement;
     let playing = player.read(cx);
     let position = playing.position();

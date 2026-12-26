@@ -5,7 +5,7 @@
 use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{CatalogPage, PreferencesPatch, RequestPayload};
 use goosic_shell_support::catalog::{CardAction, PageView, Track};
-use goosic_shell_support::queue_engine::{Command, Effect, QueueTrack, Snapshot};
+use goosic_shell_support::queue_engine::{Command, Effect, QueueControls, QueueTrack, Snapshot};
 
 /// What the queue asks of the player and the screen, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +33,19 @@ impl ShellState {
 
     pub fn queue(&self) -> Snapshot {
         self.queue.snapshot()
+    }
+
+    pub fn queue_controls(&self) -> QueueControls {
+        self.queue.controls()
+    }
+
+    /// A virtualized row can borrow its track by occurrence without copying the play order.
+    pub fn queue_row(&self, index: usize, preview: Option<&[u64]>) -> Option<(u64, &Track, usize)> {
+        let (id, count) = match preview {
+            Some(ids) => (*ids.get(index)?, ids.len()),
+            None => (self.queue.entry_id_at(index)?, self.queue.controls().len),
+        };
+        Some((id, self.queue_track(id)?, count))
     }
 
     pub fn queue_track(&self, entry: u64) -> Option<&Track> {

@@ -64,6 +64,28 @@ fn upcoming(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn visible_queue_rows_preserve_occurrences_and_never_fall_through_a_preview() {
+    let mut state = album(&["a", "a", "c"]);
+    state.play_from_page(1);
+    let order = state.queue().entries;
+    let preview = [order[2], order[0], u64::MAX];
+    for candidate in [
+        None,
+        Some(&preview[..]),
+        Some(&preview[..1]),
+        Some(&preview[..0]),
+    ] {
+        let order = candidate.unwrap_or(&order);
+        for index in (0..=order.len()).chain(std::iter::once(usize::MAX)) {
+            let old = order
+                .get(index)
+                .and_then(|&id| Some((id, state.queue_track(id)?, order.len())));
+            assert_eq!(state.queue_row(index, candidate), old);
+        }
+    }
+}
+
+#[test]
 fn artist_continuations_list_count_and_queue_each_top_song_once() {
     use goosic_protocol::{ArtistHeader, CatalogShelf, ShelfLayout};
 

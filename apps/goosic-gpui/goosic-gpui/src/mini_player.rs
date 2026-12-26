@@ -478,7 +478,7 @@ impl MiniPlayer {
                 .into_any_element(),
             Panel::UpNext => {
                 let state = self.state.clone();
-                let on = self.state.read(cx).queue().autoplay;
+                let on = self.state.read(cx).queue_controls().autoplay;
                 let autoplay = div()
                     .flex_none()
                     .flex()

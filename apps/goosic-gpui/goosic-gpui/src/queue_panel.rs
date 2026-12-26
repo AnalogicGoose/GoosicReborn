@@ -104,7 +104,7 @@ impl QueuePanel {
 
     /// Brings the playing song into view, for when the panel opens.
     pub fn show_current(&self, cx: &gpui::App) {
-        if let Some(current) = self.state.read(cx).queue().current {
+        if let Some(current) = self.state.read(cx).queue_controls().current {
             self.scroll.scroll_to_item(current, ScrollStrategy::Top);
         }
     }
@@ -368,25 +368,21 @@ impl QueuePanel {
 
     fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.state.read(cx);
-        let queue = state.queue();
-        let order = self
+        let preview = self
             .shuffle_draft
             .as_ref()
-            .and_then(PinnedShuffleDraft::preview)
-            .unwrap_or(&queue.entries);
-        let Some((entry, track)) = order
-            .get(index)
-            .and_then(|entry| Some((*entry, state.queue_track(*entry)?)))
-        else {
+            .and_then(PinnedShuffleDraft::preview);
+        let Some((entry, track, row_count)) = state.queue_row(index, preview) else {
             return div().into_any_element();
         };
+        let queue = state.queue_controls();
         let current = queue.current == Some(index);
         let mut row = ListRow::new(("queue-row", entry), track.title.clone())
             .subtitle(track.artist.clone())
             .artwork(track_cover(track, Size::ROW_ARTWORK, scale), false)
             .explicit(track.explicit)
             .selected(current)
-            .position(index + 1, order.len());
+            .position(index + 1, row_count);
         if !self.immersive {
             row = row.small();
         }
@@ -444,7 +440,7 @@ impl QueuePanel {
             .w_full()
             .px(px(10.))
             .py(if self.immersive { px(2.) } else { px(6.) })
-            .when(self.immersive && index + 1 < queue.entries.len(), |item| {
+            .when(self.immersive && index + 1 < queue.len, |item| {
                 item.child(
                     div()
                         .absolute()

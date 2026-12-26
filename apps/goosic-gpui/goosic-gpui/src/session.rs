@@ -860,12 +860,12 @@ impl Session {
     fn refresh_menu_bar(&mut self, cx: &mut Context<Self>) {
         let player = self.player.read(cx);
         let state = self.state.read(cx);
-        let queue = state.queue();
+        let queue = state.queue_controls();
         let song = player.song.as_ref();
         let shown = crate::menu_bar::Shown {
             playing: player.is_playing() || player.is_loading(),
             can_toggle: player.can_toggle(),
-            can_skip: !queue.entries.is_empty() && state.can_change_track(),
+            can_skip: queue.len != 0 && state.can_change_track(),
             has_song: song.is_some(),
             can_like: song.is_some() && state.signed_in(),
             liked: song.is_some_and(|song| {
