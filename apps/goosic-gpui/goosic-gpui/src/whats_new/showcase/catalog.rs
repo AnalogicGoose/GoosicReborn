@@ -39,10 +39,18 @@ const MINI_PLAYER: ShowcaseImage = ShowcaseImage {
     size: (1500, 637),
     bytes: include_bytes!("../../../assets/release-showcase/mac-mini-player.jpg"),
 };
+const CHRISTMAS: ShowcaseImage = ShowcaseImage {
+    name: "mac-christmas",
+    caption: "The Christmas greeting in Goosic 0.4.9 on Mac.",
+    size: (1500, 640),
+    bytes: include_bytes!("../../../assets/release-showcase/mac-christmas.jpg"),
+};
 
 // Any larger addition needs an explicit review of packaged size and decode memory.
-const _: () =
-    assert!(ICON.bytes.len() + FULL_PLAYER.bytes.len() + MINI_PLAYER.bytes.len() <= 512 * 1024);
+const _: () = assert!(
+    ICON.bytes.len() + FULL_PLAYER.bytes.len() + MINI_PLAYER.bytes.len() + CHRISTMAS.bytes.len()
+        <= 512 * 1024
+);
 
 /// Both the bundled channel and an exact final-version key must agree. A
 /// prerelease accidentally marked stable must never acquire the presentation.
@@ -64,6 +72,7 @@ pub(super) fn for_version(version: &str, is_stable: bool) -> Option<Showcase> {
         | "0.4.5" | "0.4.6" => (None, Some(ICON)),
         "0.4.7" => (None, Some(FULL_PLAYER)),
         "0.4.8" => (None, Some(MINI_PLAYER)),
+        "0.4.9" => (None, Some(CHRISTMAS)),
         // A new stable automatically gets its own published notes and layout.
         // Never silently backfill it with another release's capture.
         _ => (None, None),
@@ -120,13 +129,15 @@ mod tests {
         assert_eq!(picture("0.1.0"), Some(ICON));
         assert_eq!(picture("0.4.7"), Some(FULL_PLAYER));
         assert_eq!(picture("0.4.8"), Some(MINI_PLAYER));
+        assert_eq!(picture("0.4.9"), Some(CHRISTMAS));
+        assert!(CHRISTMAS.caption.contains("0.4.9"));
         assert!(FULL_PLAYER.caption.contains("0.4.7"));
         assert!(MINI_PLAYER.caption.contains("0.4.8"));
     }
 
     #[test]
     fn pictures_are_small_and_of_the_size_they_say() {
-        for picture in [ICON, FULL_PLAYER, MINI_PLAYER] {
+        for picture in [ICON, FULL_PLAYER, MINI_PLAYER, CHRISTMAS] {
             assert!(picture.bytes.len() < 256 * 1024, "{}", picture.name);
             let decoded = image::load_from_memory(picture.bytes).unwrap();
             assert_eq!((decoded.width(), decoded.height()), picture.size);

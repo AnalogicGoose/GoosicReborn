@@ -5,6 +5,7 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
     AccountRow, Button, Icon, IconButton, Radius, Segmented, Slider, Space, Switch, TextRole, Theme,
 };
+use goosic_shell_support::christmas::greeting_offered;
 use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::updates::UpdateChannel;
 use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
@@ -411,6 +412,16 @@ pub fn page(
             Some("Read release notes across Goosic versions."),
             Button::new("changelog", "View Changelog")
                 .on_click(move |_, window, cx| open(Choice::Ask(Ask::Changelog), window, cx)),
+            theme,
+        ));
+    }
+    if preferences.debug_mode || crate::christmas::today().is_some_and(greeting_offered) {
+        let open = choose.clone();
+        general.push(row(
+            "Christmas greeting",
+            Some("See Goosic's Christmas greeting again."),
+            Button::new("christmas", "View Greeting")
+                .on_click(move |_, window, cx| open(Choice::Ask(Ask::Christmas), window, cx)),
             theme,
         ));
     }

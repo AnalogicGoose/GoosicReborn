@@ -200,6 +200,10 @@ impl Menus {
         cx.notify();
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.open.take();
         // A choice that gave the keyboard to something else, as the full player does, has moved on
