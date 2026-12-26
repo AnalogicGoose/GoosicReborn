@@ -59,8 +59,7 @@ impl ShellState {
 
     /// Whether the page on screen is the list the queue plays, so its Play button pauses it.
     pub fn page_is_queued(&self) -> bool {
-        !self.route.is_empty()
-            && self.queue.snapshot().source_key.as_deref() == Some(self.route.as_str())
+        !self.route.is_empty() && self.queue.source_key() == Some(self.route.as_str())
     }
 
     /// Whether the listener may move to another song now, saying why not. An advertisement is

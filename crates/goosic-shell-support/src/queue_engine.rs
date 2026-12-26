@@ -690,6 +690,24 @@ impl QueueEngine {
         self.entries.get(index).map(|entry| entry.id)
     }
 
+    /// Borrow the play order and its identity when storing a checkpoint, without formatting
+    /// header text or cloning the route and every entry into a display snapshot.
+    pub fn entry_ids(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.entries.iter().map(|entry| entry.id)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn source_title(&self) -> Option<&str> {
+        self.source_title.as_deref()
+    }
+
+    pub fn source_key(&self) -> Option<&str> {
+        self.source_key.as_deref()
+    }
+
     /// The queue as it stands.
     pub fn snapshot(&self) -> Snapshot {
         let up_next_count = self.upcoming_count();

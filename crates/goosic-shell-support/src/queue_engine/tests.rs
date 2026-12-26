@@ -79,6 +79,11 @@ fn lightweight_controls_and_rows_match_every_snapshot_in_order() {
     fn check(engine: &QueueEngine) {
         let s = engine.snapshot();
         let c = engine.controls();
+        assert_eq!(engine.entry_ids().len(), s.entries.len());
+        assert!(engine.entry_ids().eq(s.entries.iter().copied()));
+        assert_eq!(engine.revision(), s.revision);
+        assert_eq!(engine.source_title(), s.source_title.as_deref());
+        assert_eq!(engine.source_key(), s.source_key.as_deref());
         assert_eq!(
             (
                 c.len,
