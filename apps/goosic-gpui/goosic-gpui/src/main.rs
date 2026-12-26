@@ -2,7 +2,8 @@
 //!
 //! Development switches: `GOOSIC_KIT_GALLERY=1` opens the kit's gallery instead of the shell,
 //! `GOOSIC_START_ROUTE` opens on another page, `GOOSIC_WINDOW=1280x816` sets the size,
-//! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1), and
+//! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1),
+//! `GOOSIC_TODAY=2026-12-25` sets the date the Christmas greeting goes by, and
 //! `GOOSIC_DEMO_SONG=<video id>` plays one song until the queue is connected.
 
 // An installed app has no console window behind it. A development build keeps its log there.
@@ -13,6 +14,7 @@ mod appearance;
 mod artwork;
 mod backdrop;
 mod bleed;
+mod christmas;
 mod covers;
 mod dialog;
 mod discord;
