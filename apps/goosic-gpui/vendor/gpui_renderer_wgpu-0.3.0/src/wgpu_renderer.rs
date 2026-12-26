@@ -120,6 +120,10 @@ pub struct WgpuSurfaceConfig {
     /// Mobile platforms may prefer `Mailbox` (triple-buffering) to avoid
     /// blocking in `get_current_texture()` during lifecycle transitions.
     pub preferred_present_mode: Option<wgpu::PresentMode>,
+    /// GOOSIC-SPIKE: an `IDCompositionVisual` to present through instead of the window, which
+    /// must outlive the renderer. A swapchain made for a window itself is always opaque.
+    #[cfg(target_os = "windows")]
+    pub composition_visual: Option<std::ptr::NonNull<std::ffi::c_void>>,
 }
 
 struct WgpuPipelines {
@@ -363,6 +367,9 @@ pub struct WgpuRenderer {
     atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
+    /// GOOSIC-SPIKE: kept from the configuration, for `recover`.
+    #[cfg(target_os = "windows")]
+    composition_visual: Option<std::ptr::NonNull<std::ffi::c_void>>,
     max_texture_size: u32,
     is_bgr: bool,
     failed_frame_count: u32,
@@ -450,12 +457,6 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            // Fall back to the display handle already provided via InstanceDescriptor::display.
-            raw_display_handle: None,
-            raw_window_handle: window_handle.as_raw(),
-        };
-
         // Use the existing context's instance if available, otherwise create a new one.
         // The surface must be created with the same instance that will be used for
         // adapter selection, otherwise wgpu will panic.
@@ -468,11 +469,8 @@ impl WgpuRenderer {
         // Safety: The caller guarantees that the window handle is valid for the
         // lifetime of this renderer. In practice, the RawWindow struct is created
         // from the native window handles and the surface is dropped before the window.
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(target)
-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
-        };
+        let surface = create_surface_for(&instance, window_handle.as_raw(), &config)
+            .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?;
 
         let mut ctx_ref = gpu_context.borrow_mut();
         let surface_configured = ctx_ref.is_none();
@@ -704,6 +702,8 @@ impl WgpuRenderer {
             atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
+            #[cfg(target_os = "windows")]
+            composition_visual: config.composition_visual,
             max_texture_size,
             is_bgr: false,
             failed_frame_count: 0,
@@ -2608,6 +2608,8 @@ impl WgpuRenderer {
             },
             transparent: self.surface_config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
             preferred_present_mode: Some(self.surface_config.present_mode),
+            #[cfg(target_os = "windows")]
+            composition_visual: self.composition_visual,
         };
 
         let surface = if needs_new_context {
@@ -2624,7 +2626,7 @@ impl WgpuRenderer {
             std::thread::sleep(std::time::Duration::from_millis(350));
 
             let instance = WgpuContext::instance(Some(Box::new(window.clone())));
-            let surface = create_surface(&instance, window_handle.as_raw())?;
+            let surface = create_surface_for(&instance, window_handle.as_raw(), &config)?;
             let new_context = WgpuContext::new_rejecting_software(
                 instance,
                 &surface,
@@ -2636,7 +2638,7 @@ impl WgpuRenderer {
         } else {
             let ctx_ref = gpu_context.borrow();
             let instance = &ctx_ref.as_ref().unwrap().instance;
-            create_surface(instance, window_handle.as_raw())?
+            create_surface_for(instance, window_handle.as_raw(), &config)?
         };
 
         let gpu_context = Rc::clone(gpu_context);
@@ -3218,6 +3220,29 @@ fn create_surface(
             })
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
+}
+
+/// GOOSIC-SPIKE: a surface on the window itself or, for a see-through window on Windows, on the
+/// DirectComposition visual that covers it.
+#[cfg(not(target_family = "wasm"))]
+fn create_surface_for(
+    instance: &wgpu::Instance,
+    raw_window_handle: raw_window_handle::RawWindowHandle,
+    #[allow(unused_variables)] config: &WgpuSurfaceConfig,
+) -> anyhow::Result<wgpu::Surface<'static>> {
+    #[cfg(target_os = "windows")]
+    if let Some(visual) = config.composition_visual {
+        // SAFETY: whoever filled in `composition_visual` keeps the visual for as long as the
+        // renderer, and wgpu takes a reference of its own.
+        return unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                    visual.as_ptr(),
+                ))
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        };
+    }
+    create_surface(instance, raw_window_handle)
 }
 
 struct RenderingParameters {

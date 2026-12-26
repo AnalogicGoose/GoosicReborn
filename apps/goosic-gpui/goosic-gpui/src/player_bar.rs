@@ -16,7 +16,7 @@ use goosic_shell_support::playback::time_text;
 use gpui::{div, prelude::*, px, AnyElement, App, Div, Entity, Pixels, Role, SharedString, Window};
 
 use crate::menus::{with_menu, From, Kind};
-use crate::page::{cover, Choice, OnChoose};
+use crate::page::{track_cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::shell::Panel;
 
@@ -40,6 +40,8 @@ pub struct Transport {
     pub play: Pixels,
     pub button: Pixels,
     pub play_button: Pixels,
+    /// Whether Shuffle and Repeat stand back until they are on.
+    pub quiet_modes: bool,
 }
 
 /// What is playing, and the line under it.
@@ -176,6 +178,7 @@ pub fn transport(
             IconButton::new("shuffle", Icon::Shuffle, "Shuffle")
                 .size(sizes.button)
                 .glyph_size(sizes.mode)
+                .quiet(sizes.quiet_modes)
                 .selected(queue.shuffle)
                 .on_click(ask(|state, _| state.toggle_shuffle())),
         )
@@ -208,6 +211,7 @@ pub fn transport(
             IconButton::new("repeat", repeat_icon, repeat)
                 .size(sizes.button)
                 .glyph_size(sizes.mode)
+                .quiet(sizes.quiet_modes)
                 .selected(queue.repeat != RepeatMode::Off)
                 .on_click(ask(|state, _| state.cycle_repeat())),
         )
@@ -271,7 +275,7 @@ pub struct PlayerBar {
 impl RenderOnce for PlayerBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let stacked = self.available < Size::PLAYER_SINGLE_ROW_MINIMUM;
+        let stacked = Size::player_stacks(self.available);
         let volume_open = *self.volume_open.read(cx);
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let player = self.player.read(cx);
@@ -292,14 +296,9 @@ impl RenderOnce for PlayerBar {
             &self.choose,
         );
         let volume = player.volume_position() as f32;
-        let art = cover(
-            player
-                .song
-                .as_ref()
-                .and_then(|song| song.thumbnail.as_deref()),
-            Size::PLAYER_COVER,
-            window.scale_factor(),
-        );
+        let art = player.song.as_ref().map_or(Artwork::Empty, |track| {
+            track_cover(track, Size::PLAYER_COVER, window.scale_factor())
+        });
 
         let (touch, watch) = touched(&"open-full-player".into(), window, cx);
         let over = touch.over && has_song;
@@ -334,6 +333,7 @@ impl RenderOnce for PlayerBar {
                 play: PLAY_GLYPH,
                 button: Size::CONTROL_HEIGHT,
                 play_button: Size::TRANSPORT,
+                quiet_modes: false,
             },
             cx,
         );
@@ -533,7 +533,7 @@ impl RenderOnce for PlayerBar {
                 &theme,
             ));
         if stacked {
-            pill.h(Size::PLAYER_STACKED_HEIGHT).child(
+            pill.h(Size::player_height(self.available)).child(
                 div()
                     .relative()
                     .size_full()
@@ -554,7 +554,7 @@ impl RenderOnce for PlayerBar {
                     ),
             )
         } else {
-            pill.h(Size::PLAYER_HEIGHT).child(
+            pill.h(Size::player_height(self.available)).child(
                 div()
                     .relative()
                     .size_full()

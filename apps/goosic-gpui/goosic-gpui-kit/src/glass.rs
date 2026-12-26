@@ -8,7 +8,12 @@
 //! asks: the content stays readable and nothing shows through. In Performance mode it is a tint
 //! that lets a little through, which costs no more than any other rectangle.
 
-use gpui::{canvas, div, prelude::*, px, AnyElement, GlassParams};
+use std::collections::HashSet;
+
+use gpui::{
+    canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, BoxShadow, Corners,
+    GlassParams, Global, Window, WindowId,
+};
 use spark_glass::{glam::vec2, interaction_energy};
 
 use crate::tokens::{Glass, Theme};
@@ -110,6 +115,31 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The windows the desktop shows through.
+#[derive(Default)]
+struct SeeThrough(HashSet<WindowId>);
+
+impl Global for SeeThrough {}
+
+/// Says whether the desktop shows through `window`. The glass of a menu bends the page beneath it,
+/// and where the page is half the desktop, which no window can read, it would come out dark with a
+/// black rim. Such a window's menus and tooltips are a plain tint, as in Performance mode.
+pub fn set_see_through(window: &Window, see_through: bool, cx: &mut App) {
+    let windows = &mut cx.default_global::<SeeThrough>().0;
+    let id = window.window_handle().window_id();
+    if see_through {
+        windows.insert(id);
+    } else {
+        windows.remove(&id);
+    }
+}
+
+fn is_see_through(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<SeeThrough>()
+        .is_some_and(|windows| windows.0.contains(&id))
+}
+
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
     if theme.reduce_transparency || theme.performance {
         let mut fill = theme.colors.glass_solid;
@@ -142,9 +172,33 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
     let design_radius = surface.solid_radius();
     let dark = theme.dark;
     let slider = theme.glass_tint;
+    let button = matches!(surface, Glass::Capsule | Glass::Control);
+    let plain = theme.colors.glass_solid.opacity(surface.plain_opacity());
+    let rim = theme.colors.glass_border;
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            if !button && is_see_through(window, cx) {
+                let round = design_radius.unwrap_or(bounds.size.height / 2.);
+                let corners = Corners::all(round);
+                let shadow = BoxShadow {
+                    color: gpui::black().opacity(0.24),
+                    offset: point(px(0.), px(4.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(0.),
+                    inset: false,
+                };
+                window.paint_drop_shadows(bounds, corners, &[shadow]);
+                window.paint_quad(quad(
+                    bounds,
+                    corners,
+                    plain,
+                    px(1.),
+                    rim,
+                    BorderStyle::Solid,
+                ));
+                return;
+            }
             let scale = window.scale_factor();
             let width = f32::from(bounds.size.width) * scale;
             let height = f32::from(bounds.size.height) * scale;
@@ -179,7 +233,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
                 ambient_reflection: built.material.ambient_reflection,
                 interaction: interaction_energy(built.interaction),
                 detail: if regular { grade.detail } else { 1. },
-                button: matches!(surface, Glass::Capsule | Glass::Control),
+                button,
                 sidebar_page: None,
                 opacity: 1.,
             };

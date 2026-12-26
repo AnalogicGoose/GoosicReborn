@@ -1071,6 +1071,13 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    /// GOOSIC-SPIKE: exercise the same handler as a native accessibility adapter in tests.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn simulate_accessibility_action(&mut self, request: accesskit::ActionRequest) {
+        self.update(|window, cx| window.handle_a11y_action(request, cx));
+        self.background_executor.run_until_parked();
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,

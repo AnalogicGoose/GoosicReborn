@@ -61,14 +61,22 @@ should be sounding the shell therefore takes 15 seconds without a sample for a d
 the song again at its place, once. An advertisement is only said to have stalled.
 
 `playback.load` may carry `title`, the song's catalog title. The official page can leave
-the granted song for a video of its own. Two reports in a row about another video, from the
-document and lease of the current load, are the page having moved. The host pauses it at
+the granted song for a video of its own. Two fresh, validated non-advertisement reports in
+a row about another video, from the document and lease of the current load, are the page
+having moved. Their page sequence must advance just as for a report about the granted video:
+duplicates, delayed reports and malformed events cannot consume the movement threshold.
+The host pauses it at
 once, because Rust granted one song. If the song had been heard, that was its end:
 `movedOn` with outcome `ended`. If not, the host compares the page's title with `title`.
 Another version of the same song is loaded in its place, under the same generation, from any
 `startPosition` not yet taken up and at most twice, and the shell hears nothing of it. Anything else is `movedOn` with outcome
 `refused`, and the shell passes over the song. Neither event names the page's video or
-title. A later `playback.play` for that generation loads the granted song again from its
+title. A movement event does not include a position or an observer sequence for the
+shell to match to a pending manual seek. Validation of stale observer reports alone
+therefore does not establish native seek recovery when a valid movement event and
+a seek cross, or establish that a stalled Linux media stream recovers. Native
+acceptance checks must cover both separately.
+A later `playback.play` for that generation loads the granted song again from its
 beginning, because the document holds the page's own choice by then. After each load the host
 also turns off the page's Automix, which fades out of a
 song before it ends, and prefers the song where the page offers its music video.
