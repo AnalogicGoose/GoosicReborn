@@ -20,7 +20,16 @@ impl Global for Graphics {}
 
 /// Applies the user's GPU preference before GPUI opens its first window.
 pub fn configure_at_startup(choice: &GpuChoice, source: PowerSource) {
-    gpui_renderer_wgpu::set_gpu_preference(preference_for(choice, source));
+    // Apple Silicon has no user-selectable discrete vs integrated GPU. Leave WGPU's
+    // platform default untouched (including its explicit GPUI_DEVICE_ID override).
+    if gpu_choice_supported() {
+        gpui_renderer_wgpu::set_gpu_preference(preference_for(choice, source));
+    }
+}
+
+/// Only expose GPU overrides and enumerate hardware on platforms where it is useful.
+pub fn gpu_choice_supported() -> bool {
+    !cfg!(all(target_os = "macos", target_arch = "aarch64"))
 }
 
 /// Installs the [`Graphics`] global and scans hardware adapters off the main thread.
@@ -29,6 +38,9 @@ pub fn install(started_with: GpuChoice, cx: &mut App) {
         adapters: Vec::new(),
         started_with,
     });
+    if !gpu_choice_supported() {
+        return;
+    }
     let scan = cx
         .background_executor()
         .spawn(async { gpui_renderer_wgpu::hardware_gpus() });
