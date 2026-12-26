@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# GPUI's exact AccessKit version, also used by the kit. A real palette status is a polite live region.
+accesskit = "=0.24.1"
 goosic-gpui-kit = { path = "../goosic-gpui-kit" }
 gpui.workspace = true
 gpui_platform.workspace = true

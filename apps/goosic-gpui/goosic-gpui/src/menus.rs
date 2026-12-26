@@ -6,20 +6,22 @@
 
 use std::rc::Rc;
 
-use goosic_gpui::state::{PageRow, Playlists, ShellState};
+use goosic_gpui::state::{PageRow, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
 use goosic_gpui_kit::{Icon, Menu, MenuItem};
-use goosic_shell_support::catalog::Track;
+use goosic_shell_support::catalog::{CardAction, Track};
 use goosic_shell_support::navigation::EntityReference;
+use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::{
     canvas, div, prelude::*, App, ClipboardItem, Context, Div, Entity, FocusHandle, HitboxBehavior,
-    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, Window,
+    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, WeakEntity, Window,
 };
 
 use crate::dialog::Ask;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
+use crate::queue_panel::QueuePanel;
 
 /// Where a song was pressed, for what only makes sense there.
 #[derive(Clone)]
@@ -27,7 +29,7 @@ pub enum From {
     List,
     /// A row of the page, by its song: the rows can move while the menu is open.
     Row(PageRow),
-    Queue(u64),
+    Queue(u64, Option<WeakEntity<QueuePanel>>),
     Player,
 }
 
@@ -37,8 +39,12 @@ pub enum Kind {
     /// The song at this place in the page's own list. Its menu opens as a [`Kind::Song`].
     Row(Box<Track>, usize),
     Card(EntityReference, String),
+    PublicCard(EntityReference, String, PublicPinTarget),
     /// The album, playlist or artist on screen.
     Page,
+    PublicAlbumPage(PublicPinTarget),
+    /// A toolbar More button must never retarget to the next artist or account.
+    ArtistPage(ArtistPageTarget),
     Player,
     /// The now-playing subtitle opens just the album and artist of the song it showed.
     TrackNavigation(Box<Track>),
@@ -52,6 +58,205 @@ pub enum Kind {
     Order,
 }
 
+/// One confirmed Library/account context shared by the cards drawn on a settled page.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PinContext {
+    scope: PinScope,
+    route: String,
+}
+
+impl PinContext {
+    pub fn capture(state: &ShellState) -> Option<Rc<Self>> {
+        let scope = state.sidebar_pin_scope()?;
+        (state.page.is_some() && state.loading().is_none() && state.failed().is_none()).then(|| {
+            Rc::new(Self {
+                scope,
+                route: state.route.clone(),
+            })
+        })
+    }
+
+    fn valid(&self, state: &ShellState) -> bool {
+        state.sidebar_pin_scope().as_ref() == Some(&self.scope)
+            && state.route == self.route
+            && state.page.is_some()
+            && state.loading().is_none()
+            && state.failed().is_none()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinSource {
+    Card,
+    Detail,
+}
+
+/// Pin intent from a catalog CardAction::Show or the settled detail route, never a
+/// song/video id, a title search, or a saved-tracks browse alias.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PublicPinTarget {
+    context: Rc<PinContext>,
+    pin: Pin,
+    source: PinSource,
+}
+
+impl PublicPinTarget {
+    fn new(
+        context: &Rc<PinContext>,
+        entity: &EntityReference,
+        title: &str,
+        source: PinSource,
+    ) -> Option<Self> {
+        if !matches!(
+            entity,
+            EntityReference::Album(_) | EntityReference::Artist(_)
+        ) {
+            return None;
+        }
+        let key = PinKey::entity(entity)?;
+        let pin = Pin::new(key, title)?;
+        Some(Self {
+            context: Rc::clone(context),
+            pin,
+            source,
+        })
+    }
+
+    pub fn card(context: &Rc<PinContext>, entity: &EntityReference, title: &str) -> Option<Self> {
+        Self::new(context, entity, title, PinSource::Card)
+    }
+
+    pub fn detail(context: &Rc<PinContext>, entity: &EntityReference, title: &str) -> Option<Self> {
+        Self::new(context, entity, title, PinSource::Detail)
+    }
+
+    fn valid(&self, state: &ShellState) -> bool {
+        if !self.context.valid(state) {
+            return false;
+        }
+        let Some(page) = state.page.as_ref() else {
+            return false;
+        };
+        let same = |entity: &EntityReference, title: &str| {
+            PinKey::entity(entity)
+                .and_then(|key| Pin::new(key, title))
+                .as_ref()
+                == Some(&self.pin)
+        };
+        match self.source {
+            PinSource::Card => page.shelves.iter().any(|shelf| {
+                shelf.cards.iter().any(|card|
+                matches!(&card.action, Some(CardAction::Show(entity)) if same(entity, &card.title))
+            )
+            }),
+            PinSource::Detail => matches!(goosic_gpui::state::Place::parse(&state.route),
+                Some(goosic_gpui::state::Place::Entity { entity, .. }) if same(&entity, &page.title)),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArtistPageTarget {
+    route: String,
+    scope: Option<uuid::Uuid>,
+    epoch: Option<u64>,
+    account: Option<String>,
+    signed_in: bool,
+    pin: Option<PublicPinTarget>,
+}
+
+impl ArtistPageTarget {
+    pub fn capture(state: &ShellState) -> Option<Self> {
+        let Some(goosic_gpui::state::Place::Entity {
+            entity: entity @ EntityReference::Artist(_),
+            ..
+        }) = goosic_gpui::state::Place::parse(&state.route)
+        else {
+            return None;
+        };
+        let pin = PinContext::capture(state).and_then(|context| {
+            let page = state.page.as_ref()?;
+            PublicPinTarget::detail(&context, &entity, &page.title)
+        });
+        let target = Self {
+            route: state.route.clone(),
+            scope: state.inbox_profile(),
+            epoch: state.accounts.as_ref().map(|a| a.epoch),
+            account: state
+                .accounts
+                .as_ref()
+                .and_then(|a| a.active_account_id.clone()),
+            signed_in: state.signed_in(),
+            pin,
+        };
+        target.valid(state).then_some(target)
+    }
+
+    fn valid(&self, state: &ShellState) -> bool {
+        state.route == self.route
+            && state.page.is_some()
+            && state.loading().is_none()
+            && state.failed().is_none()
+            && self.signed_in == state.signed_in()
+            && !state.account_busy()
+            && !state.changing_account()
+            && !state.accounts_refreshing()
+            && !state.session_expired
+            && (!self.signed_in || self.scope.is_some())
+            && self.scope == state.inbox_profile()
+            && self.epoch == state.accounts.as_ref().map(|a| a.epoch)
+            && self.account.as_ref()
+                == state
+                    .accounts
+                    .as_ref()
+                    .and_then(|a| a.active_account_id.as_ref())
+    }
+}
+
+#[derive(Clone)]
+struct PlaylistPinTarget {
+    owner: PinScope,
+    key: String,
+    /// A page menu must stay on the particular detail route it opened from.
+    /// A card's named target is independent of which page is showing.
+    route: Option<String>,
+}
+
+impl PlaylistPinTarget {
+    fn capture(state: &ShellState, kind: &Kind) -> Option<Self> {
+        use goosic_gpui::state::Place;
+        let (id, route) = match kind {
+            Kind::Card(EntityReference::Playlist(id), _) => (id.clone(), None),
+            Kind::Page => match Place::parse(&state.route)? {
+                Place::Entity {
+                    entity: EntityReference::Playlist(id),
+                    ..
+                } => (id, Some(state.route.clone())),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let target = Self {
+            owner: crate::sidebar::pin_scope(state)?,
+            key: goosic_shell_support::sidebar_pins::playlist_key(&id)?.to_owned(),
+            route,
+        };
+        target.valid(state).then_some(target)
+    }
+
+    fn valid(&self, state: &ShellState) -> bool {
+        use goosic_gpui::state::Place;
+        state.sidebar_pin_scope().as_ref() == Some(&self.owner)
+            && crate::sidebar::own(state, &self.key)
+            && self.route.as_ref().is_none_or(|route| {
+                route == &state.route && state.loading().is_none() && state.failed().is_none()
+                    && matches!(Place::parse(route), Some(Place::Entity {
+                        entity: EntityReference::Playlist(id), ..
+                    }) if goosic_shell_support::sidebar_pins::playlist_key(&id) == Some(self.key.as_str()))
+            })
+    }
+}
+
 struct Open {
     kind: Kind,
     at: Point<Pixels>,
@@ -60,7 +265,86 @@ struct Open {
     player_song: Option<Box<Track>>,
     /// Freeze both the verified profile and the owned playlist when opening the menu.
     /// A state refresh may redraw the menu over a completely different page/account.
-    pin_target: Option<(uuid::Uuid, String)>,
+    pin_target: Option<PlaylistPinTarget>,
+    /// Queue indices, and even entry IDs after a profile change, are not durable targets.
+    move_next: Option<MoveNext>,
+    playlist_intent: Option<PlaylistIntent>,
+    signed_in: bool,
+    playlist_stale: bool,
+}
+
+/// One occurrence of a song in one listening context, captured when its menu opens.
+#[derive(Clone, PartialEq, Eq)]
+struct MoveNext {
+    entry: u64,
+    playing: u64,
+    next: usize,
+    revision: u64,
+    epoch: u64,
+    profile: Option<(String, String)>,
+}
+
+impl MoveNext {
+    fn capture(state: &ShellState, entry: u64) -> Option<Self> {
+        if !state.account_metadata_available()
+            || state.accounts_refreshing()
+            || state.changing_account()
+            || state.detour_pending()
+        {
+            return None;
+        }
+        let queue = state.queue();
+        // Don't promise the next play during repeat-one/sleep, or compete with a
+        // station's or ordinary shuffle's own ordering. No transport settings change.
+        if queue.shuffle
+            || queue.radio
+            || queue.radio_loading
+            || queue.sleep_at_end
+            || queue.repeat == goosic_shell_support::navigation::RepeatMode::One
+        {
+            return None;
+        }
+        let current = queue.current?;
+        let playing = *queue.entries.get(current)?;
+        let next = current + 1;
+        if !queue
+            .entries
+            .get(next..)?
+            .iter()
+            .skip(1)
+            .any(|id| *id == entry)
+        {
+            return None;
+        }
+        let accounts = state.accounts.as_ref()?;
+        let account = state.account();
+        if accounts.active_account_id.as_deref() != account.map(|a| a.id.as_str()) {
+            return None;
+        }
+        Some(Self {
+            entry,
+            playing,
+            next,
+            revision: queue.revision,
+            epoch: accounts.epoch,
+            profile: account.map(|a| (a.id.clone(), a.webkit_profile_id.clone())),
+        })
+    }
+
+    fn available(&self, state: &ShellState) -> bool {
+        Self::capture(state, self.entry).as_ref() == Some(self)
+    }
+
+    fn apply(&self, state: &mut ShellState) -> bool {
+        if self.available(state) {
+            state.move_in_queue(self.entry, self.next);
+            state.say("Moved to play next.");
+            true
+        } else {
+            state.say("The queue changed. Open the song’s menu again.");
+            false
+        }
+    }
 }
 
 pub struct Menus {
@@ -209,6 +493,12 @@ impl Menus {
         cx: &mut Context<Self>,
     ) {
         let kind = match kind {
+            Kind::ArtistPage(ref target) if !target.valid(self.state.read(cx)) => return,
+            Kind::PublicCard(_, _, ref target) | Kind::PublicAlbumPage(ref target)
+                if !target.valid(self.state.read(cx)) =>
+            {
+                return
+            }
             Kind::Row(track, place) => match self.state.read(cx).page_row(place, &track) {
                 Some(row) => Kind::Song(track, From::Row(row)),
                 // The rows moved in the moment since they were drawn.
@@ -225,27 +515,16 @@ impl Menus {
         } else {
             None
         };
-        let pin_target = match &kind {
-            Kind::Card(EntityReference::Playlist(id), _) => Some(id.clone()),
-            Kind::Page => match goosic_gpui::state::Place::parse(&self.state.read(cx).route) {
-                Some(goosic_gpui::state::Place::Entity {
-                    entity: EntityReference::Playlist(id),
-                    ..
-                }) => Some(id),
-                _ => None,
-            },
+        let pin_target = PlaylistPinTarget::capture(self.state.read(cx), &kind);
+        let move_next = match &kind {
+            Kind::Song(_, From::Queue(entry, _)) => MoveNext::capture(self.state.read(cx), *entry),
             _ => None,
-        }
-        .and_then(|id| {
-            let state = self.state.read(cx);
-            let owner = crate::sidebar::pin_scope(state)?;
-            crate::sidebar::own(state, &id).then_some(())?;
-            Some((
-                owner,
-                goosic_shell_support::sidebar_pins::playlist_key(&id)?.to_owned(),
-            ))
-        });
+        };
         self.open = Some(Open {
+            playlist_intent: self.state.read(cx).playlist_intent(),
+            signed_in: self.state.read(cx).signed_in(),
+            playlist_stale: false,
+            move_next,
             pin_target,
             kind,
             at,
@@ -286,6 +565,48 @@ impl Menus {
         })
     }
 
+    /// An earlier rendered row can still have an event callback. Never transfer its
+    /// track or action to an independently opened menu's account.
+    fn playlist_action(&self, action: Act, cx: &Context<Self>) -> Act {
+        let menus = cx.entity().downgrade();
+        let opened = self.opened;
+        let intent = self
+            .open
+            .as_ref()
+            .and_then(|open| open.playlist_intent.clone());
+        Rc::new(move |window, cx| {
+            let Some(menus) = menus.upgrade() else { return };
+            let current = menus.read(cx);
+            let still_open = current.opened == opened
+                && intent.as_ref().is_some_and(|intent| {
+                    current
+                        .open
+                        .as_ref()
+                        .filter(|open| !open.playlist_stale)
+                        .and_then(|open| open.playlist_intent.as_ref())
+                        == Some(intent)
+                        && current.state.read(cx).playlist_intent_live(intent)
+                });
+            if still_open {
+                action(window, cx);
+            }
+        })
+    }
+
+    fn then_playlist(&self, track: &Track, refresh: bool, cx: &Context<Self>) -> Act {
+        let again = self.then(Kind::AddTo(Box::new(track.clone())), cx);
+        let action = if refresh {
+            let ask = asks(&self.state, ShellState::load_user_playlists);
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                ask(window, cx);
+                again(window, cx);
+            }) as Act
+        } else {
+            again
+        };
+        self.playlist_action(action, cx)
+    }
+
     fn song(&self, menu: Menu, track: &Track, from: &From, cx: &Context<Self>) -> Menu {
         let state = self.state.read(cx);
         let queue = state.queue();
@@ -311,7 +632,7 @@ impl Menus {
                     asks(&self.state, move |state| state.play_row(&row)),
                 ));
             }
-            From::Queue(entry) => {
+            From::Queue(entry, panel) => {
                 let entry = *entry;
                 menu = menu.item(item(
                     "play",
@@ -319,6 +640,33 @@ impl Menus {
                     Icon::Play,
                     asks(&self.state, move |state| state.jump_to(entry)),
                 ));
+                if let Some(target) = self.open.as_ref().and_then(|open| open.move_next.clone()) {
+                    let enabled = target.available(state);
+                    let panel = panel.clone();
+                    let state = self.state.clone();
+                    menu = menu.item(
+                        item(
+                            "move-to-play-next",
+                            "Move to Play Next",
+                            Icon::Next,
+                            Rc::new(move |_, cx| {
+                                let moved = state.update(cx, |state, cx| {
+                                    let moved = target.apply(state);
+                                    cx.notify();
+                                    moved
+                                });
+                                if moved {
+                                    if let Some(panel) = &panel {
+                                        let _ = panel.update(cx, |panel, cx| {
+                                            panel.reveal_entry(target.entry, cx)
+                                        });
+                                    }
+                                }
+                            }),
+                        )
+                        .disabled(!enabled),
+                    );
+                }
             }
             From::Player => {}
         }
@@ -338,7 +686,7 @@ impl Menus {
                     asks(&self.state, move |state| state.enqueue(last.clone(), false)),
                 ));
         }
-        if matches!(from, From::List | From::Row(_) | From::Queue(_)) && !state.detour_pending() {
+        if matches!(from, From::List | From::Row(_) | From::Queue(..)) && !state.detour_pending() {
             let available = self.player.read(cx).offers_detour(track, cx);
             let (player, track) = (self.player.clone(), track.clone());
             menu = menu.item(
@@ -385,7 +733,7 @@ impl Menus {
             Icon::Radio,
             asks(&self.state, move |state| state.start_station(seed.clone())),
         ));
-        if let From::Queue(entry) = *from {
+        if let From::Queue(entry, _) = *from {
             if let Some(place) = queue.entries.iter().position(|one| *one == entry) {
                 let last = place + 1 == queue.entries.len();
                 menu = menu
@@ -427,11 +775,26 @@ impl Menus {
         }
         if state.signed_in() {
             let rating = state.rating_of(&track.video_id);
+            let can_act = self
+                .open
+                .as_ref()
+                .and_then(|open| open.playlist_intent.as_ref())
+                .is_some_and(|intent| state.playlist_intent_live(intent));
             let rate = |status: Rating| {
                 let track = track.clone();
-                asks(&self.state, move |state| {
-                    let _ = state.toggle_rating(&track, status);
-                })
+                self.playlist_action(
+                    asks(&self.state, move |state| {
+                        let _ = state.toggle_rating(&track, status);
+                    }),
+                    cx,
+                )
+            };
+            let rating_item = |id, label, icon, status| {
+                if can_act {
+                    item(id, label, icon, rate(status))
+                } else {
+                    MenuItem::new(id, label).icon(icon).disabled(true)
+                }
             };
             let (heart, like) = if rating == Rating::Like {
                 (Icon::HeartFilled, "Remove from Liked Music")
@@ -445,19 +808,25 @@ impl Menus {
             };
             menu = menu
                 .item(MenuItem::separator())
-                .item(item("like", like, heart, rate(Rating::Like)))
-                .item(item(
+                .item(rating_item("like", like, heart, Rating::Like))
+                .item(rating_item(
                     "dislike",
                     dislike,
                     Icon::Dislike,
-                    rate(Rating::Dislike),
+                    Rating::Dislike,
                 ))
-                .item(item(
-                    "add-to-playlist",
-                    "Add to Playlist…",
-                    Icon::Plus,
-                    self.then(Kind::AddTo(Box::new(track.clone())), cx),
-                ));
+                .item(if can_act {
+                    item(
+                        "add-to-playlist",
+                        "Add to Playlist…",
+                        Icon::Plus,
+                        self.then_playlist(track, false, cx),
+                    )
+                } else {
+                    MenuItem::new("add-to-playlist", "Add to Playlist…")
+                        .icon(Icon::Plus)
+                        .disabled(true)
+                });
             if let From::Row(row) = from {
                 if state.can_edit_page() {
                     if !state.is_reordered() {
@@ -546,6 +915,46 @@ impl Menus {
         menu
     }
 
+    fn public_pin(&self) -> Option<&PublicPinTarget> {
+        match &self.open.as_ref()?.kind {
+            Kind::PublicCard(_, _, pin) | Kind::PublicAlbumPage(pin) => Some(pin),
+            Kind::ArtistPage(target) => target.pin.as_ref(),
+            _ => None,
+        }
+    }
+
+    // Render-time validity alone is not sufficient for a click already queued when the
+    // account or route changes. These are the existing page actions with a narrow guard.
+    fn entity_action(&self, action: Act, cx: &Context<Self>) -> Act {
+        let Some(open) = self.open.as_ref() else {
+            return action;
+        };
+        let artist = match &open.kind {
+            Kind::ArtistPage(target) => Some(target.clone()),
+            _ => None,
+        };
+        let pin = self.public_pin().cloned();
+        if artist.is_none() && pin.is_none() {
+            return action;
+        }
+        let opened = self.opened;
+        let menus = cx.entity().downgrade();
+        Rc::new(move |window, cx| {
+            let Some(menus) = menus.upgrade() else {
+                return;
+            };
+            let live = menus.read(cx);
+            let state = live.state.read(cx);
+            if live.opened == opened
+                && live.open.as_ref().is_some_and(|open| !open.playlist_stale)
+                && artist.as_ref().is_none_or(|target| target.valid(state))
+                && pin.as_ref().is_none_or(|target| target.valid(state))
+            {
+                action(window, cx);
+            }
+        })
+    }
+
     /// Save, Subscribe and the link of an album, a playlist or an artist.
     fn entity(
         &self,
@@ -578,56 +987,115 @@ impl Menus {
                     .disabled(liked),
                 );
             }
-            EntityReference::Artist(id) if state.signed_in() => {
+            EntityReference::Artist(id)
+                if state.signed_in()
+                    // The settled hero already offers Subscribe. Keep the toolbar menu
+                    // for the other existing actions rather than duplicating the primary control.
+                    && !(matches!(self.open.as_ref().map(|o| &o.kind), Some(Kind::ArtistPage(_)))
+                         && state.page.as_ref().is_some_and(|p| p.artist.is_some())) =>
+            {
                 let on = state.is_subscribed(id);
                 let id = id.clone();
                 menu = menu.item(item(
                     "subscribe",
                     if on { "Unsubscribe" } else { "Subscribe" },
                     if on { Icon::Check } else { Icon::Plus },
-                    asks(&self.state, move |state| {
-                        let _ = state.follow_artist(&id, &name, !on);
-                    }),
+                    self.entity_action(
+                        asks(&self.state, move |state| {
+                            let _ = state.follow_artist(&id, &name, !on);
+                        }),
+                        cx,
+                    ),
                 ));
             }
             _ => {}
         }
         if let EntityReference::Playlist(id) = entity {
-            if let Some(owner) = crate::sidebar::pin_scope(state).filter(|owner| {
-                self.open
-                    .as_ref()
-                    .and_then(|o| o.pin_target.as_ref())
-                    .is_some_and(|(original, key)| {
-                        original == owner
-                            && goosic_shell_support::sidebar_pins::playlist_key(id)
-                                == Some(key.as_str())
-                    })
-                    && crate::sidebar::own(state, id)
-            }) {
+            if let Some(origin) = self
+                .open
+                .as_ref()
+                .and_then(|o| o.pin_target.as_ref())
+                .filter(|origin| {
+                    origin.valid(state)
+                        && goosic_shell_support::sidebar_pins::playlist_key(id)
+                            == Some(origin.key.as_str())
+                })
+            {
+                let owner = origin.owner.clone();
+                let frozen = origin.clone();
                 let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
-                let pinned = pins.contains(owner, id);
-                let full =
-                    !pinned && pins.list(owner).len() >= goosic_shell_support::sidebar_pins::LIMIT;
+                let pinned = pins.contains(owner.profile, id);
+                let full = !pinned
+                    && pins.list(owner.profile).len() >= goosic_shell_support::sidebar_pins::LIMIT;
                 let target = self.state.clone();
-                let action = crate::sidebar::PinEdit::Set(id.clone(), !pinned);
-                menu = menu.item(
+                let key = PinKey::playlist(id).expect("checked owned playlist");
+                let action = if pinned {
+                    crate::sidebar::PinEdit::Remove(key)
+                } else {
+                    crate::sidebar::PinEdit::Insert(
+                        Pin::new(key, "").expect("playlist title unused"),
+                    )
+                };
+                menu = menu.item(if full {
+                    MenuItem::new("sidebar-pin-playlist", "Sidebar pin limit reached (30)")
+                        .icon(Icon::Sidebar)
+                        .disabled(true)
+                } else {
                     item(
                         "sidebar-pin-playlist",
                         if pinned {
                             "Unpin from sidebar"
-                        } else if full {
-                            "Sidebar pin limit reached (30)"
                         } else {
                             "Pin to sidebar"
                         },
                         if pinned { Icon::Check } else { Icon::Sidebar },
-                        Rc::new(move |_, cx| {
-                            crate::sidebar::edit_pins(&target, owner, &action, cx)
-                        }),
+                        self.playlist_action(
+                            Rc::new(move |_, cx| {
+                                if frozen.valid(target.read(cx)) {
+                                    crate::sidebar::edit_pins(&target, &owner, &action, cx)
+                                }
+                            }),
+                            cx,
+                        ),
                     )
-                    .disabled(full),
-                );
+                });
             }
+        }
+        if let Some(target) = self.public_pin().filter(|target| {
+            target.valid(state) && PinKey::entity(entity).as_ref() == Some(&target.pin.key)
+        }) {
+            let owner = target.context.scope.clone();
+            let pin = target.pin.clone();
+            let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+            let pinned = pins.contains_key(owner.profile, &pin.key);
+            let full = !pinned && pins.list(owner.profile).len() >= LIMIT;
+            let action = if pinned {
+                crate::sidebar::PinEdit::Remove(pin.key.clone())
+            } else {
+                crate::sidebar::PinEdit::Insert(pin)
+            };
+            let state = self.state.clone();
+            menu = menu.item(if full {
+                MenuItem::new("sidebar-pin-public", "Sidebar pin limit reached (30)")
+                    .icon(Icon::Sidebar)
+                    .disabled(true)
+            } else {
+                item(
+                    "sidebar-pin-public",
+                    if pinned {
+                        "Unpin from sidebar"
+                    } else {
+                        "Pin to sidebar"
+                    },
+                    if pinned { Icon::Check } else { Icon::Sidebar },
+                    self.entity_action(
+                        Rc::new(move |_, cx| {
+                            crate::sidebar::edit_pins(&state, &owner, &action, cx);
+                        }),
+                        cx,
+                    ),
+                )
+            });
         }
         match ShellState::link_for_entity(entity) {
             Some(link) => {
@@ -639,16 +1107,19 @@ impl Menus {
                         "save-to-inbox",
                         "Save to Listening Inbox…",
                         Icon::Library,
-                        chooses(&self.choose, move || {
-                            Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
-                        }),
+                        self.entity_action(
+                            chooses(&self.choose, move || {
+                                Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
+                            }),
+                            cx,
+                        ),
                     ));
                 }
                 menu.item(item(
                     "copy-link",
                     "Copy Link",
                     Icon::Link,
-                    copies(&self.state, link),
+                    self.entity_action(copies(&self.state, link), cx),
                 ))
             }
             None => menu,
@@ -682,9 +1153,12 @@ impl Menus {
                         "page-next",
                         "Play Next",
                         Icon::Next,
-                        asks(&self.state, move |state| {
-                            state.enqueue_next(songs.clone());
-                        }),
+                        self.entity_action(
+                            asks(&self.state, move |state| {
+                                state.enqueue_next(songs.clone());
+                            }),
+                            cx,
+                        ),
                     )
                     .disabled(!playing),
                 );
@@ -693,7 +1167,10 @@ impl Menus {
                 "page-radio",
                 "Start Radio",
                 Icon::Radio,
-                asks(&self.state, move |state| state.start_station(first.clone())),
+                self.entity_action(
+                    asks(&self.state, move |state| state.start_station(first.clone())),
+                    cx,
+                ),
             ));
         }
         if let EntityReference::Playlist(id) = &entity {
@@ -982,15 +1459,36 @@ impl Menus {
     }
 
     fn add_to(&self, menu: Menu, track: &Track, cx: &Context<Self>) -> Menu {
-        let library = &self.state.read(cx).library;
+        let state = self.state.read(cx);
+        let Some(intent) = self
+            .open
+            .as_ref()
+            .and_then(|open| open.playlist_intent.clone())
+            .filter(|intent| state.playlist_intent_live(intent))
+        else {
+            return menu.item(
+                MenuItem::new("stale-account", "Account unavailable or changed").disabled(true),
+            );
+        };
+        let library = &state.library;
         let first = track.clone();
+        let owner = intent.clone();
+        let state_entity = self.state.clone();
+        let choose = self.choose.clone();
         let mut menu = menu.item(item(
             "new-playlist",
             "New Playlist…",
             Icon::Plus,
-            chooses(&self.choose, move || {
-                Choice::Ask(Ask::NewPlaylist(Some(Box::new(first.clone()))))
-            }),
+            self.playlist_action(Rc::new(move |window,cx| {
+                if state_entity.read(cx).playlist_intent_live(&owner) {
+                    choose(Choice::Ask(Ask::NewPlaylist(Some(Box::new(first.clone())), Some(owner.clone()))), window, cx);
+                } else {
+                    state_entity.update(cx, |state,cx| {
+                        state.say("The account changed or is unavailable. Open the playlist action again.");
+                        cx.notify();
+                    });
+                }
+            }), cx),
         ));
         menu = menu.item(MenuItem::separator());
         let quiet = |label: &'static str| {
@@ -1001,10 +1499,14 @@ impl Menus {
         match library.playlists_are {
             _ if !library.playlists.is_empty() => {
                 for playlist in &library.playlists {
-                    let (to, song) = (playlist.clone(), track.clone());
-                    let act = asks(&self.state, move |state| {
-                        let _ = state.add_to_playlist(&to, &song);
-                    });
+                    let (to, song) = (playlist.id.clone(), track.clone());
+                    let owner = intent.clone();
+                    let act = self.playlist_action(
+                        asks(&self.state, move |state| {
+                            let _ = state.add_to_playlist_for(&owner, &to, &song);
+                        }),
+                        cx,
+                    );
                     menu = menu.item(
                         MenuItem::new(
                             gpui::SharedString::from(format!("to-{}", playlist.id)),
@@ -1021,14 +1523,7 @@ impl Menus {
                 "retry-playlists",
                 "Try Again",
                 Icon::Repeat,
-                {
-                    let ask = asks(&self.state, ShellState::load_user_playlists);
-                    let again = self.then(Kind::AddTo(Box::new(track.clone())), cx);
-                    Rc::new(move |window, cx| {
-                        ask(window, cx);
-                        again(window, cx);
-                    })
-                },
+                self.then_playlist(track, true, cx),
             )),
             _ => menu.item(quiet("Loading your playlists…")),
         }
@@ -1076,16 +1571,38 @@ impl Menus {
 
     fn build(&self, open: &Open, cx: &Context<Self>) -> Option<Menu> {
         let menu = |id: &'static str, label: &str| Menu::new(id, label.to_owned());
+        // Losing (or gaining) a confirmed scope can remove or shift the account rows
+        // under an existing keyboard highlight. Replace the entire song menu with a
+        // callback-free notice rather than letting an old index select another action.
+        if open.playlist_stale {
+            let label = if self.public_pin().is_some()
+                || open
+                    .pin_target
+                    .as_ref()
+                    .is_some_and(|target| target.route.is_some())
+            {
+                "Page or account changed"
+            } else {
+                "Account unavailable or changed"
+            };
+            return Some(
+                menu("stale-account-menu", "Reopen menu")
+                    .item(MenuItem::new("stale-account", label).disabled(true)),
+            );
+        }
         Some(match &open.kind {
             Kind::Song(track, from) => self.song(menu("song-menu", &track.title), track, from, cx),
             Kind::Row(..) => return None,
-            Kind::Card(entity, title) => {
+            Kind::Card(entity, title) | Kind::PublicCard(entity, title, _) => {
                 let (to, name) = (entity.clone(), title.clone());
                 let mut built = menu("card-menu", title).item(item(
                     "open",
                     "Open",
                     Icon::Forward,
-                    chooses(&self.choose, move || Choice::Open(to.clone(), name.clone())),
+                    self.entity_action(
+                        chooses(&self.choose, move || Choice::Open(to.clone(), name.clone())),
+                        cx,
+                    ),
                 ));
                 if matches!(
                     entity,
@@ -1100,15 +1617,26 @@ impl Menus {
                             id,
                             label,
                             icon,
-                            asks(&self.state, move |state| {
-                                state.play_entity(to.clone(), name.clone(), shuffle)
-                            }),
+                            self.entity_action(
+                                asks(&self.state, move |state| {
+                                    state.play_entity(to.clone(), name.clone(), shuffle)
+                                }),
+                                cx,
+                            ),
                         ));
                     }
                 }
                 self.entity(built.item(MenuItem::separator()), entity, title, cx)
             }
             Kind::Page => self.page(menu("page-menu", "More"), cx)?,
+            Kind::PublicAlbumPage(target) => {
+                target.valid(self.state.read(cx)).then_some(())?;
+                self.page(menu("page-menu", "More"), cx)?
+            }
+            Kind::ArtistPage(target) => {
+                target.valid(self.state.read(cx)).then_some(())?;
+                self.page(menu("page-menu", "More"), cx)?
+            }
             Kind::Player => {
                 self.player(menu("player-menu", "More"), open.player_song.as_deref(), cx)
             }
@@ -1165,7 +1693,41 @@ impl Menus {
 
 impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.open.as_ref().is_some_and(|open| {
+            matches!(&open.kind, Kind::ArtistPage(target) if !target.valid(self.state.read(cx)))
+        }) {
+            // The original toolbar control might itself be gone. Never restore focus to
+            // that stale trigger while silently retargeting the menu.
+            self.open = None;
+            self.next = None;
+            self.focus = None;
+        }
         let menus = cx.entity().downgrade();
+        let opened = self.opened;
+        if let Some(open) = &mut self.open {
+            let state = self.state.read(cx);
+            let pin = match &open.kind {
+                Kind::PublicCard(_, _, pin) | Kind::PublicAlbumPage(pin) => Some(pin),
+                Kind::ArtistPage(target) => target.pin.as_ref(),
+                _ => None,
+            };
+            if pin.is_some_and(|pin| !pin.valid(state))
+                || open
+                    .pin_target
+                    .as_ref()
+                    .is_some_and(|target| !target.valid(state))
+            {
+                open.playlist_stale = true;
+            }
+            if matches!(&open.kind, Kind::Song(..) | Kind::Player | Kind::AddTo(..))
+                && (open.playlist_intent != state.playlist_intent()
+                    || open.signed_in != state.signed_in())
+            {
+                // Even if the account becomes available again, this old highlighted
+                // menu must be reopened deliberately.
+                open.playlist_stale = true;
+            }
+        }
         let built = self.open.as_ref().and_then(|open| {
             let menu = self.build(open, cx)?;
             let menu = menu.anchor(open.at).track_focus(&self.keyboard);
@@ -1173,7 +1735,11 @@ impl Render for Menus {
         });
         div().id(("menus", self.opened)).children(built.map(|menu| {
             menu.on_dismiss(move |window, cx| {
-                let _ = menus.update(cx, |menus, cx| menus.closed(window, cx));
+                let _ = menus.update(cx, |menus, cx| {
+                    if menus.opened == opened {
+                        menus.closed(window, cx);
+                    }
+                });
             })
         }))
     }
@@ -1369,7 +1935,7 @@ mod tests {
                 epoch: 1,
                 accounts: vec![AccountSummary {
                     id: "1".into(),
-                    webkit_profile_id: "2".into(),
+                    webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
                     display_name: "Example".into(),
                     email: None,
                     channel: None,
@@ -1456,6 +2022,290 @@ mod tests {
     }
 
     #[gpui::test]
+    fn owned_playlist_page_pin_cannot_retarget_after_the_detail_route_changes(
+        cx: &mut TestAppContext,
+    ) {
+        use goosic_gpui::state::Place;
+        let (state, cx) = open(cx);
+        cx.update(|_, cx| crate::preferences::Preferences::hold(cx));
+        let owner = state.read_with(cx, |state, _| state.sidebar_pin_scope().unwrap().profile);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        state.update(cx, |s, cx| {
+            s.library.playlists_are = Playlists::Known;
+            s.library.playlists.push(OwnPlaylist {
+                id: "PL2".into(),
+                title: "Other list".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            });
+            cx.notify();
+        });
+        cx.simulate_accessibility_activation();
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(Kind::Page, point(px(9.), px(9.)), false, window, cx);
+        });
+        cx.run_until_parked();
+        let choose_pin = |cx: &mut VisualTestContext| {
+            for _ in 0..40 {
+                let tree: serde_json::Value = serde_json::from_str(
+                    &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+                )
+                .unwrap();
+                if tree["active_descendant_focus"]
+                    .as_str()
+                    .is_some_and(|id| tree["nodes"][id]["aria"]["label"] == "Pin to sidebar")
+                {
+                    return;
+                }
+                cx.simulate_keystrokes("down");
+                cx.run_until_parked();
+            }
+            panic!("the owned playlist pin should be reachable");
+        };
+        choose_pin(cx);
+        let original = menus.read_with(cx, |menus, _| {
+            menus.open.as_ref().unwrap().pin_target.clone().unwrap()
+        });
+        let replacement = Place::Entity {
+            entity: EntityReference::Playlist("PL2".into()),
+            title: "Other list".into(),
+        }
+        .key();
+        state.update(cx, |s, cx| {
+            assert!(crate::sidebar::own(s, "PL1") && crate::sidebar::own(s, "PL2"));
+            s.route = replacement.clone();
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!state.read_with(cx, |s, _| original.valid(s)));
+        assert!(menus.read_with(cx, |menus, _| menus.open.as_ref().unwrap().playlist_stale));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(crate::preferences::Preferences::get(cx)
+                .sidebar_playlist_pins
+                .list(owner)
+                .is_empty());
+        });
+        assert!(state.update(cx, |s, _| s.take_orders().is_empty()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // A named card is still eligible when its playlist is owned, even on a different detail page.
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(
+                Kind::Card(EntityReference::Playlist("PL1".into()), "Mine".into()),
+                point(px(9.), px(9.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        choose_pin(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+            assert!(pins.contains(owner, "PL1") && !pins.contains(owner, "PL2"));
+        });
+        assert_eq!(state.read_with(cx, |s, _| s.route.clone()), replacement);
+    }
+
+    #[gpui::test]
+    fn playlist_menu_transition_refuses_a_callback_from_a_replaced_popup(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let old = navigation_fixture("old-song");
+        let new = navigation_fixture("new-song");
+        let (enter, retry) = menus.update_in(cx, |menus, window, cx| {
+            menus.open(
+                Kind::Song(Box::new(old.clone()), From::List),
+                point(px(9.), px(9.)),
+                false,
+                window,
+                cx,
+            );
+            (
+                menus.then_playlist(&old, false, cx),
+                menus.then_playlist(&old, true, cx),
+            )
+        });
+        // Even another popup in the same account must not inherit an old track's transition.
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(
+                Kind::Song(Box::new(new.clone()), From::List),
+                point(px(9.), px(9.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        state.update(cx, |state, _| {
+            state.take_orders();
+        });
+        cx.update(|window, cx| {
+            enter(window, cx);
+            retry(window, cx);
+        });
+        assert!(menus.read_with(cx, |menus, _| menus.next.is_none()));
+        assert!(state.update(cx, |state, _| state.take_orders().is_empty()));
+        // Account B opens a different popup, giving the original callback a new scope to steal.
+        state.update(cx, |state, cx| {
+            let mut changed = state.accounts.clone().unwrap();
+            changed.accounts[0].id = "second".into();
+            changed.accounts[0].webkit_profile_id = "44444444-4444-4444-8444-444444444444".into();
+            changed.active_account_id = Some("second".into());
+            changed.epoch += 1;
+            state.accounts = Some(changed);
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+        });
+        let current = menus.update_in(cx, |menus, window, cx| {
+            menus.open(
+                Kind::Song(Box::new(new.clone()), From::List),
+                point(px(9.), px(9.)),
+                false,
+                window,
+                cx,
+            );
+            menus.then_playlist(&new, false, cx)
+        });
+        cx.update(|window, cx| {
+            enter(window, cx);
+            retry(window, cx);
+        });
+        assert!(menus.read_with(cx, |menus, _| menus.next.is_none()));
+        assert!(state.update(cx, |state, _| state.take_orders().is_empty()));
+        cx.update(|window, cx| current(window, cx));
+        assert!(menus.read_with(cx, |menus, _| matches!(&menus.next,
+            Some(Kind::AddTo(song)) if song.video_id == new.video_id)));
+    }
+
+    #[gpui::test]
+    fn playlist_menu_stale_highlight_enter_after_sign_out_cannot_retarget(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let track = navigation_fixture("selected-song");
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(
+                Kind::Song(Box::new(track), From::List),
+                point(px(9.), px(9.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        // Use the actual menu highlight rather than assuming a positional index.
+        let mut selected = false;
+        for _ in 0..20 {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            selected = tree["active_descendant_focus"]
+                .as_str()
+                .is_some_and(|node| tree["nodes"][node]["aria"]["label"] == "Add to Playlist…");
+            if selected {
+                break;
+            }
+        }
+        assert!(
+            selected,
+            "the actual Add to Playlist menu item was highlighted"
+        );
+        let old = state.update(cx, |state, cx| {
+            let old = state.accounts.clone().unwrap();
+            let mut guest = old.clone();
+            guest.active_account_id = None;
+            guest.epoch += 1;
+            state.accounts = Some(guest);
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+            old
+        });
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.open.as_ref().unwrap().playlist_stale));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| matches!(
+            &menus.open.as_ref().unwrap().kind,
+            Kind::Song(..)
+        )));
+        assert!(state.update(cx, |state, _| state.take_orders().is_empty()));
+        // A previously unavailable account returning does not reactivate the old popup.
+        state.update(cx, |state, cx| {
+            state.accounts = Some(old);
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.open.as_ref().unwrap().playlist_stale));
+        cx.simulate_keystrokes("enter");
+        assert!(state.update(cx, |state, _| state.take_orders().is_empty()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!menus.read_with(cx, |menus, _| menus.is_open()));
+    }
+
+    #[gpui::test]
+    fn add_to_playlist_menu_does_not_offer_a_new_accounts_library(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let track = navigation_fixture("synthetic");
+        let menu = Kind::AddTo(Box::new(track.clone()));
+        // It works in the original account through the menu's real keyboard path.
+        choose(menu.clone(), 1, |_| {}, &state, cx);
+        assert!(matches!(state.update(cx, |state, _| asked(state)),
+            Some(Command::Change { change: Change::AddToPlaylist { playlist_id, video_id }, .. })
+            if playlist_id == "PL1" && video_id == track.video_id));
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(menu, point(px(9.), px(9.)), false, window, cx)
+        });
+        cx.run_until_parked();
+        // GPUI fixture projects the switched account's Ready state; the state test exercises
+        // the real TakeSnapshot reset/bind path with these same scope checks.
+        state.update(cx, |state, cx| {
+            let mut newer = state.accounts.clone().unwrap();
+            newer.epoch += 1;
+            newer.accounts[0].id = "other".into();
+            newer.accounts[0].webkit_profile_id = "33333333-3333-4333-8333-333333333333".into();
+            newer.active_account_id = Some("other".into());
+            state.accounts = Some(newer);
+            state.library.playlists[0].id = "PL2".into();
+            state.library.playlists[0].title = "Other account".into();
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(
+            menus.read_with(cx, |menus, _| menus.is_open()),
+            "stale menu offers no action"
+        );
+        assert!(state.update(cx, |state, _| state.take_orders().is_empty()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!menus.read_with(cx, |menus, _| menus.is_open()));
+    }
+
+    #[gpui::test]
     fn a_menu_removes_its_song_once_the_row_above_has_gone(cx: &mut TestAppContext) {
         let (state, cx) = open(cx);
         let c = state.update(cx, |state, _| {
@@ -1507,6 +2357,188 @@ mod tests {
     }
 
     #[gpui::test]
+    fn move_to_play_next_via_queue_menu_moves_only_the_chosen_duplicate(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let (kind, before) = state.update(cx, |state, _| {
+            state.play_from_page(1);
+            let queue = state.queue();
+            let duplicate = state.queue_track(queue.entries[2]).unwrap().clone();
+            state.enqueue(duplicate.clone(), false);
+            let before = state.queue().entries;
+            let entry = *before.last().unwrap();
+            assert_ne!(entry, before[2]);
+            assert!(MoveNext::capture(state, before[0]).is_none(), "history");
+            assert!(MoveNext::capture(state, before[1]).is_none(), "current");
+            assert!(
+                MoveNext::capture(state, before[2]).is_none(),
+                "already next"
+            );
+            assert!(MoveNext::capture(state, entry).is_some());
+            state.take_orders(); // Only count commands issued by the menu.
+            (
+                Kind::Song(Box::new(duplicate), From::Queue(entry, None)),
+                before,
+            )
+        });
+        // First enabled row is Play; second is Move to Play Next. Follow the real menu's keyboard path.
+        choose(kind, 1, |_| {}, &state, cx);
+        state.update(cx, |state, _| {
+            let mut wanted = before;
+            let selected = wanted.pop().unwrap();
+            wanted.insert(2, selected);
+            let after = state.queue();
+            assert_eq!(after.entries, wanted);
+            assert_eq!(after.current, Some(1));
+            assert_eq!(
+                state.take_orders(),
+                vec![Order::Say("Moved to play next.".into())]
+            );
+            assert!(MoveNext::capture(state, selected).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn move_to_play_next_reveals_a_virtualized_row_and_keeps_keyboard_focus(
+        cx: &mut TestAppContext,
+    ) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        struct Surface {
+            panel: Entity<QueuePanel>,
+            menus: Entity<Menus>,
+        }
+        impl Render for Surface {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(self.panel.clone())
+                    .child(self.menus.clone())
+            }
+        }
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let before = state.update(cx, |state, _| {
+            state.accounts = Some(AccountsSnapshot {
+                active_account_id: None,
+                accounts: vec![],
+                epoch: 1,
+            });
+            for i in 0..48 {
+                state.enqueue(navigation_fixture(&format!("fixture-{i}")), false);
+            }
+            state.take_orders();
+            state.queue()
+        });
+        let entry = *before.entries.last().unwrap();
+        let menus = cx.new(|cx| Menus::new(state.clone(), player, Rc::new(|_, _, _| {}), cx));
+        let panel_menus = menus.clone();
+        let panel = cx.new(|_| {
+            QueuePanel::new(
+                state.clone(),
+                Rc::new(move |choice, window, cx| {
+                    if let Choice::Menu(kind, at, above) = choice {
+                        panel_menus.update(cx, |menus, cx| menus.open(kind, at, above, window, cx));
+                    }
+                }),
+            )
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Surface {
+            panel: panel.clone(),
+            menus: menus.clone(),
+        });
+        cx.simulate_resize(gpui::size(px(320.), px(610.)));
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.reveal_entry(entry, cx));
+        cx.run_until_parked();
+        // Last visible row is the last tab stop. Opening from the keyboard does not select it for playback.
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let opener = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(menus.read_with(
+            cx,
+            |menus, _| matches!(menus.open.as_ref().map(|open| &open.kind),
+            Some(Kind::Song(_, From::Queue(id, Some(_)))) if *id == entry)
+        ));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
+        assert!(cx.update(|window, _| opener.is_rendered(window) && opener.is_focused(window)));
+        state.update(cx, |state, _| {
+            let mut wanted = before.entries;
+            wanted.pop();
+            wanted.insert(1, entry);
+            assert_eq!(state.queue().entries, wanted);
+            assert_eq!(state.queue().current, before.current);
+            assert_eq!(
+                state.take_orders(),
+                vec![Order::Say("Moved to play next.".into())]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn move_to_play_next_refuses_a_stale_menu_after_account_or_playback_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let (state, cx) = open(cx);
+        let kind = state.update(cx, |state, _| {
+            state.play_from_page(1);
+            let entry = state.queue().entries[4];
+            Kind::Song(
+                Box::new(state.queue_track(entry).unwrap().clone()),
+                From::Queue(entry, None),
+            )
+        });
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let target = menus.update_in(cx, |menus, window, cx| {
+            menus.open(kind, point(px(9.), px(9.)), false, window, cx);
+            menus
+                .open
+                .as_ref()
+                .unwrap()
+                .move_next
+                .clone()
+                .expect("menu captured row")
+        });
+        state.update(cx, |state, _| {
+            let original = state.queue().entries;
+            // Same queue, song ID, row ID and epoch, but a different owner.
+            let old = state.accounts.clone().unwrap();
+            let mut new = old.clone();
+            new.active_account_id = Some("other".into());
+            new.accounts[0].id = "other".into();
+            new.accounts[0].webkit_profile_id = "different-profile".into();
+            state.accounts = Some(new);
+            assert!(!target.available(state));
+            state.take_orders();
+            target.apply(state); // Even a previously installed callback must fail closed.
+            assert_eq!(state.queue().entries, original);
+            assert!(state
+                .take_orders()
+                .iter()
+                .all(|o| matches!(o, Order::Say(_))));
+            state.accounts = Some(old);
+            state.jump_to(original[2]); // A change of song need not change the queue revision.
+            assert!(!target.available(state));
+            state.take_orders();
+            target.apply(state);
+            assert_eq!(state.queue().current, Some(2));
+            assert_eq!(state.queue().entries, original);
+            assert!(state
+                .take_orders()
+                .iter()
+                .all(|o| matches!(o, Order::Say(_))));
+        });
+    }
+
+    #[gpui::test]
     fn a_menu_in_up_next_follows_its_song(cx: &mut TestAppContext) {
         let (state, cx) = open(cx);
         for item in [QUEUE_PLAY, QUEUE_UP, QUEUE_REMOVE] {
@@ -1514,7 +2546,10 @@ mod tests {
                 state.play_from_page(1);
                 let queue = state.queue().entries;
                 let song = state.queue_track(queue[2]).unwrap().clone();
-                (Kind::Song(Box::new(song), From::Queue(queue[2])), queue[0])
+                (
+                    Kind::Song(Box::new(song), From::Queue(queue[2], None)),
+                    queue[0],
+                )
             });
             // The first song leaves the queue and another starts.
             let shift = |state: &mut ShellState| {

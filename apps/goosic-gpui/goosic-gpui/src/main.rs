@@ -28,9 +28,12 @@ mod full_player;
 mod gallery;
 mod graphics;
 mod hero;
+mod library_order;
+mod library_return;
 mod listening_room;
 mod logging;
 mod lyric_text;
+mod lyric_text_size;
 mod lyrics_view;
 #[cfg(target_os = "macos")]
 mod mac;

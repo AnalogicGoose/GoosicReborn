@@ -656,11 +656,17 @@ impl QueueEngine {
         }
     }
 
+    /// The selected occurrence, even before playback starts. Reading its ID does not
+    /// materialize the queue or format any display text.
+    pub fn current_entry_id(&self) -> Option<u64> {
+        self.current_entry().map(|entry| entry.id)
+    }
+
     /// The queue as it stands.
     pub fn snapshot(&self) -> Snapshot {
         let up_next_count = self.upcoming_count();
         let radio_loading = self.pending_radio.is_some();
-        let playing = self.current_entry().map(|entry| entry.id);
+        let playing = self.current_entry_id();
         let undo_deadline = self.cleared.as_ref().and_then(|cleared| {
             (cleared.revision == self.revision && Some(cleared.playing) == playing)
                 .then_some(cleared.deadline)
