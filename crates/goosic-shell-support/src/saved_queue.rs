@@ -43,6 +43,8 @@ pub struct SavedQueue {
     pub source_title: Option<String>,
     /// The launch key of the list the queue came from, so its page knows it is the one playing.
     pub source_key: Option<String>,
+    /// A deliberate Clear Up Next suppresses recommendation refills across restarts.
+    pub cleared_on_purpose: bool,
 }
 
 impl SavedQueue {
@@ -63,20 +65,26 @@ impl SavedQueue {
             index,
             source_title: source_title.map(str::to_owned),
             source_key: source_key.map(str::to_owned),
+            cleared_on_purpose: false,
         })
     }
 
     pub fn to_json(&self) -> String {
         let tracks: Vec<Value> = self.tracks.iter().map(track_to_json).collect();
-        json!({
+        let mut value = json!({
             "version": FORMAT_VERSION,
             "accountId": self.account_id,
             "index": self.index,
             "sourceTitle": self.source_title,
             "sourceKey": self.source_key,
             "tracks": tracks,
-        })
-        .to_string()
+        });
+        // Optional version-1 extension: older readers ignore this field, and
+        // ordinary queues keep the exact original format.
+        if self.cleared_on_purpose {
+            value["clearedOnPurpose"] = json!(true);
+        }
+        value.to_string()
     }
 
     /// Reads a saved queue. A row that fails the rules is dropped on its own and the listener's
@@ -113,6 +121,10 @@ impl SavedQueue {
             index,
             source_title,
             source_key,
+            cleared_on_purpose: value
+                .get("clearedOnPurpose")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -131,6 +143,7 @@ impl SavedQueue {
             current: self.index,
             source_title: self.source_title.clone(),
             source_key: self.source_key.clone(),
+            cleared_on_purpose: self.cleared_on_purpose,
         })
     }
 }
@@ -339,11 +352,98 @@ mod tests {
                 index: SAVED_QUEUE_LIMIT,
                 source_title: None,
                 source_key: None,
+                cleared_on_purpose: false,
             }
             .to_json(),
         )
         .unwrap();
         assert_eq!(read, saved);
+    }
+
+    #[test]
+    fn a_deliberately_cleared_queue_retains_its_intent_without_undo_or_radio() {
+        let mut saved =
+            SavedQueue::around(Some("fixture"), &tracks(&["a", "b"]), 1, None, None).unwrap();
+        saved.cleared_on_purpose = true;
+        let text = saved.to_json();
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["version"], FORMAT_VERSION);
+        assert_eq!(json["clearedOnPurpose"], true);
+        let restored = SavedQueue::from_json(&text).unwrap();
+        assert_eq!(restored, saved);
+        assert!(restored.restore_command(Some("other")).is_none());
+
+        let mut engine = QueueEngine::with_seed(1);
+        let outcome = engine.handle(restored.restore_command(Some("fixture")).unwrap());
+        assert!(outcome.effects.is_empty(), "restoring stays silent");
+        assert!(outcome.snapshot.undo_deadline.is_none());
+        assert!(!outcome.snapshot.radio);
+        assert!(outcome.snapshot.autoplay);
+        assert_eq!(outcome.snapshot.current, Some(1));
+        engine.handle(Command::Jump {
+            entry: outcome.snapshot.entries[1],
+        });
+        let fetched = |outcome: crate::queue_engine::Outcome| {
+            outcome
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::FetchRadio { .. }))
+        };
+        assert!(
+            !fetched(engine.handle(Command::Ended)),
+            "clear survives restart"
+        );
+        assert!(
+            !fetched(engine.handle(Command::Next)),
+            "manual skip cannot refill clear"
+        );
+        let revision = engine.snapshot().revision;
+        engine.handle(Command::SetAutoplay { enabled: false });
+        assert!(engine.cleared_on_purpose());
+        engine.handle(Command::SetAutoplay { enabled: true });
+        assert_eq!(
+            engine.snapshot().revision,
+            revision,
+            "preserve structural revision"
+        );
+        assert!(!engine.cleared_on_purpose());
+        assert!(
+            fetched(engine.handle(Command::Ended)),
+            "explicit Autoplay-on resumes recommendations"
+        );
+    }
+
+    #[test]
+    fn older_and_malformed_optional_clear_fields_keep_the_queue_and_default_behavior() {
+        let old =
+            r#"{"version":1,"index":0,"tracks":[{"id":"a","title":"A","videoId":"aaaaaaaaaaa"}]}"#;
+        for value in [
+            None,
+            Some(json!(false)),
+            Some(Value::Null),
+            Some(json!("true")),
+        ] {
+            let mut json: Value = serde_json::from_str(old).unwrap();
+            if let Some(value) = value {
+                json["clearedOnPurpose"] = value;
+            }
+            let saved = SavedQueue::from_json(&json.to_string()).unwrap();
+            assert_eq!(saved.tracks.len(), 1);
+            assert!(!saved.cleared_on_purpose);
+            let written: Value = serde_json::from_str(&saved.to_json()).unwrap();
+            assert!(written.get("clearedOnPurpose").is_none());
+            let mut engine = QueueEngine::with_seed(1);
+            let outcome = engine.handle(saved.restore_command(None).unwrap());
+            assert!(outcome.effects.is_empty());
+            engine.handle(Command::Jump {
+                entry: outcome.snapshot.entries[0],
+            });
+            assert!(engine
+                .handle(Command::Ended)
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::FetchRadio { .. })));
+        }
     }
 
     #[test]

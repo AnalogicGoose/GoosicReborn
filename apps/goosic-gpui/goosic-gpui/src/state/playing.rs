@@ -62,13 +62,29 @@ impl ShellState {
             self.orders.push(Order::Say(
                 "Track changes wait until the advertisement finishes.".into(),
             ));
+            return false;
         }
-        !self.advertisement
+        self.cancel_pending_transport();
+        true
+    }
+
+    /// Revoke only delayed playback, leaving navigation and recommendation data intact.
+    pub fn cancel_pending_transport(&mut self) {
+        self.cancel_deferred_play();
+        self.queue.cancel_waiting_move();
     }
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.
     pub(super) fn dispatch(&mut self, command: Command, carried: Vec<Track>) {
+        self.supersede_detour(&command);
         let outcome = self.queue.handle(command);
+        // While account metadata is unknown, a listener can still choose
+        // anonymous music. A new populated queue supersedes the pending
+        // checkpoint; it must not reappear after an eventual account Reset.
+        // An empty Clear is not a choice: nothing was queued or removed.
+        if !outcome.snapshot.entries.is_empty() {
+            self.saved_queue = None;
+        }
         for added in outcome.added {
             if let Some(track) = carried.get(added.input) {
                 self.entries.insert(added.entry, track.clone());
