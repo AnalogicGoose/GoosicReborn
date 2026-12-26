@@ -33,6 +33,16 @@
             <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.1/Goosic-0.5.0-beta.1-macos-universal.zip" sparkle:edSignature="/Ux/SkBFhej7RdR31EpdBhgSAyISq21OxmoStQsTTilvKJy2ZzTgkzvGYe8eC1W+d8OEhIzIxbQyEGHdCF/IDA==" length="32810331" type="application/octet-stream" />
         </item>
         <item>
+            <title>0.4.9 macOS alpha</title>
+            <pubDate>Sat, 26 Dec 2026 00:22:55 +0000</pubDate>
+            <sparkle:version>40999</sparkle:version>
+            <sparkle:shortVersionString>0.4.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.9</sparkle:releaseNotesLink>
+
+            <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.9/Goosic-0.4.9-macos-universal.zip" sparkle:edSignature="ymlZi7XoAd1e3/Jpe+DdT865APNBEXv1pMkB3d5jPHknJXX3dNmGWO/EgTz94t7B1AZLreNAxRl8eW/j2H0NBg==" length="24087774" type="application/octet-stream" />
+        </item>
+        <item>
             <title>0.4.8 macOS alpha</title>
             <pubDate>Thu, 24 Dec 2026 06:00:20 +0000</pubDate>
             <sparkle:version>40899</sparkle:version>
