@@ -542,32 +542,65 @@ impl Render for QueuePanel {
         let count = queue.entries.len();
         let scale = window.scale_factor();
         let list = if count == 0 {
+            const EMPTY_TITLE: &str = "Queue is empty";
+            const EMPTY_DETAIL: &str = "Choose a song or video to start a queue.";
+            // Every parent already reserves the space its own controls need. Center
+            // these words in the actual remaining pane, not in a nominal tall pane
+            // with an extra phantom player inset (which could clip a short mini).
             div()
+                .debug_selector(|| "queue-empty-viewport".into())
                 .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(Space::S)
                 .px(Space::XL)
-                .pb(px(110.))
-                .child(
-                    icon(Icon::Queue)
-                        .size(px(36.))
-                        .text_color(theme.colors.text_tertiary),
-                )
                 .child(
                     div()
-                        .text_size(title.size)
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child("Queue is empty"),
-                )
-                .child(
-                    div()
-                        .text_size(small.size)
-                        .text_color(small.color)
-                        .text_center()
-                        .child("Choose a song or video to start a queue."),
+                        .id("queue-empty-content")
+                        .debug_selector(|| "queue-empty-content".into())
+                        .role(gpui::Role::Status)
+                        .aria_label(format!("{EMPTY_TITLE}. {EMPTY_DETAIL}"))
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(Space::S)
+                        .child(
+                            div()
+                                .debug_selector(|| "queue-empty-icon".into())
+                                .size(px(36.))
+                                .flex_none()
+                                .child(
+                                    icon(Icon::Queue)
+                                        .size(px(36.))
+                                        .text_color(theme.colors.text_tertiary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "queue-empty-title".into())
+                                .flex_none()
+                                .max_w_full()
+                                .text_size(title.size)
+                                .line_height(title.line_height)
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_center()
+                                .child(EMPTY_TITLE),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "queue-empty-detail".into())
+                                .flex_none()
+                                .max_w_full()
+                                .text_size(small.size)
+                                .line_height(small.line_height)
+                                .text_color(small.color)
+                                .text_center()
+                                .child(EMPTY_DETAIL),
+                        ),
                 )
                 .into_any_element()
         } else {

@@ -10,6 +10,8 @@
 mod motion;
 #[path = "taste_photo.rs"]
 mod photo;
+#[path = "taste_portrait_work.rs"]
+mod portrait_work;
 #[path = "taste_poster.rs"]
 mod poster;
 use std::{
@@ -19,7 +21,7 @@ use std::{
 };
 
 use futures::AsyncReadExt as _;
-use goosic_gpui::state::{Heard, Portrait, ShellState};
+use goosic_gpui::state::{Heard, Portrait, PortraitScope, ShellState};
 use goosic_gpui_kit::{
     components::picture,
     icon,
@@ -28,7 +30,6 @@ use goosic_gpui_kit::{
     TextField, TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::{
-    bridge::GUEST_PROFILE_ID,
     taste_card::{reference, Draft, Pick, FILLED_TO, MAX_ITEMS},
     taste_picks,
 };
@@ -40,6 +41,7 @@ use gpui::{
 use http_client::HttpClient;
 use motion::{Colours, Cut, Part, Parts, Photos, Pose, Words};
 use photo::Photo;
+use portrait_work::PortraitWork;
 use uuid::Uuid;
 
 /// How wide the card is beside what it is made from, and over it in a narrow window.
@@ -60,23 +62,7 @@ const SAYS_DONE: Duration = Duration::from_millis(1800);
 /// Require known account metadata and a stable active WebView profile. No identity is ever written
 /// to the preview. A re-login that replaces the profile does not inherit the earlier draft.
 pub(crate) fn scope(state: &ShellState) -> Option<Uuid> {
-    if !state.account_metadata_available()
-        || state.accounts_refreshing()
-        || state.account_busy()
-        || state.session_expired
-        || !state.host_is_ready()
-    {
-        return None;
-    }
-    let snapshot = state.accounts.as_ref()?;
-    match state.account() {
-        Some(account) => {
-            let id = Uuid::parse_str(&account.webkit_profile_id).ok()?;
-            (id != GUEST_PROFILE_ID && id.to_string() == account.webkit_profile_id).then_some(id)
-        }
-        None if snapshot.active_account_id.is_none() => Some(GUEST_PROFILE_ID),
-        _ => None,
-    }
+    state.portrait_scope().map(|scope| scope.profile)
 }
 
 /// The two things that can be shared, one shown at a time.
@@ -123,13 +109,8 @@ fn found(heard: &[Heard; 2]) -> Vec<Pick> {
     taste_picks::choose(&songs(&heard[0]), &songs(&heard[1]))
 }
 
-/// The photograph of the artist who leads the card.
-enum Face {
-    Loading,
-    Ready(Arc<Photo>),
-    /// There is none to be had, and the card keeps its colours.
-    Missing,
-}
+/// A request is scoped both to this card read and the verified live identity.
+type PortraitContext = (Uuid, PortraitScope);
 
 /// A public picture, as anonymously as every other the app shows.
 async fn fetch(client: Arc<dyn HttpClient>, url: String) -> Option<Photo> {
@@ -210,9 +191,14 @@ pub(super) struct Pane {
     colours: Option<Colours>,
     strips: Parts<Cut>,
     photos: Photos,
-    /// The photographs by the artist's id, and those asked for a second time.
-    faces: HashMap<String, Face>,
-    asked_again: HashSet<String>,
+    /// Portrait results and pending work belong to the card and its verified account.
+    portrait_session: Uuid,
+    opened_for: Option<PortraitScope>,
+    portrait_work: PortraitWork<PortraitContext, Arc<Photo>>,
+    /// Dropping obsolete requests cancels their waits on the executor. The rendered animation
+    /// shots are separate and are not affected.
+    face_tasks: HashMap<String, (u64, Task<()>)>,
+    retry_tasks: HashMap<String, (u64, Task<()>)>,
     /// The leading photograph arrived after the card was drawn.
     late: bool,
     soft: Option<(poster::Scene, Arc<RenderImage>)>,
@@ -240,7 +226,8 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let invalidated = scope(state.read(cx)) != Some(owner);
+        let opened_for = state.read(cx).portrait_scope();
+        let invalidated = opened_for.as_ref().map(|scope| scope.profile) != Some(owner);
         let link = cx.new(|cx| {
             TextField::new(
                 cx,
@@ -278,7 +265,8 @@ impl Pane {
                 for picture in this.pictures() {
                     cx.drop_image(picture, None);
                 }
-                this.state.update(cx, |state, _| state.forget_taste());
+                this.state
+                    .update(cx, |state, _| state.forget_taste_for(this.portrait_session));
             }),
         ];
         let draft = Draft::new(owner, scope(state.read(cx)));
@@ -305,8 +293,11 @@ impl Pane {
             colours: None,
             strips: Parts::new(motion::CARD_RISE),
             photos: Photos::default(),
-            faces: HashMap::new(),
-            asked_again: HashSet::new(),
+            portrait_session: Uuid::new_v4(),
+            opened_for,
+            portrait_work: PortraitWork::default(),
+            face_tasks: HashMap::new(),
+            retry_tasks: HashMap::new(),
             late: false,
             soft: None,
             light: None,
@@ -332,8 +323,10 @@ impl Pane {
 
     /// Asks for the listener's own music. The answer arrives through the state.
     fn read(&mut self, cx: &mut Context<Self>) {
+        self.portrait_session = Uuid::new_v4();
+        let session = self.portrait_session;
         let asked = self.state.update(cx, |state, cx| {
-            let asked = state.read_taste();
+            let asked = state.read_taste_for(session);
             cx.notify();
             asked
         });
@@ -428,15 +421,32 @@ impl Pane {
     fn shows_fields(&self) -> bool {
         self.by_link || !matches!(self.filling, Filling::Reading | Filling::Filled(_))
     }
+    fn verified_scope(&self, cx: &App) -> Option<PortraitScope> {
+        let live = self.state.read(cx);
+        if !live.owns_taste_session(self.portrait_session) {
+            return None;
+        }
+        live.portrait_scope().filter(|live| {
+            self.opened_for
+                .as_ref()
+                .is_some_and(|opened| opened.same_account(live))
+        })
+    }
     fn active(&self, cx: &App) -> bool {
-        self.draft.active(scope(self.state.read(cx)))
+        self.draft
+            .active(self.verified_scope(cx).map(|scope| scope.profile))
     }
     fn current_scope(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
-        let current = scope(self.state.read(cx));
+        let current = self.verified_scope(cx).map(|scope| scope.profile);
         if self.draft.restrict(current) {
             self.forget_image();
             self.clear(cx);
-            self.faces.clear();
+            self.portrait_work
+                .reconcile(None, None, HashSet::new(), HashSet::new(), |_, _| false);
+            self.face_tasks.clear();
+            self.retry_tasks.clear();
+            self.state
+                .update(cx, |state, _| state.forget_taste_for(self.portrait_session));
             for field in [&self.link, &self.label] {
                 field.update(cx, |field, cx| field.set_text("", cx));
             }
@@ -533,14 +543,58 @@ impl Pane {
         self.draft.picks(current).first()?.portrait()
     }
 
+    /// Reconcile on edits, notifications and before accepting any delayed task. Unselected
+    /// recommendations may keep already obtained data, but cannot trigger new requests.
+    fn refresh_portraits(&mut self, cx: &mut Context<Self>) -> Option<PortraitContext> {
+        let owner = self.current_scope(cx)?;
+        let context = (self.portrait_session, self.verified_scope(cx)?);
+        let lead = self.lead(Some(owner)).map(str::to_owned);
+        let wanted = self
+            .draft
+            .picks(Some(owner))
+            .iter()
+            .filter(|pick| pick.is_artist())
+            .filter_map(|pick| pick.portrait().map(str::to_owned))
+            .chain(lead.clone())
+            .collect();
+        let retained = self
+            .draft
+            .retained_picks(Some(owner))
+            .filter_map(|pick| pick.portrait().map(str::to_owned))
+            .collect();
+        self.portrait_work.reconcile(
+            Some(context.clone()),
+            lead,
+            wanted,
+            retained,
+            |old, next| old.1.same_account(&next.1),
+        );
+        self.portrait_work
+            .retain_tasks(&mut self.face_tasks, &mut self.retry_tasks);
+        self.state.update(cx, |state, _| {
+            state.retain_portraits(
+                context.0,
+                &context.1,
+                self.portrait_work.retained(),
+                self.portrait_work.wanted(),
+            );
+        });
+        Some(context)
+    }
+
     /// Asks for the pictures that the picks have by now: an artist's own, and the photograph of
     /// whoever leads the card. The card never waits for them.
     fn look(&mut self, cx: &mut Context<Self>) {
-        let current = scope(self.state.read(cx));
-        let lead = self.lead(current).map(str::to_owned);
-        let picks = self.draft.picks(current).iter();
-        let artists = picks.filter(|pick| pick.is_artist());
-        let wanted: Vec<_> = artists
+        let Some(context) = self.refresh_portraits(cx) else {
+            return;
+        };
+        let lead = self.lead(Some(context.1.profile)).map(str::to_owned);
+        // Keep the existing request order; the set above is only an ownership check.
+        let wanted: Vec<_> = self
+            .draft
+            .picks(Some(context.1.profile))
+            .iter()
+            .filter(|pick| pick.is_artist())
             .filter_map(|pick| pick.portrait().map(str::to_owned))
             .chain(lead.clone())
             .collect();
@@ -548,13 +602,14 @@ impl Pane {
             let known = self.state.read(cx).portrait(&id).cloned();
             match known {
                 None => self.state.update(cx, |state, cx| {
-                    state.read_portrait(&id);
-                    cx.notify();
+                    if state.read_portrait(context.0, &context.1, &id) {
+                        cx.notify();
+                    }
                 }),
-                Some(Portrait::Failed) => self.look_again(id, cx),
+                Some(Portrait::Failed) => self.look_again(id, context.clone(), cx),
                 Some(Portrait::Known(header)) if lead.as_ref() == Some(&id) => {
-                    if !self.faces.contains_key(&id) {
-                        self.fetch_face(id, crate::hero::portrait(&header), cx);
+                    if !self.portrait_work.has_face(&id) {
+                        self.fetch_face(id, crate::hero::portrait(&header), context.clone(), cx);
                     }
                 }
                 _ => {}
@@ -562,58 +617,79 @@ impl Pane {
         }
     }
 
-    fn look_again(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.asked_again.insert(id.clone()) {
+    fn look_again(&mut self, id: String, context: PortraitContext, cx: &mut Context<Self>) {
+        let Some(ticket) = self.portrait_work.schedule_retry(&id) else {
             return;
-        }
-        cx.spawn(async move |this, cx| {
+        };
+        let pending_id = id.clone();
+        let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AGAIN).await;
             let _ = this.update(cx, |this, cx| {
-                this.faces.remove(&id);
+                if this.refresh_portraits(cx).as_ref() != Some(&context)
+                    || !this.portrait_work.take_retry(&context, &id, ticket)
+                {
+                    return;
+                }
+                this.retry_tasks.remove(&id);
                 this.state.update(cx, |state, cx| {
-                    state.read_portrait(&id);
-                    cx.notify();
+                    if state.read_portrait(context.0, &context.1, &id) {
+                        cx.notify();
+                    }
                 });
                 this.look(cx);
             });
-        })
-        .detach();
+        });
+        self.retry_tasks.insert(pending_id, (ticket, task));
     }
 
-    fn fetch_face(&mut self, id: String, url: Option<String>, cx: &mut Context<Self>) {
-        let Some(url) = url else {
-            self.faces.insert(id, Face::Missing);
+    fn fetch_face(
+        &mut self,
+        id: String,
+        url: Option<String>,
+        context: PortraitContext,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self.portrait_work.begins_face(&id) else {
             return;
         };
-        self.faces.insert(id.clone(), Face::Loading);
+        let Some(url) = url else {
+            self.portrait_work.finish_face(&context, &id, ticket, None);
+            return;
+        };
         let client = cx.http_client();
         let job = cx.background_executor().spawn(fetch(client, url));
-        cx.spawn(async move |this, cx| {
+        let pending_id = id.clone();
+        let task = cx.spawn(async move |this, cx| {
             let photo = job.await;
             let _ = this.update(cx, |this, cx| {
-                if !matches!(this.faces.get(&id), Some(Face::Loading)) {
+                if this.refresh_portraits(cx).as_ref() != Some(&context) {
                     return;
                 }
-                let current = scope(this.state.read(cx));
-                this.late |= photo.is_some() && this.lead(current) == Some(&id);
-                match photo {
-                    Some(photo) => {
-                        this.faces.insert(id, Face::Ready(Arc::new(photo)));
-                    }
-                    None => {
-                        this.faces.insert(id.clone(), Face::Missing);
-                        this.look_again(id, cx);
-                    }
+                let ready = photo.is_some();
+                if !this
+                    .portrait_work
+                    .finish_face(&context, &id, ticket, photo.map(Arc::new))
+                {
+                    return;
+                }
+                this.face_tasks.remove(&id);
+                this.late |= ready;
+                if !ready {
+                    this.look_again(id, context, cx);
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.face_tasks.insert(pending_id, (ticket, task));
     }
 
     /// Previews the draft as it now is: its text at once, and its picture as soon as it is drawn.
     /// Its colours are known before that, and turn at once.
     fn draw(&mut self, owner: Uuid, window: &Window, cx: &mut Context<Self>) {
+        // Even clearing the last pick must release obsolete portrait work.
+        if self.refresh_portraits(cx).is_none() {
+            return;
+        }
         self.forget_image();
         self.late = false;
         self.status = "";
@@ -634,10 +710,7 @@ impl Pane {
             return;
         };
         let lead = self.lead(Some(owner)).unwrap_or_default().to_owned();
-        let photo = match self.faces.get(&lead) {
-            Some(Face::Ready(photo)) => Some(photo.clone()),
-            _ => None,
-        };
+        let photo = self.portrait_work.ready(&lead).cloned();
         let paints = match &photo {
             Some(photo) => photo.paints(),
             None => poster::paints(&labels),

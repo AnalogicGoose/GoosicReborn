@@ -2666,6 +2666,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn empty_up_next_centers_in_both_the_floating_and_docked_inspector(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        if shell.read_with(cx, |shell, cx| {
+            shell
+                .dialog
+                .as_ref()
+                .is_some_and(|d| matches!(d.read(cx).ask(), Ask::WhatsNew | Ask::Christmas))
+        }) {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        shell.update_in(cx, |shell, _, cx| shell.toggle_panel(Panel::UpNext, cx));
+        for (width, height) in [(552., 560.), (1280., 800.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, cx| {
+                assert!(shell.state.read(cx).queue().entries.is_empty());
+                assert_eq!(shell.panel, Some(Panel::UpNext));
+            });
+            let viewport = cx.debug_bounds("queue-empty-viewport").unwrap();
+            let content = cx.debug_bounds("queue-empty-content").unwrap();
+            // The narrow inspector is above the floating player; the docked inspector
+            // is beside it. Neither needs a second, invented bottom inset.
+            assert!(viewport.top() >= Size::TITLE_BAR && viewport.bottom() <= px(height));
+            assert!(content.top() >= viewport.top() && content.bottom() <= viewport.bottom());
+            assert!(content.left() >= viewport.left() && content.right() <= viewport.right());
+            assert!((content.center().y - viewport.center().y).abs() <= px(1.));
+        }
+    }
+
+    #[gpui::test]
     fn workspace_layout_switch_preserves_route_queue_and_existing_player(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1300.), px(800.)));

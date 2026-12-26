@@ -349,7 +349,13 @@ impl RenderOnce for Menu {
         for entry in &self.entries {
             if let MenuEntry::Item(item) = entry {
                 enabled.push(!item.disabled);
-                actions.push(item.on_click.clone());
+                // The retained keyboard index can refer to a row that became disabled
+                // between frames. Such rows must never carry an executable key action.
+                actions.push(if item.disabled {
+                    None
+                } else {
+                    item.on_click.clone()
+                });
             }
         }
 
@@ -375,7 +381,9 @@ impl RenderOnce for Menu {
             // No control turns red (Palette.xaml): a destructive item is marked by its wording and its
             // place at the end of the menu, and keeps the neutral primary colour.
             let fg = theme.colors.text_primary;
-            let highlighted = highlight == Some(position);
+            // Preserve the old index for stepping past a newly unavailable row,
+            // but don't depict or report that disabled row as the active action.
+            let highlighted = !item.disabled && highlight == Some(position);
             let row_id = item.id.clone();
             let mut row = div()
                 .id(item.id)
@@ -425,7 +433,9 @@ impl RenderOnce for Menu {
                         .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
                 );
             row = if item.disabled {
-                row.aria_description("Unavailable").opacity(0.4)
+                row.aria_disabled(true)
+                    .aria_description("Unavailable")
+                    .opacity(0.4)
             } else {
                 let action = item.on_click;
                 let dismiss = dismiss.clone();
@@ -490,15 +500,18 @@ impl RenderOnce for Menu {
                         });
                     }
                     "enter" => {
-                        let Some(position) = state.read(cx).highlight else {
-                            return;
-                        };
-                        if let Some(Some(action)) = actions.get(position) {
+                        if let Some(Some(action)) = state
+                            .read(cx)
+                            .highlight
+                            .and_then(|position| actions.get(position))
+                        {
                             action(window, cx);
                             if let Some(dismiss) = &dismiss {
                                 dismiss(window, cx);
                             }
                         }
+                        // Even with no available action, Return belongs to this menu,
+                        // not an underlying control.
                     }
                     _ => return,
                 }
@@ -679,6 +692,122 @@ mod tests {
         assert_eq!(step_highlight(&enabled, Some(2), 1), Some(0));
         assert_eq!(step_highlight(&enabled, None, -1), Some(2));
         assert_eq!(step_highlight(&enabled, Some(0), -1), Some(2));
+    }
+
+    // Use the actual rendered Menu, keyboard highlight, and event callback. A row
+    // can become unavailable without the pointer or keyboard moving to another row.
+    #[gpui::test]
+    fn dynamically_disabled_highlight_never_runs_its_callback_on_enter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+        struct Fixture {
+            disabled: bool,
+            open: bool,
+            dismissed: u32,
+            first: Rc<Cell<u32>>,
+            second: Rc<Cell<u32>>,
+        }
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let first = self.first.clone();
+                let second = self.second.clone();
+                let fixture = cx.entity().downgrade();
+                div().size_full().children(self.open.then(|| {
+                    Menu::new("dynamic-menu-fixture", "Two actions")
+                        .anchor(point(px(20.), px(20.)))
+                        .item(
+                            MenuItem::new("first", "First action")
+                                .disabled(self.disabled)
+                                .on_click(move |_, _| first.set(first.get() + 1)),
+                        )
+                        .item(
+                            MenuItem::new("second", "Second action")
+                                .on_click(move |_, _| second.set(second.get() + 1)),
+                        )
+                        .on_dismiss(move |_, cx| {
+                            let _ = fixture.update(cx, |fixture, cx| {
+                                fixture.open = false;
+                                fixture.dismissed += 1;
+                                cx.notify();
+                            });
+                        })
+                }))
+            }
+        }
+
+        let first = Rc::new(Cell::new(0));
+        let second = Rc::new(Cell::new(0));
+        let (fixture, cx) = cx.add_window_view(|_, cx| {
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            Fixture {
+                disabled: false,
+                open: true,
+                dismissed: 0,
+                first: first.clone(),
+                second: second.clone(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let highlight = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["active_descendant_focus"].as_str().and_then(|id| {
+                    tree["nodes"][id]["aria"]["label"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+            })
+        };
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("First action"));
+
+        fixture.update(cx, |fixture, cx| {
+            fixture.disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // No new highlight movement before Return: the first item lost availability.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(first.get(), 0, "the disabled callback must never execute");
+        assert_eq!(
+            second.get(),
+            0,
+            "do not silently retarget to a different action"
+        );
+        assert!(fixture.read_with(cx, |fixture, _| fixture.open && fixture.dismissed == 0));
+        assert!(
+            highlight(cx).is_none(),
+            "do not report a disabled row as the active action"
+        );
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("Second action"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!((first.get(), second.get()), (0, 1));
+        assert!(fixture.read_with(cx, |fixture, _| !fixture.open && fixture.dismissed == 1));
+
+        fixture.update(cx, |fixture, cx| {
+            fixture.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("Second action"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!((first.get(), second.get()), (0, 1));
+        assert!(fixture.read_with(cx, |fixture, _| !fixture.open && fixture.dismissed == 2));
     }
 
     #[test]

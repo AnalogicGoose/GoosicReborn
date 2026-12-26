@@ -271,6 +271,9 @@ struct Open {
     playlist_intent: Option<PlaylistIntent>,
     signed_in: bool,
     playlist_stale: bool,
+    /// Freeze destination identity/order once this submenu receives its first known listing.
+    /// No private playlist names are retained: resolve those again from the current library.
+    add_to_ids: Option<Vec<String>>,
 }
 
 /// One occurrence of a song in one listening context, captured when its menu opens.
@@ -524,6 +527,7 @@ impl Menus {
             playlist_intent: self.state.read(cx).playlist_intent(),
             signed_in: self.state.read(cx).signed_in(),
             playlist_stale: false,
+            add_to_ids: None,
             move_next,
             pin_target,
             kind,
@@ -596,10 +600,14 @@ impl Menus {
     fn then_playlist(&self, track: &Track, refresh: bool, cx: &Context<Self>) -> Act {
         let again = self.then(Kind::AddTo(Box::new(track.clone())), cx);
         let action = if refresh {
+            let state = self.state.clone();
             let ask = asks(&self.state, ShellState::load_user_playlists);
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                ask(window, cx);
-                again(window, cx);
+                // A retained Retry callback cannot restart a request that has already recovered.
+                if state.read(cx).library.playlists_are == Playlists::Failed {
+                    ask(window, cx);
+                    again(window, cx);
+                }
             }) as Act
         } else {
             again
@@ -1496,29 +1504,55 @@ impl Menus {
                 .icon(Icon::Playlist)
                 .disabled(true)
         };
-        match library.playlists_are {
-            _ if !library.playlists.is_empty() => {
-                for playlist in &library.playlists {
-                    let (to, song) = (playlist.id.clone(), track.clone());
-                    let owner = intent.clone();
-                    let act = self.playlist_action(
-                        asks(&self.state, move |state| {
-                            let _ = state.add_to_playlist_for(&owner, &to, &song);
-                        }),
-                        cx,
-                    );
+        let destinations = self.open.as_ref().and_then(|open| open.add_to_ids.as_ref());
+        if let Some(ids) = destinations {
+            if ids.is_empty() {
+                // A known-empty opening is not a pending read. Newly created playlists
+                // appear the next time the listener opens the menu.
+                return menu.item(quiet(
+                    if library.playlists_are == Playlists::Known && library.playlists.is_empty() {
+                        "You have no playlists yet"
+                    } else {
+                        "Playlists changed. Reopen menu."
+                    },
+                ));
+            }
+            for id in ids {
+                let row_id = gpui::SharedString::from(format!("to-{id}"));
+                let live = (library.playlists_are == Playlists::Known)
+                    .then(|| state.own_playlist(id))
+                    .flatten();
+                let Some(playlist) = live else {
+                    // Keep this exact position inert; a different playlist must not
+                    // inherit an existing highlight or an already-drawn click handler.
                     menu = menu.item(
-                        MenuItem::new(
-                            gpui::SharedString::from(format!("to-{}", playlist.id)),
-                            playlist.title.clone(),
-                        )
+                        MenuItem::new(row_id, "Playlist unavailable")
+                            .icon(Icon::Playlist)
+                            .disabled(true),
+                    );
+                    continue;
+                };
+                let (to, song) = (id.clone(), track.clone());
+                let owner = intent.clone();
+                let act = self.playlist_action(
+                    asks(&self.state, move |state| {
+                        if state.library.playlists_are == Playlists::Known {
+                            let _ = state.add_to_playlist_for(&owner, &to, &song);
+                        } else {
+                            state.say("Playlists changed. Open the playlist action again.");
+                        }
+                    }),
+                    cx,
+                );
+                menu = menu.item(
+                    MenuItem::new(row_id, playlist.title.clone())
                         .icon(Icon::Playlist)
                         .on_click(move |window, cx| act(window, cx)),
-                    );
-                }
-                menu
+                );
             }
-            Playlists::Known => menu.item(quiet("You have no playlists yet")),
+            return menu;
+        }
+        match library.playlists_are {
             Playlists::Failed => menu.item(quiet("Your playlists didn't load")).item(item(
                 "retry-playlists",
                 "Try Again",
@@ -1645,7 +1679,19 @@ impl Menus {
             }
             Kind::Account => self.account(menu("account-menu", "Account"), cx),
             Kind::Manage(id) => self.manage(menu("manage-menu", "Account"), id, cx)?,
-            Kind::AddTo(track) => self.add_to(menu("add-to-menu", "Add to Playlist"), track, cx),
+            Kind::AddTo(track) => {
+                // A first listing or recovery changes the number of status rows. A
+                // fresh keyed overlay resets its numeric highlight before any lands
+                // on a destination (in particular, the old Retry index).
+                let id = if open.add_to_ids.is_some() {
+                    "add-to-menu"
+                } else if self.state.read(cx).library.playlists_are == Playlists::Failed {
+                    "add-to-failed-menu"
+                } else {
+                    "add-to-loading-menu"
+                };
+                self.add_to(menu(id, "Add to Playlist"), track, cx)
+            }
             Kind::Privacy(id) => {
                 let mut built = menu("privacy-menu", "Who can see this playlist");
                 for (name, label, privacy) in [
@@ -1726,6 +1772,28 @@ impl Render for Menus {
                 // Even if the account becomes available again, this old highlighted
                 // menu must be reopened deliberately.
                 open.playlist_stale = true;
+            }
+            if matches!(&open.kind, Kind::AddTo(..))
+                && !open.playlist_stale
+                && open.add_to_ids.is_none()
+                && state.library.playlists_are == Playlists::Known
+                && open
+                    .playlist_intent
+                    .as_ref()
+                    .is_some_and(|intent| state.playlist_intent_live(intent))
+            {
+                let mut seen = std::collections::HashSet::new();
+                open.add_to_ids = Some(
+                    state
+                        .library
+                        .playlists
+                        .iter()
+                        .filter_map(|playlist| {
+                            let id = playlist.id.strip_prefix("VL").unwrap_or(&playlist.id);
+                            (!id.is_empty() && seen.insert(id)).then(|| id.to_owned())
+                        })
+                        .collect(),
+                );
             }
         }
         let built = self.open.as_ref().and_then(|open| {
@@ -2187,6 +2255,272 @@ mod tests {
     }
 
     #[gpui::test]
+    fn add_to_menu_keeps_same_account_destinations_stable_through_real_list_replies(
+        cx: &mut TestAppContext,
+    ) {
+        use goosic_gpui::web_host::protocol::Code;
+        use goosic_protocol::{Owner, PlaybackState};
+        let (state, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        cx.simulate_accessibility_activation();
+        let playlist = |id: &str, name: &str| OwnPlaylist {
+            id: id.into(),
+            title: name.into(),
+            subtitle: String::new(),
+            thumbnail: None,
+        };
+        let start_listing = |cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| {
+                s.take_orders();
+                s.load_user_playlists();
+                let Some(Command::Change {
+                    request_id,
+                    change: Change::ListUserPlaylists {},
+                }) = asked(s)
+                else {
+                    panic!("the fixture expected a playlist list request")
+                };
+                cx.notify();
+                request_id
+            })
+        };
+        let reply = |request_id, playlists, cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| {
+                s.hear(Event::Changed {
+                    request_id,
+                    playlist_id: None,
+                    playlists,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        // The standalone fixture has a seeded playlist, but make the menu's first
+        // listing authoritative through the same accepted reply as a real refresh.
+        state.update(cx, |s, cx| {
+            s.library.playlists_are = Playlists::Unknown;
+            cx.notify();
+        });
+        let initial = start_listing(cx);
+        reply(
+            initial,
+            vec![playlist("PL1", "One"), playlist("PL2", "Two")],
+            cx,
+        );
+
+        let highlighted = |cx: &mut VisualTestContext| -> Option<String> {
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+            )
+            .unwrap();
+            tree["active_descendant_focus"]
+                .as_str()
+                .and_then(|id| tree["nodes"][id]["aria"]["label"].as_str())
+                .map(str::to_owned)
+        };
+        // Disabled rows keep their original position and accessible unavailable
+        // description, but the kit no longer reports them as the active action.
+        let assert_unavailable = |position: u64, cx: &mut VisualTestContext| -> accesskit::NodeId {
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+            )
+            .unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let node = nodes
+                .values()
+                .find(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "MenuItem"
+                        && aria["label"] == "Playlist unavailable"
+                        && aria["position_in_set"].as_u64() == Some(position)
+                })
+                .expect("unavailable destination retains its original position");
+            let row = &node["aria"];
+            assert_eq!(row["description"], "Unavailable");
+            assert!(
+                !row["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Click")),
+                "unavailable destination must not advertise a click action"
+            );
+            assert_eq!(highlighted(cx), None);
+            accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap())
+        };
+        let assert_enter_inert = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(state.update(cx, |s, _| s.take_orders().is_empty()));
+            assert!(menus.read_with(cx, |m, _| m.is_open()));
+        };
+        let highlight = |name: &str, cx: &mut VisualTestContext| {
+            for _ in 0..30 {
+                if highlighted(cx).as_deref() == Some(name) {
+                    return;
+                }
+                cx.simulate_keystrokes("down");
+                cx.run_until_parked();
+            }
+            panic!("{name} must be keyboard reachable");
+        };
+        let open_add = |name: &str, cx: &mut VisualTestContext| {
+            menus.update_in(cx, |menus, window, cx| {
+                menus.open(
+                    Kind::Song(Box::new(navigation_fixture(name)), From::List),
+                    point(px(9.), px(9.)),
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            highlight("Add to Playlist…", cx);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(menus.read_with(cx, |menus, _| matches!(
+                &menus.open.as_ref().unwrap().kind,
+                Kind::AddTo(_)
+            )));
+        };
+        let escape = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!menus.read_with(cx, |menus, _| menus.is_open()));
+        };
+
+        open_add("first-selection", cx);
+        highlight("Two", cx);
+        let original = menus.read_with(cx, |menus, _| {
+            menus.open.as_ref().unwrap().add_to_ids.clone().unwrap()
+        });
+        assert_eq!(original, ["PL1", "PL2"]);
+        // Unchanged accepted playback samples redraw the actual open menu without changing focus.
+        for sequence in 1..=3 {
+            state.update(cx, |s, cx| {
+                assert_eq!(
+                    s.report_playback(PlaybackState {
+                        account_id: Some("1".into()),
+                        owner: Owner::OfficialWebView,
+                        generation: 1,
+                        sample_sequence: sequence,
+                    }),
+                    Ok(true)
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(highlighted(cx).as_deref(), Some("Two"));
+        }
+        let refreshed = start_listing(cx);
+        cx.run_until_parked();
+        assert_unavailable(3, cx);
+        assert_enter_inert(cx);
+        // Same valid account, reorder, rename selected playlist and add a new one.
+        reply(
+            refreshed,
+            vec![
+                playlist("PL2", "Two renamed"),
+                playlist("PL1", "One"),
+                playlist("PL3", "Three"),
+            ],
+            cx,
+        );
+        assert_eq!(highlighted(cx).as_deref(), Some("Two renamed"));
+        assert_eq!(
+            menus.read_with(cx, |m, _| m
+                .open
+                .as_ref()
+                .unwrap()
+                .add_to_ids
+                .clone()
+                .unwrap()),
+            original
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let orders = state.update(cx, |s, _| s.take_orders());
+        assert_eq!(orders.len(), 1);
+        assert!(matches!(&orders[0], Order::Host(Command::Change {
+            change: Change::AddToPlaylist { playlist_id, video_id }, ..
+        }) if playlist_id == "PL2" && video_id == "first-selection"));
+        assert!(!menus.read_with(cx, |m, _| m.is_open()));
+
+        // Removing the highlighted row must leave an inert placeholder in the same position.
+        open_add("removed-selection", cx);
+        highlight("Two renamed", cx);
+        assert_eq!(
+            menus.read_with(cx, |m, _| m
+                .open
+                .as_ref()
+                .unwrap()
+                .add_to_ids
+                .clone()
+                .unwrap()),
+            ["PL2", "PL1", "PL3"]
+        );
+        let removed = start_listing(cx);
+        reply(
+            removed,
+            vec![playlist("PL1", "One"), playlist("PL3", "Three")],
+            cx,
+        );
+        let unavailable = assert_unavailable(2, cx);
+        assert_enter_inert(cx);
+        // A click requested via the real accessibility adapter must also be inert.
+        cx.simulate_accessibility_action(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: unavailable,
+            data: None,
+        });
+        cx.run_until_parked();
+        assert!(state.update(cx, |s, _| s.take_orders().is_empty()));
+        assert!(menus.read_with(cx, |m, _| m.is_open()));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("One"));
+        escape(cx);
+
+        // The initial failed Retry row has an index of its own. On a first known
+        // listing the popup must reset the highlight, not redirect Enter to a playlist.
+        state.update(cx, |s, cx| {
+            s.library.playlists.clear();
+            s.library.playlists_are = Playlists::Unknown;
+            cx.notify();
+        });
+        let first = start_listing(cx);
+        cx.run_until_parked();
+        open_add("pending-selection", cx);
+        assert!(menus.read_with(cx, |m, _| m.open.as_ref().unwrap().add_to_ids.is_none()));
+        state.update(cx, |s, cx| {
+            s.hear(Event::Error {
+                code: Code::Unavailable,
+                request_id: Some(first),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        highlight("Try Again", cx);
+        let recovered = start_listing(cx);
+        reply(
+            recovered,
+            vec![playlist("PL1", "One"), playlist("PL2", "Two")],
+            cx,
+        );
+        assert_eq!(
+            highlighted(cx),
+            None,
+            "a new menu layout cannot inherit Retry's position"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(state.update(cx, |s, _| s.take_orders().is_empty()));
+        highlight("Two", cx);
+        // Escape, even after a new listing and a highlighted destination, cancels without mutation.
+        escape(cx);
+        assert!(state.update(cx, |s, _| s.take_orders().is_empty()));
+    }
+
+    #[gpui::test]
     fn playlist_menu_stale_highlight_enter_after_sign_out_cannot_retarget(cx: &mut TestAppContext) {
         let (state, cx) = open(cx);
         let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
@@ -2265,6 +2599,10 @@ mod tests {
         let (state, cx) = open(cx);
         let track = navigation_fixture("synthetic");
         let menu = Kind::AddTo(Box::new(track.clone()));
+        state.update(cx, |state, cx| {
+            state.library.playlists_are = Playlists::Known;
+            cx.notify();
+        });
         // It works in the original account through the menu's real keyboard path.
         choose(menu.clone(), 1, |_| {}, &state, cx);
         assert!(matches!(state.update(cx, |state, _| asked(state)),

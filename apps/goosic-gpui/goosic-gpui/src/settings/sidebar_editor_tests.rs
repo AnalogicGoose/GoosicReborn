@@ -55,6 +55,83 @@ fn activate(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn sidebar_restore_defaults_keeps_keyboard_in_the_visible_editor(cx: &mut TestAppContext) {
+    use goosic_shell_support::sidebar_visibility::SidebarDestination as K;
+    let owner = Uuid::from_u128(42);
+    let kept = PinKey::album("MPREfixture").unwrap();
+    cx.update(|cx| {
+        goosic_gpui_kit::init(cx);
+        cx.set_global(Theme::new(false));
+        Preferences::hold(cx);
+        Preferences::change(cx, |p| {
+            p.hidden_sidebar_items.set_shown(K::Explore, false);
+            p.hidden_sidebar_items.set_shown(K::Albums, false);
+            p.sidebar_playlist_pins
+                .insert(owner, Pin::new(kept.clone(), "Fixture album").unwrap());
+        });
+        show(true, cx);
+    });
+    let state = cx.new(|_| ShellState::default());
+    let scroll = gpui::ScrollHandle::new();
+    let fixture_scroll = scroll.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let root = cx.focus_handle();
+        window.focus(&root, cx);
+        Fixture(state, root, fixture_scroll)
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(1700.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    tab_to("restore-sidebar-destinations", cx);
+    assert!(focused(cx).contains("restore-sidebar-destinations"));
+    let restore_y = cx.debug_bounds("sidebar-editor-restore").unwrap().top() - scroll.offset().y;
+    cx.simulate_resize(gpui::size(px(640.), px(320.)));
+    cx.update(|window, _| {
+        scroll.set_offset(gpui::point(px(0.), px(96.) - restore_y));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let visible = scroll.bounds();
+    let restore = cx.debug_bounds("sidebar-editor-restore").unwrap();
+    assert!(restore.top() >= visible.top() && restore.bottom() <= visible.bottom() - px(80.));
+    assert!(cx
+        .debug_bounds("sidebar-editor-disclosure")
+        .is_none_or(|b| b.bottom() < visible.top()));
+    let before = scroll.offset().y;
+    // Real Enter/KeyUp on the old, enabled Restore control.
+    activate(cx);
+    cx.update(|window, cx| {
+        let prefs = Preferences::get(cx);
+        assert_eq!(prefs.hidden_sidebar_items, Default::default());
+        assert!(prefs.sidebar_playlist_pins.contains_key(owner, &kept));
+        assert_eq!(prefs.sidebar_playlist_pins.list(owner).len(), 1);
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let node = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| {
+                node["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("restore-sidebar-destinations"))
+            })
+            .expect("Restore remains truthfully disabled");
+        assert_eq!(node["aria"]["role"], "Button");
+        assert_eq!(node["aria"]["label"], "Restore defaults");
+        // GPUI's debug tree omits the disabled bit; a disabled Button exposes no
+        // accessibility Focus or Click action.
+        assert!(!node["aria"]["on_action"]
+            .as_array()
+            .is_some_and(|actions| { actions.iter().any(|a| a == "Focus" || a == "Click") }));
+    });
+    assert!(focused(cx).contains("sidebar-edit-toggle"));
+    assert!(scroll.offset().y > before);
+    let done = cx.debug_bounds("sidebar-editor-disclosure").unwrap();
+    assert!(done.top() >= visible.top() && done.bottom() <= visible.bottom() - px(80.));
+}
+
 // Exercise actual keyboard activation, redraw, GPUI tab order and the rendered accessibility
 // focus, not a model of positions. No host/windowing service, account or catalog is contacted.
 #[gpui::test]

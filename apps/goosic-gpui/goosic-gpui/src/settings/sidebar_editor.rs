@@ -233,15 +233,30 @@ fn build(
             theme,
         ));
     }
+    let restore_transfer = transfer.clone();
     editor = editor.child(row(
         "Default destinations",
         Some("Restore all nine shortcuts. Your pins stay as they are."),
-        Button::new("restore-sidebar-destinations", "Restore defaults")
-            .disabled(prefs.hidden_sidebar_items == Default::default())
-            .on_click(|_, _, cx| {
-                Preferences::change(cx, |p| p.hidden_sidebar_items.reset());
-                cx.refresh_windows();
-            }),
+        div()
+            .debug_selector(|| "sidebar-editor-restore".into())
+            .child(
+                Button::new("restore-sidebar-destinations", "Restore defaults")
+                    .disabled(prefs.hidden_sidebar_items == Default::default())
+                    .on_click(move |event, window, cx| {
+                        // A queued click on an already-disabled control does nothing.
+                        if Preferences::get(cx).hidden_sidebar_items == Default::default() {
+                            return;
+                        }
+                        Preferences::change(cx, |p| p.hidden_sidebar_items.reset());
+                        // The button is about to become disabled and lose its focus handle.
+                        // Reuse the editor's scoped handoff to its visible Done control.
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            restore_transfer.update(cx, |s, _| s.landing = Some(Landing::Done));
+                            window.focus(&restore_transfer.read(cx).anchor.clone(), cx);
+                        }
+                        cx.refresh_windows();
+                    }),
+            ),
         theme,
     ));
     let live = state.read(cx);

@@ -432,6 +432,13 @@ mod tests {
 
     /// The mini player on Up Next with two songs waiting, and the shortcuts it asks for.
     fn open(cx: &mut TestAppContext) -> (Entity<MiniPlayer>, Pressed, &mut VisualTestContext) {
+        open_with_queue(cx, true)
+    }
+
+    fn open_with_queue(
+        cx: &mut TestAppContext,
+        queued: bool,
+    ) -> (Entity<MiniPlayer>, Pressed, &mut VisualTestContext) {
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
             crate::artwork::install(cx);
@@ -442,10 +449,12 @@ mod tests {
             cx.set_global(theme);
         });
         let state = cx.new(|_| ShellState::default());
-        state.update(cx, |state, _| {
-            state.enqueue(song("one"), false);
-            state.enqueue(song("two"), false);
-        });
+        if queued {
+            state.update(cx, |state, _| {
+                state.enqueue(song("one"), false);
+                state.enqueue(song("two"), false);
+            });
+        }
         let player = cx.new(|cx| Player::new(None, state.clone(), cx));
         let pressed = Pressed::default();
         let choose: OnChoose = {
@@ -485,6 +494,185 @@ mod tests {
                 toggle_pane(Some(pane), pane),
                 (None, Some(Size::MINI_PLAYER_HEIGHT))
             );
+        }
+    }
+
+    #[gpui::test]
+    fn empty_up_next_stays_centered_and_readable_when_the_mini_is_resized(cx: &mut TestAppContext) {
+        let (mini, _, cx) = open_with_queue(cx, false);
+        cx.simulate_accessibility_activation();
+        // The real expanded mini, with a synthetic empty queue. The minimum supported
+        // expanded layout is 360pt high, even at the mini's 280pt minimum width.
+        for (width, height) in [(280., 360.), (320., 360.), (420., 680.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            assert!(mini.read_with(cx, |mini, cx| mini
+                .state
+                .read(cx)
+                .queue()
+                .entries
+                .is_empty()));
+            let viewport = cx.debug_bounds("queue-empty-viewport").unwrap();
+            let content = cx.debug_bounds("queue-empty-content").unwrap();
+            assert!(viewport.top() >= Size::MINI_PLAYER_HEIGHT);
+            assert!(viewport.bottom() <= px(height));
+            assert!(content.top() >= viewport.top() && content.bottom() <= viewport.bottom());
+            assert!(content.left() >= viewport.left() && content.right() <= viewport.right());
+            let icon = cx.debug_bounds("queue-empty-icon").unwrap();
+            let title = cx.debug_bounds("queue-empty-title").unwrap();
+            let detail = cx.debug_bounds("queue-empty-detail").unwrap();
+            assert_eq!(icon.size, gpui::size(px(36.), px(36.)));
+            assert!(title.size.height > px(0.) && detail.size.height > px(0.));
+            assert!(icon.bottom() <= title.top() && title.bottom() <= detail.top());
+            for bounds in [icon, title, detail] {
+                assert!(bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom());
+                assert!(bounds.left() >= viewport.left() && bounds.right() <= viewport.right());
+            }
+            assert!((content.center().y - viewport.center().y).abs() <= px(1.));
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+            )
+            .unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let mut statuses = nodes.iter().filter(|(_, node)| {
+                node["aria"]["role"] == "Status"
+                    && node["aria"]["label"]
+                        == "Queue is empty. Choose a song or video to start a queue."
+            });
+            let (id, empty) = statuses
+                .next()
+                .unwrap_or_else(|| panic!("the real visible empty queue status: {tree}"));
+            assert!(
+                statuses.next().is_none(),
+                "empty queue must expose exactly one status"
+            );
+            assert_eq!(empty["aria"]["role"], "Status");
+            assert_eq!(
+                empty["aria"]["label"],
+                "Queue is empty. Choose a song or video to start a queue."
+            );
+            assert!(empty["aria"]["on_action"].as_array().is_none_or(|actions| {
+                !actions
+                    .iter()
+                    .any(|action| action == "Focus" || action == "Click")
+            }));
+            assert_ne!(tree["gpui_focus"].as_str(), Some(id.as_str()));
+        }
+    }
+
+    #[gpui::test]
+    fn failed_lyrics_message_and_retry_fit_the_short_expanded_mini(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Words;
+        let (mini, _, cx) = open_with_queue(cx, false);
+        let state = mini.read_with(cx, |mini, _| mini.state.clone());
+        state.update(cx, |state, cx| {
+            // No host or connection exists in this fixture. A lookup on this synthetic
+            // track truthfully fails; no music or lyrics are fetched or played.
+            state.play_from_shelf(song("fixture-lyrics"));
+            state.take_orders();
+            cx.notify();
+        });
+        mini.update_in(cx, |mini, window, cx| {
+            mini.toggle(Panel::Lyrics, window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        let initial_queue = state.read_with(cx, |state, _| state.queue());
+        let notified = Rc::new(std::cell::Cell::new(0u32));
+        let count = notified.clone();
+        let _subscription =
+            cx.update(|_, cx| cx.observe(&state, move |_, _| count.set(count.get() + 1)));
+        for (width, height) in [(280., 360.), (320., 360.), (420., 680.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            assert_eq!(
+                state.read_with(cx, |state, _| state.lyrics.words.clone()),
+                Words::Failed
+            );
+            let viewport = cx.debug_bounds("lyrics-message-viewport").unwrap();
+            let icon = cx.debug_bounds("lyrics-message-icon").unwrap();
+            let title = cx.debug_bounds("lyrics-message-title").unwrap();
+            let detail = cx.debug_bounds("lyrics-message-detail").unwrap();
+            let retry = cx.debug_bounds("lyrics-message-retry").unwrap();
+            assert!(viewport.top() >= Size::MINI_PLAYER_HEIGHT && viewport.bottom() <= px(height));
+            for bounds in [icon, title, detail, retry] {
+                assert!(
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+                    "a visible lyric message element is clipped: {bounds:?} in {viewport:?}"
+                );
+                assert!(bounds.left() >= viewport.left() && bounds.right() <= viewport.right());
+            }
+            assert_eq!(icon.size.height, px(36.));
+            assert!(retry.size.height >= Size::MIN_HIT_TARGET);
+            assert!(
+                icon.bottom() <= title.top()
+                    && title.bottom() <= detail.top()
+                    && detail.bottom() <= retry.top()
+            );
+            let center = (icon.top() + retry.bottom()) / 2.;
+            assert!(
+                (center - viewport.center().y).abs() <= px(1.),
+                "message and Retry sit {center:?}, not in pane center {:?}",
+                viewport.center().y
+            );
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+            )
+            .unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let status = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "Status"
+                        && node["aria"]["label"] == "Lyrics didn't load"
+                })
+                .unwrap_or_else(|| panic!("visible lyrics status: {tree}"));
+            assert_eq!(status["aria"]["role"], "Status");
+            assert_eq!(status["aria"]["label"], "Lyrics didn't load");
+            assert_eq!(
+                status["aria"]["description"],
+                "Check your connection, then try again."
+            );
+            let action = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == "Try Again"
+                })
+                .unwrap_or_else(|| panic!("visible retry button: {tree}"));
+            assert_eq!(action["aria"]["role"], "Button");
+            assert_eq!(action["aria"]["label"], "Try Again");
+            assert!(action["aria"]["on_action"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "Click")
+                    && actions.iter().any(|action| action == "Focus")));
+            // Retry remains callable and never changes the queue. With no service, its
+            // honest result is still the failure state; no real audio or catalog lookup.
+            let before = notified.get();
+            cx.simulate_click(retry.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                notified.get() > before,
+                "the visible Retry button received the click"
+            );
+            assert_eq!(state.read_with(cx, |state, _| state.queue()), initial_queue);
+            assert_eq!(
+                state.read_with(cx, |state, _| state.lyrics.words.clone()),
+                Words::Failed
+            );
+        }
+        // The same status surface keeps its alignment when the lookup has no action.
+        cx.simulate_resize(gpui::size(px(280.), px(360.)));
+        for words in [Words::Loading, Words::Missing] {
+            state.update(cx, |state, cx| {
+                state.lyrics.words = words;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let viewport = cx.debug_bounds("lyrics-message-viewport").unwrap();
+            let icon = cx.debug_bounds("lyrics-message-icon").unwrap();
+            let detail = cx.debug_bounds("lyrics-message-detail").unwrap();
+            assert!(icon.top() >= viewport.top() && detail.bottom() <= viewport.bottom());
+            assert!(((icon.top() + detail.bottom()) / 2. - viewport.center().y).abs() <= px(1.));
+            assert!(cx.debug_bounds("lyrics-message-retry").is_none());
         }
     }
 

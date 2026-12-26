@@ -23,7 +23,9 @@ mod playing;
 mod preferences;
 mod snapshots;
 
-pub use library::{Heard, Library, PlaylistIntent, Playlists, Portrait, LIKED_MUSIC};
+pub use library::{
+    Heard, Library, PlaylistIntent, Playlists, Portrait, PortraitScope, LIKED_MUSIC,
+};
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;

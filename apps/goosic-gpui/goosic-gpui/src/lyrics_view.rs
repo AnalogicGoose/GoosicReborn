@@ -581,38 +581,62 @@ impl LyricsView {
             theme.text(TextRole::ShelfTitle),
             theme.text(TextRole::Secondary),
         );
+        // The enclosing pane already keeps clear of the playback controls. A
+        // fixed bottom inset moved the empty state into the mini player's header
+        // at short heights, including on a failed lookup with a Retry button.
         div()
             .id("lyrics-message")
+            .debug_selector(|| "lyrics-message-viewport".into())
             .role(gpui::Role::Status)
             .aria_label(title)
             .aria_description(detail)
             .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(Space::S)
             .px(Space::XL)
-            .pb(px(110.))
             .child(
-                icon(Icon::Lyrics)
+                div()
+                    .debug_selector(|| "lyrics-message-icon".into())
                     .size(px(36.))
-                    .text_color(theme.colors.text_tertiary),
+                    .flex_none()
+                    .child(
+                        icon(Icon::Lyrics)
+                            .size(px(36.))
+                            .text_color(theme.colors.text_tertiary),
+                    ),
             )
             .child(
                 div()
+                    .debug_selector(|| "lyrics-message-title".into())
+                    .flex_none()
+                    .max_w_full()
                     .text_size(large.size)
+                    .line_height(large.line_height)
                     .font_weight(FontWeight::BOLD)
+                    .text_center()
                     .child(title),
             )
             .child(
                 div()
+                    .debug_selector(|| "lyrics-message-detail".into())
+                    .flex_none()
+                    .max_w_full()
                     .text_size(small.size)
+                    .line_height(small.line_height)
                     .text_color(small.color)
                     .text_center()
                     .child(detail),
             )
-            .children(action)
+            .children(action.map(|action| {
+                div()
+                    .debug_selector(|| "lyrics-message-retry".into())
+                    .flex_none()
+                    .child(action)
+            }))
             .into_any_element()
     }
 }

@@ -635,6 +635,13 @@ the draft; Cancel leaves it untouched. The editor is not offered during ordinary
 radio, and the pins disappear when the one-shot edit ends. All three GPUI presentations use
 the same panel and rule.
 
+In the GPUI player presentations, an empty Up Next centers its icon and explanatory text
+within the available pane below its own heading. The enclosing inspector or mini/full player
+already reserves clearance from transport chrome; the empty state adds no fictitious second
+inset and remains readable in the short expanded mini player. Lyrics loading, missing and
+failure messages likewise center in their own pane, keeping the existing **Try Again** action
+visible and reachable when a lookup fails.
+
 In Up Next, **Find in queue** searches song titles and artists. **Previous match** and
 **Next match** scroll to matching entries without selecting a new song, playing it, or
 reordering the queue. Two copies of the same song remain separate matches. The query is
