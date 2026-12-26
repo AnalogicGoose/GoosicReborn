@@ -95,11 +95,10 @@ impl ShellState {
         self.detour.is_some()
     }
 
-    pub fn can_return_from_detour(&self, request: u64, generation: u64, video: &str) -> bool {
+    fn detour_selection_matches(&self, request: u64, video: &str) -> bool {
         self.detour.as_ref().is_some_and(|d| {
             self.detour_transport_clear()
                 && d.request == request
-                && generation > d.original_generation
                 && self.detour_scope().as_ref() == Some(&d.scope)
                 && self.queue.detour_unchanged(&d.mark)
                 && self
@@ -107,6 +106,23 @@ impl ShellState {
                     .get(&d.mark.temporary())
                     .is_some_and(|t| t.video_id == video)
         })
+    }
+
+    pub fn can_return_from_detour(&self, request: u64, generation: u64, video: &str) -> bool {
+        self.detour_selection_matches(request, video)
+            && self
+                .detour
+                .as_ref()
+                .is_some_and(|d| generation > d.original_generation)
+    }
+
+    /// Negative result of the exact pending lease request, before there was ever
+    /// a new generation. This can roll back a selection, never authorize a play.
+    pub fn reject_detour_claim(&mut self, request: u64, video: &str) -> Option<(Track, f64)> {
+        if !self.detour_selection_matches(request, video) {
+            return None;
+        }
+        self.restore_detour_selection()
     }
 
     pub fn return_from_detour(
@@ -118,6 +134,10 @@ impl ShellState {
         if !self.can_return_from_detour(request, generation, video) {
             return None;
         }
+        self.restore_detour_selection()
+    }
+
+    fn restore_detour_selection(&mut self) -> Option<(Track, f64)> {
         let detour = self.detour.take()?;
         if !self.queue.finish_detour(&detour.mark) {
             return None;

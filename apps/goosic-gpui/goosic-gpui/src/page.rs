@@ -52,6 +52,9 @@ pub enum Choice {
     Ask(Ask),
     /// One of the library's lists.
     Section(Section),
+    ClearLibraryFind,
+    /// Sort only the loaded cards in this specific Library view.
+    LibraryOrder(Section, uuid::Uuid, bool),
     Save(bool),
     Subscribe(bool),
     /// Shows or hides the panel beside the page.
@@ -77,6 +80,13 @@ fn chosen(action: &CardAction, title: &str) -> Choice {
     }
 }
 
+pub struct LibraryTools<'a> {
+    pub field: &'a Entity<TextField>,
+    pub query: &'a str,
+    pub owner: uuid::Uuid,
+    pub sorted: Option<Rc<[usize]>>,
+}
+
 /// A page and what the player is doing with it.
 pub struct Showing<'a> {
     pub place: &'a Place,
@@ -93,6 +103,9 @@ pub struct Showing<'a> {
     pub kept: Option<bool>,
     /// That is being changed.
     pub busy: bool,
+    /// This section’s local-only view; separate from both Search and playlist rows.
+    pub library_tools: Option<LibraryTools<'a>>,
+    pub pin_context: Option<Rc<crate::menus::PinContext>>,
     /// The field that finds a song in this playlist, and how it is sorted.
     pub find: Option<(&'a Entity<TextField>, &'static str)>,
     /// "12 songs", or "100+ songs" while more are to come.
@@ -139,10 +152,21 @@ fn play_or_pause(queued: bool) -> Choice {
 }
 
 /// The menu a card opens, if it leads anywhere.
-fn card_menu(action: &CardAction, title: &str) -> Kind {
+fn card_menu(
+    action: &CardAction,
+    title: &str,
+    pin_context: Option<&Rc<crate::menus::PinContext>>,
+) -> Kind {
     match action {
         CardAction::Play(track) => Kind::Song(track.clone(), From::List),
-        CardAction::Show(entity) => Kind::Card(entity.clone(), title.to_owned()),
+        CardAction::Show(entity) => {
+            match pin_context
+                .and_then(|context| crate::menus::PublicPinTarget::card(context, entity, title))
+            {
+                Some(pin) => Kind::PublicCard(entity.clone(), title.to_owned(), pin),
+                None => Kind::Card(entity.clone(), title.to_owned()),
+            }
+        }
     }
 }
 
@@ -292,14 +316,17 @@ fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
 fn cards<'a>(
     key: &'a str,
     shelf: &'a catalog::Shelf,
+    order: Option<&'a [usize]>,
     built: Range<usize>,
     size: Pixels,
     scale: f32,
     choose: &'a OnChoose,
+    pin_context: Option<&'a Rc<crate::menus::PinContext>>,
 ) -> impl Iterator<Item = AnyElement> + 'a {
-    let count = shelf.cards.len();
+    let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     built.map(move |i| {
-        let card = &shelf.cards[i];
+        let original = order.map_or(i, |rows| rows[i]);
+        let card = &shelf.cards[original];
         let artist = matches!(
             card.action,
             Some(CardAction::Show(EntityReference::Artist(_)))
@@ -313,7 +340,7 @@ fn cards<'a>(
             _ => cover(card.thumbnail.as_deref(), art, scale),
         };
         let mut view = Card::new(
-            ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
+            ElementId::NamedInteger(format!("{key}-card").into(), original as u64),
             card.title.clone(),
             artwork,
         )
@@ -335,7 +362,7 @@ fn cards<'a>(
         let Some(action) = card.action.clone() else {
             return view.into_any_element();
         };
-        let menu = card_menu(&action, &card.title);
+        let menu = card_menu(&action, &card.title, pin_context);
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
         with_menu(view, menu, choose).flex_none().into_any_element()
@@ -350,11 +377,12 @@ fn grid_columns(width: Pixels, card_size: Pixels) -> usize {
 fn grid(
     key: &str,
     shelf: &catalog::Shelf,
+    order: Option<&[usize]>,
     showing: &Showing,
     choose: &OnChoose,
     theme: &Theme,
 ) -> impl IntoElement {
-    let count = shelf.cards.len();
+    let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     let width = showing.width - showing.insets.left - showing.insets.right;
     let size = showing.card_size(shelf);
     let step = card_height(shelf, size, theme) + Space::GRID_ROW_GAP;
@@ -366,7 +394,16 @@ fn grid(
         .gap_y(Space::GRID_ROW_GAP);
     // Lines of one width can be counted without being laid out.
     if shelf.cards.iter().any(is_wide) {
-        return wraps.children(cards(key, shelf, 0..count, size, showing.scale, choose));
+        return wraps.children(cards(
+            key,
+            shelf,
+            order,
+            0..count,
+            size,
+            showing.scale,
+            choose,
+            showing.pin_context.as_ref(),
+        ));
     }
     let across = grid_columns(width, size);
     let lines = count.div_ceil(across);
@@ -385,8 +422,17 @@ fn grid(
         .child(watch)
         .children(room(above))
         .children(
-            cards(key, shelf, shown, size, showing.scale, choose)
-                .map(|card| div().h(height).child(card)),
+            cards(
+                key,
+                shelf,
+                order,
+                shown,
+                size,
+                showing.scale,
+                choose,
+                showing.pin_context.as_ref(),
+            )
+            .map(|card| div().h(height).child(card)),
         )
         .children(room(below))
 }
@@ -428,7 +474,7 @@ fn found(
                     theme,
                 ))
             }
-            None => list.child(grid(&key, section, showing, choose, theme)),
+            None => list.child(grid(&key, section, None, showing, choose, theme)),
         })
         .into_any_element()
 }
@@ -508,7 +554,16 @@ fn shelf(
         0..count
     };
     let (before, after) = (step * built.start as f32, step * (count - built.end) as f32);
-    let items = cards(&key, shelf, built, size, scale, choose);
+    let items = cards(
+        &key,
+        shelf,
+        None,
+        built,
+        size,
+        scale,
+        choose,
+        showing.pin_context.as_ref(),
+    );
     place(
         section
             .items(items)
@@ -675,13 +730,27 @@ fn categories(
         .into_any_element()
 }
 
-fn page_more(choose: &OnChoose) -> impl IntoElement {
+fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
     let choose = choose.clone();
+    let menu = match showing.place {
+        Place::Entity {
+            entity: entity @ EntityReference::Album(_),
+            ..
+        } => showing
+            .pin_context
+            .as_ref()
+            .and_then(|context| {
+                crate::menus::PublicPinTarget::detail(context, entity, &showing.page.title)
+            })
+            .map(Kind::PublicAlbumPage)
+            .unwrap_or(Kind::Page),
+        _ => Kind::Page,
+    };
     IconButton::new("page-more", Icon::More, "More")
         .style(ButtonStyle::Glass)
         .size(Size::TRANSPORT)
         .on_click(move |event, window, cx| {
-            let menu = Choice::Menu(Kind::Page, event.position(), false);
+            let menu = Choice::Menu(menu.clone(), event.position(), false);
             choose(menu, window, cx)
         })
 }
@@ -734,7 +803,7 @@ fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
                 Button::new("new-playlist", "New Playlist…")
                     .icon(Icon::Plus)
                     .on_click(move |_, window, cx| {
-                        new(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
+                        new(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
                     }),
             )
         })
@@ -865,7 +934,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .disabled(showing.busy)
                 .on_click(move |_, window, cx| save(Choice::Save(!saved), window, cx))
         }))
-        .child(page_more(choose));
+        .child(page_more(showing, choose));
 
     let words = div()
         .flex()
@@ -974,10 +1043,24 @@ pub fn artist(
     theme: &Theme,
 ) -> AnyElement {
     let hero = HeroHeader::new("hero", name.to_owned(), height);
+    let play_size = px(72.);
+    // HeroHeader places its audience under the heading with a 10-point gap. Reserve
+    // that single-line space using layout, not a blank or fabricated accessible string.
+    let audience_space = theme.text(TextRole::Secondary).line_height + px(10.);
     let header = showing.and_then(|showing| Some((showing, showing.page.artist.as_ref()?)));
     let Some((showing, header)) = header else {
-        // The buttons' row stays empty, so the name does not move when they arrive.
-        return hero.child(div().h(px(72.))).into_any_element();
+        return hero
+            .child(div().h(play_size + audience_space))
+            .into_any_element();
+    };
+    let audience = header
+        .audience
+        .clone()
+        .filter(|line| !line.trim().is_empty());
+    let reserved = if audience.is_none() {
+        audience_space
+    } else {
+        px(0.)
     };
     let sounding = showing.sounding();
     let has_about = header.description.is_some() || header.subscribers.is_some();
@@ -993,42 +1076,65 @@ pub fn artist(
             .justify_center()
             .rounded_full()
     };
+    // The taller layout-only slot keeps every circle at its original control center,
+    // even though the heading now has room for an absent audience line.
+    let slot = |size: f32, control: gpui::Div| {
+        div()
+            .flex_none()
+            .h(play_size + reserved)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .pb((play_size - px(size)) / 2.)
+            .child(control)
+    };
     let (glass, rim) = artist_control_colors(theme);
-    hero.when_some(header.audience.clone(), |hero, line| hero.subtitle(line))
-        .child(
-            circle(46.).bg(glass).border_1().border_color(rim).child(
-                IconButton::new("about", Icon::Info, "About")
-                    .size(px(44.))
-                    .glyph_size(px(22.))
-                    .disabled(!has_about)
-                    .on_click(move |_, window, cx| about(Choice::About, window, cx)),
-            ),
-        )
-        .child(
-            circle(72.).bg(gpui::white()).child(themed(
-                // Black on white, whatever the page is.
-                theme.with_appearance(false),
-                IconButton::new(
-                    "page-play",
-                    if sounding { Icon::Pause } else { Icon::Play },
-                    if sounding {
-                        "Pause".to_owned()
-                    } else {
-                        format!("Play {name}")
-                    },
-                )
-                .size(px(72.))
-                .glyph_size(px(38.))
-                .disabled(empty)
-                .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
-            )),
-        )
-        // Subscribe needs an account; without one its place has More, and Play stays in the middle.
-        .child(
+    hero.when_some(audience, |hero, line| hero.subtitle(line))
+        .child(slot(
+            46.,
             circle(46.)
+                .debug_selector(|| "artist-about".into())
                 .bg(glass)
                 .border_1()
                 .border_color(rim)
+                .child(
+                    IconButton::new("about", Icon::Info, "About")
+                        .size(px(44.))
+                        .glyph_size(px(22.))
+                        .disabled(!has_about)
+                        .on_click(move |_, window, cx| about(Choice::About, window, cx)),
+                ),
+        ))
+        .child(slot(
+            72.,
+            circle(72.)
+                .debug_selector(|| "artist-play".into())
+                .bg(gpui::white())
+                .child(themed(
+                    // Black on white, whatever the page is.
+                    theme.with_appearance(false),
+                    IconButton::new(
+                        "page-play",
+                        if sounding { Icon::Pause } else { Icon::Play },
+                        if sounding {
+                            "Pause".to_owned()
+                        } else {
+                            format!("Play {name}")
+                        },
+                    )
+                    .size(px(72.))
+                    .glyph_size(px(38.))
+                    .disabled(empty)
+                    .on_click(move |_, window, cx| play(play_or_pause(queued), window, cx)),
+                )),
+        ))
+        // Keep this slot the same size for guests so Play stays precisely centered;
+        // More is in the window toolbar for either account state.
+        .child(slot(
+            46.,
+            circle(46.)
+                .debug_selector(|| "artist-subscribe-slot".into())
                 .map(|place| match showing.kept {
                     Some(on) => {
                         let subscribe = choose.clone();
@@ -1037,7 +1143,7 @@ pub fn artist(
                         } else {
                             (Icon::Plus, "Subscribe")
                         };
-                        place.child(
+                        place.bg(glass).border_1().border_color(rim).child(
                             IconButton::new("subscribe", icon, label)
                                 .size(px(44.))
                                 .glyph_size(px(22.))
@@ -1047,20 +1153,9 @@ pub fn artist(
                                 }),
                         )
                     }
-                    None => {
-                        let more = choose.clone();
-                        place.child(
-                            IconButton::new("page-more", Icon::More, "More")
-                                .size(px(44.))
-                                .glyph_size(px(22.))
-                                .on_click(move |event, window, cx| {
-                                    let menu = Choice::Menu(Kind::Page, event.position(), false);
-                                    more(menu, window, cx)
-                                }),
-                        )
-                    }
+                    None => place,
                 }),
-        )
+        ))
         .into_any_element()
 }
 
@@ -1202,7 +1297,32 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
     let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
     if let Place::Library(section) = showing.place {
-        // One grid down the page, which goes on for as long as it is scrolled.
+        let shelf = page.shelves.first();
+        let tools = showing.library_tools.as_ref();
+        let query = tools.map_or("", |tools| tools.query.trim());
+        let filtering = !query.is_empty();
+        let matches = crate::library_order::visible(
+            tools.and_then(|tools| tools.sorted.as_deref()),
+            shelf.and_then(|s| s.matching_library_cards(query)),
+        );
+        let count = matches.as_ref().map_or_else(
+            || shelf.map_or(0, |s| s.cards.len()),
+            |positions| positions.len(),
+        );
+        let matches_label = match count {
+            0 => "No matches".to_owned(),
+            1 => "1 match".to_owned(),
+            n => format!("{n} matches"),
+        };
+        let matches_label = if showing.has_more {
+            format!(
+                "{matches_label} in loaded {}",
+                section.label().to_lowercase()
+            )
+        } else {
+            matches_label
+        };
+        // Only the matching positions change. Card actions still use the original item.
         return vec![div()
             .pl(insets.left)
             .pr(insets.right)
@@ -1210,40 +1330,91 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .flex_col()
             .gap(Space::XL)
             .child(sections_bar(*section, choose))
-            .children(
-                page.shelves
-                    .first()
-                    .filter(|shelf| !shelf.cards.is_empty())
-                    .map(|shelf| {
-                        let grid = grid("library", shelf, showing, choose, theme);
-                        arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
-                    }),
-            )
-            .when(
-                !showing.has_more
-                    && page
-                        .shelves
-                        .first()
-                        .is_none_or(|shelf| shelf.cards.is_empty()),
-                |body| {
-                    body.child(message(
-                        format!("No {} yet", section.label().to_lowercase()).into(),
-                        match section {
-                            Section::Playlists => "Create a playlist or save one to your library.",
-                            Section::Albums => "Save an album to see it here.",
-                            Section::Artists => "Save music from artists to see them here.",
-                            Section::Subscriptions => "Subscribe to an artist to see them here.",
-                        }
-                        .into(),
-                        None,
-                        Insets {
-                            left: px(0.),
-                            right: px(0.),
-                        },
-                        theme,
-                    ))
-                },
-            )
+            .when_some(tools, |body, tools| {
+                let clear = choose.clone();
+                let sort = choose.clone();
+                let expected = (*section, tools.owner);
+                body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(Space::M)
+                        .child(div().w(px(260.)).max_w_full().child(tools.field.clone()))
+                        .when(
+                            shelf.is_some_and(|s| s.cards.len() > 1) || tools.sorted.is_some(),
+                            |bar| {
+                                let name = if showing.has_more {
+                                    "Loaded titles A–Z"
+                                } else {
+                                    "Title A–Z"
+                                };
+                                let picker = Segmented::new(
+                                    "library-order",
+                                    "Library sort order",
+                                    vec!["Library order".into(), name.into()],
+                                    usize::from(tools.sorted.is_some()),
+                                )
+                                .on_select(
+                                    move |index, window, cx| {
+                                        sort(
+                                            Choice::LibraryOrder(
+                                                expected.0,
+                                                expected.1,
+                                                index == 1,
+                                            ),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                );
+                                bar.child(
+                                    div()
+                                        .debug_selector(|| "library-order-picker".into())
+                                        .child(picker),
+                                )
+                            },
+                        )
+                        .when(filtering, |bar| {
+                            bar.child(Button::new("clear-library-find", "Clear filter").on_click(
+                                move |_, window, cx| clear(Choice::ClearLibraryFind, window, cx),
+                            ))
+                        }),
+                )
+            })
+            .when(filtering, |body| {
+                let label: SharedString = matches_label.into();
+                body.child(
+                    div()
+                        .id("library-find-count")
+                        .role(gpui::Role::Status)
+                        .aria_label(label.clone())
+                        .text_color(theme.colors.text_secondary)
+                        .child(label),
+                )
+            })
+            .children(shelf.filter(|_| count > 0).map(|shelf| {
+                let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
+                arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
+            }))
+            .when(!filtering && !showing.has_more && count == 0, |body| {
+                body.child(message(
+                    format!("No {} yet", section.label().to_lowercase()).into(),
+                    match section {
+                        Section::Playlists => "Create a playlist or save one to your library.",
+                        Section::Albums => "Save an album to see it here.",
+                        Section::Artists => "Save music from artists to see them here.",
+                        Section::Subscriptions => "Subscribe to an artist to see them here.",
+                    }
+                    .into(),
+                    None,
+                    Insets {
+                        left: px(0.),
+                        right: px(0.),
+                    },
+                    theme,
+                ))
+            })
             .into_any_element()];
     }
     let kind = collection_kind(showing.place);
@@ -1563,6 +1734,152 @@ mod tests {
         };
         assert_eq!(collection_title(&place, "", "Playlist"), "Empty playlist");
         assert_eq!(collection_title(&place, "Renamed", "Playlist"), "Renamed");
+    }
+
+    #[derive(Clone, Copy)]
+    enum ArtistAudienceFixture {
+        Pending,
+        Missing,
+        Known,
+    }
+
+    impl gpui::Render for ArtistAudienceFixture {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = cx.global::<Theme>().clone();
+            let width = window.viewport_size().width;
+            let height = px(goosic_shell_support::hero::height(f32::from(width).into()) as f32);
+            let page = PageView::from_wire(&goosic_protocol::CatalogPage {
+                title: "Fixture Artist".into(),
+                id: "UCfixture".into(),
+                artist: Some(goosic_protocol::ArtistHeader {
+                    audience: matches!(self, Self::Known).then(|| "12 listeners".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let place = Place::Entity {
+                entity: EntityReference::Artist(page.id.clone()),
+                title: page.title.clone(),
+            };
+            let sight = Sight::default();
+            let showing = Showing {
+                place: &place,
+                page: &page,
+                tracks: &page.tracks,
+                rows: &[],
+                album_spine: None,
+                workspace_layout: WorkspaceLayout::Standard,
+                sight: &sight,
+                kept: Some(false),
+                busy: false,
+                library_tools: None,
+                pin_context: None,
+                find: None,
+                count: None,
+                has_more: false,
+                current: None,
+                queued: false,
+                insets: Insets {
+                    left: px(0.),
+                    right: px(0.),
+                },
+                width,
+                scale: window.scale_factor(),
+                art: None,
+            };
+            let choose: OnChoose = Rc::new(|_, _, _| {});
+            // Test-only underline decoration does not alter text layout and lets us
+            // measure where the real hero heading is painted via GPUI's existing API.
+            div().size_full().underline().child(artist(
+                &page.title,
+                (!matches!(self, Self::Pending)).then_some(&showing),
+                height,
+                &choose,
+                &theme,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn artist_heading_keeps_its_painted_baseline_when_audience_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            goosic_gpui_kit::init(cx);
+            cx.set_global(theme);
+        });
+        let (fixture, cx) = cx.add_window_view(|_, _| ArtistAudienceFixture::Pending);
+        cx.simulate_accessibility_activation();
+        for (width, height) in [(552., 560.), (1280., 800.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            let mut heading = None;
+            let mut controls = None;
+            // A cold response, followed by an artist with no audience, then a real
+            // one-line (invented fixture data) audience. Neither changes the title's row.
+            for phase in [
+                ArtistAudienceFixture::Pending,
+                ArtistAudienceFixture::Missing,
+                ArtistAudienceFixture::Known,
+            ] {
+                fixture.update(cx, |fixture, cx| {
+                    *fixture = phase;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let (baseline, underlines, tree) = cx.update(|window, _| {
+                    let underlines = window.painted_underlines();
+                    let baseline = underlines
+                        .iter()
+                        .map(|line| line.bounds)
+                        .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+                        .expect("the real heading was painted");
+                    let tree: serde_json::Value =
+                        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                    (baseline, underlines.len(), tree)
+                });
+                let nodes = tree["nodes"].as_object().unwrap();
+                assert!(nodes.values().any(|node| {
+                    node["aria"]["role"] == "Heading" && node["aria"]["label"] == "Fixture Artist"
+                }));
+                assert!(!nodes.values().any(|node| {
+                    node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|label| label.trim().is_empty())
+                }));
+                if let Some(expected) = heading {
+                    assert_eq!(baseline, expected, "heading moved at {width} points");
+                } else {
+                    heading = Some(baseline);
+                }
+                if matches!(phase, ArtistAudienceFixture::Pending) {
+                    assert!(cx.debug_bounds("artist-play").is_none());
+                    assert_eq!(underlines, 1, "loading has only the heading");
+                } else {
+                    let bounds = ["artist-about", "artist-play", "artist-subscribe-slot"]
+                        .map(|id| cx.debug_bounds(id).expect("hero circle"));
+                    if let Some(expected) = controls {
+                        assert_eq!(bounds, expected, "the original circles moved");
+                    } else {
+                        controls = Some(bounds);
+                    }
+                    assert_eq!(
+                        underlines,
+                        if matches!(phase, ArtistAudienceFixture::Known) {
+                            2
+                        } else {
+                            1
+                        },
+                        "only a supplied audience paints a line"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

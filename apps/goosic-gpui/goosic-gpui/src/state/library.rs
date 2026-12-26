@@ -14,11 +14,19 @@ use goosic_protocol::{ArtistHeader, CatalogPage};
 use goosic_shell_support::catalog::{Card, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 
 /// The account's list of what it liked.
 pub const LIKED_MUSIC: &str = "LM";
+
+/// A menu/dialog's verified account, not whichever profile is live on a later redraw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistIntent {
+    account: String,
+    profile: uuid::Uuid,
+    epoch: u64,
+}
 
 /// What a request to the host was for.
 #[derive(Debug, Clone)]
@@ -57,10 +65,32 @@ pub enum Heard {
     Failed,
 }
 
+/// A verified, in-memory portrait authorization. Guest cards may still use public links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortraitScope {
+    pub profile: uuid::Uuid,
+    pub epoch: u64,
+    pub account_id: Option<String>,
+}
+
+impl PortraitScope {
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.profile == other.profile && self.account_id == other.account_id
+    }
+}
+
+/// One particular read in one card session, not merely the artist ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortraitTicket {
+    pub(super) session: uuid::Uuid,
+    pub(super) scope: PortraitScope,
+    pub(super) request: uuid::Uuid,
+}
+
 /// The pictures at the head of an artist's page, read for a Taste Card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Portrait {
-    Reading,
+    Reading(PortraitTicket),
     Known(ArtistHeader),
     Failed,
 }
@@ -86,6 +116,8 @@ pub struct Library {
     taste: [Heard; 2],
     /// By the artist's id, for as long.
     pub(super) portraits: HashMap<String, Portrait>,
+    pub(super) portrait_session: Option<uuid::Uuid>,
+    portrait_wanted: HashSet<String>,
 }
 
 impl ShellState {
@@ -261,55 +293,144 @@ impl ShellState {
         &self.library.taste
     }
 
+    /// A public catalog read still belongs to the currently verified card account.
+    pub fn portrait_scope(&self) -> Option<PortraitScope> {
+        use goosic_shell_support::{bridge::GUEST_PROFILE_ID, sidebar_pins::PinScope};
+        let profile = self.inbox_profile()?;
+        let snapshot = self.accounts.as_ref()?;
+        if profile == GUEST_PROFILE_ID && snapshot.active_account_id.is_none() {
+            return Some(PortraitScope {
+                profile,
+                epoch: snapshot.epoch,
+                account_id: None,
+            });
+        }
+        let confirmed = PinScope::confirmed(snapshot, Some(profile))?;
+        Some(PortraitScope {
+            profile: confirmed.profile,
+            epoch: confirmed.epoch,
+            account_id: Some(confirmed.account_id),
+        })
+    }
+
+    /// One dialog's new read. An older dialog's release must not clear a newer one.
+    pub fn read_taste_for(&mut self, session: uuid::Uuid) -> bool {
+        let asked = self.read_taste();
+        self.library.portrait_session = Some(session);
+        asked
+    }
+
+    /// A superseded dialog must not observe the newer dialog's portrait or taste data.
+    pub fn owns_taste_session(&self, session: uuid::Uuid) -> bool {
+        self.library.portrait_session == Some(session)
+    }
+
+    pub fn forget_taste_for(&mut self, session: uuid::Uuid) {
+        if self.library.portrait_session == Some(session) {
+            self.forget_taste();
+        }
+    }
+
     /// Lets both lists go. An answer still on its way is ignored.
     pub fn forget_taste(&mut self) {
         self.asked
             .retain(|_, asked| !matches!(asked, Asked::Taste(_)));
         self.library.taste = Default::default();
         self.library.portraits.clear();
+        self.library.portrait_session = None;
+        self.library.portrait_wanted.clear();
     }
 
-    /// Reads an artist's public page for its pictures, from the same catalog and as anonymously as
-    /// opening it does, so a guest's card has them too. One that failed is asked for again.
-    pub fn read_portrait(&mut self, id: &str) {
-        if !matches!(self.portrait(id), None | Some(Portrait::Failed)) {
+    /// Keep returned public metadata only for picks still available in this card.
+    /// Outstanding reads are useful only while the corresponding row or lead is wanted.
+    pub fn retain_portraits(
+        &mut self,
+        session: uuid::Uuid,
+        scope: &PortraitScope,
+        retained: &HashSet<String>,
+        wanted: &HashSet<String>,
+    ) {
+        if self.library.portrait_session != Some(session)
+            || self.portrait_scope().as_ref() != Some(scope)
+        {
             return;
+        }
+        if self.library.portrait_wanted != *wanted {
+            self.library.portrait_wanted.clone_from(wanted);
+        }
+        self.library.portraits.retain(|id, portrait| {
+            retained.contains(id)
+                && match portrait {
+                    Portrait::Reading(ticket) => {
+                        ticket.session == session && ticket.scope == *scope && wanted.contains(id)
+                    }
+                    _ => true,
+                }
+        });
+    }
+
+    /// Reads an artist's public page for its pictures, from the same anonymous catalog as opening
+    /// it. The caller must still have the same card and verified account, and a current pick.
+    pub fn read_portrait(&mut self, session: uuid::Uuid, scope: &PortraitScope, id: &str) -> bool {
+        if self.library.portrait_session != Some(session)
+            || self.portrait_scope().as_ref() != Some(scope)
+            || !self.library.portrait_wanted.contains(id)
+            || !matches!(self.portrait(id), None | Some(Portrait::Failed))
+        {
+            return false;
         }
         let place = Place::Entity {
             entity: EntityReference::Artist(id.to_owned()),
             title: String::new(),
         };
+        let ticket = PortraitTicket {
+            session,
+            scope: scope.clone(),
+            request: uuid::Uuid::new_v4(),
+        };
         let sent = self.connection.as_ref().and_then(|connection| {
             let (command, request) = place.read()?;
-            let (replies, id) = (connection.replies.clone(), id.to_owned());
+            let (replies, id, ticket) = (connection.replies.clone(), id.to_owned(), ticket.clone());
             connection.client.send(command, request, move |result| {
                 let page = result.ok().and_then(answered);
-                let _ = replies.unbounded_send(Reply::Portrait(id, page));
+                let _ = replies.unbounded_send(Reply::Portrait(id, ticket, page));
             })
         });
         let now = match sent {
-            Some(_) => Portrait::Reading,
+            Some(_) => Portrait::Reading(ticket),
             None => Portrait::Failed,
         };
         self.library.portraits.insert(id.to_owned(), now);
+        true
     }
 
     pub fn portrait(&self, id: &str) -> Option<&Portrait> {
         self.library.portraits.get(id)
     }
 
-    /// False, with nothing changed, for one no longer waited for.
-    pub(super) fn portrait_answered(&mut self, id: String, page: Option<CatalogPage>) -> bool {
-        match self.library.portraits.get_mut(&id) {
-            Some(waits @ Portrait::Reading) => {
-                *waits = match page {
-                    Some(page) => Portrait::Known(page.artist.unwrap_or_default()),
-                    None => Portrait::Failed,
-                };
-                true
-            }
-            _ => false,
+    /// A response can update only its exact still-awaited read, never a new read
+    /// for the same artist after a pick was removed or the card was reopened.
+    pub(super) fn portrait_answered(
+        &mut self,
+        id: String,
+        ticket: PortraitTicket,
+        page: Option<CatalogPage>,
+    ) -> bool {
+        if self.library.portrait_session != Some(ticket.session)
+            || self.portrait_scope().as_ref() != Some(&ticket.scope)
+            || !self.library.portrait_wanted.contains(&id)
+            || !matches!(self.portrait(&id), Some(Portrait::Reading(waiting)) if *waiting == ticket)
+        {
+            return false;
         }
+        self.library.portraits.insert(
+            id,
+            match page {
+                Some(page) => Portrait::Known(page.artist.unwrap_or_default()),
+                None => Portrait::Failed,
+            },
+        );
+        true
     }
 
     pub(super) fn fetch_personal_radio(
@@ -565,6 +686,63 @@ impl ShellState {
             },
             format!("Saved “{}” to {}.", track.title, playlist.title),
         )
+    }
+
+    pub fn playlist_intent(&self) -> Option<PlaylistIntent> {
+        Some(PlaylistIntent {
+            account: self.account()?.id.clone(),
+            profile: self.inbox_profile()?,
+            epoch: self.accounts.as_ref()?.epoch,
+        })
+    }
+
+    pub fn playlist_intent_live(&self, intent: &PlaylistIntent) -> bool {
+        self.playlist_intent().as_ref() == Some(intent)
+    }
+
+    fn check_playlist_intent(
+        &mut self,
+        intent: Option<&PlaylistIntent>,
+    ) -> Result<(), Unavailable> {
+        if intent.is_some_and(|intent| self.playlist_intent_live(intent)) {
+            Ok(())
+        } else {
+            self.say("The account changed or is unavailable. Open the playlist action again.");
+            Err(Unavailable("account"))
+        }
+    }
+
+    pub fn add_to_playlist_for(
+        &mut self,
+        intent: &PlaylistIntent,
+        playlist_id: &str,
+        track: &Track,
+    ) -> Result<(), Unavailable> {
+        self.check_playlist_intent(Some(intent))?;
+        let Some(playlist) = self.own_playlist(playlist_id).cloned() else {
+            self.say("This playlist is no longer available. Open the playlist action again.");
+            return Err(Unavailable("playlist"));
+        };
+        if track.video_id.trim().is_empty() {
+            self.say("The selected song is no longer available.");
+            return Err(Unavailable("song"));
+        }
+        self.add_to_playlist(&playlist, track)
+    }
+
+    pub fn create_playlist_for(
+        &mut self,
+        intent: Option<&PlaylistIntent>,
+        title: &str,
+        privacy: Privacy,
+        first: Option<&Track>,
+    ) -> Result<(), Unavailable> {
+        self.check_playlist_intent(intent)?;
+        if first.is_some_and(|track| track.video_id.trim().is_empty()) {
+            self.say("The selected song is no longer available.");
+            return Err(Unavailable("song"));
+        }
+        self.create_playlist(title, privacy, first)
     }
 
     /// The playlist on screen, by its bare id.

@@ -121,6 +121,58 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn playlist_menu_and_create_intents_cannot_cross_a_real_account_snapshot_transition() {
+    use crate::web_host::protocol::Privacy;
+    use goosic_shell_support::catalog::Track;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let first = state.playlist_intent().unwrap();
+    let track = Track::from_catalog(&song("synthetic")).unwrap();
+    commands(&mut state);
+    // Positive control: the same account's exact playlist and track are sent.
+    state.add_to_playlist_for(&first, "PL1", &track).unwrap();
+    assert!(commands(&mut state).iter().any(|c| matches!(c,
+        Command::Change { change: Change::AddToPlaylist { playlist_id, video_id }, ..}
+        if playlist_id == "PL1" && video_id == &track.video_id)));
+
+    let mut switched = snapshot(2, true);
+    switched.accounts[0].id = "33333333-3333-4333-8333-333333333333".into();
+    switched.accounts[0].webkit_profile_id = "44444444-4444-4444-8444-444444444444".into();
+    switched.active_account_id = Some(switched.accounts[0].id.clone());
+    assert!(state.take_snapshot(switched));
+    let sent = commands(&mut state);
+    own(&mut state, &sent, "PL2");
+    let second = state.playlist_intent().unwrap();
+    assert_ne!(first, second);
+    commands(&mut state);
+    // The new account's list is now available. A stale old menu could otherwise add to it,
+    // and a stale create dialog could make a playlist in it.
+    assert!(state.add_to_playlist_for(&first, "PL2", &track).is_err());
+    assert!(state
+        .create_playlist_for(Some(&first), "Old draft", Privacy::Private, Some(&track))
+        .is_err());
+    assert!(state.add_to_playlist_for(&second, "PL1", &track).is_err());
+    assert!(
+        commands(&mut state).is_empty(),
+        "no host action from stale intent or departed playlist"
+    );
+    let mut invalid = track.clone();
+    invalid.video_id.clear();
+    assert!(state.add_to_playlist_for(&second, "PL2", &invalid).is_err());
+    assert!(state
+        .create_playlist_for(Some(&second), "No track", Privacy::Private, Some(&invalid))
+        .is_err());
+    assert!(commands(&mut state).is_empty());
+    // A deliberately reopened dialog in the current profile is still functional.
+    state
+        .create_playlist_for(Some(&second), "New draft", Privacy::Private, Some(&track))
+        .unwrap();
+    assert!(commands(&mut state).iter().any(|c| matches!(c,
+        Command::Change { change: Change::CreatePlaylist { title, video_ids, .. }, ..}
+        if title == "New draft" && video_ids == &vec![track.video_id.clone()])));
+}
+
+#[test]
 fn local_inbox_uses_only_the_confirmed_canonical_active_profile() {
     let mut state = ShellState::default();
     assert!(state.inbox_profile().is_none());
@@ -1616,7 +1668,11 @@ fn a_guest_has_no_music_to_read_and_an_account_takes_its_own_with_it() {
 }
 
 #[test]
-fn an_artists_pictures_are_read_once_and_a_late_answer_is_not_heard() {
+fn an_artists_pictures_belong_to_one_awaited_request_and_one_card() {
+    use super::super::library::PortraitTicket;
+    use std::collections::HashSet;
+    use uuid::Uuid;
+
     let artist = "UC0123456789012345678901";
     let page = |banner: &str| CatalogPage {
         artist: Some(goosic_protocol::ArtistHeader {
@@ -1625,27 +1681,60 @@ fn an_artists_pictures_are_read_once_and_a_late_answer_is_not_heard() {
         }),
         ..Default::default()
     };
-    // As it is once the question is on its way.
-    let ask = |state: &mut ShellState| {
-        let portraits = &mut state.library.portraits;
-        portraits.insert(artist.into(), Portrait::Reading);
+    // The pending read has the same ticket and scope it sends with the real request.
+    let ask = |state: &mut ShellState, session: Uuid| {
+        let ticket = PortraitTicket {
+            session,
+            scope: state.portrait_scope().unwrap(),
+            request: Uuid::new_v4(),
+        };
+        let active = HashSet::from([artist.to_owned()]);
+        state.retain_portraits(session, &ticket.scope, &active, &active);
+        state
+            .library
+            .portraits
+            .insert(artist.into(), Portrait::Reading(ticket.clone()));
+        ticket
     };
     let (mut state, _) = signed_in();
+    let first = Uuid::from_u128(701);
+    state.read_taste_for(first);
     assert_eq!(state.portrait(artist), None);
-    ask(&mut state);
-    assert!(state.portrait_answered(artist.into(), Some(page("one"))));
+    let old = ask(&mut state, first);
+    assert!(state.portrait_answered(artist.into(), old.clone(), Some(page("one"))));
     let known = state.portrait(artist).cloned();
     assert!(matches!(&known, Some(Portrait::Known(header)) if header.banner.is_some()));
-    // Neither another answer nor another question changes what is known.
-    assert!(!state.portrait_answered(artist.into(), Some(page("two"))));
-    state.read_portrait(artist);
+    assert!(!state.portrait_answered(artist.into(), old.clone(), Some(page("two"))));
+    assert!(!state.read_portrait(first, &old.scope, artist));
     assert_eq!(state.portrait(artist).cloned(), known);
 
-    state.forget_taste();
+    // The source remains useful while recommended, but a pending request for a removed pick
+    // cannot repopulate it. Unknown old reads cannot replace a newer read of the same artist.
+    let retained = HashSet::from([artist.to_owned()]);
+    state.retain_portraits(first, &old.scope, &retained, &HashSet::new());
+    assert_eq!(state.portrait(artist).cloned(), known);
+    let removed = ask(&mut state, first);
+    state.retain_portraits(first, &removed.scope, &retained, &HashSet::new());
     assert_eq!(state.portrait(artist), None);
-    assert!(!state.portrait_answered(artist.into(), Some(page("one"))));
-
-    ask(&mut state);
-    assert!(state.portrait_answered(artist.into(), None));
+    assert!(!state.read_portrait(first, &removed.scope, artist));
+    assert!(!state.portrait_answered(artist.into(), removed.clone(), Some(page("old"))));
+    let newer = ask(&mut state, first);
+    assert!(!state.portrait_answered(artist.into(), removed, Some(page("old"))));
+    assert!(state.portrait_answered(artist.into(), newer, None));
     assert_eq!(state.portrait(artist), Some(&Portrait::Failed));
+
+    let second = Uuid::from_u128(702);
+    state.read_taste_for(second);
+    assert!(!state.owns_taste_session(first));
+    assert!(state.owns_taste_session(second));
+    let current = ask(&mut state, second);
+    // An old closing card cannot erase a newer card's portrait requests.
+    state.forget_taste_for(first);
+    assert!(!state.read_portrait(first, &old.scope, artist));
+    assert!(!state.portrait_answered(artist.into(), old, Some(page("old"))));
+    assert!(state.portrait_answered(artist.into(), current.clone(), Some(page("new"))));
+    state.take_snapshot(snapshot(2, false));
+    assert_eq!(state.portrait(artist), None);
+    assert!(!state.read_portrait(second, &current.scope, artist));
+    assert!(!state.portrait_answered(artist.into(), current, Some(page("new"))));
 }

@@ -1427,8 +1427,10 @@ impl Player {
                     self.load();
                 }
             }
-            Update::Refused { request } if request == self.request => {
-                self.stop("Goosic could not start playback", cx);
+            Update::Refused { request } if request == self.request && self.generation.is_none() => {
+                if !self.reject_pending_detour(request, cx) {
+                    self.stop("Goosic could not start playback", cx);
+                }
             }
             Update::Acknowledged { state, progress } => {
                 if Some(state.generation) != self.generation {

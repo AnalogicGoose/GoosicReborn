@@ -176,6 +176,41 @@ impl Player {
         }
     }
 
+    /// A rejected claim has no generation. It is a response to a specific pending
+    /// request, not a refusal sample, and cannot grant another lease or move to Next.
+    pub(super) fn reject_pending_detour(&mut self, request: u64, cx: &mut Context<Self>) -> bool {
+        if self.generation.is_some()
+            || request != self.request
+            || !self.awaiting_start
+            || self.quieting
+        {
+            return false;
+        }
+        let Some(song) = &self.song else { return false };
+        let result = self.state.update(cx, |state, cx| {
+            let result = state.reject_detour_claim(request, &song.video_id);
+            if result.is_some() {
+                cx.notify();
+            }
+            result
+        });
+        if let Some((original, position)) = result {
+            self.select_refused_original(original, position, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn select_refused_original(&mut self, original: Track, position: f64, cx: &mut Context<Self>) {
+        self.stop(
+            "Detour unavailable. Press Play to return to your queue.",
+            cx,
+        );
+        self.song = Some(original);
+        self.place.move_to(position);
+    }
+
     /// A refused detour must not advance into the next song or restart audio. Return the
     /// original selection and position silently only for this very hearing and confirmed profile.
     pub(super) fn refuse_detour(&mut self, cx: &mut Context<Self>) -> bool {
@@ -197,12 +232,7 @@ impl Player {
             });
         if let Some((original, position)) = result {
             self.release();
-            self.stop(
-                "Detour unavailable. Press Play to return to your queue.",
-                cx,
-            );
-            self.song = Some(original);
-            self.place.move_to(position);
+            self.select_refused_original(original, position, cx);
         } else {
             self.detour_notice("Detour stopped. Nothing else was started.", cx);
         }

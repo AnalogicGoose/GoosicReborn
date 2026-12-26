@@ -43,6 +43,37 @@ fn playing(engine: &QueueEngine) -> Option<String> {
     })
 }
 
+#[test]
+fn current_entry_id_tracks_the_selected_occurrence_without_a_snapshot() {
+    let mut engine = engine();
+    let from_snapshot = |engine: &QueueEngine| {
+        let snapshot = engine.snapshot();
+        snapshot.entries.get(snapshot.current?).copied()
+    };
+    assert_eq!(engine.current_entry_id(), None);
+    let entries = ordered(&mut engine, &["same", "other", "same"], Some(2))
+        .snapshot
+        .entries;
+    assert_eq!(engine.current_entry_id(), Some(entries[2]));
+    assert_ne!(entries[2], entries[0]);
+    engine.handle(Command::Reorder {
+        entries: vec![entries[2], entries[0], entries[1]],
+    });
+    assert_eq!(engine.current_entry_id(), Some(entries[2]));
+    assert_eq!(engine.current_entry_id(), from_snapshot(&engine));
+    engine.handle(Command::Jump { entry: entries[0] });
+    assert_eq!(engine.current_entry_id(), Some(entries[0]));
+    engine.handle(Command::Reset);
+    assert_eq!(engine.current_entry_id(), None);
+    restore(&mut engine, &["same", "other", "same"], 2);
+    assert_eq!(engine.current_entry_id(), from_snapshot(&engine));
+    assert!(engine.current_entry_id().is_some());
+    // A stale or out-of-range position never falls back to a different occurrence.
+    engine.current = Some(engine.entries.len());
+    assert_eq!(engine.current_entry_id(), from_snapshot(&engine));
+    assert_eq!(engine.current_entry_id(), None);
+}
+
 fn played_video(engine: &QueueEngine, outcome: &Outcome) -> Option<String> {
     outcome.effects.iter().find_map(|effect| match effect {
         Effect::Play { entry } => Some(engine.track(*entry).unwrap().video_id.clone()),

@@ -49,6 +49,71 @@ pub struct Output {
     test_reports: Option<mpsc::UnboundedReceiver<Report>>,
 }
 
+// Retry only blanking a file this writer owns. A temporary sharing violation should not
+// leave an old caption in OBS after the user turned sharing off or changed accounts.
+const CLEAR_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(100),
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
+
+fn run_writer(
+    jobs: worker::Receiver<Job>,
+    delays: &[Duration],
+    mut write: impl FnMut(&Job) -> Option<bool>,
+    mut report: impl FnMut(Report),
+) {
+    // Only empty jobs may live here. A newer revision or quit always cancels the retry.
+    let mut retry: Option<(Job, usize)> = None;
+    loop {
+        let (mut job, mut attempt) = match retry.take() {
+            Some((blank, index)) => match jobs.recv_timeout(delays[index]) {
+                Ok(newer) => (newer, 0),
+                Err(worker::RecvTimeoutError::Timeout) => (blank, index + 1),
+                Err(worker::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match jobs.recv() {
+                Ok(job) => (job, 0),
+                Err(_) => break,
+            },
+        };
+        if let Some(latest) = jobs.try_iter().last() {
+            job = latest;
+            attempt = 0;
+        }
+        // None means ownership was not acquired; it is not safe to retry such a clear.
+        let result = write(&job);
+        let ok = result == Some(true);
+        let retry_clear = result == Some(false)
+            && job.caption.is_empty()
+            && job.finish.is_none()
+            && attempt < delays.len();
+        if retry_clear {
+            retry = Some((
+                Job {
+                    revision: job.revision,
+                    caption: String::new(),
+                    create: job.create,
+                    finish: None,
+                },
+                attempt,
+            ));
+        }
+        report(Report {
+            revision: job.revision,
+            caption: job.caption,
+            ok,
+        });
+        if let Some(finish) = job.finish {
+            // Drop the closure which owns the file lock before acknowledging shutdown.
+            drop(write);
+            let _ = finish.send(ok);
+            break;
+        }
+    }
+}
+
 impl Output {
     pub fn start(cx: &mut App) -> Self {
         // Tests must never touch the user's settings.
@@ -76,29 +141,23 @@ impl Output {
                 // A second Goosic copy must not clear or replace the active copy's file.
                 // Keep the empty lock for the whole lifetime of this writer, even while Off.
                 let mut owner = None;
-                while let Ok(first) = jobs.recv() {
-                    // If the disk fell behind a burst of skips, only write the most recent state.
-                    let job = jobs.try_iter().last().unwrap_or(first);
-                    let result = if owner.is_some() {
-                        write_caption(&path, &job.caption, job.create)
-                    } else {
-                        lock_output(&path).and_then(|lock| {
-                            owner = Some(lock);
-                            write_caption(&path, &job.caption, job.create)
-                        })
-                    };
-                    let _ = reports.unbounded_send(Report {
-                        revision: job.revision,
-                        caption: job.caption,
-                        ok: result.is_ok(),
-                    });
-                    if let Some(finish) = job.finish {
-                        // Release ownership before telling a quitting copy the file is clear.
-                        drop(owner.take());
-                        let _ = finish.send(result.is_ok());
-                        break;
-                    }
-                }
+                run_writer(
+                    jobs,
+                    &CLEAR_RETRY_DELAYS,
+                    move |job| {
+                        if owner.is_none() {
+                            // An unowned file can belong to another running instance. A failed
+                            // lock never grants permission to queue background clears for it.
+                            owner = lock_output(&path).ok();
+                        }
+                        owner
+                            .as_ref()
+                            .map(|_| write_caption(&path, &job.caption, job.create).is_ok())
+                    },
+                    |report| {
+                        let _ = reports.unbounded_send(report);
+                    },
+                );
             });
             #[cfg(test)]
             {
@@ -355,6 +414,113 @@ mod tests {
 
     fn folder() -> PathBuf {
         std::env::temp_dir().join(format!("goosic-on-air-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn ordinary(revision: u64, caption: &str) -> Job {
+        Job {
+            revision,
+            caption: caption.into(),
+            create: !caption.is_empty(),
+            finish: None,
+        }
+    }
+
+    #[test]
+    fn transient_failure_clears_the_last_caption_without_reenabling_sharing() {
+        let folder = folder();
+        let file = folder.join(OUTPUT_FILE);
+        let dest = file.clone();
+        let (sender, jobs) = worker::channel();
+        let (send_report, reports) = worker::channel();
+        let run = std::thread::spawn(move || {
+            let mut reject_first_clear = true;
+            run_writer(
+                jobs,
+                &[Duration::ZERO],
+                |job| {
+                    if job.caption.is_empty() && std::mem::take(&mut reject_first_clear) {
+                        Some(false) // e.g. a reader that momentarily blocks an atomic replace
+                    } else {
+                        Some(write_caption(&dest, &job.caption, job.create).is_ok())
+                    }
+                },
+                |r| {
+                    let _ = send_report.send((r.revision, r.ok));
+                },
+            );
+        });
+        let next = || reports.recv_timeout(Duration::from_secs(3)).unwrap();
+        sender.send(ordinary(1, "Synthetic title")).unwrap();
+        assert_eq!(next(), (1, true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Synthetic title");
+        sender.send(ordinary(2, "")).unwrap();
+        assert_eq!(next(), (2, false));
+        assert_eq!(next(), (2, true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        drop(sender);
+        run.join().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn newer_choice_and_quit_preempt_pending_clear_without_republishing_old_captions() {
+        let (sender, jobs) = worker::channel();
+        let (send_report, reports) = worker::channel();
+        let run = std::thread::spawn(move || {
+            run_writer(
+                jobs,
+                &[Duration::from_secs(60)],
+                |job| Some(job.revision == 2 || job.finish.is_some()),
+                |r| {
+                    let _ = send_report.send((r.revision, r.ok));
+                },
+            );
+        });
+        let next = || reports.recv_timeout(Duration::from_secs(3)).unwrap();
+        sender.send(ordinary(1, "")).unwrap();
+        assert_eq!(next(), (1, false));
+        sender
+            .send(ordinary(2, "New explicitly shared caption"))
+            .unwrap();
+        assert_eq!(next(), (2, true));
+        sender.send(ordinary(3, "")).unwrap();
+        assert_eq!(next(), (3, false));
+        let (finish, receipt) = worker::channel();
+        sender
+            .send(Job {
+                finish: Some(finish),
+                ..ordinary(4, "")
+            })
+            .unwrap();
+        assert_eq!(receipt.recv_timeout(Duration::from_secs(3)), Ok(true));
+        assert_eq!(next(), (4, true));
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn persistent_blank_failures_are_bounded_and_titles_and_unowned_files_never_retry() {
+        let (sender, jobs) = worker::channel();
+        let (send_report, reports) = worker::channel();
+        let run = std::thread::spawn(move || {
+            run_writer(
+                jobs,
+                &[Duration::ZERO; 2],
+                |job| (job.revision != 3).then_some(false),
+                |r| {
+                    let _ = send_report.send(r.revision);
+                },
+            );
+        });
+        let next = || reports.recv_timeout(Duration::from_secs(3)).unwrap();
+        sender.send(ordinary(1, "")).unwrap();
+        assert_eq!([next(), next(), next()], [1; 3]);
+        sender.send(ordinary(2, "Never retry this title")).unwrap();
+        assert_eq!(next(), 2);
+        sender.send(ordinary(3, "")).unwrap();
+        assert_eq!(next(), 3);
+        drop(sender);
+        run.join().unwrap();
+        assert!(reports.try_recv().is_err());
     }
 
     fn crash_fragment(folder: &Path) -> PathBuf {

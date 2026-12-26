@@ -3,7 +3,8 @@
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    focus_navigation, picture, themed, Button, Icon, IconButton, Radius, Space, TextRole, Theme,
+    focus_navigation, picture, themed, Button, Icon, IconButton, Radius, Size, Space, TextRole,
+    Theme,
 };
 use goosic_shell_support::catalog::Track;
 use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Subscription, Window};
@@ -214,9 +215,19 @@ impl Render for ListeningRoom {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().with_appearance(true);
         let size = window.viewport_size();
-        let face = (size.height - px(255.))
-            .min(size.width - Space::XL * 2.)
-            .clamp(px(48.), px(500.));
+        // The default/tall room remains centered. A shallow landscape window has room for
+        // a cover beside the recording; don't squeeze it above the same 44-point controls.
+        let beside = matches!(self.face, Face::Song { .. })
+            && self.song.is_some()
+            && size.width >= px(640.)
+            && size.height <= px(480.);
+        let face = if beside {
+            let stage = size.height - Space::L * 2. - Size::CONTROL_HEIGHT - Space::S * 3.;
+            stage.min((size.width - Space::L * 2. - Space::XL) / 2.)
+        } else {
+            (size.height - px(255.)).min(size.width - Space::XL * 2.)
+        }
+        .clamp(px(48.), px(500.));
         let heading = theme.text(if size.width > px(720.) {
             TextRole::ArtistName
         } else {
@@ -224,14 +235,20 @@ impl Render for ListeningRoom {
         });
         let secondary = theme.text(TextRole::ShelfTitle);
         let mut content = div()
-            .size_full()
+            .w_full()
+            .flex_1()
             .min_h_0()
             .min_w_0()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap(Space::S);
+            .map(|body| {
+                if beside {
+                    body.flex_row().gap(Space::XL)
+                } else {
+                    body.flex_col().gap(Space::S)
+                }
+            });
         let (title, detail, status) = match (&self.face, self.song.as_ref()) {
             (Face::Song { paused, .. }, Some(song)) => {
                 let tall = if song.is_video {
@@ -245,7 +262,14 @@ impl Render for ListeningRoom {
                     face,
                     window.scale_factor(),
                 );
-                content = content.child(picture(art, (face, tall), Radius::ARTWORK, &theme));
+                content = content.child(
+                    div()
+                        .debug_selector(|| "room-artwork".into())
+                        .flex_none()
+                        .w(face)
+                        .h(tall)
+                        .child(picture(art, (face, tall), Radius::ARTWORK, &theme)),
+                );
                 (
                     song.title.as_str(),
                     song.artist.as_str(),
@@ -260,44 +284,63 @@ impl Render for ListeningRoom {
             ),
             _ => ("Nothing playing", "Choose a song in Goosic.", ""),
         };
-        content = content.child(
-            div()
-                .id("room-recording")
-                .debug_selector(|| "room-recording".into())
-                .role(gpui::Role::Group)
-                .aria_label(title.to_owned())
-                .aria_description(format!("{detail} {status}").trim().to_owned())
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .text_size(heading.size)
-                        .line_height(heading.line_height)
-                        .font_weight(heading.weight)
-                        .truncate()
-                        .child(title.to_owned()),
-                )
-                .when(!detail.is_empty(), |col| {
-                    col.child(
+        let mut recording = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(Space::S)
+            .map(|column| {
+                if beside {
+                    column.flex_1().max_w(px(440.)).items_start()
+                } else {
+                    column.w_full().items_center()
+                }
+            })
+            .child(
+                div()
+                    .id("room-recording")
+                    .debug_selector(|| "room-recording".into())
+                    .role(gpui::Role::Group)
+                    .aria_label(title.to_owned())
+                    .aria_description(format!("{detail} {status}").trim().to_owned())
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
                         div()
                             .w_full()
-                            .text_center()
-                            .text_size(secondary.size)
-                            .text_color(theme.colors.text_secondary)
-                            .line_clamp(2)
-                            .child(detail.to_owned()),
+                            .text_size(heading.size)
+                            .line_height(heading.line_height)
+                            .font_weight(heading.weight)
+                            .map(|label| {
+                                if beside {
+                                    label.line_clamp(2)
+                                } else {
+                                    label.text_center().truncate()
+                                }
+                            })
+                            .child(title.to_owned()),
                     )
-                }),
-        );
+                    .when(!detail.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .w_full()
+                                .when(!beside, |label| label.text_center())
+                                .text_size(secondary.size)
+                                .text_color(theme.colors.text_secondary)
+                                .line_clamp(2)
+                                .child(detail.to_owned()),
+                        )
+                    }),
+            );
         if let Face::Song { target, paused, .. } = self.face {
-            content = content.child(
+            recording = recording.child(
                 div()
+                    .debug_selector(|| "room-transport".into())
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
                     .gap(Space::S)
@@ -310,6 +353,7 @@ impl Render for ListeningRoom {
                     .child(self.control(target, Press::Next, cx)),
             );
         }
+        let content = content.child(recording);
         let fullscreen = window.is_fullscreen();
         let root = focus_navigation(
             div()
@@ -360,7 +404,13 @@ impl Render for ListeningRoom {
                 )
                 .child(content),
         );
-        themed(theme, div().size_full().image_cache(Covers::shared(cx)).child(root))
+        themed(
+            theme,
+            div()
+                .size_full()
+                .image_cache(Covers::shared(cx))
+                .child(root),
+        )
     }
 }
 
