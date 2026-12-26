@@ -26,7 +26,7 @@ case $shell in
 esac
 archs=${GOOSIC_MAC_ARCHS:-arm64 x86_64}
 
-version=${1:-0.5.0-beta.3}
+version=${1:-0.5.0-beta.4}
 version=${version#v}
 # Versions follow Apple's scheme: x.y.z is a release and x.y.z-beta.N its Nth beta. Finder's
 # bundle version is the numeric x.y.z either way; the beta lives in the build number.
