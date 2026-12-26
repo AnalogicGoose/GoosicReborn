@@ -43,7 +43,7 @@ const PRESSES: [(&str, Shortcut); 14] = [
     ("cmd-b", Shortcut::Sidebar),
     ("cmd-,", Shortcut::Settings),
     // These two are the Mac's alone, with Control held as well.
-    ("ctrl-cmd-shift-f", Shortcut::FullPlayer),
+    (crate::shortcuts::MAC_FULL_PLAYER_KEYS, Shortcut::FullPlayer),
     ("ctrl-cmd-f", Shortcut::FullScreen),
 ];
 

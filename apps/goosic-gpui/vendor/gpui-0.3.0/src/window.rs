@@ -1999,6 +1999,7 @@ impl Window {
                 is_minimizable,
                 focus,
                 show,
+                transparent: window_background != WindowBackgroundAppearance::Opaque,
                 display_id,
                 window_min_size,
                 app_id: app_id.clone(),
