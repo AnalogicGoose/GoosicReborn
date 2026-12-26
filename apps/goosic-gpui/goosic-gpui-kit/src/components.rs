@@ -10,7 +10,7 @@
 //! and callbacks, and the shell binds them to `ShellState`.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, img, point, prelude::*, px, AccessibleAction, App, ClickEvent, ElementId, FocusHandle,
@@ -21,7 +21,7 @@ use gpui::{
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
 use crate::keys::{is_space, SONG};
-use crate::motion::{self, blend, follow, hover_fill, touched, Marker, Touched};
+use crate::motion::{self, blend, follow, follow_after, hover_fill, touched, Marker, Touched};
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
 use crate::tokens::{
@@ -203,6 +203,9 @@ fn light(color: Hsla, radius: Pixels, touch: Touched) -> Option<gpui::Div> {
 
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────
 
+/// How far a button's label and its answer rise as one takes the other's place.
+const ANSWER_RISE: Pixels = px(8.);
+
 /// How a button presents itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ButtonStyle {
@@ -226,6 +229,7 @@ pub struct Button {
     style: ButtonStyle,
     capsule: Option<Pixels>,
     disabled: bool,
+    answer: Option<(SharedString, bool)>,
     on_click: Option<OnClick>,
 }
 
@@ -239,8 +243,17 @@ impl Button {
             style: ButtonStyle::default(),
             capsule: None,
             disabled: false,
+            answer: None,
             on_click: None,
         }
+    }
+
+    /// While `done`, a check and these words stand where the label does. It is still the same
+    /// button, and is read out as what it does; whoever sets this says the outcome elsewhere.
+    /// It also dims softly, and not at all when it is unavailable only for a moment.
+    pub fn answer(mut self, words: impl Into<SharedString>, done: bool) -> Self {
+        self.answer = Some((words.into(), done));
+        self
     }
 
     /// A symbol drawn before the label, as text (an SF Symbols-style glyph or an emoji) until
@@ -300,7 +313,7 @@ impl RenderOnce for Button {
             Radius::CONTROL
         };
         let mut button = div()
-            .id(self.id)
+            .id(self.id.clone())
             .role(Role::Button)
             .aria_label(self.label.clone())
             .relative()
@@ -325,13 +338,28 @@ impl RenderOnce for Button {
             };
             button = button.child(glass_surface(glass, &theme));
         }
+        let dimmed = if self.disabled { 1. } else { 0. };
+        let dimmed = match &self.answer {
+            Some(_) => {
+                let id = (self.id.clone(), "dimmed");
+                let wait = Duration::from_millis(250);
+                follow_after(id, dimmed, Motion::Hover, wait, window, cx)
+            }
+            None => dimmed,
+        };
+        button = button.opacity(1. - 0.6 * dimmed);
         if self.disabled {
             return button
                 .aria_disabled(true)
-                .opacity(0.4)
                 .child(label_row(self.icon, self.label, &theme, fg));
         }
         let on_click = self.on_click;
+        let id = (self.id, "answered");
+        let answer = self.answer.map(|(words, done)| {
+            let at = if done { 1. } else { 0. };
+            (words, follow(id, at, Motion::Symbol, window, cx))
+        });
+        let said = answer.as_ref().map_or(0., |answer| answer.1);
         button = match fill.filter(|_| self.style == ButtonStyle::Primary) {
             Some(fill) => button.bg(blend(fill, hover, touch.hover)),
             None => button.children(light(hover, radius, touch)),
@@ -345,8 +373,22 @@ impl RenderOnce for Button {
             })
             .child(
                 label_row(self.icon, self.label, &theme, fg)
-                    .opacity(touch.scale(PRESSED_ALPHA).min(1.)),
+                    .top(ANSWER_RISE * -said)
+                    .opacity(touch.scale(PRESSED_ALPHA).min(1.) * (1. - said)),
             )
+            .children(answer.filter(|_| said > 0.).map(|(words, said)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        label_row(Some(Icon::Check.into()), words, &theme, fg)
+                            .top(ANSWER_RISE * (1. - said))
+                            .opacity(said),
+                    )
+            }))
             .when(ring, |button| button.child(focus_ring(&theme, radius)))
     }
 }

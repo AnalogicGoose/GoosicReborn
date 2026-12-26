@@ -4,24 +4,31 @@
 //!
 //! The card itself is on one side, drawn again as the picks change, and what it is made from on
 //! the other. It is always the exact thing that would be shared: the picture, or the text.
+#[path = "taste_motion.rs"]
+mod motion;
 #[path = "taste_poster.rs"]
 mod poster;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use goosic_gpui::state::{Heard, ShellState};
 use goosic_gpui_kit::{
-    Button, ButtonStyle, Heading, Icon, IconButton, Radius, Segmented, Size, Space, TextField,
-    TextFieldEvent, TextRole, Theme,
+    motion::{arrive, follow},
+    Button, ButtonStyle, Heading, Icon, IconButton, Motion, Radius, Segmented, Size, Space,
+    TextField, TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::{
     bridge::GUEST_PROFILE_ID,
-    taste_card::{reference, Draft, Pick, MAX_ITEMS},
+    taste_card::{reference, Draft, Pick, FILLED_TO, MAX_ITEMS},
     taste_picks,
 };
 use gpui::{
-    div, prelude::*, px, App, ClipboardItem, Context, Div, Entity, FocusHandle, Pixels,
-    RenderImage, Role, SharedString, Subscription, Window,
+    canvas, div, img, prelude::*, px, App, ClipboardItem, Context, Corners, Div, Entity,
+    FocusHandle, ObjectFit, Pixels, RenderImage, Role, SharedString, Subscription, Task, Window,
 };
+use motion::{Colours, Cut, Part, Parts, Pose, Words};
 use uuid::Uuid;
 
 /// How wide the card is beside what it is made from, and over it in a narrow window.
@@ -30,6 +37,12 @@ const CARD_NARROW: Pixels = px(176.);
 /// How long the first of the two lists to arrive waits for the other. The later one still adds to
 /// what can be swapped in, but it never rearranges a card that is already on screen.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// The words at the head and the foot of the card, among the links of its picks.
+const HEAD: &str = "head";
+const FOOT: &str = "foot";
+/// How long a button says that it is done.
+const SAYS_DONE: Duration = Duration::from_millis(1800);
 
 /// Require known account metadata and a stable active WebView profile. No identity is ever written
 /// to the preview. A re-login that replaces the profile does not inherit the earlier draft.
@@ -97,6 +110,37 @@ fn found(heard: &[Heard; 2]) -> Vec<Pick> {
     taste_picks::choose(&songs(&heard[0]), &songs(&heard[1]))
 }
 
+/// What a pick's row says.
+#[derive(Clone, PartialEq)]
+struct Row {
+    name: SharedString,
+    kind: SharedString,
+}
+
+impl Row {
+    fn new(pick: &Pick) -> Self {
+        let kind = if pick.is_artist() { "Artist" } else { "Song" };
+        Self {
+            name: pick.label.clone().into(),
+            kind: match &pick.by {
+                Some(by) => format!("{kind} · {by}").into(),
+                None => kind.into(),
+            },
+        }
+    }
+}
+
+impl Words for Row {
+    fn like(&self, old: &Self) -> bool {
+        self == old
+    }
+}
+
+/// A row and the space under it. Every row is as high as the next, so that they can slide.
+fn pitch() -> Pixels {
+    Size::ROW_HEIGHT + Space::XS
+}
+
 pub(super) struct Pane {
     state: Entity<ShellState>,
     draft: Draft,
@@ -119,8 +163,26 @@ pub(super) struct Pane {
     status: &'static str,
     /// The current card, and the only one that can be saved.
     poster: Option<poster::Poster>,
-    /// The picture on screen. After an edit it is the last card, faded until the new one is drawn.
+    /// The picture on screen while nothing moves. After an edit it is the last card, and is not
+    /// shown again: the parts below take its place until the new one is drawn and they have come
+    /// to rest as it is. Without motion it stays until then.
     shown: Option<Arc<RenderImage>>,
+    /// The card as it moves: its colours and its words, and the last picture made of the colours,
+    /// or of the light that passes while there are none.
+    colours: Option<Colours>,
+    strips: Parts<Cut>,
+    soft: Option<(poster::Scene, Arc<RenderImage>)>,
+    light: Option<Arc<RenderImage>>,
+    /// The picks as the list shows them.
+    rows: Parts<Row>,
+    opened: Instant,
+    /// When the card was filled, which its picks count their turns from.
+    filled: Option<Instant>,
+    /// The next frame of what is too slow to need every one.
+    tick: Option<Task<()>>,
+    /// The form that was just saved or copied, until its button says so no longer.
+    done: Option<Form>,
+    forgets_done: Option<Task<()>>,
     revision: u64,
     drawing: bool,
     saving: bool,
@@ -165,9 +227,11 @@ impl Pane {
                     this.add(window, cx);
                 }
             }),
+            // The light waits while another window is in front.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.on_release(|this, cx| {
-                if let Some(shown) = this.shown.take() {
-                    cx.drop_image(shown, None);
+                for picture in this.pictures() {
+                    cx.drop_image(picture, None);
                 }
                 this.state.update(cx, |state, _| state.forget_taste());
             }),
@@ -193,6 +257,16 @@ impl Pane {
             },
             poster: None,
             shown: None,
+            colours: None,
+            strips: Parts::new(motion::CARD_RISE),
+            soft: None,
+            light: None,
+            rows: Parts::new(motion::LIST_RISE),
+            opened: Instant::now(),
+            filled: None,
+            tick: None,
+            done: None,
+            forgets_done: None,
             revision: 0,
             drawing: false,
             saving: false,
@@ -259,6 +333,7 @@ impl Pane {
         }
         self.waiting = false;
         self.unfinished = reading;
+        self.filled = Some(Instant::now());
         if let Some(owner) = self.current_scope(cx) {
             if !picks.is_empty() {
                 self.draft.offer(Some(owner), picks, true);
@@ -311,7 +386,7 @@ impl Pane {
         let current = scope(self.state.read(cx));
         if self.draft.restrict(current) {
             self.forget_image();
-            self.show(None, cx);
+            self.clear(cx);
             for field in [&self.link, &self.label] {
                 field.update(cx, |field, cx| field.set_text("", cx));
             }
@@ -378,7 +453,23 @@ impl Pane {
         self.poster = None;
         self.drawing = false;
         self.saving = false;
+        self.done = None;
         self.revision = self.revision.wrapping_add(1);
+    }
+    /// Every picture this holds, for them to be let go.
+    fn pictures(&mut self) -> Vec<Arc<RenderImage>> {
+        self.colours = None;
+        let strips = std::mem::replace(&mut self.strips, Parts::new(motion::CARD_RISE));
+        let mut pictures = strip_pictures(strips.into_all());
+        pictures.extend(self.shown.take());
+        pictures.extend(self.soft.take().map(|soft| soft.1));
+        pictures.extend(self.light.take());
+        pictures
+    }
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        for picture in self.pictures() {
+            cx.drop_image(picture, None);
+        }
     }
     fn show(&mut self, picture: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
         if let Some(old) = std::mem::replace(&mut self.shown, picture) {
@@ -387,20 +478,36 @@ impl Pane {
     }
 
     /// Previews the draft as it now is: its text at once, and its picture as soon as it is drawn.
+    /// Its colours are known before that, and turn at once.
     fn draw(&mut self, owner: Uuid, window: &Window, cx: &mut Context<Self>) {
         self.forget_image();
         self.status = "";
         self.draft.show_preview(Some(owner));
+        let theme = cx.global::<Theme>();
+        let (moves, stirs) = (!theme.reduce_motion, !theme.performance);
+        let now = Instant::now();
+        let picks = self.draft.picks(Some(owner)).iter();
+        let links: Vec<_> = picks.map(|pick| pick.link.clone()).collect();
+        let ends = |key: &str| !links.is_empty() && [HEAD, FOOT].contains(&key);
+        self.strips
+            .keep(|key| links.iter().any(|link| link == key) || ends(key), now);
         let Some(labels) = self.draft.preview_lines(Some(owner)) else {
             self.show(None, cx);
+            if let Some(colours) = &mut self.colours {
+                colours.close(now);
+            }
             return;
         };
+        let paints = poster::paints(&labels);
+        self.colours
+            .get_or_insert_with(|| Colours::new(paints, now))
+            .turn(paints, stirs, now);
         self.drawing = true;
         let revision = self.revision;
         let across = (f32::from(CARD) * window.scale_factor()).round() as u32;
         let job = cx
             .background_executor()
-            .spawn(async move { poster::render(&labels, across) });
+            .spawn(async move { poster::render(&labels, across, moves) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -408,15 +515,55 @@ impl Pane {
                     return;
                 }
                 this.drawing = false;
-                this.show(result.as_ref().map(|poster| poster.preview.clone()), cx);
-                if result.is_none() {
-                    this.status = "Couldn't draw this image. You can still copy the text.";
+                let mut result = result;
+                match &mut result {
+                    Some(poster) => {
+                        this.show(Some(poster.preview.clone()), cx);
+                        this.place(links, std::mem::take(&mut poster.strips), cx);
+                    }
+                    None => {
+                        this.clear(cx);
+                        this.status = "Couldn't draw this image. You can still copy the text.";
+                    }
                 }
                 this.poster = result;
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The new card's words, each going where it now belongs: the head, the picks and the foot.
+    fn place(&mut self, links: Vec<String>, strips: Vec<poster::Strip>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let last = links.len() + 1;
+        let keys = std::iter::once(HEAD.into())
+            .chain(links)
+            .chain([FOOT.into()]);
+        let next = keys
+            .zip(strips)
+            .map(|(key, strip)| (key, strip.top, Cut::new(strip)))
+            .map(|(key, top, cut)| (key, cut, top))
+            .collect();
+        let filled = self.filled;
+        // The head comes with the first pick, and the foot with the last.
+        let wait = |at: usize| motion::wait(filled, at.min(last - 1).saturating_sub(1), now);
+        self.strips.rise = motion::rise(motion::CARD_RISE, filled, now);
+        for picture in strip_pictures(self.strips.arrange(next, wait, now)) {
+            cx.drop_image(picture, None);
+        }
+    }
+
+    /// Says on the button itself that what it does was done, for a moment.
+    fn finish(&mut self, form: Form, cx: &mut Context<Self>) {
+        self.done = Some(form);
+        self.forgets_done = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAYS_DONE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.done = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn save_image(&mut self, cx: &mut Context<Self>) {
@@ -473,6 +620,9 @@ impl Pane {
                     return;
                 }
                 this.saving = false;
+                if result.is_ok() {
+                    this.finish(Form::Image, cx);
+                }
                 this.status = result
                     .err()
                     .unwrap_or("Image saved. It holds only the names you see on it.");
@@ -489,6 +639,7 @@ impl Pane {
         };
         if let Some(preview) = self.draft.preview_text(Some(owner)) {
             cx.write_to_clipboard(ClipboardItem::new_string(preview.into()));
+            self.finish(Form::Text, cx);
             self.status = "Copied. Your system may keep or sync this text. Paste only where you want to share it.";
             cx.notify();
         }
@@ -505,36 +656,164 @@ fn quiet(theme: &Theme, words: impl Into<SharedString>) -> Div {
         .child(words.into())
 }
 
+fn strip_pictures(cuts: Vec<Cut>) -> Vec<Arc<RenderImage>> {
+    cuts.into_iter().map(|cut| cut.strip.image).collect()
+}
+
+/// A picture as small as the colours are, over all of the sheet.
+fn soft(picture: Arc<RenderImage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let corners = Corners::all(Radius::COVER);
+            let _ = window.paint_image(bounds, poster::past(bounds), corners, picture, 0, false);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// How the card is drawn in this frame.
+struct Frame {
+    now: Instant,
+    /// Nothing moves, or nothing may: the picture itself is shown.
+    rests: bool,
+    /// How far the colours have opened over the empty sheet.
+    open: f32,
+    /// How much there is of the light on the empty sheet, and how far along it is.
+    lit: f32,
+    along: Option<f32>,
+}
+
 impl Pane {
+    /// Moves everything on to now, makes what this frame needs, and asks for the next only while
+    /// something still moves.
+    fn advance(&mut self, picks: &[Pick], window: &mut Window, cx: &mut Context<Self>) -> Frame {
+        let theme = cx.global::<Theme>();
+        let (still, plain) = (theme.reduce_motion, theme.performance);
+        let now = Instant::now();
+        let filled = self.filled;
+        let next = picks.iter().enumerate();
+        let next = next.map(|(at, pick)| (pick.link.clone(), Row::new(pick), at as f32));
+        let wait = |at| motion::wait(filled, at, now);
+        self.rows.rise = motion::rise(motion::LIST_RISE, filled, now);
+        self.rows.arrange(next.collect(), wait, now);
+        if still {
+            self.rows.settle();
+        }
+
+        // Behind the text the card has already come to rest.
+        let mut unseen = Vec::new();
+        if still || self.form == Form::Text {
+            unseen.extend(self.strips.settle());
+            for part in self.strips.here_mut() {
+                part.settle();
+            }
+            if let Some(colours) = &mut self.colours {
+                colours.settle();
+            }
+        }
+        unseen.extend(self.strips.sweep(now));
+        if self.colours.as_ref().is_some_and(|it| it.is_shut(now)) {
+            self.clear(cx);
+        }
+        let colours = self.colours.as_ref();
+        let strips = self.strips.moves(now) || self.strips.here().iter().any(|p| p.what.moves(now));
+        let moves = strips || colours.is_some_and(|colours| colours.moves(now));
+        let stirs = colours.is_some_and(|colours| colours.stirs(now));
+        let rests = self.shown.is_some() && (still || !moves && !stirs && self.poster.is_some());
+        // Without motion nothing takes the sheet's place before the picture itself.
+        let colours = colours.filter(|_| !still || self.shown.is_some());
+        let open = colours.map_or(0., |colours| colours.open(now));
+
+        let scene = colours.filter(|_| !rests).map(|colours| colours.scene(now));
+        let mut dropped = strip_pictures(unseen);
+        if self.soft.as_ref().map(|soft| soft.0) != scene {
+            dropped.extend(self.soft.take().map(|soft| soft.1));
+            self.soft = scene.map(|scene| (scene, poster::field(&scene)));
+        }
+
+        let empty = self.filling == Filling::Reading && colours.is_none();
+        let shines = empty && !still && !plain && window.is_window_active();
+        let lit = if shines { 1. } else { 0. };
+        let lit = follow("taste-light", lit, Motion::Backdrop, window, cx);
+        let since = now.saturating_duration_since(self.opened);
+        let along = motion::passing(since).filter(|_| lit > 0. && self.form == Form::Image);
+        dropped.extend(self.light.take());
+        self.light = along.map(|along| {
+            let strength = if cx.global::<Theme>().dark { 0.1 } else { 0.6 };
+            poster::light(along, strength * lit)
+        });
+        for picture in dropped {
+            cx.drop_image(picture, Some(window));
+        }
+
+        self.tick = None;
+        if moves || self.rows.moves(now) {
+            window.request_animation_frame();
+        } else if stirs || shines {
+            let pause = match motion::passing(since) {
+                None if !stirs => motion::next_pass(since),
+                _ if stirs => motion::STIR_FRAME,
+                _ => motion::LIGHT_FRAME,
+            };
+            self.tick = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(pause).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        Frame {
+            now,
+            rests,
+            open,
+            lit,
+            along,
+        }
+    }
+
+    /// The card's words where they are now, those that leave under those that come.
+    fn moving_words(&self, width: Pixels, now: Instant) -> impl Iterator<Item = Div> + '_ {
+        let unit = width / poster::WIDTH as f32;
+        let parts = self.strips.gone().iter().chain(self.strips.here());
+        parts.map(move |part| {
+            let (pose, strip, scale) = (part.pose(now), &part.what.strip, part.what.scale(now));
+            // They grow from the margin and from their first line's head.
+            let left = poster::MARGIN + (strip.left - poster::MARGIN) * scale;
+            let top = pose.at + (strip.cut - strip.top) * scale + pose.lift;
+            div()
+                .absolute()
+                .left(unit * left)
+                .top(unit * top)
+                .w(unit * (strip.width * scale))
+                .h(unit * (strip.height * scale))
+                .opacity(pose.shown.clamp(0., 1.))
+                .child(
+                    img(strip.image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+        })
+    }
+
     /// Exactly what would be shared, in the card's own shape.
-    fn card(&self, width: Pixels, text: Option<String>, theme: &Theme) -> gpui::AnyElement {
+    fn card(
+        &self,
+        width: Pixels,
+        text: Option<String>,
+        frame: &Frame,
+        theme: &Theme,
+    ) -> gpui::AnyElement {
         let sheet = div()
+            .relative()
             .flex_none()
             .w(width)
             .h(width * (poster::HEIGHT as f32 / poster::WIDTH as f32))
             .rounded(Radius::COVER);
-        let Some(text) = text else {
-            return sheet
-                .p(Space::L)
-                .bg(theme.colors.fill)
-                .flex()
-                .items_end()
-                .child(
-                    quiet(
-                        theme,
-                        if self.filling == Filling::Reading {
-                            "Making your card…"
-                        } else {
-                            "Your card appears here with your first pick."
-                        },
-                    )
-                    .w_full(),
-                )
-                .into_any_element();
-        };
         let body = theme.text(TextRole::Secondary);
-        match (self.form, &self.shown) {
-            (Form::Text, _) => sheet
+        if let Some(text) = text.as_ref().filter(|_| self.form == Form::Text) {
+            return sheet
                 .id("taste-text")
                 .role(Role::Group)
                 .aria_label(text.clone())
@@ -543,33 +822,53 @@ impl Pane {
                 .overflow_y_scroll()
                 .text_size(body.size)
                 .line_height(px(17.))
-                .child(text)
-                .into_any_element(),
-            (Form::Image, Some(picture)) => sheet
-                .id("taste-image")
-                .role(Role::Image)
-                .aria_label(self.poster.as_ref().map_or_else(
-                    || "Drawing your Taste Card".into(),
-                    |poster| SharedString::from(poster.alt.clone()),
-                ))
-                .shadow_lg()
-                .opacity(if self.poster.is_some() { 1. } else { 0.5 })
-                .child(
-                    gpui::img(picture.clone())
-                        .size_full()
-                        .rounded(Radius::COVER),
-                )
-                .into_any_element(),
-            (Form::Image, None) => sheet
-                .p(Space::L)
-                .bg(theme.colors.fill)
-                .flex()
-                .items_end()
-                .when(self.drawing, |sheet| {
-                    sheet.child(quiet(theme, "Drawing your card…").w_full())
-                })
-                .into_any_element(),
+                .child(text.clone())
+                .into_any_element();
         }
+        let whole = || div().absolute().top_0().left_0().size_full();
+        let round = || whole().rounded(Radius::COVER);
+        let words = if self.drawing || self.filling == Filling::Reading {
+            "Making your card…"
+        } else if text.is_none() {
+            "Your card appears here with your first pick."
+        } else {
+            ""
+        };
+        let open = if frame.rests { 1. } else { frame.open };
+        let sheet = sheet
+            .when(open < 1., |sheet| {
+                sheet
+                    .child(round().bg(theme.colors.fill))
+                    .children(self.light.clone().map(soft))
+                    .child(
+                        whole().p(Space::L).flex().items_end().child(
+                            quiet(theme, words)
+                                .w_full()
+                                // Gone before the colour is under them.
+                                .opacity((1. - open * 4.).max(0.)),
+                        ),
+                    )
+            })
+            .when(open > 0., |sheet| {
+                sheet.child(round().shadow_lg().opacity(open))
+            });
+        let sheet = match self.shown.clone().filter(|_| frame.rests) {
+            Some(picture) => sheet.child(img(picture).size_full().rounded(Radius::COVER)),
+            None => sheet
+                .children(self.soft.as_ref().map(|(_, picture)| soft(picture.clone())))
+                .children(self.moving_words(width, frame.now)),
+        };
+        if text.is_none() || self.colours.is_none() {
+            return sheet.into_any_element();
+        }
+        sheet
+            .id("taste-image")
+            .role(Role::Image)
+            .aria_label(self.poster.as_ref().map_or_else(
+                || "Drawing your Taste Card".into(),
+                |poster| SharedString::from(poster.alt.clone()),
+            ))
+            .into_any_element()
     }
 
     /// Which form to share, the one action that shares it, and what that takes with it.
@@ -585,27 +884,34 @@ impl Pane {
             let _ = pane.update(cx, |pane, cx| {
                 pane.form = [Form::Image, Form::Text][at.min(1)];
                 pane.status = "";
+                pane.done = None;
                 cx.notify();
             });
         });
         let (action, note) = match self.form {
             Form::Image => (
                 Button::new("taste-image-save", "Save Image…")
+                    .answer("Saved", self.done == Some(Form::Image))
                     .disabled(self.poster.is_none() || self.saving)
                     .on_click(cx.listener(|pane, _, _, cx| pane.save_image(cx))),
                 "Holds only the names. The links are left out.",
             ),
             Form::Text => (
                 Button::new("taste-card-copy", "Copy Text")
+                    .answer("Copied", self.done == Some(Form::Text))
                     .disabled(empty)
                     .on_click(cx.listener(|pane, _, _, cx| pane.copy(cx))),
                 "Holds the names and their links. Goosic doesn't check that a link is public.",
             ),
         };
         let note = if self.status.is_empty() {
-            note
+            quiet(theme, note).into_any_element()
         } else {
-            self.status
+            quiet(theme, self.status)
+                .id("taste-status")
+                .role(Role::Status)
+                .aria_label(self.status)
+                .into_any_element()
         };
         div()
             .flex()
@@ -613,7 +919,7 @@ impl Pane {
             .gap(Space::M)
             .child(div().flex().child(forms))
             .child(action.style(ButtonStyle::Primary))
-            .child(quiet(theme, note))
+            .child(note)
     }
 
     /// The two fields and what they add.
@@ -648,14 +954,13 @@ impl Pane {
     }
 
     /// What there is to say, and to do, when the card did not fill itself.
-    fn filled(&self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn filled(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let words = match self.filling {
-            Filling::Reading => "Looking through your likes and recent listening…",
             Filling::Failed => "Goosic couldn't read your music. Try again, or add picks by link.",
             Filling::Guest => "Sign in to YouTube Music and Goosic makes this card from your own music. Until then, add picks by link.",
             Filling::Nothing => "There isn't enough in your Liked Music and History yet. Add songs or artists by link.",
-            Filling::Filled(_) if count == 0 => "Add up to eight songs or artists.",
-            Filling::Filled(_) => return div(),
+            // Said beside the heading, so that no row moves for it.
+            Filling::Reading | Filling::Filled(_) => return div(),
         };
         div()
             .flex()
@@ -715,13 +1020,157 @@ impl Pane {
                     }),
             )
             .when(self.shows_fields(), |part| {
-                part.child(self.fields(theme, cx))
+                part.child(arrive(
+                    "taste-fields",
+                    px(motion::LIST_RISE),
+                    self.fields(theme, cx),
+                ))
             })
     }
 
-    fn picks(&self, picks: Vec<Pick>, more: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// Where the picks will be, while the listener's music is read. The light that passes over the
+    /// card lights these in turn.
+    fn places(&self, shown: f32, count: usize, frame: &Frame, theme: &Theme) -> Vec<Div> {
+        let bar = |width, height, light: f32| {
+            div()
+                .w(px(width))
+                .max_w_full()
+                .h(px(height))
+                .rounded_full()
+                .bg(theme.colors.fill_strong.opacity(0.55 + 0.45 * light))
+        };
+        let widths = [116., 148., 104., 172., 132., 96.];
+        let place = |at: usize| {
+            let far = frame.along.map_or(1., |along| {
+                (along * 1.6 - 0.3 - at as f32 / FILLED_TO as f32).abs() / 0.35
+            });
+            let light = (1. - far).max(0.) * frame.lit;
+            let width = widths[at % widths.len()];
+            // Fainter down the list, for how many there will be is not known.
+            let faint = 1. - at as f32 / (FILLED_TO + 1) as f32;
+            div()
+                .absolute()
+                .top(pitch() * at as f32)
+                .left_0()
+                .right_0()
+                .h(Size::ROW_HEIGHT)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(Space::S)
+                .opacity(shown * faint)
+                .child(bar(width, 9., light))
+                .child(bar(width * 0.55, 7., light))
+        };
+        (count..FILLED_TO).map(place).collect()
+    }
+
+    fn picks(
+        &self,
+        picks: Vec<Pick>,
+        more: bool,
+        frame: &Frame,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let count = picks.len();
+        let reading = self.filling == Filling::Reading;
+        // As high as the rows it is about to hold, so that the dialog doesn't grow when they come.
+        let rows = if reading { count.max(FILLED_TO) } else { count };
+        let rows = follow("taste-rows", rows as f32, Motion::Settle, window, cx);
+        let waits = if reading { 1. } else { 0. };
+        let waits = follow("taste-waits", waits, Motion::Backdrop, window, cx);
         let label = theme.text(TextRole::Body);
+        let words = |row: &Row, pose: Pose| {
+            div()
+                .relative()
+                .top(px(pose.lift))
+                .opacity(pose.shown.clamp(0., 1.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(label.size)
+                        .line_height(label.line_height)
+                        .child(row.name.clone()),
+                )
+                .child(quiet(theme, row.kind.clone()).truncate())
+        };
+        let gone = self.rows.gone().iter().map(|part: &Part<Row>| {
+            let pose = part.pose(frame.now);
+            div()
+                .absolute()
+                .top(pitch() * pose.at)
+                .left_0()
+                // Clear of the buttons that stay.
+                .right(Size::CONTROL_HEIGHT * 2. - Space::S)
+                .h(Size::ROW_HEIGHT)
+                .flex()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(words(&part.what, pose)))
+        });
+        let gone: Vec<_> = gone.collect();
+        let here = self.rows.here().iter().zip(picks).enumerate();
+        let here = here.map(|(index, (part, pick))| {
+            let (link, other) = (pick.link.clone(), pick.link.clone());
+            let (pose, Row { name, kind }) = (part.pose(frame.now), &part.what);
+            div()
+                .id(("taste-pick", index))
+                .role(Role::ListItem)
+                .aria_label(format!("{name}, {kind}"))
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .absolute()
+                .top(pitch() * pose.at)
+                .left_0()
+                // The last glyph, not its button, ends where the fields do.
+                .right(-Space::S)
+                .flex()
+                .items_center()
+                .h(Size::ROW_HEIGHT)
+                .child(div().flex_1().min_w_0().child(words(&part.what, pose)))
+                .when(more && !pick.own, |row| {
+                    row.child(
+                        IconButton::new(
+                            ("taste-swap", index),
+                            Icon::Swap,
+                            format!("Swap {name} for another"),
+                        )
+                        .fades(pose.beside)
+                        .on_click(
+                            cx.listener(move |pane, _, window, cx| pane.swap(&other, window, cx)),
+                        ),
+                    )
+                })
+                .when(pick.own, |row| {
+                    row.child(
+                        IconButton::new(("taste-edit", index), Icon::Edit, format!("Edit {name}"))
+                            .fades(pose.beside)
+                            .on_click(
+                                cx.listener(move |pane, _, window, cx| {
+                                    pane.edit(&pick, window, cx)
+                                }),
+                            ),
+                    )
+                })
+                .child(
+                    IconButton::new(
+                        ("taste-remove", index),
+                        Icon::Trash,
+                        format!("Remove {name}"),
+                    )
+                    .fades(pose.beside)
+                    .on_click(
+                        cx.listener(move |pane, _, window, cx| pane.remove(&link, window, cx)),
+                    ),
+                )
+        });
+        let here: Vec<_> = here.collect();
+        let beside = match self.filling {
+            Filling::Reading => Some("Looking through your likes and recent listening…"),
+            Filling::Filled(_) if count == 0 => Some("Add up to eight songs or artists."),
+            _ => None,
+        };
         div()
             .flex()
             .flex_col()
@@ -731,83 +1180,35 @@ impl Pane {
                     .flex()
                     .items_baseline()
                     .justify_between()
-                    .child(Heading::new("taste-picks-title", "Your picks", 2))
-                    .when(count > 0, |head| {
+                    .gap(Space::M)
+                    .child(div().flex_none().child(Heading::new(
+                        "taste-picks-title",
+                        "Your picks",
+                        2,
+                    )))
+                    .children(beside.map(|words| {
+                        quiet(theme, words)
+                            .truncate()
+                            .id("taste-filling")
+                            .role(Role::Status)
+                            .aria_label(words)
+                    }))
+                    .when(!reading && count > 0, |head| {
                         head.child(quiet(theme, format!("{count} of {MAX_ITEMS}")))
                     }),
             )
-            .child(self.filled(count, theme, cx))
-            .children(picks.into_iter().enumerate().map(|(index, pick)| {
-                let (link, other) = (pick.link.clone(), pick.link.clone());
-                let name = SharedString::from(pick.label.clone());
-                let kind = if pick.is_artist() { "Artist" } else { "Song" };
-                let kind = match &pick.by {
-                    Some(by) => SharedString::from(format!("{kind} · {by}")),
-                    None => kind.into(),
-                };
+            .child(self.filled(theme, cx))
+            .child(
                 div()
-                    .id(("taste-pick", index))
-                    .role(Role::ListItem)
-                    .aria_label(format!("{name}, {kind}"))
-                    .aria_position_in_set(index + 1)
-                    .aria_size_of_set(count)
-                    .flex()
-                    .items_center()
-                    .min_h(Size::ROW_HEIGHT)
-                    // The last glyph, not its button, ends where the fields do.
-                    .mr(-Space::S)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(label.size)
-                                    .line_height(label.line_height)
-                                    .child(name.clone()),
-                            )
-                            .child(quiet(theme, kind).truncate()),
-                    )
-                    .when(more && !pick.own, |row| {
-                        row.child(
-                            IconButton::new(
-                                ("taste-swap", index),
-                                Icon::Swap,
-                                format!("Swap {name} for another"),
-                            )
-                            .on_click(
-                                cx.listener(move |pane, _, window, cx| {
-                                    pane.swap(&other, window, cx)
-                                }),
-                            ),
-                        )
+                    .relative()
+                    .h((pitch() * rows - Space::XS).max(px(0.)))
+                    .when(waits > 0., |list| {
+                        let from = if reading { count } else { 0 };
+                        list.children(self.places(waits, from, frame, theme))
                     })
-                    .when(pick.own, |row| {
-                        row.child(
-                            IconButton::new(
-                                ("taste-edit", index),
-                                Icon::Edit,
-                                format!("Edit {name}"),
-                            )
-                            .on_click(
-                                cx.listener(move |pane, _, window, cx| {
-                                    pane.edit(&pick, window, cx)
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        IconButton::new(
-                            ("taste-remove", index),
-                            Icon::Trash,
-                            format!("Remove {name}"),
-                        )
-                        .on_click(
-                            cx.listener(move |pane, _, window, cx| pane.remove(&link, window, cx)),
-                        ),
-                    )
-            }))
+                    .children(gone)
+                    .children(here),
+            )
     }
 }
 
@@ -835,10 +1236,14 @@ impl Render for Pane {
         let picks = self.draft.picks(current).to_vec();
         let text = self.draft.preview_text(current).map(str::to_owned);
         let empty = text.is_none();
-        let card = self.card(if narrow { CARD_NARROW } else { CARD }, text, &theme);
+        let frame = self.advance(&picks, window, cx);
+        let width = if narrow { CARD_NARROW } else { CARD };
+        let card = self.card(width, text, &frame, &theme);
         let share = self.share(empty, &theme, cx);
         let more = self.draft.has_more(current);
-        let picks = self.picks(picks, more, &theme, cx).track_focus(&self.rest);
+        let picks = self
+            .picks(picks, more, &frame, &theme, window, cx)
+            .track_focus(&self.rest);
         let more = self.more(current, &theme, cx);
         if narrow {
             // The card keeps its actions beside it, and what it is made from goes under both.

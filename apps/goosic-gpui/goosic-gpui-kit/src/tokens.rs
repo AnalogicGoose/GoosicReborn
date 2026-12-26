@@ -509,6 +509,10 @@ pub enum Motion {
     Backdrop,
     /// A shelf's arrow.
     Shelf,
+    /// The Taste Card's colours open over its empty sheet.
+    Bloom,
+    /// A pick rises into its place, on the card and in the list beside it, or moves to another.
+    Settle,
 }
 
 enum Curve {
@@ -519,7 +523,7 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 16] = [
+    pub const ALL: [Motion; 18] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -536,6 +540,8 @@ impl Motion {
         Self::Lift,
         Self::Backdrop,
         Self::Shelf,
+        Self::Bloom,
+        Self::Settle,
     ];
 
     fn shape(self) -> (u64, Curve) {
@@ -556,6 +562,8 @@ impl Motion {
             Self::Lift => (240, Curve::Spring(0.3)),
             Self::Backdrop => (600, Curve::EaseInOut),
             Self::Shelf => (380, Curve::Spring(0.)),
+            Self::Bloom => (1100, Curve::EaseInOut),
+            Self::Settle => (520, Curve::Spring(0.)),
         }
     }
 

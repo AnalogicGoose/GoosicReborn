@@ -766,6 +766,18 @@ same card, and each of them keeps white text at 4.5:1 or better. Goosic's bundle
 Latin text is identical on every system. This field is content, like artwork; the dialog around it
 keeps the neutral palette.
 
+The card moves as one piece of work with the list beside it. While the music is read, a soft
+neutral light passes slowly over the empty card and over quiet marks where the picks will be, which
+also hold the dialog at its size. When the picks are known the colours open from among the words, and
+the picks rise into place one after another, on the card and in the list in the same step. A swap
+crosses only the words that changed, picks that move slide, and the card's colours turn to the new
+ones; every change turns from where things are, so quick ones neither jump nor queue. The colours
+stir a little after each change and lie still again within seven seconds. Then nothing is drawn
+again, and what shows is the saved picture's own pixels made smaller, which is always a still. Save
+and Copy answer on the button itself with a check, only once the file is written or the text is on
+the clipboard. Performance mode leaves out the passing light and the stirring; under reduced motion
+every change is in place at once.
+
 What was read stays in memory for as long as the dialog is open, and only names and canonical
 references go on the card: no covers, dates, order of listening or account identifiers. The text
 form shows exactly what Copy Text places on the clipboard, links included. The image holds just the
