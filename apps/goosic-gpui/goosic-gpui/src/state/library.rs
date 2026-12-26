@@ -10,7 +10,7 @@ use crate::web_host::protocol::{
     Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
 };
 use goosic_protocol::CatalogPage;
-use goosic_shell_support::catalog::{PageView, Track};
+use goosic_shell_support::catalog::{Card, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
 use std::collections::HashMap;
@@ -35,6 +35,25 @@ pub(super) enum Asked {
     Change(Change, String),
     /// The account's own picture.
     Picture,
+    /// One of the two lists a Taste Card is filled from.
+    Taste(Source),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Liked,
+    Recent,
+}
+
+/// One list of the account's music, read for a Taste Card.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Heard {
+    #[default]
+    Unasked,
+    Reading,
+    /// The first part of the list, the newest first. Empty when there is nothing in it.
+    Known(Vec<Track>),
+    Failed,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +73,8 @@ pub struct Library {
     ratings: HashMap<String, Rating>,
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,
+    /// Liked Music and what was played lately, only while a Taste Card is open.
+    taste: [Heard; 2],
 }
 
 impl ShellState {
@@ -145,6 +166,7 @@ impl ShellState {
                     self.say("YouTube Music didn't make that change. Try again.");
                 }
             }
+            Asked::Taste(source) => self.library.taste[source as usize] = Heard::Failed,
             Asked::Likes | Asked::Picture => {}
         }
     }
@@ -182,6 +204,9 @@ impl ShellState {
                 self.radio_answered(request, Some(page));
             }
             Some(Asked::Likes) => self.learn_likes(&page),
+            Some(Asked::Taste(source)) => {
+                self.library.taste[source as usize] = Heard::Known(songs(&page));
+            }
             _ => {}
         }
     }
@@ -203,6 +228,33 @@ impl ShellState {
             // A choice made since is newer than the page.
             self.library.ratings.entry(id).or_insert(Rating::Like);
         }
+    }
+
+    // ---- For a Taste Card -------------------------------------------------------------------
+
+    /// Reads Liked Music and the listening history afresh. False, with nothing asked, for a guest.
+    pub fn read_taste(&mut self) -> bool {
+        self.forget_taste();
+        for (source, reader) in [
+            (Source::Liked, Some(liked_music())),
+            (Source::Recent, Place::History.personal_reader()),
+        ] {
+            let sent = reader.is_some_and(|reader| self.read(reader, None, Asked::Taste(source)));
+            self.library.taste[source as usize] = if sent { Heard::Reading } else { Heard::Failed };
+        }
+        self.personal()
+    }
+
+    /// Liked Music, and what was played lately.
+    pub fn taste(&self) -> &[Heard; 2] {
+        &self.library.taste
+    }
+
+    /// Lets both lists go. An answer still on its way is ignored.
+    pub fn forget_taste(&mut self) {
+        self.asked
+            .retain(|_, asked| !matches!(asked, Asked::Taste(_)));
+        self.library.taste = Default::default();
     }
 
     pub(super) fn fetch_personal_radio(
@@ -293,9 +345,9 @@ impl ShellState {
             }
             Change::AddToPlaylist { playlist_id, .. } => {
                 self.copies.retain(|key, _| !is_playlist(key, &playlist_id));
-                if on_page(&playlist_id) {
-                    self.refresh_page();
-                }
+                // The new entry's authoritative identity is not in the acknowledgement. Read the
+                // visible playlist again, and replace any already-in-flight read of its old list.
+                self.after_playlist_edit(&playlist_id, true);
             }
             Change::RemoveFromPlaylist {
                 playlist_id,
@@ -311,6 +363,7 @@ impl ShellState {
                         self.row_entries.remove(row);
                     }
                 }
+                self.after_playlist_edit(&playlist_id, false);
             }
             Change::MovePlaylistItem {
                 playlist_id,
@@ -321,9 +374,10 @@ impl ShellState {
                 if on_page(&playlist_id) {
                     self.move_row(&set_video_id, successor_set_video_id.as_deref());
                 }
+                self.after_playlist_edit(&playlist_id, false);
             }
             Change::CreatePlaylist { title, .. } => {
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
                 if let Some(id) = playlist_id {
                     self.created = Some((id, title));
@@ -335,12 +389,12 @@ impl ShellState {
                         page.title = title;
                     }
                 }
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
             }
             Change::DeletePlaylist { playlist_id } => {
                 self.library.playlists.retain(|one| one.id != playlist_id);
-                self.load_user_playlists();
+                self.refresh_user_playlists_after_edit();
                 self.library_changed();
                 self.history.retain(|key| !is_playlist(key, &playlist_id));
                 if on_page(&playlist_id) {
@@ -390,6 +444,14 @@ impl ShellState {
             .unwrap_or(self.row_entries.len());
         page.tracks.insert(to, track);
         self.row_entries.insert(to, entry);
+    }
+
+    /// A listing started before an acknowledged create, rename or delete can return the old
+    /// snapshot after the edit. Only the fresh request may change these playlists or their status.
+    fn refresh_user_playlists_after_edit(&mut self) {
+        self.asked.retain(|_, job| !matches!(job, Asked::Playlists));
+        self.library.playlists_are = Playlists::Unknown;
+        self.load_user_playlists();
     }
 
     /// ShellViewModel.Account.cs:830 LoadUserPlaylistsAsync
@@ -491,21 +553,42 @@ impl ShellState {
         found.ok_or(Unavailable("playlist entry"))
     }
 
+    /// The server's absent successor means the end of the complete playlist, not a missing entry
+    /// ID or the end of its loaded portion. Recheck the current view even for a stale menu click.
+    fn move_successor(&self, row: usize, up: bool) -> Result<Option<String>, Unavailable> {
+        if self.is_reordered() {
+            return Err(Unavailable("playlist view changed"));
+        }
+        let page = self.page.as_ref().ok_or(Unavailable("playlist page"))?;
+        if self.row_entries.len() != page.tracks.len() {
+            return Err(Unavailable("playlist entries"));
+        }
+        let complete_end = !page.truncated
+            && self.next_cursor.is_none()
+            && !self.page_cut_short
+            && !self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.hide_explicit);
+        goosic_shell_support::playlist_move::successor(&self.row_entries, row, up, complete_end)
+            .map(|target| target.map(str::to_owned))
+            .ok_or(Unavailable("move target"))
+    }
+
+    pub fn can_move_in_page_playlist(&self, row: usize, up: bool) -> bool {
+        self.page_entry(row).is_ok() && self.move_successor(row, up).is_ok()
+    }
+
     /// ShellViewModel.PlaylistEditing.cs:169 MoveSelectedAsync
     pub fn move_in_page_playlist(&mut self, row: usize, up: bool) -> Result<(), Unavailable> {
         let (playlist_id, track, set_video_id) = self.page_entry(row)?;
-        // Before the row above, or before the one after the row below.
-        let before = if up {
-            row.checked_sub(1)
-        } else {
-            Some(row + 2)
+        let successor = match self.move_successor(row, up) {
+            Ok(successor) => successor,
+            Err(error) => {
+                self.say("The playlist order changed or is incomplete. Refresh the list and choose again.");
+                return Err(error);
+            }
         };
-        let before = before.ok_or(Unavailable("first row"))?;
-        let successor = self.row_entries.get(before).cloned().flatten();
-        if !up && successor.is_none() && self.next_cursor.is_some() {
-            // "The end" is not the end of what is loaded.
-            return Err(Unavailable("rows not loaded"));
-        }
         let done = format!("Moved “{}”.", track.title);
         self.change(
             Change::MovePlaylistItem {
@@ -664,7 +747,7 @@ impl ShellState {
     }
 }
 
-fn is_playlist(key: &str, id: &str) -> bool {
+pub(super) fn is_playlist(key: &str, id: &str) -> bool {
     matches!(Place::parse(key), Some(Place::Entity { entity: EntityReference::Playlist(one), .. })
         if bare_playlist(&one) == id)
 }
@@ -674,6 +757,14 @@ pub(super) fn liked_music_place() -> Place {
         entity: EntityReference::Playlist(LIKED_MUSIC.into()),
         title: "Liked Music".into(),
     }
+}
+
+/// The songs of a page in their order, whether it lists them or shelves them by day.
+fn songs(page: &CatalogPage) -> Vec<Track> {
+    let page = PageView::from_wire(page);
+    let shelved = page.shelves.iter().flat_map(|shelf| &shelf.cards);
+    let shelved = shelved.filter_map(Card::track).cloned().collect::<Vec<_>>();
+    page.tracks.into_iter().chain(shelved).collect()
 }
 
 fn liked_music() -> Reader {
@@ -736,10 +827,10 @@ impl ShellState {
         }
         let key = Place::Entity { entity, title }.key();
         if self.route == key && self.page.is_some() {
+            self.cancel_deferred_play();
             return self.play_page(shuffle);
         }
-        self.play_when_shown = Some((key.clone(), shuffle));
-        let _ = self.browse(key, Direction::Push);
+        let _ = self.browse_to_play(key, shuffle);
     }
 
     /// ShellViewModel.Queue.cs:621 IsQueueEntry

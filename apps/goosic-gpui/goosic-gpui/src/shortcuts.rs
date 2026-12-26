@@ -18,6 +18,7 @@ pub enum Shortcut {
     Repeat,
     Like,
     Search,
+    QuickActions,
     Find,
     Lyrics,
     UpNext,
@@ -35,7 +36,15 @@ impl Shortcut {
         use Shortcut::*;
         matches!(
             self,
-            Search | Find | Lyrics | UpNext | FullPlayer | FullScreen | Sidebar | Settings
+            Search
+                | QuickActions
+                | Find
+                | Lyrics
+                | UpNext
+                | FullPlayer
+                | FullScreen
+                | Sidebar
+                | Settings
         )
     }
 }
@@ -76,6 +85,7 @@ pub fn shortcut(key: &Keystroke, mac: bool, typing: bool, control: bool) -> Opti
         ("r", true, false, false) => Repeat,
         ("b", false, true, true) => Like,
         ("f", true, false, false) => Search,
+        ("k", true, false, false) => QuickActions,
         ("f", true, false, true) if mac => Find,
         ("f", true, true, false) if !mac => Find,
         ("f", true, false, true) if !mac => FullPlayer,
@@ -111,6 +121,8 @@ mod tests {
         assert_eq!(pressed("f11", false, false), Some(Shortcut::FullScreen));
         // Quitting is the Mac's.
         assert_eq!(pressed("cmd-q", true, false), None);
+        assert_eq!(pressed("cmd-k", true, true), Some(Shortcut::QuickActions));
+        assert_eq!(pressed("ctrl-k", false, true), Some(Shortcut::QuickActions));
     }
 
     #[test]

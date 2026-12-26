@@ -36,7 +36,7 @@ pub fn shimmer_opacity(phase: f32) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SkeletonKind {
-    Card,
+    Card(Pixels),
     Row,
     Text(Pixels),
     Shelf(usize),
@@ -54,7 +54,12 @@ pub struct Skeleton {
 impl Skeleton {
     /// An artwork square with a title and a subtitle line under it, at [`Size::CARD`].
     pub fn card() -> Self {
-        Self::of("skeleton-card", SkeletonKind::Card)
+        Self::card_at(Size::CARD)
+    }
+
+    /// The same placeholder at the current workspace's card size.
+    pub fn card_at(size: Pixels) -> Self {
+        Self::of("skeleton-card", SkeletonKind::Card(size))
     }
 
     /// A list row: artwork at [`Size::ROW_ARTWORK`] and two text lines, [`Size::ROW_HEIGHT`] high.
@@ -100,22 +105,22 @@ fn bar(width: Pixels, height: Pixels, theme: &Theme) -> gpui::Div {
         .bg(theme.colors.fill)
 }
 
-fn card_blocks(theme: &Theme) -> gpui::Div {
+fn card_blocks(size: Pixels, theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .flex_none()
         .gap(Space::CARD_STACK_GAP)
-        .w(Size::CARD)
+        .w(size)
         .child(
             div()
-                .size(Size::CARD)
+                .size(size)
                 .flex_none()
                 .rounded(Radius::ARTWORK)
                 .bg(theme.colors.fill),
         )
-        .child(bar(Size::CARD * 0.8, px(14.), theme))
-        .child(bar(Size::CARD * 0.5, px(12.), theme))
+        .child(bar(size * 0.8, px(14.), theme))
+        .child(bar(size * 0.5, px(12.), theme))
 }
 
 fn row_blocks(theme: &Theme) -> gpui::Div {
@@ -147,7 +152,7 @@ impl RenderOnce for Skeleton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let body: AnyElement = match self.kind {
-            SkeletonKind::Card => card_blocks(&theme).into_any_element(),
+            SkeletonKind::Card(size) => card_blocks(size, &theme).into_any_element(),
             SkeletonKind::Row => row_blocks(&theme).into_any_element(),
             SkeletonKind::Text(width) => bar(width, px(14.), &theme).into_any_element(),
             SkeletonKind::Cover(size) => div()
@@ -165,7 +170,7 @@ impl RenderOnce for Skeleton {
                     div()
                         .flex()
                         .gap(Space::CARD_GAP)
-                        .children((0..count).map(|_| card_blocks(&theme))),
+                        .children((0..count).map(|_| card_blocks(Size::CARD, &theme))),
                 )
                 .into_any_element(),
         };
