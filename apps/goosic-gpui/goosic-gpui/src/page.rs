@@ -21,7 +21,7 @@ use gpui::{
     ScrollHandle, SharedString, Window,
 };
 
-use crate::artwork::{keep_track_picture_whole, pixels_for, sized_artwork_url};
+use crate::artwork::{pixels_for, sized_artwork_url, track_picture};
 use crate::bleed::Bleed;
 use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
@@ -184,8 +184,12 @@ pub(crate) fn track_cover_source(
     size: Pixels,
     scale: f32,
 ) -> Artwork {
-    let whole = url.is_some_and(|url| keep_track_picture_whole(url, video));
-    let art = cover(url, size, scale);
+    let Some((sized, whole)) =
+        url.and_then(|raw| track_picture(raw, pixels_for(size.into(), scale), video))
+    else {
+        return Artwork::Empty;
+    };
+    let art = Artwork::Image(sized.into());
     if whole {
         art.keep_whole()
     } else {

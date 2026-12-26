@@ -20,7 +20,7 @@ use futures::future::BoxFuture;
 use http_client::{http, AsyncBody, HttpClient, Response, Url};
 use ureq::config::Config;
 
-use goosic_shell_support::artwork::{is_allowed, MAX_BYTES, MAX_CONCURRENT_FETCHES};
+use goosic_shell_support::artwork::{is_allowed_parsed, MAX_BYTES, MAX_CONCURRENT_FETCHES};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = "Goosic";
@@ -90,14 +90,16 @@ pub fn synthetic_artwork_client() -> (
 /// Whether `raw` may be requested at all: https, no credentials in the URL, the default port,
 /// and a host the shared artwork rule allows (matched on a label boundary).
 pub fn is_fetchable(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.username().is_empty()
+    fetchable_url(raw).is_some()
+}
+
+fn fetchable_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    let allowed = url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-        && is_allowed(raw)
+        && is_allowed_parsed(&url);
+    allowed.then_some(url)
 }
 
 /// The pixel edge to ask for: logical size times the display scale, rounded up.
@@ -118,12 +120,15 @@ pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     if !is_fetchable(url) {
         return None;
     }
-    let edge = BUCKETS
+    Some(with_size(url, bucket(pixels)))
+}
+
+fn bucket(pixels: u32) -> u32 {
+    BUCKETS
         .iter()
         .copied()
         .find(|bucket| *bucket >= pixels)
-        .unwrap_or(BUCKETS[BUCKETS.len() - 1]);
-    Some(with_size(url, edge))
+        .unwrap_or(BUCKETS[BUCKETS.len() - 1])
 }
 
 /// The same picture asked for as a square as high as it is, and no higher than 1080. Its `p` has
@@ -176,20 +181,15 @@ fn bucket_dimensions((width, height): (u64, u64), edge: u32) -> (u32, u32) {
 /// a source with rectangular size tokens, or a known YouTube video-frame URL remains
 /// whole. Playlist/watch rows may label a video as Song; this is only a display hint,
 /// never a change to its kind, metadata, or official artwork source.
-pub fn keep_track_picture_whole(url: &str, video: bool) -> bool {
-    if !is_fetchable(url) {
-        return false;
-    }
-    if video || explicit_dimensions(url).is_some_and(|(w, h)| w != h) {
-        return true;
-    }
-    let Ok(parsed) = Url::parse(url) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    video_frame_path(host, parsed.path())
+pub fn track_picture(raw: &str, pixels: u32, video: bool) -> Option<(String, bool)> {
+    let parsed = fetchable_url(raw)?;
+    let whole = video
+        || explicit_dimensions(raw).is_some_and(|(w, h)| w != h)
+        || parsed
+            .host_str()
+            .is_some_and(|host| video_frame_path(host, parsed.path()));
+    // Rewriting and cache keys use the caller's original spelling, not a normalized URL.
+    Some((with_size(raw, bucket(pixels)), whole))
 }
 
 fn video_frame_path(host: &str, path: &str) -> bool {
@@ -326,9 +326,7 @@ impl Default for AnonymousImageClient {
 fn fetch(agent: &ureq::Agent, first: String) -> Result<(u16, Vec<u8>)> {
     let mut target = first;
     for _ in 0..=MAX_REDIRECTS {
-        if !is_fetchable(&target) {
-            return Err(anyhow!("artwork: refused host"));
-        }
+        let parsed = fetchable_url(&target).ok_or_else(|| anyhow!("artwork: refused host"))?;
         let mut request = agent.get(&target);
         for (name, value) in request_headers() {
             request = request.header(name, value);
@@ -342,7 +340,7 @@ fn fetch(agent: &ureq::Agent, first: String) -> Result<(u16, Vec<u8>)> {
                 .headers()
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| Url::parse(&target).ok()?.join(value).ok())
+                .and_then(|value| parsed.join(value).ok())
                 .ok_or_else(|| anyhow!("artwork: fetch failed"))?;
             target = next.to_string();
             continue;
@@ -413,6 +411,116 @@ pub fn install(cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keep_track_picture_whole(raw: &str, video: bool) -> bool {
+        track_picture(raw, 320, video).is_some_and(|(_, whole)| whole)
+    }
+
+    // Independent pre-optimization decision model. No HTTP requests are made.
+    fn reference(raw: &str, pixels: u32, video: bool) -> Option<(String, bool)> {
+        let parsed = Url::parse(raw).ok()?;
+        let host = parsed.host_str()?.to_ascii_lowercase();
+        let allowed = goosic_shell_support::artwork::ALLOWED_HOST_SUFFIXES
+            .iter()
+            .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.port().is_some()
+            || !allowed
+        {
+            return None;
+        }
+        let edge = BUCKETS
+            .iter()
+            .copied()
+            .find(|size| *size >= pixels)
+            .unwrap_or(1440);
+        Some((
+            with_size(raw, edge),
+            video
+                || explicit_dimensions(raw).is_some_and(|(w, h)| w != h)
+                || video_frame_path(&host, parsed.path()),
+        ))
+    }
+
+    #[test]
+    fn parsed_artwork_keeps_identical_request_fit_and_redirect_decisions() {
+        for scheme in ["http", "https", "HTTPS", "ftp"] {
+            for authority in [
+                "i.ytimg.com",
+                "YTIMG.COM",
+                "lh3.googleusercontent.com",
+                "gstatic.com",
+                "img.youtube.com",
+                "ggpht.com",
+                "ytimg.com.",
+                "xytimg.com",
+                "ytimg.com.invalid",
+                "localhost",
+                "xn--exmple-cua.invalid",
+                "",
+            ] {
+                for credentials in ["", "name@", "name:word@"] {
+                    for port in ["", ":443", ":447"] {
+                        for tail in [
+                            "/a",
+                            "/vi/synthetic/frame",
+                            "/vi_webp/synthetic/frame",
+                            "/art=w720-h480-p",
+                            "/art=w12-h0",
+                            "/art=s120-p?x=%2F",
+                            "/a#fragment",
+                        ] {
+                            let raw = format!("{scheme}://{credentials}{authority}{port}{tail}");
+                            for px in [0, 120, 121, 301, 720, u32::MAX] {
+                                for video in [true, false] {
+                                    let expected = reference(&raw, px, video);
+                                    assert_eq!(track_picture(&raw, px, video), expected);
+                                    assert_eq!(
+                                        sized_artwork_url(&raw, px),
+                                        expected.map(|(s, _)| s)
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for raw in [
+            "https://i.ytimg.com/vi/synthetic/a?x=1",
+            "HTTPS://GGPhT.com/a/b",
+            "https://gstatic.com:443/hi",
+            "https://lh3.googleusercontent.com/t",
+        ] {
+            let parsed = fetchable_url(raw).unwrap();
+            for dest in [
+                "next",
+                "./other",
+                "../parent",
+                "?x=2",
+                "#frag",
+                "/new",
+                "//localhost/t",
+                "https://static.gstatic.com/img",
+                "http://ytimg.com/a",
+                "https://img.ytimg.com:91/a",
+                "https://account@ggpht.com/img",
+                "http://[",
+            ] {
+                let pre = Url::parse(raw).unwrap().join(dest).ok();
+                let new = parsed.join(dest).ok();
+                assert_eq!(pre, new);
+                if let Some(next) = new {
+                    assert_eq!(
+                        is_fetchable(next.as_str()),
+                        reference(next.as_str(), 320, false).is_some()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_a_picture_the_host_crops_is_asked_for_as_a_square() {
