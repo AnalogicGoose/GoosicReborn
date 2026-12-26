@@ -14,6 +14,19 @@ const EDGE: gpui::Pixels = px(5.);
 /// The band that moves the window: drag it, or double-click it for what the system does with a
 /// title bar. It takes the clicks meant for whatever has scrolled beneath it.
 pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    drags(id, window, cx).on_click(|event, window, _| {
+        if event.click_count() == 2 {
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else if !cfg!(target_os = "windows") {
+                window.zoom_window();
+            }
+        }
+    })
+}
+
+/// The same with nothing for a double click, for a place that does not look like a title bar.
+pub fn drags(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id = id.into();
     let pressed = window.use_keyed_state((id.clone(), "pressed"), cx, |_, _| false);
     let (down, up, moved) = (pressed.clone(), pressed.clone(), pressed);
@@ -39,15 +52,6 @@ pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) ->
                 moved.update(cx, |pressed, _| *pressed = false);
                 if event.dragging() {
                     window.start_window_move();
-                }
-            }
-        })
-        .on_click(|event, window, _| {
-            if event.click_count() == 2 {
-                if cfg!(target_os = "macos") {
-                    window.titlebar_double_click();
-                } else if !cfg!(target_os = "windows") {
-                    window.zoom_window();
                 }
             }
         })

@@ -413,7 +413,7 @@ impl Session {
             let _ = session.update(cx, |session, cx| session.choose_from_mini(choice, cx));
         });
 
-        let mini_size = gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT);
+        let mini_size = crate::mini_player::opening_size(Preferences::get(cx).mini_large_artwork);
         let bounds = if let Some(area) = anchor {
             let at = gpui::point(
                 area.right() - mini_size.width - Space::XL,
@@ -898,6 +898,10 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
         window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
         kind: WindowKind::Floating,
+        // Its band moves it (`frame::drag_band`). AppKit would hold back every press on the controls
+        // beside the window buttons, and take one that slipped, or the volume's slider, for a drag
+        // of the title bar.
+        app_owns_titlebar_drag: true,
         window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     }

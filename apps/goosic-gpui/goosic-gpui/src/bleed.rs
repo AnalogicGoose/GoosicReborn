@@ -47,6 +47,24 @@ pub enum Cut {
     Sheet,
     /// Nothing: a portrait, drawn as a circle.
     Circle,
+    /// Nothing either, until something is to be read over its foot, which then goes out of focus
+    /// (`melting`): the mini player's cover, a square from edge to edge.
+    Melt,
+}
+
+/// How much of the colours lies over what is above them, down the window: none of them at `from`,
+/// and `most` of them from `to` on. Both are parts of its height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Veil {
+    pub from: f32,
+    pub to: f32,
+    pub most: f32,
+}
+
+impl Veil {
+    fn at(self, down: f32) -> f32 {
+        self.most * smooth((down - self.from) / (self.to - self.from).max(f32::EPSILON))
+    }
 }
 
 /// What is around the picture in its copy, in the copy's pixels.
@@ -63,6 +81,8 @@ struct Pictures {
     colors: Texture,
     /// The one colour a page takes from it.
     tint: Option<Hsla>,
+    /// Its foot out of focus, for [`Cut::Melt`].
+    melted: Option<Arc<RenderImage>>,
 }
 
 struct Field {
@@ -71,6 +91,7 @@ struct Field {
     scene: Scene,
     part: f32,
     cover_id: gpui::ImageId,
+    veil: Option<Veil>,
 }
 
 #[derive(Default)]
@@ -88,6 +109,20 @@ pub struct Bleed {
     attempt: Attempt,
     /// The colours as last made, and when. A page that fades between two keeps both.
     fields: [Option<Field>; 2],
+}
+
+/// What stands on a cover or its colours is always white on dark. Everything else is as it was.
+pub fn over_colours(outer: &Theme) -> Theme {
+    let mut theme = Theme::new(true);
+    theme.glass_tint = outer.glass_tint;
+    theme.reduce_motion = outer.reduce_motion;
+    theme.reduce_transparency = outer.reduce_transparency;
+    theme.performance = outer.performance;
+    theme.increase_contrast = outer.increase_contrast;
+    // Over a picture grey is lost; white that lets a little of it through is not.
+    theme.colors.text_secondary = gpui::white().opacity(0.74);
+    theme.colors.text_tertiary = gpui::white().opacity(0.55);
+    theme
 }
 
 impl Bleed {
@@ -194,7 +229,7 @@ impl Bleed {
             // A size is a square, which would crop a banner.
             Cut::Foot => is_fetchable(url).then(|| url.to_owned()),
             Cut::Edges | Cut::Circle => sized_artwork_url(url, LONGEST),
-            Cut::Whole => sized_artwork_url(url, LONGEST_ON_PAGE),
+            Cut::Whole | Cut::Melt => sized_artwork_url(url, LONGEST_ON_PAGE),
             // Bundled: see `show_bundled`.
             Cut::Sheet => None,
         });
@@ -350,6 +385,19 @@ impl Bleed {
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
+        self.make_veiled(at, scene, None, moving, window, cx);
+    }
+
+    /// The same colours, which let what is under them through as `veil` says.
+    pub fn make_veiled(
+        &mut self,
+        at: usize,
+        scene: Scene,
+        veil: Option<Veil>,
+        moving: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
         if !self.has_motion() {
             return self.forget_fields(window, cx);
         }
@@ -368,7 +416,7 @@ impl Bleed {
             .as_ref()
             .filter(|held| held.cover_id == cover_id)
         {
-            let same = held.scene == scene && held.part == part;
+            let same = held.scene == scene && held.part == part && held.veil == veil;
             if same || held.made.elapsed() < FIELD_FRAME {
                 if !same && !moving {
                     window.request_animation_frame();
@@ -378,13 +426,21 @@ impl Bleed {
         }
         let rows = (FIELD as f64 * scene.height / scene.width.max(1.)).round();
         let rows = (rows as usize).clamp(16, FIELD * 2);
-        let pixels = compose(
+        let mut pixels = compose(
             now.map(|held| &held.colors),
             before.map(|held| &held.colors),
             part,
             scene,
             (FIELD, rows),
         );
+        if let Some(veil) = veil {
+            for (row, pixels) in pixels.chunks_exact_mut(FIELD * 4).enumerate() {
+                let covers = veil.at((row as f32 + 0.5) / rows as f32);
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel[3] = (f32::from(pixel[3]) * covers).round() as u8;
+                }
+            }
+        }
         let Some(mut picture) = image::RgbaImage::from_raw(FIELD as u32, rows as u32, pixels)
         else {
             return;
@@ -400,10 +456,30 @@ impl Bleed {
             cover_id,
             scene,
             part,
+            veil,
         };
         if let Some(old) = self.fields[at].replace(field) {
             cx.drop_image(old.picture, Some(window));
         }
+    }
+
+    /// The colours [`Self::make_veiled`] last made, over all of a parent whose corners are `corner`
+    /// round. GPUI clips to rectangles alone, so there the corners are the picture's own.
+    pub fn veiled(&self, at: usize, corner: Pixels) -> Option<AnyElement> {
+        if corner <= gpui::px(0.) || !self.has_motion() {
+            return self.made(at);
+        }
+        let picture = &self.fields[at].as_ref()?.picture;
+        Some(
+            img(picture.clone())
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .rounded(corner)
+                .into_any_element(),
+        )
     }
 
     /// The colours [`Self::make`] last made, over all of their parent.
@@ -465,6 +541,64 @@ impl Bleed {
         )
     }
 
+    /// A [`Cut::Melt`] picture over all of the space, with its foot `melted` of the way out of
+    /// focus. The corners are the space's.
+    pub fn melting(
+        &self,
+        (width, height): (Pixels, Pixels),
+        corners: gpui::Corners<Pixels>,
+        melted: f32,
+    ) -> AnyElement {
+        let side = width.max(height);
+        let draw = |picture: &Arc<RenderImage>, shown: f32| {
+            img(picture.clone())
+                .absolute()
+                .left((width - side) / 2.)
+                .top((height - side) / 2.)
+                .size(side)
+                .object_fit(ObjectFit::Fill)
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
+                .opacity(shown)
+        };
+        let both = |pictures: &Pictures, shown: f32| {
+            let foot = pictures.melted.as_ref().filter(|_| melted > 0.);
+            [
+                Some(draw(&pictures.cover, shown)),
+                foot.map(|foot| draw(foot, shown * melted)),
+            ]
+            .into_iter()
+            .flatten()
+        };
+        let held = !self.attempt.failed();
+        // The next comes in over the last, which only fades when nothing follows it.
+        let leaving = if self.now.is_none() && self.url.is_none() {
+            1. - self.part
+        } else {
+            1.
+        };
+        div()
+            .relative()
+            .w(width)
+            .h(height)
+            .overflow_hidden()
+            .children(
+                self.before
+                    .iter()
+                    .filter(|_| held)
+                    .flat_map(|old| both(old, leaving)),
+            )
+            .children(
+                self.now
+                    .iter()
+                    .filter(|_| held)
+                    .flat_map(|new| both(new, self.part)),
+            )
+            .into_any_element()
+    }
+
     /// The picture as large as fits the space, with what carries on past its edges lying outside it.
     /// The outgoing picture keeps its proportions even when the next has a different shape.
     pub fn picture(&self, (width, height): (Pixels, Pixels)) -> AnyElement {
@@ -505,6 +639,9 @@ impl Bleed {
 fn release(pictures: Option<Pictures>, window: &mut Window, cx: &mut gpui::App) {
     if let Some(pictures) = pictures {
         cx.drop_image(pictures.cover, Some(window));
+        if let Some(melted) = pictures.melted {
+            cx.drop_image(melted, Some(window));
+        }
     }
 }
 
@@ -550,7 +687,16 @@ fn bake(cover: &RenderImage, cut: Cut) -> Option<(Pictures, f64)> {
             carried(&picture, around)
         }
         Cut::Circle => bounded(pixels, wide, tall, LONGEST)?,
+        Cut::Melt => {
+            let picture = bounded(pixels, wide, tall, LONGEST_ON_PAGE)?;
+            // A video's picture is wider than it is high.
+            let side = picture.width().min(picture.height());
+            let (left, top) = ((picture.width() - side) / 2, (picture.height() - side) / 2);
+            image::imageops::crop_imm(&picture, left, top, side, side).to_image()
+        }
     };
+    let melted = (cut == Cut::Melt)
+        .then(|| Arc::new(RenderImage::new(vec![image::Frame::new(melted(&picture))])));
     let cover = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
     Some((
         Pictures {
@@ -558,6 +704,7 @@ fn bake(cover: &RenderImage, cut: Cut) -> Option<(Pictures, f64)> {
             around,
             colors,
             tint,
+            melted,
         },
         aspect,
     ))
@@ -604,15 +751,11 @@ const SOFTEST: u32 = 12;
 /// edge alone would be stripes; as fast as a mirror would, a sleeve's frame or a face shows twice.
 const DRAWN_OUT: i64 = 6;
 
-/// The whole picture, untouched, with its edges carried on into the space `around` it. What is
-/// there is the outermost part of the picture, drawn out, so that nothing breaks off at the edge.
-/// It goes out of focus at once and then fades away.
-fn carried(picture: &image::RgbaImage, around: Around) -> image::RgbaImage {
+/// Copies of a picture, each half the last and as much softer. The first is made in one step, however
+/// large the picture, because none of it is ever seen sharp.
+fn softened(picture: &image::RgbaImage) -> Vec<image::RgbaImage> {
     use image::imageops::{blur, resize, FilterType::Triangle};
 
-    let (width, height) = picture.dimensions();
-    // Each copy is half the last and as much softer. The first is made in one step, however large the
-    // picture, because none of it is ever seen sharp.
     let mut copies = vec![blur(&reduced(picture), 1.)];
     while let Some(last) = copies
         .last()
@@ -624,6 +767,61 @@ fn carried(picture: &image::RgbaImage, around: Around) -> image::RgbaImage {
             1.,
         ));
     }
+    copies
+}
+
+/// Where a cover that has something to be read over its foot begins to lose its detail, and where
+/// it has lost it, as parts of its height.
+const MELTS: (f32, f32) = (0.16, 0.5);
+/// Where its head, which has buttons on it, stops being dimmed for them, in the same parts.
+const DIMMED_HEAD: (f32, f32) = (0.17, 0.34);
+/// The most light the melted foot has, of 255. White stands out from it by four and a half to one,
+/// whatever the cover, and dark covers keep the light they have.
+const MELTED_LIGHT: f32 = 112.;
+
+/// The foot of a cover for white words: further and further out of focus on the way down, and no
+/// lighter than they can be read on. The head keeps its detail, and is held to the same light.
+fn melted(picture: &image::RgbaImage) -> image::RgbaImage {
+    let copies = softened(picture);
+    let (width, height) = picture.dimensions();
+    let mut out = image::RgbaImage::new(width, height);
+    let last = (copies.len() - 1) as f32;
+    let across = width as usize * 4;
+    for (y, row) in out.chunks_exact_mut(across).enumerate() {
+        let down = (y as f32 + 0.5) / height as f32;
+        let along = (down - MELTS.0) / (MELTS.1 - MELTS.0);
+        let head = 1. - smooth((down - DIMMED_HEAD.0) / (DIMMED_HEAD.1 - DIMMED_HEAD.0));
+        let part = smooth(along);
+        // It takes over from the sharp cover while it still looks like it.
+        let covers = smooth(along * 2.4).max(head);
+        let dims = part.max(head);
+        let softness = part * last * 0.85;
+        let level = softness as usize;
+        let between_copies = softness - level as f32;
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let place = ((x as f32 + 0.5) / width as f32, down);
+            let sharper = between(&copies[level], place);
+            let softer = between(&copies[(level + 1).min(copies.len() - 1)], place);
+            let color: [f32; 3] =
+                std::array::from_fn(|i| sharper[i] + (softer[i] - sharper[i]) * between_copies);
+            let light = color[0] * 0.0722 + color[1] * 0.7152 + color[2] * 0.2126;
+            let held = (MELTED_LIGHT / light.max(1.)).min(0.9);
+            let light = 1. + (held - 1.) * dims;
+            for (channel, color) in pixel.iter_mut().zip(color) {
+                *channel = (color * light).round().clamp(0., 255.) as u8;
+            }
+            pixel[3] = (covers * 255.).round() as u8;
+        }
+    }
+    out
+}
+
+/// The whole picture, untouched, with its edges carried on into the space `around` it. What is
+/// there is the outermost part of the picture, drawn out, so that nothing breaks off at the edge.
+/// It goes out of focus at once and then fades away.
+fn carried(picture: &image::RgbaImage, around: Around) -> image::RgbaImage {
+    let (width, height) = picture.dimensions();
+    let copies = softened(picture);
     // How far outside, as a part of the space there, and the place inside whose colour it has.
     let fold = |at: u32, before: u32, size: u32, after: u32| {
         let at = i64::from(at) - i64::from(before);
@@ -1135,5 +1333,33 @@ mod tests {
             assert_eq!(width.min(height), 608);
             assert_eq!(out.len(), (width * height * 4) as usize);
         }
+    }
+
+    #[test]
+    fn a_melted_cover_is_dark_enough_for_white_words_at_its_foot_and_buttons_at_its_head() {
+        for light in [0, 128, 255] {
+            let cover =
+                image::RgbaImage::from_pixel(300, 300, image::Rgba([light, light, light, 255]));
+            let foot = melted(&cover);
+            // The buttons end at 46 of the 320 points a cover is high when the player opens.
+            for y in (0..46).chain(150..300) {
+                let pixel = foot.get_pixel(150, y).0;
+                assert_eq!(pixel[3], 255, "at {y}");
+                assert!(f32::from(pixel[1]) <= MELTED_LIGHT + 1., "{light} at {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_veil_lets_the_cover_through_and_then_covers_it() {
+        let veil = Veil {
+            from: 0.4,
+            to: 0.8,
+            most: 0.5,
+        };
+        assert_eq!(veil.at(0.), 0.);
+        assert_eq!(veil.at(0.4), 0.);
+        assert_eq!(veil.at(0.9), 0.5);
+        assert!(veil.at(0.6) > 0. && veil.at(0.6) < 0.5);
     }
 }

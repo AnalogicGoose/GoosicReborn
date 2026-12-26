@@ -697,7 +697,7 @@ opening smoothness. Include a track change with the player closed and check that
 animation stops after minimising or turning on Reduce Motion, and that pausing holds the
 backdrop where it is and resuming carries on without a jump.
 
-The mini player is Music's mini player: a small card that floats above other windows, 320 points
+The Mac app's mini player is Music's mini player: a small card that floats above other windows, 320 points
 wide and 154 tall at rest. It is not the full player squeezed down, and it has no title band and
 no "Back to Goosic" button. The top of the card shows a 40-point cover with the title and the
 "Artist — Album" line beside it; below them sit a thin timeline with elapsed and remaining times,
@@ -1011,7 +1011,7 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
   the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
   leaves it.
-- **Mini player:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
+- **Mini player, small card:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
   Pointing at it swaps the song's name for its controls, and Lyrics or Up Next opens under it.
   The card is see-through. Where the desktop behind it is blurred (macOS, Windows, and KDE Plasma on
   Wayland) a dark or light tint covers 0.58 of it. Other Linux desktops with a compositor cannot
@@ -1023,6 +1023,21 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
   and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
   desktop that frames the window itself keeps its own buttons.
+- **Mini player, large artwork:** how the mini player opens, until Hide Large Artwork in its menu
+  brings back the 320 by 154 card. The choice is kept, and Show Large Artwork undoes it. At rest the
+  window is the cover alone, 320 by 320. Pointing at it melts the cover's foot out of focus under
+  the title, timeline and transport, and Goosic's moving artwork colours come up over it, as in the
+  full player. The melted parts are held to a light of 112 of 255, whatever the cover, so white
+  words and buttons can be read on them. Lyrics and Up Next open under the cover, on the same
+  colours with no edge between, and Up Next begins with its Autoplay switch. The buttons are
+  glass over the artwork on every system: AppKit's on macOS 26 and later, SparkGlass elsewhere.
+  On the see-through card only AppKit's can be, because SparkGlass cannot bend the desktop, so the
+  others have a tint there. Reduce transparency and Performance mode apply to both forms.
+- **Mini player, volume:** the speaker shows the slider and hides it. It never mutes; only the
+  slider, the keyboard and the menu's Mute change the sound.
+- **Mini player, menu:** More and a right click open the menu in a window of its own, which may
+  reach past the player's edges and stays on the screen. Escape, a press elsewhere, or leaving
+  Goosic closes it. Where a desktop gives it no such window it opens inside the player.
 - **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
   the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
   Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could

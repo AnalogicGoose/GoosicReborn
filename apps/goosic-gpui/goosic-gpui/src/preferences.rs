@@ -77,6 +77,10 @@ fn default_close_to_tray() -> bool {
     true
 }
 
+fn default_mini_large_artwork() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
@@ -102,6 +106,9 @@ pub struct Preferences {
     /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    /// The mini player is a large cover with its controls over it, and not the small card.
+    #[serde(default = "default_mini_large_artwork")]
+    pub mini_large_artwork: bool,
     /// The last packaged version whose What's New dialog the listener has seen.
     pub last_seen_version: Option<String>,
     /// The last year whose Christmas greeting opened by itself.
@@ -123,6 +130,7 @@ impl Default for Preferences {
             debug_mode: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
+            mini_large_artwork: default_mini_large_artwork(),
             last_seen_version: None,
             greeted_christmas: None,
         }
@@ -456,6 +464,7 @@ mod tests {
                 debug_mode: true,
                 discord_status: true,
                 close_to_tray: false,
+                mini_large_artwork: true,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),
             }

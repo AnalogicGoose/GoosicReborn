@@ -5,21 +5,26 @@
 //! in the same place. Each window holds one [`Menus`].
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use goosic_gpui::state::{PageRow, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
-use goosic_gpui_kit::{Icon, Menu, MenuItem};
+use goosic_gpui_kit::{Icon, Menu, MenuItem, Theme};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::EntityReference;
 use goosic_shell_support::track_order::TrackOrder;
+use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
 use gpui::{
-    canvas, div, prelude::*, App, ClipboardItem, Context, Div, Entity, FocusHandle, HitboxBehavior,
-    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, Window,
+    canvas, div, prelude::*, px, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Div, Entity,
+    FocusHandle, HitboxBehavior, LongPressEvent, MouseButton, Pixels, Point, Subscription,
+    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions,
 };
 
 use crate::dialog::Ask;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
+use crate::preferences::Preferences;
 
 /// Where a song was pressed, for what only makes sense there.
 #[derive(Clone)]
@@ -79,7 +84,17 @@ pub struct Menus {
     keyboard: FocusHandle,
     /// Where the keyboard was, to go back to.
     focus: Option<FocusHandle>,
+    /// The mini player's menu has a window of its own, which can reach past the mini player's edge.
+    apart: Option<Apart>,
+    /// The system would not open one, and the menu is drawn in the mini player's window.
+    inside: bool,
     _state: Subscription,
+}
+
+struct Apart {
+    window: WindowHandle<MenuWindow>,
+    /// Which menu it is for (`Menus::opened`).
+    of: usize,
 }
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -195,6 +210,8 @@ impl Menus {
             next: None,
             keyboard: cx.focus_handle(),
             focus: None,
+            apart: None,
+            inside: false,
             _state: changed,
         }
     }
@@ -214,7 +231,7 @@ impl Menus {
         kind: Kind,
         at: Point<Pixels>,
         above: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let kind = match kind {
@@ -262,7 +279,168 @@ impl Menus {
             player_song,
         });
         self.opened += 1;
+        if self.mini {
+            self.open_apart(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Opens the menu in a window of its own, over the mini player's `window`.
+    fn open_apart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_apart(cx);
+        self.inside = false;
+        let theme = cx.global::<Theme>().clone();
+        let Some((open, size)) = self.open.as_ref().and_then(|open| {
+            let size = self.build(open, cx)?.size(window, &theme);
+            Some((open, size))
+        }) else {
+            return;
+        };
+        // Its shadow and round corners need a desktop that mixes windows.
+        let clear = crate::mini_player::shows_through(window, &theme);
+        let margin = if clear { SHADOW } else { px(0.) };
+        let owner = window.window_handle();
+        let screen = window.display(cx);
+        let room = screen.as_ref().map(|screen| screen.visible_bounds());
+        let corner = window.bounds().origin + open.at;
+        let menu = placed(corner, open.above, size, room);
+        let bounds = menu.dilate(margin);
+        let of = self.opened;
+        // Wayland places a window only beside another. Everywhere else it has a place of its own.
+        let at = menu.origin - window.bounds().origin;
+        let beside = WindowKind::AnchoredPopup(PopupOptions {
+            parent: owner,
+            anchor_rect: Bounds::new(at, gpui::size(px(1.), px(1.))),
+            anchor: PopupAnchor::TopLeft,
+            gravity: PopupGravity::BottomRight,
+            constraint_adjustment: PopupConstraintAdjustment::SLIDE_X
+                | PopupConstraintAdjustment::SLIDE_Y,
+            offset: gpui::point(-margin, -margin),
+            grab: false,
+        });
+        let kinds = cfg!(target_os = "linux")
+            .then_some(beside)
+            .into_iter()
+            .chain([WindowKind::PopUp]);
+        let screen = screen.map(|screen| screen.id());
+        cx.spawn_in(window, async move |menus, cx| {
+            for kind in kinds {
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    kind,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    display_id: screen,
+                    app_id: Some(crate::session::APP_ID.into()),
+                    window_background: if clear {
+                        WindowBackgroundAppearance::Transparent
+                    } else {
+                        WindowBackgroundAppearance::Opaque
+                    },
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    ..Default::default()
+                };
+                let shown = menus.clone();
+                let opening = cx.update(|_, cx| {
+                    cx.open_window(options, move |window, cx| {
+                        cx.new(|cx| MenuWindow::new(shown, owner, (size, margin), window, cx))
+                    })
+                });
+                let Ok(opening) = opening else { return };
+                match opening.await {
+                    Ok(window) => {
+                        let kept = menus.update(cx, |menus, cx| {
+                            // Closed, or replaced, while it was opening.
+                            let wanted = menus.opened == of && menus.open.is_some();
+                            if wanted {
+                                menus.apart = Some(Apart { window, of });
+                                cx.notify();
+                            }
+                            wanted
+                        });
+                        if !kept.unwrap_or_default() {
+                            let _ = window.update(cx, |_, window, _| window.remove_window());
+                        }
+                        return;
+                    }
+                    Err(error) => log::info!("a menu got no window of its own: {error}"),
+                }
+            }
+            let _ = menus.update(cx, |menus, cx| {
+                menus.inside = menus.opened == of;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_apart(&mut self, cx: &mut App) {
+        if let Some(apart) = self.apart.take() {
+            // It may be the one that asks.
+            cx.defer(move |cx| {
+                let _ = apart
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    /// Closes the mini player's menu for a press outside it, and says whether one was open.
+    pub fn leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.inside || self.open.is_none() {
+            return false;
+        }
+        self.close_apart(cx);
+        (self.open, self.next, self.focus) = (None, None, None);
+        // One that is still opening is not for this any more.
+        self.opened += 1;
+        cx.notify();
+        true
+    }
+
+    /// Closes it once neither its window nor the mini player's `window` is the one in use.
+    pub fn leave_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(of) = self.apart.as_ref().map(|apart| apart.of) else {
+            return;
+        };
+        cx.spawn_in(window, async move |menus, cx| {
+            // One of them hands over to the other in two steps.
+            cx.background_executor().timer(HANDOVER).await;
+            let _ = menus.update_in(cx, |menus, window, cx| {
+                let Some(apart) = menus.apart.as_ref().filter(|apart| apart.of == of) else {
+                    return;
+                };
+                let used = window.is_window_active()
+                    || apart
+                        .window
+                        .update(cx, |_, window, _| window.is_window_active())
+                        .unwrap_or_default();
+                if !used {
+                    menus.leave(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Gives a key pressed in the mini player to its menu, where the menu's window cannot have the
+    /// keyboard (X11, Wayland), and says whether it was for the menu.
+    pub fn hear(&self, key: &gpui::Keystroke, cx: &mut App) -> bool {
+        let Some(apart) = self.apart.as_ref().filter(|_| self.open.is_some()) else {
+            return false;
+        };
+        if key.modifiers.modified()
+            || !matches!(key.key.as_str(), "up" | "down" | "enter" | "escape")
+        {
+            return false;
+        }
+        let (menu, key) = (AnyWindowHandle::from(apart.window), key.clone());
+        cx.defer(move |cx| {
+            let _ = menu.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx));
+        });
+        true
     }
 
     /// A dialog opened by a menu item must return to the menu's original trigger, not to the
@@ -277,11 +455,16 @@ impl Menus {
 
     fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.open.take();
+        self.close_apart(cx);
         // A choice that gave the keyboard to something else, as the full player does, has moved on
         // from where it was.
         let kept = self.keyboard.is_focused(window);
         if let (Some(kind), Some(was)) = (self.next.take(), was) {
             self.open = Some(Open { kind, ..was });
+            if self.mini && !self.inside {
+                self.opened += 1;
+                self.open_apart(window, cx);
+            }
         } else if let Some(focus) = self.focus.take().filter(|_| kept) {
             window.focus(&focus, cx);
         }
@@ -787,6 +970,21 @@ impl Menus {
                 panel(|| Choice::ImportLyrics),
             ));
         }
+        if self.mini {
+            let large = Preferences::get(cx).mini_large_artwork;
+            menu = menu.item(item(
+                "large-artwork",
+                if large {
+                    "Hide Large Artwork"
+                } else {
+                    "Show Large Artwork"
+                },
+                Icon::Albums,
+                Rc::new(move |_, cx| {
+                    Preferences::change(cx, |kept| kept.mini_large_artwork = !large)
+                }),
+            ));
+        }
         menu.item(
             item(
                 "quick-actions",
@@ -1185,7 +1383,8 @@ impl Menus {
 impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menus = cx.entity().downgrade();
-        let built = self.open.as_ref().and_then(|open| {
+        let here = self.open.as_ref().filter(|_| !self.mini || self.inside);
+        let built = here.and_then(|open| {
             let menu = self.build(open, cx)?;
             let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
@@ -1198,15 +1397,144 @@ impl Render for Menus {
     }
 }
 
+/// The room round a menu's window where its shadow falls.
+const SHADOW: Pixels = px(20.);
+/// How long one window of the two may take to hand over to the other.
+const HANDOVER: Duration = Duration::from_millis(80);
+/// What is left between a menu and the edge of the screen.
+const FROM_THE_EDGE: Pixels = px(6.);
+
+/// Where a menu of `size` goes on the screen when it opens at `corner`. It stays in `room`, what the
+/// screen has beside its bars, where the system says what that is.
+fn placed(
+    corner: Point<Pixels>,
+    above: bool,
+    size: gpui::Size<Pixels>,
+    room: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let mut at = corner;
+    if above {
+        at.y -= size.height;
+    }
+    let mut size = size;
+    if let Some(room) = room.filter(|room| room.size.width > size.width) {
+        let room = room.inset(FROM_THE_EDGE);
+        size.height = size.height.min(room.size.height);
+        at.x = at.x.min(room.right() - size.width).max(room.left());
+        at.y = at.y.min(room.bottom() - size.height).max(room.top());
+    }
+    Bounds::new(at, size)
+}
+
+/// The mini player's menu, in the window it has to itself.
+pub struct MenuWindow {
+    menus: WeakEntity<Menus>,
+    owner: AnyWindowHandle,
+    /// How large the menu was when the window was made for it, and the room round it.
+    fits: (gpui::Size<Pixels>, Pixels),
+    _subscriptions: [Subscription; 3],
+}
+
+impl MenuWindow {
+    fn new(
+        menus: WeakEntity<Menus>,
+        owner: AnyWindowHandle,
+        fits: (gpui::Size<Pixels>, Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        goosic_gpui_kit::set_see_through(window, true, cx);
+        let gone =
+            |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.remove_window();
+        let subscriptions = [
+            cx.observe_window_activation(window, |menu, window, cx| {
+                if !window.is_window_active() {
+                    menu.ask(cx, |menus, window, cx| menus.leave_with(window, cx));
+                }
+            }),
+            menus.upgrade().map_or_else(
+                || Subscription::new(|| {}),
+                |menus| cx.observe(&menus, |_, _, cx| cx.notify()),
+            ),
+            // The mini player was closed under it.
+            menus.upgrade().map_or_else(
+                || Subscription::new(|| {}),
+                |menus| {
+                    cx.observe_release_in(&menus, window, move |menu, _, window, cx| {
+                        gone(menu, window, cx)
+                    })
+                },
+            ),
+        ];
+        Self {
+            menus,
+            owner,
+            fits,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Asks something of the menus in the mini player's window.
+    fn ask(
+        &self,
+        cx: &mut App,
+        ask: impl FnOnce(&mut Menus, &mut Window, &mut Context<Menus>) + 'static,
+    ) {
+        let (menus, owner) = (self.menus.clone(), self.owner);
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, cx| {
+                let _ = menus.update(cx, |menus, cx| ask(menus, window, cx));
+            });
+        });
+    }
+}
+
+impl Render for MenuWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (size, margin) = self.fits;
+        let menu = self
+            .menus
+            .update(cx, |menus, cx| {
+                let menu = menus.build(menus.open.as_ref()?, cx)?;
+                Some(menu.track_focus(&menus.keyboard))
+            })
+            .ok()
+            .flatten();
+        // Playlists that arrive while they are looked at need more room.
+        if menu
+            .as_ref()
+            .is_some_and(|menu| menu.size(window, &theme) != size)
+        {
+            self.ask(cx, |menus, window, cx| {
+                menus.opened += 1;
+                menus.open_apart(window, cx);
+            });
+        }
+        let menus = self.menus.clone();
+        div()
+            .size_full()
+            .p(margin)
+            .font_family(".SystemUIFont")
+            .text_color(theme.colors.text_primary)
+            .when(margin == px(0.), |all| all.bg(theme.colors.background))
+            .children(menu.map(|menu| {
+                menu.apart(self.owner, margin)
+                    .on_dismiss(move |window, cx| {
+                        let _ = menus.update(cx, |menus, cx| menus.closed(window, cx));
+                    })
+            }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use goosic_gpui::state::Order;
     use goosic_gpui::web_host::protocol::{Change, Command, Engine, Event, OwnPlaylist};
-    use goosic_gpui_kit::Theme;
     use goosic_protocol::{
         AccountSummary, AccountsSnapshot, CatalogItem, CatalogItemKind, CatalogPage,
     };
-    use gpui::{point, px, TestAppContext, VisualTestContext};
+    use gpui::{point, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -1554,5 +1882,20 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn a_menu_with_its_own_window_stays_on_the_screen() {
+        let screen = Bounds::new(point(px(0.), px(25.)), gpui::size(px(1000.), px(700.)));
+        let size = gpui::size(px(200.), px(300.));
+        let at =
+            |x: f32, y: f32, above| placed(point(px(x), px(y)), above, size, Some(screen)).origin;
+        assert_eq!(at(100., 100., false), point(px(100.), px(100.)));
+        assert_eq!(at(100., 500., true), point(px(100.), px(200.)));
+        assert_eq!(at(990., 700., false), point(px(794.), px(419.)));
+        assert_eq!(at(100., 100., true).y, px(31.));
+        let tall = gpui::size(px(200.), px(900.));
+        let held = placed(point(px(0.), px(0.)), false, tall, Some(screen));
+        assert_eq!(held.size.height, px(688.));
     }
 }
