@@ -35,6 +35,7 @@
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
 //! | [`discord`] | `DiscordPresence+macOS.swift`, C# `DiscordPresence` | what Discord is told about the playing song |
+//! | [`christmas`] | (new) | when the Christmas greeting opens by itself, and when it is offered again |
 //! | [`page_swap`] | `TrackEnd.swift`, C# `PlaybackOrder.IsSameSong` | a page that switches video before the requested track plays |
 
 use std::time::Duration;
@@ -43,6 +44,7 @@ pub mod artwork;
 pub mod artwork_field;
 pub mod bridge;
 pub mod catalog;
+pub mod christmas;
 pub mod client;
 pub mod discord;
 pub mod framing;

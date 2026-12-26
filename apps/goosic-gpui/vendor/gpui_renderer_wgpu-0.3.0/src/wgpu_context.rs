@@ -128,6 +128,83 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+/// GOOSIC-SPIKE: A physical hardware GPU discovered on the machine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HardwareGpu {
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub name: String,
+    pub discrete: bool,
+}
+
+/// GOOSIC-SPIKE: Policy controlling how `WgpuContext` ranks hardware adapters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GpuPreference {
+    /// Choose automatically: discrete first on AC (`prefer_discrete: true`),
+    /// integrated first on battery (`prefer_discrete: false`).
+    Auto { prefer_discrete: bool },
+    /// Pin a specific physical hardware GPU by PCI vendor/device ID.
+    Device { vendor_id: u32, device_id: u32 },
+}
+
+// GOOSIC-SPIKE: Shell-configured GPU policy read when `WgpuContext` selects an adapter.
+static GPU_PREFERENCE: Mutex<Option<GpuPreference>> = Mutex::new(None);
+
+/// GOOSIC-SPIKE: Sets the GPU ranking policy used when creating a `WgpuContext`.
+pub fn set_gpu_preference(preference: GpuPreference) {
+    *GPU_PREFERENCE.lock() = Some(preference);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn gpu_preference() -> Option<GpuPreference> {
+    *GPU_PREFERENCE.lock()
+}
+
+/// GOOSIC-SPIKE: Lists distinct physical hardware GPUs available on this machine.
+#[cfg(not(target_family = "wasm"))]
+pub fn hardware_gpus() -> Vec<HardwareGpu> {
+    let instance = WgpuContext::instance(None);
+    let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let mut found: Vec<(HardwareGpu, u8)> = Vec::new();
+
+    for adapter in adapters {
+        let info = adapter.get_info();
+        let discrete = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => true,
+            wgpu::DeviceType::IntegratedGpu => false,
+            _ => continue,
+        };
+        if info.device == 0 {
+            continue;
+        }
+        let backend_rank = match info.backend {
+            wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+            _ => 1,
+        };
+        let entry = HardwareGpu {
+            vendor_id: info.vendor,
+            device_id: info.device,
+            name: info.name,
+            discrete,
+        };
+        if let Some((existing, existing_rank)) = found
+            .iter_mut()
+            .find(|(gpu, _)| gpu.vendor_id == entry.vendor_id && gpu.device_id == entry.device_id)
+        {
+            if backend_rank < *existing_rank {
+                *existing = entry;
+                *existing_rank = backend_rank;
+            }
+        } else {
+            found.push((entry, backend_rank));
+        }
+    }
+
+    let mut gpus: Vec<HardwareGpu> = found.into_iter().map(|(gpu, _)| gpu).collect();
+    gpus.sort_by(|a, b| (!a.discrete).cmp(&(!b.discrete)).then_with(|| a.name.cmp(&b.name)));
+    gpus
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -612,8 +689,10 @@ impl WgpuContext {
     /// Sort adapters into a single priority order. Tiers (from highest to lowest):
     ///
     /// 1. GPUI_DEVICE_ID match — explicit user override
-    /// 2. Compositor GPU match — the GPU the display server is rendering on
-    /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
+    /// 2. GOOSIC-SPIKE: Pinned hardware GPU choice (`GpuPreference::Device`)
+    /// 3. GOOSIC-SPIKE: When `GpuPreference::Auto` is active, power-aware device type
+    ///    (Discrete > Integrated on AC; Integrated > Discrete on battery), then compositor match.
+    ///    Otherwise compositor GPU match, then device type (Discrete > Integrated > Other > Virtual > Cpu).
     ///    "Other" ranks above "Virtual" because OpenGL seems to count as "Other".
     /// 4. Backend — prefer Vulkan/Metal/Dx12 over GL/etc.
     #[cfg(not(target_family = "wasm"))]
@@ -622,42 +701,17 @@ impl WgpuContext {
         device_id_filter: Option<u32>,
         compositor_gpu: Option<&CompositorGpuHint>,
     ) {
+        let preference = gpu_preference();
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
-            // Backends like OpenGL report device=0 for all adapters, so
-            // device-based matching is only meaningful when non-zero.
-            let device_known = info.device != 0;
-            let user_override: u8 = match device_id_filter {
-                Some(id) if device_known && info.device == id => 0,
-                _ => 1,
-            };
-            let compositor_match: u8 = match compositor_gpu {
-                Some(hint)
-                    if device_known
-                        && info.vendor == hint.vendor_id
-                        && info.device == hint.device_id =>
-                {
-                    0
-                }
-                _ => 1,
-            };
-            let type_priority: u8 = match info.device_type {
-                wgpu::DeviceType::DiscreteGpu => 0,
-                wgpu::DeviceType::IntegratedGpu => 1,
-                wgpu::DeviceType::Other => 2,
-                wgpu::DeviceType::VirtualGpu => 3,
-                wgpu::DeviceType::Cpu => 4,
-            };
-            let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
-            };
-
-            (
-                user_override,
-                compositor_match,
-                type_priority,
-                backend_priority,
+            adapter_priority(
+                info.vendor,
+                info.device,
+                info.device_type,
+                info.backend,
+                device_id_filter,
+                compositor_gpu,
+                preference,
             )
         });
     }
@@ -780,6 +834,66 @@ impl WgpuContext {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn adapter_priority(
+    vendor: u32,
+    device: u32,
+    device_type: wgpu::DeviceType,
+    backend: wgpu::Backend,
+    device_id_filter: Option<u32>,
+    compositor_gpu: Option<&CompositorGpuHint>,
+    preference: Option<GpuPreference>,
+) -> (u8, u8, u8, u8, u8) {
+    // Backends like OpenGL report device=0 for all adapters, so
+    // device-based matching is only meaningful when non-zero.
+    let device_known = device != 0;
+    let user_override: u8 = match device_id_filter {
+        Some(id) if device_known && device == id => 0,
+        _ => 1,
+    };
+    let pinned_device: u8 = match preference {
+        Some(GpuPreference::Device {
+            vendor_id,
+            device_id,
+        }) if device_known && vendor == vendor_id && device == device_id => 0,
+        _ => 1,
+    };
+    let compositor_match: u8 = match compositor_gpu {
+        Some(hint) if device_known && vendor == hint.vendor_id && device == hint.device_id => 0,
+        _ => 1,
+    };
+    let backend_priority: u8 = match backend {
+        wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+        _ => 1,
+    };
+    let (tier_a, tier_b) = match preference {
+        Some(GpuPreference::Auto { prefer_discrete }) => {
+            let power_tier = match (prefer_discrete, device_type) {
+                (true, wgpu::DeviceType::DiscreteGpu)
+                | (false, wgpu::DeviceType::IntegratedGpu) => 0,
+                (true, wgpu::DeviceType::IntegratedGpu)
+                | (false, wgpu::DeviceType::DiscreteGpu) => 1,
+                (_, wgpu::DeviceType::Other) => 2,
+                (_, wgpu::DeviceType::VirtualGpu) => 3,
+                (_, wgpu::DeviceType::Cpu) => 4,
+            };
+            (power_tier, compositor_match)
+        }
+        None | Some(GpuPreference::Device { .. }) => {
+            let type_priority: u8 = match device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::Other => 2,
+                wgpu::DeviceType::VirtualGpu => 3,
+                wgpu::DeviceType::Cpu => 4,
+            };
+            (compositor_match, type_priority)
+        }
+    };
+
+    (user_override, pinned_device, tier_a, tier_b, backend_priority)
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     let mut id = id.trim();
 
@@ -857,5 +971,52 @@ mod tests {
             parse_pci_id(&format!("{:#x}", 0x1234)).unwrap(),
             parse_pci_id(&format!("{:#X}", 0x1234)).unwrap(),
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn adapter_priority_respects_env_pin_power_and_upstream_default() {
+        use super::{CompositorGpuHint, GpuPreference, adapter_priority};
+        use wgpu::{Backend, DeviceType};
+
+        let intel_hint = CompositorGpuHint {
+            vendor_id: 0x8086,
+            device_id: 0x46a6,
+        };
+        let intel = |filter, hint, pref| {
+            adapter_priority(0x8086, 0x46a6, DeviceType::IntegratedGpu, Backend::Vulkan, filter, hint, pref)
+        };
+        let rtx = |filter, hint, pref| {
+            adapter_priority(0x10de, 0x2860, DeviceType::DiscreteGpu, Backend::Vulkan, filter, hint, pref)
+        };
+
+        // Upstream default keeps compositor match ahead of discrete.
+        assert!(intel(None, Some(&intel_hint), None) < rtx(None, Some(&intel_hint), None));
+
+        // Auto on AC prefers discrete even when the compositor runs on integrated.
+        let ac = Some(GpuPreference::Auto {
+            prefer_discrete: true,
+        });
+        assert!(rtx(None, Some(&intel_hint), ac) < intel(None, Some(&intel_hint), ac));
+
+        // Auto on battery prefers integrated even when there is no compositor hint (Windows).
+        let battery = Some(GpuPreference::Auto {
+            prefer_discrete: false,
+        });
+        assert!(intel(None, None, battery) < rtx(None, None, battery));
+
+        // Pinned device overrides compositor match.
+        let pin_rtx = Some(GpuPreference::Device {
+            vendor_id: 0x10de,
+            device_id: 0x2860,
+        });
+        assert!(rtx(None, Some(&intel_hint), pin_rtx) < intel(None, Some(&intel_hint), pin_rtx));
+
+        // GPUI_DEVICE_ID env var overrides pinned device.
+        let pin_intel = Some(GpuPreference::Device {
+            vendor_id: 0x8086,
+            device_id: 0x46a6,
+        });
+        assert!(rtx(Some(0x2860), Some(&intel_hint), pin_intel) < intel(Some(0x2860), Some(&intel_hint), pin_intel));
     }
 }

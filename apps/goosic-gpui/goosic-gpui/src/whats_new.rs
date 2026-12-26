@@ -68,7 +68,13 @@ pub struct ReleaseNotes {
 pub struct Section {
     pub title: String,
     pub blocks: Vec<Block>,
+    /// The notes offer Goosic's Christmas greeting under this change.
+    pub shows_greeting: bool,
 }
+
+/// On a line of its own under a change, this puts a button there that opens the greeting. It is
+/// a comment, so the same notes read as they should on GitHub.
+const SHOWS_GREETING: &str = "<!-- show: christmas -->";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -144,8 +150,12 @@ pub fn parse(version: &str, channel: ReleaseChannel, markdown: &str) -> ReleaseN
     let mut sections: Vec<Section> = Vec::new();
     let mut current_title: Option<String> = None;
     let mut current_lines: Vec<String> = Vec::new();
+    let mut shows_greeting = false;
 
-    let flush_section = |title: Option<String>, lines: &mut Vec<String>, out: &mut Vec<Section>| {
+    let flush_section = |title: Option<String>,
+                         lines: &mut Vec<String>,
+                         shows_greeting: bool,
+                         out: &mut Vec<Section>| {
         let Some(title) = title else {
             lines.clear();
             return;
@@ -161,13 +171,18 @@ pub fn parse(version: &str, channel: ReleaseChannel, markdown: &str) -> ReleaseN
         let blocks = parse_blocks(lines);
         lines.clear();
         if !blocks.is_empty() {
-            out.push(Section { title, blocks });
+            out.push(Section {
+                title,
+                blocks,
+                shows_greeting,
+            });
         }
     };
 
     for raw_line in markdown.lines() {
         let line = raw_line.trim();
         if line.starts_with("<!--") && line.ends_with("-->") {
+            shows_greeting |= current_title.is_some() && line == SHOWS_GREETING;
             continue;
         }
         if headline.is_empty() && current_title.is_none() {
@@ -177,7 +192,12 @@ pub fn parse(version: &str, channel: ReleaseChannel, markdown: &str) -> ReleaseN
             }
         }
         if let Some(rest) = line.strip_prefix("## ") {
-            flush_section(current_title.take(), &mut current_lines, &mut sections);
+            flush_section(
+                current_title.take(),
+                &mut current_lines,
+                std::mem::take(&mut shows_greeting),
+                &mut sections,
+            );
             current_title = Some(clean_inline(rest.trim()));
             continue;
         }
@@ -187,7 +207,12 @@ pub fn parse(version: &str, channel: ReleaseChannel, markdown: &str) -> ReleaseN
             intro_lines.push(line.to_owned());
         }
     }
-    flush_section(current_title.take(), &mut current_lines, &mut sections);
+    flush_section(
+        current_title.take(),
+        &mut current_lines,
+        shows_greeting,
+        &mut sections,
+    );
 
     let intro = parse_blocks(&intro_lines)
         .into_iter()
@@ -318,6 +343,25 @@ Download here.
             notes.sections[1].blocks,
             vec![Block::Bullet("Everywhere: no description edits.".into())]
         );
+    }
+
+    #[test]
+    fn only_the_change_that_is_marked_offers_the_greeting() {
+        let notes = parse(
+            "1.2.3",
+            ReleaseChannel::Stable,
+            "# Goosic 1.2.3\n\n## One\n\nBefore.\n\n## Two\n\nIt is said.\n\n\
+             <!-- show: christmas -->\n\n## Three\n\n<!-- a remark -->\n\nAfter.",
+        );
+        let offers: Vec<_> = notes.sections.iter().map(|s| s.shows_greeting).collect();
+        assert_eq!(offers, [false, true, false]);
+        assert_eq!(
+            notes.sections[1].blocks,
+            [Block::Paragraph("It is said.".into())]
+        );
+        // The release that brought the greeting to this app offers it.
+        let brought = all().iter().find(|r| r.version == "0.5.0-beta.4").unwrap();
+        assert!(brought.sections[0].shows_greeting);
     }
 
     #[test]

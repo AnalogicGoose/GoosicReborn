@@ -2403,7 +2403,9 @@ dependencies = [
  "gpui",
  "gpui_http_client",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "image",
+ "jiff 0.2.46",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2429,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-protocol"
-version = "0.5.0-beta.3"
+version = "0.5.0-beta.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -2437,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-shell-support"
-version = "0.5.0-beta.3"
+version = "0.5.0-beta.4"
 dependencies = [
  "goosic-protocol",
  "serde",

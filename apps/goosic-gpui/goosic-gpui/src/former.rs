@@ -150,7 +150,11 @@ fn from_windows(bytes: &[u8]) -> crate::preferences::Preferences {
         recent_searches: theirs.recent_searches,
         discord_status: theirs.discord_status,
         debug_mode: theirs.debug_mode,
-        performance_mode: theirs.efficiency_mode,
+        performance_mode: if theirs.efficiency_mode {
+            crate::preferences::PerformanceMode::On
+        } else {
+            crate::preferences::PerformanceMode::Auto
+        },
         close_to_tray: theirs.close_to_tray.unwrap_or(true),
         ..Default::default()
     }
@@ -275,8 +279,14 @@ mod tests {
         let kept = from_windows(kept);
         assert_eq!(kept.recent_searches, ["one"]);
         assert!(kept.discord_status && !kept.debug_mode && kept.close_to_tray);
-        assert!(!kept.performance_mode);
-        assert!(from_windows(br#"{"efficiencyMode":true}"#).performance_mode);
+        assert_eq!(
+            kept.performance_mode,
+            crate::preferences::PerformanceMode::Auto
+        );
+        assert_eq!(
+            from_windows(br#"{"efficiencyMode":true}"#).performance_mode,
+            crate::preferences::PerformanceMode::On
+        );
         let off = from_windows(br#"{"closeToTray":false}"#);
         assert!(!off.close_to_tray);
         assert_eq!(from_windows(b"{"), Default::default());

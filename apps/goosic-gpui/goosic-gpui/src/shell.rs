@@ -275,9 +275,14 @@ impl Shell {
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_global::<crate::power::Power>(|shell, cx| shell.retheme(cx)),
+            cx.observe_global::<crate::graphics::Graphics>(|_, cx| cx.notify()),
+            cx.observe_window_activation(window, |shell, window, cx| {
                 if window.is_window_active() {
                     crate::accessibility::again(cx);
+                    crate::power::again(cx);
+                    // Goosic may have been open since before Christmas.
+                    shell.greet(window, cx);
                 }
             }),
             cx.observe_window_appearance(window, |shell, window, cx| {
@@ -366,7 +371,7 @@ impl Shell {
             Ok("volume") => shell.volume_open.update(cx, |open, _| *open = true),
             Ok(
                 what @ ("scrolled" | "play" | "ending" | "about" | "full" | "mini" | "more"
-                | "new-playlist" | "sign-in" | "whats-new" | "changelog"),
+                | "new-playlist" | "sign-in" | "whats-new" | "changelog" | "christmas"),
             ) => {
                 let what = what.to_owned();
                 cx.spawn_in(window, async move |this, cx| {
@@ -390,6 +395,7 @@ impl Shell {
                         }
                         "whats-new" => shell.choose(Choice::Ask(Ask::WhatsNew), window, cx),
                         "changelog" => shell.choose(Choice::Ask(Ask::Changelog), window, cx),
+                        "christmas" => shell.choose(Choice::Ask(Ask::Christmas), window, cx),
                         _ => {
                             shell.scroll.set_offset(gpui::point(px(0.), px(-140.)));
                             cx.notify();
@@ -422,7 +428,20 @@ impl Shell {
                 }
             });
         }
+        cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
         shell
+    }
+
+    /// Says Merry Christmas, once a year and only while nothing else has the listener's
+    /// attention. What finds something open waits for it to close, or for the next time the
+    /// window is come back to.
+    fn greet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.full_open || self.menus.read(cx).is_open() {
+            return;
+        }
+        if crate::christmas::wish(cx) {
+            self.open_dialog(Ask::Christmas, window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -642,6 +661,7 @@ impl Shell {
             let _ = shell.update(cx, |shell, cx| {
                 shell.dialog = None;
                 shell.take_focus(window, cx);
+                shell.greet(window, cx);
                 cx.notify();
             });
         });
@@ -732,6 +752,11 @@ impl Shell {
     }
 
     pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        // Native menu-bar actions can arrive without a raw key event. Do not operate the window
+        // underneath a question; the system media controls have a separate, intentional path.
+        if self.dialog.is_some() {
+            return;
+        }
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -809,6 +834,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The modal owns the keyboard; unhandled text still needs the platform input method.
+        if self.dialog.is_some() {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             if self.full_open {
@@ -1577,7 +1606,8 @@ impl Render for Shell {
         // What was hidden has not been painted since, so it cannot be replayed as it comes back.
         // A replayed view is also missing from what a screen reader is told, so with one listening
         // nothing is replayed.
-        let covered = full_shown >= 1.;
+        let dialog = self.dialog.as_ref();
+        let covered = full_shown >= 1. || dialog.is_some_and(|dialog| dialog.read(cx).covers());
         let uncovered = std::mem::replace(&mut self.covered, covered) && !covered;
         let replays = !uncovered && !window.is_a11y_active();
         let layer = move |layer: &Entity<Layer>| {
@@ -1704,7 +1734,8 @@ impl Render for Shell {
                 .top_0()
                 .left_0()
                 .size_full()
-                // Kept as it was, and neither seen nor reached, under the full player.
+                // Kept as it was, and neither seen nor reached, under the full player or the
+                // Christmas greeting.
                 .when(covered, |under| under.invisible())
                 .child(layer(&self.page_layer))
                 .children(side.map(|side| themed(side_theme, side)))
@@ -1732,8 +1763,10 @@ fn fades(id: &'static str, content: impl IntoElement) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use crate::christmas::pretend;
     use goosic_protocol::{CatalogItem, CatalogItemKind, CatalogPage, CatalogShelf, ShelfLayout};
     use goosic_shell_support::catalog::{PageView, Track};
+    use goosic_shell_support::christmas::Day;
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1934,6 +1967,210 @@ mod tests {
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
         assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn modal_name_field_receives_typing_without_window_shortcuts(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(
+                Ask::Rename("PLfixture".into(), "Old name".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let expanded = shell.read_with(cx, |shell, _| shell.expanded);
+        // Paste/selection are handled by the field and ordinary characters by the input method.
+        cx.simulate_keystrokes("secondary-a n e w space n a m e");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "TextInput"
+                    && aria["label"] == "Name"
+                    && aria["value"] == "new name"
+            }),
+            "{json}"
+        );
+        // Also imitate the native menu-bar's already-dispatched shortcut.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Sidebar, window, cx)
+        });
+        assert_eq!(shell.read_with(cx, |shell, _| shell.expanded), expanded);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn tab_and_reverse_tab_cannot_leave_a_modal(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        for ask in [
+            Ask::Rename("PLfixture".into(), "Mix".into()),
+            Ask::Delete("PLfixture".into(), "Mix".into()),
+            Ask::WhatsNew,
+        ] {
+            shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+            cx.run_until_parked();
+            let inside = |cx: &mut VisualTestContext| {
+                let dialog = shell
+                    .read_with(cx, |shell, _| shell.dialog.clone())
+                    .expect("dialog stays open");
+                cx.update(|window, cx| dialog.read(cx).contains_focus(window, cx))
+            };
+            assert!(inside(cx));
+            let mut visited = Vec::new();
+            for key in ["tab", "shift-tab"] {
+                for _ in 0..8 {
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    assert!(inside(cx), "focus left the modal on {key}");
+                    let at = focused(cx);
+                    if !visited.contains(&at) {
+                        visited.push(at);
+                    }
+                }
+            }
+            assert!(
+                visited.len() >= 2,
+                "keyboard must still reach the modal's controls"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        }
+    }
+
+    fn asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Ask> {
+        shell.read_with(cx, |shell, cx| {
+            let dialog = shell.dialog.as_ref()?;
+            Some(dialog.read(cx).ask().clone())
+        })
+    }
+
+    fn come_back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        shell.update_in(cx, |shell, window, cx| shell.greet(window, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn christmas_is_wished_once_a_year_and_never_over_something_else(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let on = |year, month, day| pretend::TODAY.set(Some(Day { year, month, day }));
+
+        on(2026, 12, 23);
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+
+        // It waits for what is open, and comes once that is closed.
+        on(2026, 12, 25);
+        let ask = Ask::Rename("PLfixture".into(), "Mix".into());
+        shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+        come_back(&shell, cx);
+        assert!(matches!(asked(&shell, cx), Some(Ask::Rename(..))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+
+        // Return ends it as Escape does, and it does not come again until the next year.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(asked(&shell, cx).is_none());
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+        on(2027, 12, 24);
+        come_back(&shell, cx);
+        assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+
+        // On purpose, it opens on any day.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        on(2028, 6, 1);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.choose(Choice::Ask(Ask::Christmas), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+        pretend::TODAY.set(None);
+    }
+
+    #[gpui::test]
+    fn the_changelog_shows_the_greeting_and_comes_back(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let day = Day {
+            year: 2026,
+            month: 12,
+            day: 25,
+        };
+        pretend::TODAY.set(Some(day));
+        cx.simulate_resize(gpui::size(px(1280.), px(816.)));
+        // The notes of the release that brought it, whatever is newest by now.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Changelog, window, cx);
+            let dialog = shell.dialog.clone().unwrap();
+            dialog.update(cx, |dialog, cx| dialog.read_release("0.5.0-beta.4", cx));
+        });
+        cx.run_until_parked();
+        // Tab goes from the versions to the notes, to their button, and round to the filter.
+        cx.simulate_keystrokes("tab");
+        let reader = focused(cx);
+        cx.simulate_keystrokes("tab");
+        let button = focused(cx);
+        assert_ne!(button, reader);
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx) != button && focused(cx) != reader);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), button);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), reader);
+        let at = cx.debug_bounds("notes-greeting").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Changelog)));
+        assert!(!shell.read_with(cx, |shell, _| shell.covered));
+        assert_eq!(focused(cx), reader, "reading goes on where it was");
+        assert!(cx.debug_bounds("notes-greeting").is_some());
+        // It was seen, so closing the notes does not bring it up a second time.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(asked(&shell, cx).is_none());
+        pretend::TODAY.set(None);
+    }
+
+    #[gpui::test]
+    fn the_greeting_covers_the_page_and_gives_it_back(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Christmas, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.covered));
+        // Its one button is what Tab finds, whichever way and however often.
+        for key in ["tab", "tab", "shift-tab"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let dialog = shell
+                .read_with(cx, |shell, _| shell.dialog.clone())
+                .unwrap();
+            assert!(cx.update(|window, cx| dialog.read(cx).contains_focus(window, cx)));
+        }
+        // A button acts as the key is let go.
+        cx.simulate_keystrokes("enter");
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |shell, _| shell.covered));
+        let focused = cx.update(|window, cx| shell.read(cx).focus.is_focused(window));
+        assert!(focused, "the keyboard goes back to the window");
     }
 
     #[gpui::test]
