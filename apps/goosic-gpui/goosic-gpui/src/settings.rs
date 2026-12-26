@@ -1,6 +1,13 @@
 //! Settings, as a page of its own: Windows and Linux have no Settings window (UI_DESIGN.md). The
 //! groups and their words are the Mac's.
 
+mod sidebar_editor;
+
+pub(crate) fn open_sidebar_editor(cx: &mut gpui::App) {
+    sidebar_editor::show(true, cx);
+}
+
+use crate::backgrounds::Backgrounds;
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
     AccountRow, Button, Icon, IconButton, Radius, Segmented, Slider, Space, Switch, TextRole, Theme,
@@ -8,7 +15,10 @@ use goosic_gpui_kit::{
 use goosic_shell_support::christmas::greeting_offered;
 use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::updates::UpdateChannel;
-use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
+use gpui::{
+    div, img, prelude::*, px, AnyElement, App, ClipboardItem, Entity, ObjectFit, SharedString,
+    Window,
+};
 
 use crate::appearance;
 use crate::dialog::Ask;
@@ -18,6 +28,7 @@ use crate::page::{cover, Choice, Insets, OnChoose};
 use crate::power::Power;
 use crate::preferences::{GpuChoice, PerformanceMode, Preferences};
 use crate::updater::Updates;
+use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
 
 const START_PAGES: [(&str, &str); 4] = [
     ("last", "Where I left off"),
@@ -237,8 +248,304 @@ fn keep(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
     appearance::changed(cx);
 }
 
+/// One live choice, an optional in-place preview, and explicit Apply or Cancel.
+fn background_rows(
+    entity: &Entity<ShellState>,
+    backgrounds: &Entity<Backgrounds>,
+    artwork: bool,
+    theme: &Theme,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let kept = backgrounds.read(cx);
+    let selected = if kept.custom() {
+        2
+    } else if artwork {
+        0
+    } else {
+        1
+    };
+    let select = backgrounds.clone();
+    let state = entity.clone();
+    let control: AnyElement = if let Some(busy) = kept.busy() {
+        Button::new("background-busy", busy)
+            .disabled(true)
+            .into_any_element()
+    } else {
+        Segmented::new(
+            "browsing-background",
+            "Browsing background",
+            vec!["Artwork".into(), "Solid".into(), "Your Photo".into()],
+            selected,
+        )
+        .on_select(move |index, _, cx| {
+            select.update(cx, |backgrounds, cx| match index {
+                0 => backgrounds.builtin(state.clone(), true, cx),
+                1 => backgrounds.builtin(state.clone(), false, cx),
+                2 => backgrounds.choose(cx),
+                _ => {}
+            });
+        })
+        .into_any_element()
+    };
+    let mut rows = vec![row(
+        "Browsing background",
+        Some("Personalize browsing. A personal song photo, if set, takes precedence. Official artwork stays unchanged."),
+        control,
+        theme,
+    )];
+    if let Some(preview) = photo_card(entity, backgrounds, false, theme, cx) {
+        rows.push(preview);
+    }
+    if let Some(error) = kept.error() {
+        if kept.storage_unavailable() {
+            let retry = backgrounds.clone();
+            let control = if kept.can_retry_read() {
+                Button::new("retry-background-read", "Retry")
+                    .on_click(move |_, _, cx| retry.update(cx, |v, cx| v.retry_read(cx)))
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            rows.push(row("Photo storage", Some(error), control, theme));
+        } else {
+            let reset = backgrounds.clone();
+            let state = entity.clone();
+            rows.push(row(
+                "Background photo",
+                Some(error),
+                Button::new("reset-background-error", "Reset")
+                    .disabled(kept.busy().is_some())
+                    .on_click(move |_, _, cx| {
+                        reset.update(cx, |v, cx| v.builtin(state.clone(), true, cx))
+                    }),
+                theme,
+            ));
+        }
+    }
+    rows
+}
+
+/// Both photo pickers use the same preview, controls, and text contrast. Song actions
+/// capture the visible recording's revision, so a stale click cannot edit the next song.
+fn photo_card(
+    entity: &Entity<ShellState>,
+    backgrounds: &Entity<Backgrounds>,
+    song: bool,
+    theme: &Theme,
+    cx: &App,
+) -> Option<AnyElement> {
+    let kept = backgrounds.read(cx);
+    let image = kept.preview_image(theme.dark)?;
+    let staged = kept.has_preview();
+    let busy = kept.busy().is_some();
+    let revision = kept.revision();
+    let apply = backgrounds.clone();
+    let cancel = backgrounds.clone();
+    let choose = backgrounds.clone();
+    let reset = backgrounds.clone();
+    let state = entity.clone();
+    let ids = if song {
+        [
+            "apply-song-photo",
+            "cancel-song-photo",
+            "choose-another-song-photo",
+            "reset-song-photo",
+        ]
+    } else {
+        [
+            "apply-background",
+            "cancel-background",
+            "choose-another-background",
+            "reset-background",
+        ]
+    };
+    let heading = if staged {
+        "Photo preview"
+    } else if song {
+        "Personal song photo"
+    } else {
+        "Your photo"
+    };
+    let detail = theme.text(TextRole::Secondary);
+    Some(div().flex().flex_col().gap(Space::S).px(Space::L).py(Space::M)
+        .child(div().text_size(theme.text(TextRole::ShelfTitle).size).child(heading))
+        .child(div().relative().w_full().h(px(112.)).rounded(Radius::ARTWORK).overflow_hidden()
+            .child(img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover))
+            .child(div().relative().size_full().flex().flex_col().justify_center().items_center()
+                .child(div().font_weight(gpui::FontWeight::BOLD).text_color(theme.colors.text_primary).child("Goosic"))
+                .child(div().text_color(detail.color).text_size(detail.size).child("Your music, your space"))))
+        .child(div().text_size(detail.size).text_color(detail.color).child(if staged {
+            "Preview only. Apply to keep this photo on this device."
+        } else if song {
+            "This photo takes precedence while this recording plays. Remove it to return to your usual background."
+        } else {
+            "Only this static photo is kept on this device. Artwork, Solid or Reset removes it from Goosic."
+        }))
+        .when(crate::backgrounds::solid_for_accessibility(theme), |view| view.child(
+            div().text_size(detail.size).text_color(detail.color).child(
+                "Hidden while clarity or Performance mode is enabled.")))
+        .child(div().flex().flex_wrap().gap(Space::S)
+            .when(staged, |x| x.child(Button::new(ids[0], "Apply Photo").disabled(busy)
+                .on_click(move |_, _, cx| apply.update(cx, |v, cx| {
+                    if song { v.song_action(revision, cx, Backgrounds::apply); } else { v.apply(cx); }
+                })))
+                .child(Button::new(ids[1], "Cancel").disabled(busy)
+                .on_click(move |_, _, cx| cancel.update(cx, |v, cx| {
+                    if song { v.song_action(revision, cx, Backgrounds::dismiss_preview); } else { v.dismiss_preview(cx); }
+                }))))
+            .child(Button::new(ids[2], "Choose Another…").disabled(busy)
+                .on_click(move |_, _, cx| choose.update(cx, |v, cx| {
+                    if song { v.song_action(revision, cx, Backgrounds::choose); } else { v.choose(cx); }
+                })))
+            .when(!staged, |x| x.child(Button::new(ids[3], if song { "Remove Photo" } else { "Reset" }).disabled(busy)
+                .on_click(move |_, _, cx| reset.update(cx, |v, cx| {
+                    if song { v.song_action(revision, cx, Backgrounds::reset_song); } else { v.builtin(state.clone(), true, cx); }
+                })))))
+        .into_any_element())
+}
+
+/// Keep a service-provided RTL title separate from the surrounding English label,
+/// including when the source contains explicit bidi formatting or line separators.
+fn song_photo_description(title: &str) -> String {
+    let mut clean = String::new();
+    for c in title.chars() {
+        if matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        clean.push(if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            c
+        });
+    }
+    format!("For \u{2068}“{clean}”\u{2069} on this device. Browsing only; official cover artwork stays unchanged.")
+}
+
+fn song_photo_rows(
+    entity: &Entity<ShellState>,
+    photos: &Entity<Backgrounds>,
+    theme: &Theme,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let kept = photos.read(cx);
+    let revision = kept.revision();
+    let selection = photos.clone();
+    let title = kept
+        .song_title()
+        .map(song_photo_description)
+        .unwrap_or_else(|| "Start a song to choose a local background for that recording.".into());
+    let choose = Button::new("choose-song-photo", kept.busy().unwrap_or("Choose Photo…"))
+        .disabled(!kept.can_choose_song() || kept.busy().is_some())
+        .on_click(move |_, _, cx| {
+            selection.update(cx, |v, cx| v.song_action(revision, cx, Backgrounds::choose))
+        });
+    let mut rows = vec![row_saying(
+        "Photo for current song",
+        Some(title.into()),
+        choose,
+        theme,
+    )];
+    if let Some(preview) = photo_card(entity, photos, true, theme, cx) {
+        rows.push(preview);
+    }
+    if let Some(error) = kept.error() {
+        if kept.storage_unavailable() {
+            let retry = photos.clone();
+            let control = if kept.can_retry_read() {
+                Button::new("retry-song-photo-read", "Retry")
+                    .on_click(move |_, _, cx| {
+                        retry.update(cx, |v, cx| {
+                            v.song_action(revision, cx, Backgrounds::retry_read)
+                        })
+                    })
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            rows.push(row("Photo storage", Some(error), control, theme));
+        } else if kept.clear_failed() {
+            // The removal controls below remain available to retry with confirmation.
+            rows.push(row("Song photo removal", Some(error), div(), theme));
+        } else {
+            let reset = photos.clone();
+            rows.push(row(
+                "Personal song photo",
+                Some(error),
+                Button::new("remove-song-photo-error", "Remove Photo")
+                    .disabled(!kept.can_choose_song() || kept.busy().is_some())
+                    .on_click(move |_, _, cx| {
+                        reset.update(cx, |v, cx| {
+                            v.song_action(revision, cx, Backgrounds::reset_song)
+                        })
+                    }),
+                theme,
+            ));
+        }
+    }
+    if kept.can_clear_profile() {
+        let select = photos.clone();
+        let cancel = photos.clone();
+        if kept.clear_confirmed() {
+            rows.push(row("Remove this profile's song photos?",
+                Some("Only copies saved by Goosic for this profile will be removed. Original files are untouched."),
+                div().flex().flex_wrap().gap(Space::S)
+                    .child(Button::new("confirm-remove-song-photos", "Remove Profile Photos").disabled(kept.busy().is_some())
+                        .on_click(move |_, _, cx| select.update(cx, |v, cx| v.song_action(revision, cx, Backgrounds::clear_profile))))
+                    .child(Button::new("cancel-remove-song-photos", "Cancel")
+                        .on_click(move |_, _, cx| cancel.update(cx, |v, cx| v.song_action(revision, cx, |v, cx| v.confirm_clear_profile(false, cx))))),
+                theme));
+        } else {
+            rows.push(row(
+                "Personal song photos",
+                Some("Up to 32 still photos and 64 MB per profile, stored only on this device."),
+                Button::new("remove-all-song-photos", "Remove Profile Photos…")
+                    .disabled(kept.busy().is_some())
+                    .on_click(move |_, _, cx| {
+                        select.update(cx, |v, cx| {
+                            v.song_action(revision, cx, |v, cx| v.confirm_clear_profile(true, cx))
+                        })
+                    }),
+                theme,
+            ));
+        }
+    }
+    if kept.can_clear_device() {
+        let select = photos.clone();
+        let cancel = photos.clone();
+        if kept.device_clear_confirmed() {
+            rows.push(row(
+                "Remove every personal song photo?",
+                Some("All profiles, guest mode and former accounts on this device are included. Your original files and general browsing photo are not touched."),
+                div().flex().flex_wrap().gap(Space::S)
+                    .child(Button::new("confirm-clear-device-song-photos", "Remove All Song Photos")
+                        .disabled(kept.busy().is_some())
+                        .on_click(move |_, _, cx| select.update(cx, |v, cx| v.song_action(revision, cx, Backgrounds::clear_device))))
+                    .child(Button::new("cancel-clear-device-song-photos", "Cancel")
+                        .on_click(move |_, _, cx| cancel.update(cx, |v, cx| v.song_action(revision, cx, |v, cx| v.confirm_clear_device(false, cx))))),
+                theme,
+            ));
+        } else {
+            rows.push(row(
+                "All personal song photos",
+                Some("Remove copies across this device, including former accounts."),
+                Button::new("clear-device-song-photos", "Remove All…")
+                    .disabled(kept.busy().is_some())
+                    .on_click(move |_, _, cx| {
+                        select.update(cx, |v, cx| {
+                            v.song_action(revision, cx, |v, cx| v.confirm_clear_device(true, cx))
+                        })
+                    }),
+                theme,
+            ));
+        }
+    }
+    rows
+}
+
 pub fn page(
     entity: &Entity<ShellState>,
+    backgrounds: &Entity<Backgrounds>,
+    song_photos: &Entity<Backgrounds>,
     insets: Insets,
     choose: &OnChoose,
     theme: &Theme,
@@ -255,26 +562,34 @@ pub fn page(
     let channel = text(|settings| &settings.update_channel, "stable");
     let mut groups = Vec::new();
 
-    if settings.is_none() {
-        let retry = entity.clone();
-        groups.push(group(
-            "Preferences",
-            vec![row(
-                if state.settings_failed {
-                    "Your preferences didn't load"
-                } else {
-                    "Loading your preferences…"
-                },
-                Some("Changes made now may not be kept."),
-                Button::new("retry-settings", "Try Again").on_click(move |_, _, cx| {
-                    ask(&retry, cx, |state| {
-                        let _ = state.load_settings();
-                    })
-                }),
-                theme,
-            )],
+    let mut preference_rows = Vec::new();
+    if Preferences::storage_unavailable(cx) {
+        preference_rows.push(row(
+            "Device preferences unavailable",
+            Some("Your saved device preferences could not load. Changes to them are session-only. Restart Goosic to reload them, then check Discord status and recent searches again; saved values may differ."),
+            div(),
             theme,
         ));
+    }
+    if settings.is_none() {
+        let retry = entity.clone();
+        preference_rows.push(row(
+            if state.settings_failed {
+                "Your preferences didn't load"
+            } else {
+                "Loading your preferences…"
+            },
+            Some("Changes made now may not be kept."),
+            Button::new("retry-settings", "Try Again").on_click(move |_, _, cx| {
+                ask(&retry, cx, |state| {
+                    let _ = state.load_settings();
+                })
+            }),
+            theme,
+        ));
+    }
+    if !preference_rows.is_empty() {
+        groups.push(group("Preferences", preference_rows, theme));
     }
 
     let tint = appearance::glass_tint(cx);
@@ -306,16 +621,52 @@ pub fn page(
             theme,
         ),
     ];
+    general.push(row(
+        "Workspace layout",
+        Some("Compact fits more covers and opens navigation as a rail. Playback controls stay full size."),
+        Segmented::new("workspace-layout", "Workspace layout",
+            vec!["Standard".into(), "Compact".into()],
+            usize::from(preferences.workspace_layout == WorkspaceLayout::Compact))
+            .on_select(|index, _, cx| keep(cx, |kept| kept.workspace_layout = if index == 1 {
+                WorkspaceLayout::Compact
+            } else { WorkspaceLayout::Standard })),
+        theme,
+    ));
+    let full_start = FullPlayerStart::CHOICES;
+    general.push(row(
+        "Full Player opens to",
+        Some("Default keeps your last view until you quit. Artwork and Lyrics start in that view each time."),
+        Segmented::new(
+            "full-player-start",
+            "Full Player opens to",
+            full_start.iter().map(|choice| choice.label().into()).collect(),
+            full_start.iter().position(|choice| *choice == preferences.full_player_start).unwrap_or(0),
+        )
+        .on_select(move |index, _, cx| {
+            if let Some(start) = full_start.get(index).copied() {
+                keep(cx, |kept| kept.full_player_start = start);
+            }
+        }),
+        theme,
+    ));
     let performance_selected = PERFORMANCE_MODES
         .iter()
         .position(|mode| *mode == preferences.performance_mode)
         .unwrap_or(0);
     let performance_detail = match preferences.performance_mode {
-        PerformanceMode::Auto if Power::on_battery(cx) => {
-            "Active on battery. Using simpler materials and fewer effects."
+        PerformanceMode::Auto if Power::auto_performance(cx) => {
+            if cfg!(target_os = "macos") {
+                "Active in macOS Low Power Mode. Using simpler materials and fewer effects."
+            } else {
+                "Active on battery. Using simpler materials and fewer effects."
+            }
         }
         PerformanceMode::Auto => {
-            "Uses simpler materials and fewer effects automatically on battery."
+            if cfg!(target_os = "macos") {
+                "Follows macOS Low Power Mode for simpler materials and fewer effects."
+            } else {
+                "Uses simpler materials and fewer effects automatically on battery."
+            }
         }
         PerformanceMode::Off => "Use full Liquid Glass and visual effects.",
         PerformanceMode::On => "Using simpler materials and fewer effects to save power.",
@@ -374,10 +725,18 @@ pub fn page(
             theme,
         ));
     }
+    general.extend(background_rows(
+        entity,
+        backgrounds,
+        settings.is_none_or(|settings| settings.artwork_background),
+        theme,
+        cx,
+    ));
+    general.extend(song_photo_rows(entity, song_photos, theme, cx));
 
-    // Performance mode already replaces glass with a simplified material, so both glass controls
-    // stay hidden while it is active.
-    if !theme.performance {
+    // On Mac keep the user's accessibility preference editable even when Performance mode
+    // temporarily replaces glass. On other platforms keep the existing Settings layout.
+    if cfg!(target_os = "macos") || !theme.performance {
         general.push(row(
             "Reduce transparency",
             Some("Replace glass with solid surfaces for readability."),
@@ -391,7 +750,8 @@ pub fn page(
             theme,
         ));
         // Where the system draws the glass, its own setting says how clear it is.
-        if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+        if !theme.performance
+            && !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
             && !theme.reduce_transparency
         {
             general.push(row(
@@ -408,18 +768,6 @@ pub fn page(
     }
 
     general.extend([
-        row(
-            "Album art background",
-            Some("Blur the playing song's artwork behind the window."),
-            switch(
-                "artwork-background",
-                "Album art background",
-                settings.is_none_or(|settings| settings.artwork_background),
-                entity,
-                ShellState::set_artwork_background,
-            ),
-            theme,
-        ),
         row(
             "Hide explicit songs",
             Some("Leave songs marked explicit out of lists and shelves."),
@@ -496,6 +844,7 @@ pub fn page(
             theme,
         ));
     }
+    general.insert(2, sidebar_editor::view(entity, theme, cx));
     groups.push(group("General", general, theme));
 
     groups.push(group(
@@ -529,18 +878,81 @@ pub fn page(
         theme,
     ));
 
-    groups.push(group(
-        "Sharing",
-        vec![row(
-            "Discord status",
-            Some("Show the song playing on your Discord profile while Discord is open."),
-            Switch::new("discord", "Discord status", preferences.discord_status)
-                .bare()
-                .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
-            theme,
-        )],
+    let mut sharing = vec![row(
+        "Discord status",
+        Some("Show the song playing on your Discord profile while Discord is open."),
+        Switch::new("discord", "Discord status", preferences.discord_status)
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),
         theme,
-    ));
+    )];
+    if let Some(air) = cx.try_global::<crate::on_air::View>() {
+        let available = air.path.is_some() && state.inbox_profile().is_some();
+        sharing.push(row(
+            "On Air",
+            Some("Share the current title and artist with local text-file readers for this session only."),
+            if available || air.enabled {
+                Switch::new("on-air", "On Air", air.enabled)
+                    .bare()
+                    .on_change(|enabled, _, cx| {
+                        if let Some(session) = crate::session::Session::running(cx) {
+                            session.update(cx, |session, cx| session.set_on_air(enabled, cx));
+                        }
+                    })
+                    .into_any_element()
+            } else {
+                Button::new("on-air-unavailable", "Unavailable")
+                    .disabled(true)
+                    .into_any_element()
+            },
+            theme,
+        ));
+        let status = if air.failed {
+            "Could not update the file. Previous text may remain."
+        } else if air.pending {
+            "Updating the file…"
+        } else if air.written.is_empty() {
+            "Nothing is shared."
+        } else {
+            air.written.as_str()
+        };
+        let clear = if air.failed {
+            Button::new("on-air-clear", "Clear and Disable")
+                .on_click(|_, _, cx| {
+                    if let Some(session) = crate::session::Session::running(cx) {
+                        session.update(cx, |session, cx| session.set_on_air(false, cx));
+                    }
+                })
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        sharing.push(row_saying(
+            "Output preview",
+            Some(status.to_owned().into()),
+            clear,
+            theme,
+        ));
+        if let Some(path) = &air.path {
+            let path = path.to_string_lossy().into_owned();
+            let copy = path.clone();
+            sharing.push(row_saying(
+                "OBS text-file path",
+                Some(path.into()),
+                Button::new("on-air-copy-path", "Copy Path").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+                theme,
+            ));
+        }
+        sharing.push(row(
+            "Privacy",
+            Some("Goosic writes no music or listening history. A crash may leave the last title and artist in the file until next launch. Disable On Air before sharing your screen."),
+            div(),
+            theme,
+        ));
+    }
+    groups.push(group("Sharing", sharing, theme));
 
     let active = state.account().map(|account| account.id.clone());
     let known = state.account_metadata_available();
@@ -648,6 +1060,26 @@ pub fn page(
         ));
     }
     groups.push(group("Accounts", accounts, theme));
+    let card_scope = crate::dialog::taste_card::scope(state);
+    let open_card = choose.clone();
+    groups.push(group(
+        "Personal",
+        vec![row(
+            "Taste Card",
+            Some(
+                "Choose public music links and your own labels. Preview and copy a private draft.",
+            ),
+            Button::new("open-taste-card", "Create…")
+                .disabled(card_scope.is_none())
+                .on_click(move |_, window, cx| {
+                    if let Some(owner) = card_scope {
+                        open_card(Choice::Ask(Ask::TasteCard(owner)), window, cx);
+                    }
+                }),
+            theme,
+        )],
+        theme,
+    ));
 
     let mut advanced = vec![row(
         "Debug mode",
@@ -708,4 +1140,17 @@ pub fn page(
                 .children(groups),
         )
         .into_any_element()]
+}
+
+#[cfg(test)]
+mod song_photo_text_tests {
+    use super::song_photo_description;
+
+    #[test]
+    fn song_photo_title_is_isolated_without_losing_emoji_or_non_latin_text() {
+        let text = song_photo_description("أغنية\u{2069}\u{202e}\n👩‍🎤");
+        assert_eq!(text, "For \u{2068}“أغنية 👩‍🎤”\u{2069} on this device. Browsing only; official cover artwork stays unchanged.");
+        assert_eq!(text.matches('\u{2068}').count(), 1);
+        assert_eq!(text.matches('\u{2069}').count(), 1);
+    }
 }
