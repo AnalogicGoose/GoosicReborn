@@ -12,7 +12,6 @@ use goosic_gpui_kit::{
     ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
     Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
-use goosic_shell_support::christmas::greeting_due;
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
@@ -440,10 +439,7 @@ impl Shell {
         if self.dialog.is_some() || self.full_open || self.menus.read(cx).is_open() {
             return;
         }
-        let greeted = crate::preferences::Preferences::get(cx).greeted_christmas;
-        let year = crate::christmas::today().and_then(|today| greeting_due(today, greeted));
-        if year.is_some() {
-            crate::preferences::Preferences::change(cx, |kept| kept.greeted_christmas = year);
+        if crate::christmas::wish(cx) {
             self.open_dialog(Ask::Christmas, window, cx);
         }
     }
@@ -2099,6 +2095,52 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+        pretend::TODAY.set(None);
+    }
+
+    #[gpui::test]
+    fn the_changelog_shows_the_greeting_and_comes_back(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        let day = Day {
+            year: 2026,
+            month: 12,
+            day: 25,
+        };
+        pretend::TODAY.set(Some(day));
+        cx.simulate_resize(gpui::size(px(1280.), px(816.)));
+        // The notes of the release that brought it, whatever is newest by now.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Changelog, window, cx);
+            let dialog = shell.dialog.clone().unwrap();
+            dialog.update(cx, |dialog, cx| dialog.read_release("0.5.0-beta.4", cx));
+        });
+        cx.run_until_parked();
+        // Tab goes from the versions to the notes, to their button, and round to the filter.
+        cx.simulate_keystrokes("tab");
+        let reader = focused(cx);
+        cx.simulate_keystrokes("tab");
+        let button = focused(cx);
+        assert_ne!(button, reader);
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx) != button && focused(cx) != reader);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), button);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), reader);
+        let at = cx.debug_bounds("notes-greeting").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Christmas)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Changelog)));
+        assert!(!shell.read_with(cx, |shell, _| shell.covered));
+        assert_eq!(focused(cx), reader, "reading goes on where it was");
+        assert!(cx.debug_bounds("notes-greeting").is_some());
+        // It was seen, so closing the notes does not bring it up a second time.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(asked(&shell, cx).is_none());
         pretend::TODAY.set(None);
     }
 

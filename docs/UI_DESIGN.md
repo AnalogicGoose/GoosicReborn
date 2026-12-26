@@ -810,7 +810,10 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   as the window does, or as it is come back to, and only when no dialog, menu or full player is open;
   what is open is let finish, so it follows What's New and never lies over it. Music goes on beneath
   it. Escape, Return or its one button ends it. Afterwards Settings › General offers it again until
-  Twelfth Night, and in debug mode on any day. The scene is night in either appearance, as the full
+  Twelfth Night, and in debug mode on any day. The notes of the release that brought it offer it too,
+  with a View Greeting button under that change in What's New and in the Changelog, on any day; the
+  notes come back as they were left. A line of `<!-- show: christmas -->` in the notes puts the
+  button there. The scene is night in either appearance, as the full
   player is: a bauble in the icon's blue with its play mark, on a frosted bough hung from the window's
   top edge, with snow and lights that swell slowly and never blink. The words stand below the baubles
   at every window size, at the app's own type and never a decorative one, and no light lies behind

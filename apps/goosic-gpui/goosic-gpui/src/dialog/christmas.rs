@@ -90,7 +90,7 @@ impl Dialog {
             });
         }
         if greeting.leaving && stays <= 0. && !std::mem::replace(&mut greeting.left, true) {
-            self.close(window, cx);
+            self.greeted(window, cx);
         }
 
         let (title, wish) = if layout.compact {

@@ -8,12 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui_kit::Theme;
-use goosic_shell_support::christmas::Day;
+use goosic_shell_support::christmas::{greeting_due, Day};
 use gpui::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size, App,
     Bounds, Context, Pixels, Point, RenderImage, Size, Task, Window,
 };
 use image::RgbaImage;
+
+use crate::preferences::Preferences;
 
 /// Today by the listener's own calendar. `GOOSIC_TODAY=2026-12-25` sets it for development.
 #[cfg(not(test))]
@@ -28,6 +30,17 @@ pub fn today() -> Option<Day> {
         month: date.month().unsigned_abs(),
         day: date.day().unsigned_abs(),
     })
+}
+
+/// Whether it is time to wish the listener a merry Christmas. It is only once a year: asking
+/// counts as having wished it.
+pub fn wish(cx: &mut App) -> bool {
+    let wished = Preferences::get(cx).greeted_christmas;
+    let year = today().and_then(|today| greeting_due(today, wished));
+    if year.is_some() {
+        Preferences::change(cx, |kept| kept.greeted_christmas = year);
+    }
+    year.is_some()
 }
 
 /// Tests say what day it is, or the greeting would open in the others every December.

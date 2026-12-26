@@ -5,6 +5,7 @@ mod changelog;
 mod christmas;
 mod stage;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
@@ -22,11 +23,11 @@ use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::update_feed::{releases_page, FeedOffer};
 use goosic_shell_support::updates::UpdateChannel;
 use gpui::{
-    deferred, div, prelude::*, px, Context, Entity, FocusHandle, ScrollHandle, SharedString,
-    Subscription, Window,
+    deferred, div, prelude::*, px, Bounds, Context, Entity, FocusHandle, Pixels, ScrollHandle,
+    SharedString, Subscription, Window,
 };
 
-use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNotes};
+use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNotes, Section};
 
 /// What to ask, with the id and the name it is about.
 #[derive(Clone)]
@@ -60,6 +61,10 @@ pub struct Dialog {
     archive: Option<archive::Archive>,
     stage: crate::bleed::Bleed,
     greeting: Option<christmas::Greeting>,
+    /// The notes the greeting was opened from, which come back after it.
+    notes_after: Option<Ask>,
+    /// Where the notes' own button is, once it has been drawn.
+    offer: Rc<Cell<Option<Bounds<Pixels>>>>,
     archive_nav_focus: FocusHandle,
     archive_filter_focus: FocusHandle,
     archive_reader_focus: FocusHandle,
@@ -138,7 +143,14 @@ fn note_block(index: usize, block: &Block, theme: &Theme) -> gpui::Div {
     }
 }
 
-fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Stateful<gpui::Div>> {
+/// What a change offers to show, under its notes.
+type Offer<'a> = &'a dyn Fn(&Section) -> Option<gpui::Div>;
+
+fn release_sections(
+    notes: &ReleaseNotes,
+    offer: Offer,
+    theme: &Theme,
+) -> Vec<gpui::Stateful<gpui::Div>> {
     let body = theme.text(TextRole::Body);
     let line = px(20.);
     notes
@@ -169,6 +181,7 @@ fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Stateful<g
                         .enumerate()
                         .map(|(index, block)| note_block(index, block, theme)),
                 )
+                .children(offer(section))
         })
         .collect()
 }
@@ -248,6 +261,8 @@ impl Dialog {
             archive,
             stage: Default::default(),
             greeting,
+            notes_after: None,
+            offer: Default::default(),
             archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -293,6 +308,13 @@ impl Dialog {
     #[cfg(test)]
     pub(crate) fn ask(&self) -> &Ask {
         &self.ask
+    }
+
+    /// The Changelog, open on one release.
+    #[cfg(test)]
+    pub(crate) fn read_release(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.archive = Some(archive::Archive::new(ChangelogFilter::All, Some(version)));
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -389,6 +411,61 @@ impl Dialog {
         self.close(window, cx);
     }
 
+    /// The button under a change that can be seen from its notes.
+    fn offer(&self, cx: &Context<Self>) -> impl Fn(&Section) -> Option<gpui::Div> {
+        let dialog = cx.entity().downgrade();
+        let at = self.offer.clone();
+        at.set(None);
+        move |section| {
+            let (dialog, at) = (dialog.clone(), at.clone());
+            section.shows_greeting.then(|| {
+                div()
+                    .flex()
+                    .pt(Space::S)
+                    .on_children_prepainted(move |bounds, _, _| at.set(bounds.first().copied()))
+                    .child(div().debug_selector(|| "notes-greeting".to_owned()).child(
+                        Button::new("notes-greeting", "View Greeting").on_click(move |_, _, cx| {
+                            let _ = dialog.update(cx, |dialog, cx| dialog.greet(cx));
+                        }),
+                    ))
+            })
+        }
+    }
+
+    /// Shows the greeting in place of the notes, for as long as it is up.
+    fn greet(&mut self, cx: &mut Context<Self>) {
+        // Seen here, it need not open by itself as soon as the notes are closed.
+        crate::christmas::wish(cx);
+        self.notes_after = Some(std::mem::replace(&mut self.ask, Ask::Christmas));
+        self.greeting = Some(Default::default());
+        self.focused = false;
+        cx.notify();
+    }
+
+    /// Ends the greeting: the notes it was opened from come back as they were left.
+    fn greeted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(notes) = self.notes_after.take() else {
+            return self.close(window, cx);
+        };
+        let dialog = cx.entity();
+        window.defer(cx, move |window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                if let Some(mut greeting) = dialog.greeting.take() {
+                    greeting.rest(window, cx);
+                }
+                let reading = matches!(notes, Ask::Changelog);
+                dialog.ask = notes;
+                let focus = if reading {
+                    &dialog.archive_reader_focus
+                } else {
+                    &dialog.focus
+                };
+                window.focus(focus, cx);
+                cx.notify();
+            });
+        });
+    }
+
     fn open_changelog(&mut self, cx: &mut Context<Self>) {
         let channel = default_channel(self.state.read(cx));
         let current = whats_new::current_for(option_env!("GOOSIC_VERSION"), channel);
@@ -409,7 +486,7 @@ impl Render for Dialog {
         if !std::mem::replace(&mut self.focused, true) {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
-                None if self.archive.is_some() => self.archive_nav_focus.clone(),
+                None if matches!(self.ask, Ask::Changelog) => self.archive_nav_focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -600,7 +677,7 @@ impl Dialog {
         let large = theme.text(TextRole::ShelfTitle);
         let secondary = theme.text(TextRole::Secondary);
         let is_current = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
-        let sections = release_sections(&notes, theme);
+        let sections = release_sections(&notes, &self.offer(cx), theme);
 
         div()
             .id("dialog")
