@@ -646,7 +646,7 @@ impl Player {
                 None => Owner::None,
             },
             is_advertisement: self.progress.is_some_and(|progress| progress.advertisement),
-            has_queue: !state.queue().entries.is_empty(),
+            has_queue: state.queue_controls().len != 0,
             transition: if self.leasing {
                 PlaybackTransition::Claiming
             } else {
@@ -902,7 +902,7 @@ impl Player {
         let left = self
             .sleep_at
             .map(|at| at.saturating_duration_since(Instant::now()).as_secs_f64());
-        let at_end = self.state.read(cx).queue().sleep_at_end;
+        let at_end = self.state.read(cx).queue_controls().sleep_at_end;
         (
             player_text::sleep_timer(left, at_end),
             left.is_some() || at_end,
@@ -1427,8 +1427,10 @@ impl Player {
                     self.load();
                 }
             }
-            Update::Refused { request } if request == self.request => {
-                self.stop("Goosic could not start playback", cx);
+            Update::Refused { request } if request == self.request && self.generation.is_none() => {
+                if !self.reject_pending_detour(request, cx) {
+                    self.stop("Goosic could not start playback", cx);
+                }
             }
             Update::Acknowledged { state, progress } => {
                 if Some(state.generation) != self.generation {

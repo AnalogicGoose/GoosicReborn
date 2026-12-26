@@ -72,11 +72,24 @@ pub struct LyricText {
     laid_out: Rc<RefCell<Option<WrappedLine>>>,
 }
 
+/// Byte-exact concatenation equality, without allocating a temporary copy of the line.
+/// Strip whole UTF-8 words; an empty final remainder catches both prefixes and suffixes.
+fn matches_timed_text<'a>(mut remaining: &str, words: impl Iterator<Item = &'a str>) -> bool {
+    for word in words {
+        let Some(rest) = remaining.strip_prefix(word) else {
+            return false;
+        };
+        remaining = rest;
+    }
+    remaining.is_empty()
+}
+
 impl LyricText {
     pub fn new(line: &LyricsLine, look: Look, column: Option<Column>) -> Self {
-        let whole: String = line.words.iter().map(|word| word.text.as_str()).collect();
         let mut at = 0;
-        let words = if look.level > 0. && whole == line.text {
+        let words = if look.level > 0.
+            && matches_timed_text(&line.text, line.words.iter().map(|word| word.text.as_str()))
+        {
             line.words
                 .iter()
                 .zip(sweeps(line))
@@ -496,5 +509,33 @@ mod tests {
         assert_eq!(softened(0.3, 0.), 0.3);
         let each = softened(0.3, 2.);
         assert!((1. - (1. - each).powi(9) - 0.3).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod timed_text_equivalence {
+    use super::matches_timed_text;
+    #[test]
+    fn streaming_word_match_is_exact_for_whitespace_unicode_and_split_clusters() {
+        let parts = [
+            "", " ", "abc", "e", "\u{301}", "א", "ع", "👩", "\u{200d}", "🚀", "🌊",
+        ];
+        for a in parts {
+            for b in parts {
+                for c in parts {
+                    let words = [a, b, c];
+                    let joined = words.concat();
+                    for text in [
+                        joined.clone(),
+                        format!("{joined} "),
+                        format!(" {joined}"),
+                        format!("{a}{c}{b}"),
+                        String::new(),
+                    ] {
+                        assert_eq!(matches_timed_text(&text, words.into_iter()), joined == text);
+                    }
+                }
+            }
+        }
     }
 }

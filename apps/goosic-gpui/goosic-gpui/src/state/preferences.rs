@@ -187,14 +187,17 @@ impl ShellState {
         if !self.can_save_queue() {
             return None;
         }
-        let queue = self.queue();
         // Choosing Keep changes the persisted selection even when the visible entry does not.
         let entry = self
             .detour_checkpoint_entry()
-            .or_else(|| queue.current.and_then(|at| queue.entries.get(at).copied()));
+            .or_else(|| self.queue.current_entry_id());
         // Autoplay-on lifts a deliberate Clear without changing the queue's
         // content revision (or invalidating Undo). It still needs writing.
-        Some((queue.revision, entry, self.queue.cleared_on_purpose()))
+        Some((
+            self.queue.revision(),
+            entry,
+            self.queue.cleared_on_purpose(),
+        ))
     }
 
     /// The queue as it is kept, or nothing when there is none to keep. Not before last run's has
@@ -204,23 +207,22 @@ impl ShellState {
         if !self.can_save_queue() {
             return None;
         }
-        let queue = self.queue();
         if let Some(checkpoint) = self.detour_checkpoint() {
             // Unknown profile: do not replace the checkpoint. A verified scope persists its
             // original queue and never the temporary song, even if Goosic quits.
             return checkpoint.map(Some);
         }
-        let tracks: Vec<_> = queue
-            .entries
-            .iter()
-            .filter_map(|entry| self.queue_track(*entry).cloned())
+        let tracks: Vec<_> = self
+            .queue
+            .entry_ids()
+            .filter_map(|id| self.queue_track(id).cloned())
             .collect();
         let saved = SavedQueue::around(
             self.account().map(|account| account.id.as_str()),
             &tracks,
-            queue.current.unwrap_or(0),
-            queue.source_title.as_deref(),
-            queue.source_key.as_deref(),
+            self.queue.controls().current.unwrap_or(0),
+            self.queue.source_title(),
+            self.queue.source_key(),
         );
         Some(saved.map(|mut saved| {
             saved.cleared_on_purpose = self.queue.cleared_on_purpose();

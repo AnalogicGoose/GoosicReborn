@@ -183,6 +183,13 @@ impl Draft {
             &[]
         }
     }
+    /// The bounded picks still on this card or in its existing swap sequence.
+    /// Used only to retain already obtained portraits, not to fetch suggestions eagerly.
+    pub fn retained_picks(&self, current: Option<uuid::Uuid>) -> impl Iterator<Item = &Pick> {
+        self.picks(current)
+            .iter()
+            .chain(self.more.iter().filter(move |_| self.active(current)))
+    }
     pub fn keep(
         &mut self,
         current: Option<uuid::Uuid>,
@@ -363,6 +370,34 @@ mod tests {
         assert!(!draft.has_more(current));
         assert!(!draft.swap(current, &found(3, false).link));
         assert_eq!(draft.picks(current).len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn portrait_retention_includes_swap_candidates_but_not_removed_or_revoked_picks() {
+        let owner = uuid::Uuid::from_u128(9);
+        let mut draft = Draft::new(owner, Some(owner));
+        let picks: Vec<_> = (0..9).map(|id| found(id, false)).collect();
+        let original = picks[0].link.clone();
+        draft.offer(Some(owner), picks, true);
+        assert!(draft
+            .picks(Some(owner))
+            .iter()
+            .any(|pick| pick.link == original));
+        assert!(draft.swap(Some(owner), &original));
+        assert!(!draft
+            .picks(Some(owner))
+            .iter()
+            .any(|pick| pick.link == original));
+        assert!(draft
+            .retained_picks(Some(owner))
+            .any(|pick| pick.link == original));
+        let removed = draft.picks(Some(owner))[0].link.clone();
+        draft.remove(Some(owner), &removed);
+        assert!(!draft
+            .retained_picks(Some(owner))
+            .any(|pick| pick.link == removed));
+        draft.restrict(None);
+        assert_eq!(draft.retained_picks(Some(owner)).count(), 0);
     }
 
     #[test]

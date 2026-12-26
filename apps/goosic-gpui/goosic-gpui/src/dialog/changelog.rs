@@ -535,8 +535,12 @@ impl Dialog {
                 let active = i == a.selected;
                 let dialog = dialog.clone();
                 let name = format!("{} · {}", release.headline, release.channel.label());
+                // The archive borrows the immutable bundled notes. A release keeps
+                // this ID even when a filter moves it to another row.
+                let release: &'static _ = *release;
+                let version = release.version.as_str();
                 div()
-                    .id(("changelog-version", i))
+                    .id(version)
                     .role(Role::RadioButton)
                     .aria_label(name)
                     .aria_selected(active)
@@ -574,8 +578,16 @@ impl Dialog {
                     )
                     .on_click(move |_, window, cx| {
                         let _ = dialog.update(cx, |dialog, cx| {
+                            let Some(at) = dialog.archive.as_ref().and_then(|archive| {
+                                archive
+                                    .visible
+                                    .iter()
+                                    .position(|edition| edition.version == version)
+                            }) else {
+                                return;
+                            };
                             window.focus(&dialog.archive_nav_focus, cx);
-                            dialog.select_release(i, cx);
+                            dialog.select_release(at, cx);
                         });
                     })
             }));
