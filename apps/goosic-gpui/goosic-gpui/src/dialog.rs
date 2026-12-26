@@ -35,7 +35,10 @@ use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNote
 #[derive(Clone)]
 pub enum Ask {
     /// The song it starts with, if one was chosen.
-    NewPlaylist(Option<Box<Track>>),
+    NewPlaylist(
+        Option<Box<Track>>,
+        Option<goosic_gpui::state::PlaylistIntent>,
+    ),
     Rename(String, String),
     Delete(String, String),
     SignOut(String, String),
@@ -47,6 +50,90 @@ pub enum Ask {
     TasteCard(uuid::Uuid),
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
+}
+
+#[cfg(test)]
+mod playlist_intent_tests {
+    use super::*;
+    use goosic_gpui::state::Order;
+    use goosic_gpui::web_host::protocol::{Change, Command, Engine, Event};
+    use goosic_protocol::{AccountSummary, AccountsSnapshot};
+    use gpui::TestAppContext;
+
+    fn account(renewed: bool) -> AccountsSnapshot {
+        let id = if renewed { "second" } else { "first" };
+        AccountsSnapshot {
+            active_account_id: Some(id.into()),
+            epoch: if renewed { 2 } else { 1 },
+            accounts: vec![AccountSummary {
+                id: id.into(),
+                webkit_profile_id: if renewed {
+                    "33333333-3333-4333-8333-333333333333".into()
+                } else {
+                    "22222222-2222-4222-8222-222222222222".into()
+                },
+                display_name: id.into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        }
+    }
+
+    #[gpui::test]
+    fn playlist_intent_dialog_stale_account_refuses_the_text_entry_submit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            state.accounts = Some(account(false));
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+        });
+        let intent = state
+            .read_with(cx, |state, _| state.playlist_intent())
+            .unwrap();
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            Dialog::new(
+                Ask::NewPlaylist(None, Some(intent)),
+                state.clone(),
+                Rc::new(|_, _| {}),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("m i n e");
+        cx.run_until_parked();
+        assert!(dialog.read_with(cx, |dialog, cx| dialog.ready(cx)));
+        state.update(cx, |state, cx| {
+            state.accounts = Some(account(true));
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!dialog.read_with(cx, |dialog, cx| dialog.ready(cx)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!state.update(cx, |state, _| state.take_orders().iter().any(
+            |order| matches!(
+                order,
+                Order::Host(Command::Change {
+                    change: Change::CreatePlaylist { .. },
+                    ..
+                })
+            )
+        )));
+    }
 }
 
 const PRIVACIES: [(Privacy, &str); 3] = [
@@ -200,8 +287,15 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ask = match ask {
+            // A create-from-Library has no song menu to supply its originating account.
+            Ask::NewPlaylist(None, None) => {
+                Ask::NewPlaylist(None, state.read(cx).playlist_intent())
+            }
+            ask => ask,
+        };
         let name = match &ask {
-            Ask::NewPlaylist(_) => Some(String::new()),
+            Ask::NewPlaylist(..) => Some(String::new()),
             Ask::Rename(_, name) => Some(name.clone()),
             _ => None,
         };
@@ -211,6 +305,9 @@ impl Dialog {
             field
         });
         let mut subscriptions = Vec::new();
+        if matches!(ask, Ask::NewPlaylist(..)) {
+            subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        }
         if let Some(field) = &field {
             subscriptions.push(
                 cx.subscribe_in(field, window, |dialog, _, event, window, cx| match event {
@@ -370,7 +467,16 @@ impl Dialog {
     }
 
     fn ready(&self, cx: &gpui::App) -> bool {
-        self.field.is_none() || !self.name(cx).is_empty()
+        (self.field.is_none() || !self.name(cx).is_empty()) && self.playlist_ready(cx)
+    }
+
+    fn playlist_ready(&self, cx: &gpui::App) -> bool {
+        match &self.ask {
+            Ask::NewPlaylist(_, intent) => intent
+                .as_ref()
+                .is_some_and(|intent| self.state.read(cx).playlist_intent_live(intent)),
+            _ => true,
+        }
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -391,9 +497,12 @@ impl Dialog {
                 self.state.update(cx, |state, cx| {
                     // A refusal is said by the state itself.
                     let _ = match &self.ask {
-                        Ask::NewPlaylist(first) => {
-                            state.create_playlist(&name, privacy, first.as_deref())
-                        }
+                        Ask::NewPlaylist(first, intent) => state.create_playlist_for(
+                            intent.as_ref(),
+                            &name,
+                            privacy,
+                            first.as_deref(),
+                        ),
                         Ask::Rename(id, old) if *old == name => {
                             let _ = id;
                             Ok(())
@@ -595,13 +704,19 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (title, detail, accept): (SharedString, Option<String>, &str) = match &self.ask {
-            Ask::NewPlaylist(first) => (
-                "New Playlist".into(),
-                first
-                    .as_ref()
-                    .map(|track| format!("It starts with “{}”.", track.title)),
-                "Create",
-            ),
+            Ask::NewPlaylist(first, _) => {
+                (
+                    "New Playlist".into(),
+                    if self.playlist_ready(cx) {
+                        first
+                            .as_ref()
+                            .map(|track| format!("It starts with “{}”.", track.title))
+                    } else {
+                        Some("The account changed or is unavailable. Close this dialog and try again.".into())
+                    },
+                    "Create",
+                )
+            }
             Ask::Rename(..) => ("Rename Playlist".into(), None, "Rename"),
             Ask::Delete(_, title) => (
                 format!("Delete “{title}”?").into(),
@@ -665,7 +780,7 @@ impl Dialog {
                     .clone()
                     .map(|field| div().relative().child(field)),
             )
-            .when(matches!(self.ask, Ask::NewPlaylist(_)), |card| {
+            .when(matches!(self.ask, Ask::NewPlaylist(..)), |card| {
                 let names = PRIVACIES.iter().map(|(_, name)| (*name).into()).collect();
                 card.child(
                     div().relative().flex().child(

@@ -11,7 +11,6 @@ use goosic_gpui_kit::{
     Space, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
-use goosic_shell_support::immersive;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Entity, FocusHandle,
     FontWeight, Pixels, Subscription, Task, Window,
@@ -27,6 +26,8 @@ use crate::player_bar::{now_playing, timeline, transport, Transport};
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
 use crate::workspace_layout::FullPlayerStart;
+
+mod geometry;
 
 /// Below this the lyrics take the cover's place instead of standing beside it.
 const SIDE_BY_SIDE: Pixels = px(860.);
@@ -389,13 +390,14 @@ impl Render for FullPlayer {
             window,
             cx,
         );
-        let at = immersive::layout(
+        let layout = geometry::arrange(
             f32::from(width).into(),
             f32::from(height).into(),
             self.cover.aspect(),
             f32::from(CONTROLS).into(),
             if beside { opened.into() } else { 0. },
         );
+        let at = layout.split;
         let place = |of: f64| px(of as f32);
 
         let shown = (opened > 0.)
@@ -415,33 +417,19 @@ impl Render for FullPlayer {
             });
         let whole = || div().absolute().top_0().left_0().size_full();
         let exit = self.choose.clone();
-        let narrow = (width - px(64.)).min(px(420.));
-        let (controls_x, controls_y, column) = if beside {
-            (
-                place(at.controls_x),
-                place(at.controls_y),
-                place(at.controls_width),
-            )
-        } else {
-            // Clear of the switcher in the corner.
-            ((width - narrow) / 2., height - CONTROLS - px(76.), narrow)
-        };
-        let cover = immersive::fitted_cover(
-            f32::from(controls_x + column / 2.).into(),
-            if beside {
-                at.cover_width
-            } else {
-                f32::from(width).into()
-            },
-            f32::from(controls_y).into(),
-            self.cover.aspect(),
+        let (controls_x, controls_y, column) = (
+            place(layout.controls_x),
+            place(layout.controls_y),
+            place(layout.controls_width),
         );
+        let cover = layout.cover;
         // A narrow window has room for the words or the cover.
         let cover_shown = if beside { 1. } else { 1. - opened };
         let art = (cover_shown > 0.).then(|| {
             let size = (place(cover.width), place(cover.height));
             div()
                 .id("full-cover")
+                .debug_selector(|| "full-cover".into())
                 .role(gpui::Role::Button)
                 .aria_label("Close the full-screen player")
                 .cursor_pointer()
@@ -472,7 +460,11 @@ impl Render for FullPlayer {
                 )))
             })
             .children(shown.map(|pane| {
-                let pane = div().absolute().opacity(opened).child(pane);
+                let pane = div()
+                    .debug_selector(|| "full-listening-pane".into())
+                    .absolute()
+                    .opacity(opened)
+                    .child(pane);
                 if beside {
                     // The words keep their full width as the column opens, so no line wraps on
                     // the way.
@@ -489,6 +481,7 @@ impl Render for FullPlayer {
             }))
             .child(
                 div()
+                    .debug_selector(|| "full-transport-column".into())
                     .absolute()
                     .left(controls_x)
                     .top(controls_y)

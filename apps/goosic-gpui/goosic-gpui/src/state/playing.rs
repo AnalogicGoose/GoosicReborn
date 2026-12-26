@@ -41,8 +41,7 @@ impl ShellState {
 
     /// The song the queue is on, whether or not it is sounding yet.
     pub fn current_track(&self) -> Option<&Track> {
-        let queue = self.queue.snapshot();
-        self.entries.get(queue.entries.get(queue.current?)?)
+        self.entries.get(&self.queue.current_entry_id()?)
     }
 
     /// Whether the page on screen is the list the queue plays, so its Play button pauses it.

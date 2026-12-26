@@ -21,7 +21,7 @@ pub(super) enum Reply {
     AccountChanged(Option<AccountsSnapshot>),
     Lyrics(u64, LyricsAnswer),
     /// An artist's public page, read for the pictures at its head.
-    Portrait(String, Option<CatalogPage>),
+    Portrait(String, super::library::PortraitTicket, Option<CatalogPage>),
 }
 
 impl ShellState {
@@ -87,7 +87,7 @@ impl ShellState {
                 self.start_when_known();
             }
             Reply::AccountChanged(answer) => self.account_changed(answer),
-            Reply::Portrait(id, page) => return self.portrait_answered(id, page),
+            Reply::Portrait(id, ticket, page) => return self.portrait_answered(id, ticket, page),
             Reply::Lyrics(ticket, answer) => return self.lyrics_answered(ticket, answer),
             Reply::Settings(ticket, answer) if self.settings_read == Some(ticket) => {
                 self.settings_read = None;

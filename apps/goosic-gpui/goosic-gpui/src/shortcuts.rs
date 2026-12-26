@@ -1,7 +1,9 @@
 //! The keys that work anywhere in the window. They are Windows' on Windows and Linux, and the
 //! Mac's own on the Mac (UI_DESIGN.md, keyboard).
 
-use gpui::Keystroke;
+use std::sync::OnceLock;
+
+use gpui::{Keystroke, OperatingSystem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
@@ -58,48 +60,93 @@ pub fn hint(key: &str) -> String {
     }
 }
 
+// The window dispatcher and the shortcut finder use the same keys. "secondary" is resolved by
+// GPUI to Command on macOS and Control elsewhere. A missing entry is deliberately not a shortcut.
+fn window_bindings(mac: bool) -> &'static [(Shortcut, Keystroke)] {
+    use Shortcut::*;
+    static MAC: OnceLock<Vec<(Shortcut, Keystroke)>> = OnceLock::new();
+    static PC: OnceLock<Vec<(Shortcut, Keystroke)>> = OnceLock::new();
+    let os = if mac {
+        OperatingSystem::Mac
+    } else {
+        OperatingSystem::Windows
+    };
+    let cache = if mac { &MAC } else { &PC };
+    cache.get_or_init(|| {
+        [
+            (Toggle, "space"),
+            (Forward, "shift-right"),
+            (Backward, "shift-left"),
+            (Next, "secondary-right"),
+            (Previous, "secondary-left"),
+            (Louder, "secondary-up"),
+            (Quieter, "secondary-down"),
+            (MiniPlayer, if mac { "cmd-alt-m" } else { "ctrl-shift-m" }),
+            (Shuffle, "secondary-s"),
+            (Repeat, "secondary-r"),
+            (Like, "alt-shift-b"),
+            (Search, "secondary-f"),
+            (QuickActions, "secondary-k"),
+            (Find, if mac { "cmd-shift-f" } else { "ctrl-alt-f" }),
+            (Lyrics, if mac { "cmd-alt-l" } else { "ctrl-l" }),
+            (UpNext, if mac { "cmd-alt-u" } else { "ctrl-q" }),
+            (Sidebar, "secondary-b"),
+            (Settings, "secondary-,"),
+            (Back, if mac { "cmd-[" } else { "alt-left" }),
+            (FullScreen, "f11"),
+        ]
+        .into_iter()
+        .chain((!mac).then_some((Mute, "ctrl-m")))
+        .chain((!mac).then_some((FullPlayer, "ctrl-shift-f")))
+        .map(|(action, keys)| {
+            (
+                action,
+                Keystroke::parse_with_os(keys, os).expect("static window binding"),
+            )
+        })
+        .collect()
+    })
+}
+
+/// This exception is delivered by the Mac's native menu, not the shell's raw key handler.
+pub const MAC_FULL_PLAYER_KEYS: &str = "ctrl-cmd-shift-f";
+
+/// The actual direct key, if this platform has one. Command-M belongs to Minimize on macOS.
+pub fn direct_key(action: Shortcut, mac: bool) -> Option<&'static Keystroke> {
+    if mac && action == Shortcut::FullPlayer {
+        static KEY: OnceLock<Keystroke> = OnceLock::new();
+        return Some(
+            KEY.get_or_init(|| {
+                Keystroke::parse(MAC_FULL_PLAYER_KEYS).expect("native menu binding")
+            }),
+        );
+    }
+    window_bindings(mac)
+        .iter()
+        .find(|(a, _)| *a == action)
+        .map(|(_, key)| key)
+}
+
 /// `typing` is while a field has the keyboard, whose own keys come first. `control` is while a
 /// button has it, which Space presses; a song's row leaves Space to the window.
 pub fn shortcut(key: &Keystroke, mac: bool, typing: bool, control: bool) -> Option<Shortcut> {
     use Shortcut::*;
+    // Preserve the native function modifier and the produced character exactly as before: only
+    // the physical key and four window modifiers take part in matching.
     let held = &key.modifiers;
-    let main = if mac { held.platform } else { held.control };
-    let other = if mac { held.control } else { held.platform };
-    let (alt, shift) = (held.alt, held.shift);
-    if other {
-        return None;
+    let (action, _) = window_bindings(mac).iter().find(|(_, bound)| {
+        bound.key == key.key
+            && held.platform == bound.modifiers.platform
+            && held.control == bound.modifiers.control
+            && held.alt == bound.modifiers.alt
+            && held.shift == bound.modifiers.shift
+    })?;
+    match action {
+        Toggle if typing || control => None,
+        Forward | Backward | Next | Previous | Louder | Quieter if typing => None,
+        Back if !mac && typing => None,
+        _ => Some(*action),
     }
-    let name = key.key.as_str();
-    Some(match (name, main, alt, shift) {
-        ("space", false, false, false) if !typing && !control => Toggle,
-        ("right", false, false, true) if !typing => Forward,
-        ("left", false, false, true) if !typing => Backward,
-        ("right", true, false, false) if !typing => Next,
-        ("left", true, false, false) if !typing => Previous,
-        ("up", true, false, false) if !typing => Louder,
-        ("down", true, false, false) if !typing => Quieter,
-        ("m", true, false, false) if !mac => Mute,
-        ("m", true, true, false) if mac => MiniPlayer,
-        ("m", true, false, true) if !mac => MiniPlayer,
-        ("s", true, false, false) => Shuffle,
-        ("r", true, false, false) => Repeat,
-        ("b", false, true, true) => Like,
-        ("f", true, false, false) => Search,
-        ("k", true, false, false) => QuickActions,
-        ("f", true, false, true) if mac => Find,
-        ("f", true, true, false) if !mac => Find,
-        ("f", true, false, true) if !mac => FullPlayer,
-        ("l", true, false, false) if !mac => Lyrics,
-        ("l", true, true, false) if mac => Lyrics,
-        ("q", true, false, false) if !mac => UpNext,
-        ("u", true, true, false) if mac => UpNext,
-        ("b", true, false, false) => Sidebar,
-        (",", true, false, false) => Settings,
-        ("[", true, false, false) if mac => Back,
-        ("left", false, true, false) if !mac && !typing => Back,
-        ("f11", false, false, false) => FullScreen,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

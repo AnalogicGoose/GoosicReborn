@@ -117,3 +117,88 @@ fn detour_refusal_restores_selection_but_never_autoplays(cx: &mut gpui::TestAppC
         assert!(!s.detour_pending() && s.queue().current == Some(0))
     });
 }
+
+#[gpui::test]
+fn pre_grant_detour_refusal_restores_only_the_entry_and_place(cx: &mut gpui::TestAppContext) {
+    let (state, player) = detour_fixture(cx);
+    let original = state.read_with(cx, |s, _| s.queue());
+    player.update(cx, |p, cx| p.start_detour(&song("ccccccccccc"), cx));
+    // The bare fixture has no Session to consume the startup notice. Account
+    // for exactly that order before the refusal; no transport order is allowed.
+    state.update(cx, |s, _| {
+        assert_eq!(
+            s.take_orders(),
+            [goosic_gpui::state::Order::Say(
+                "Detour started. Your queue will return after this song.".into()
+            )]
+        );
+    });
+    assert!(told(&player, cx)
+        .iter()
+        .all(|c| !matches!(c, Command::Load { .. } | Command::Play { .. })));
+    player.update(cx, |p, cx| {
+        assert!(p.awaiting_start && p.generation.is_none() && p.leasing);
+        p.apply(Update::Refused { request: p.request }, cx);
+        assert_eq!(p.song.as_ref().unwrap().video_id, "abcdefghijk");
+        assert!(p.generation.is_none() && !p.awaiting_start && !p.leasing);
+        assert!(p.place.is_kept());
+    });
+    state.update(cx, |s, _| {
+        let now = s.queue();
+        assert_eq!(
+            (now.entries, now.current),
+            (original.entries, original.current)
+        );
+        assert!(!s.detour_pending());
+        assert_eq!(s.take_orders(), [], "refusal cannot issue any state order");
+    });
+    assert!(told(&player, cx).iter().all(|c| !matches!(
+        c,
+        Command::Load { .. } | Command::Play { .. } | Command::Seek { .. }
+    )));
+    // No command above asked for playback. An explicit Play is the only thing
+    // that can ask for another lease and load the original at its saved place.
+    player.update(cx, |p, cx| p.toggle(cx));
+    grant_detour(&player, 2, cx);
+    let commands = told(&player, cx);
+    assert_eq!(loaded_at(&commands), Some(47.));
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c,Command::Load {video_id,..} if video_id == "abcdefghijk")));
+}
+
+#[gpui::test]
+fn ungranted_detour_rejection_does_not_restore_across_request_account_or_queue(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (state, player) = detour_fixture(cx);
+    let temp = song("ccccccccccc");
+    player.update(cx, |p, cx| p.start_detour(&temp, cx));
+    let request = player.read_with(cx, |p, _| p.request);
+    state.update(cx, |s, _| {
+        let held = s.queue();
+        assert!(s
+            .reject_detour_claim(request.wrapping_sub(1), &temp.video_id)
+            .is_none());
+        assert!(s.reject_detour_claim(request, "different").is_none());
+        assert_eq!(s.queue(), held);
+        assert!(s.detour_pending());
+        s.accounts.as_mut().unwrap().epoch += 1;
+    });
+    told(&player, cx);
+    player.update(cx, |p, cx| {
+        p.apply(Update::Refused { request }, cx);
+        assert_eq!(p.song.as_ref().unwrap().video_id, temp.video_id);
+        assert!(p.generation.is_none());
+    });
+    assert!(told(&player, cx)
+        .iter()
+        .all(|c| !matches!(c, Command::Load { .. } | Command::Play { .. })));
+    state.update(cx, |s, _| {
+        assert_eq!(s.current_track().unwrap().video_id, temp.video_id);
+        s.enqueue(song("ddddddddddd"), false);
+        let edited = s.queue();
+        assert!(s.reject_detour_claim(request, &temp.video_id).is_none());
+        assert_eq!(s.queue(), edited);
+    });
+}
