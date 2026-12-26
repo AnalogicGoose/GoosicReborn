@@ -31,6 +31,7 @@ purpose and in one pull request, never piecemeal.
 | `gpui_platform_macos` | `wgpu_mac_renderer.rs` (new), used instead of the Metal renderer | macOS draws with the same renderer as Linux, for development |
 | `gpui`, `gpui_renderer_wgpu`, `gpui_platform_macos` | `window/native_glass.rs` (new), `NATIVE_GLASS`, `PaintGlass::native`, `Scene::glass_layers`, `WgpuRenderer::add_glass_layer`: on macOS 26 and later glass is AppKit's `NSGlassEffectView`, between two layers of the frame; `GOOSIC_NATIVE_GLASS=0` draws SparkGlass instead. With it on SparkGlass is never started | GPUI's own native views lie beneath its whole content, where glass has nothing to bend |
 | `gpui` | `GlassParams::button`, `Scene::is_button_in_page`: a button painted before any glass is part of the page and drawn as a translucent fill, whether AppKit or SparkGlass draws the rest | AppKit's glass in the page changed the player's layer as songs passed beneath it, which flickered; SparkGlass follows so that the page looks the same on every system |
+| `gpui_platform_macos` | `window.rs`: a floating window follows the pointer with a tracking area, as normal windows do | it only saw the pointer while it had the keyboard, so the mini player's controls did not come out until a click |
 | `gpui_platform_macos` | `platform.rs`: a disabled menu item stays disabled, and `validateMenuItem:` lets its lock go when a tag has no action | AppKit asks again as a menu opens and enabled every item; the lock, held, hung the app |
 | `gpui_platform_apple` | the Metal renderer ignores glass batches | it is no longer used, but must still compile |
 | `gpui` | `elements/div.rs`: `aria_disabled`, which sets AccessKit's disabled flag | a control that is present but unavailable must say so to screen readers |
@@ -44,7 +45,8 @@ purpose and in one pull request, never piecemeal.
 | `gpui` | `window.rs`: high-rate input no longer presents an unchanged picture for a second | moving the pointer kept the whole pipeline running |
 | `gpui` | `window.rs`: a cached view keeps its window control areas, and `Window::window_control_at_pointer` | a title bar drawn from the frame before no longer moved the window on Windows |
 | `gpui_platform_windows` | `frame_demand.rs` (new): the vsync thread sleeps until `schedule_frame` or `frame_waker` asks for a frame, and looks at the windows four times a second otherwise | it invalidated every window at every vsync, so an idle window woke at the display's refresh rate |
-| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. `platform.rs`: a window needs either renderer, not Direct3D 11 alone, or every start ends in a panic. A push to `test-build/**` opens it on Windows |
+| `gpui_platform_windows` | `wgpu_graphics.rs` (new) and a `wgpu` feature, on by default, that `graphics.rs` prefers; `d3d11` is off by default: windows draw through `gpui_renderer_wgpu` on Direct3D 12, keeping the redirection bitmap instead of DirectComposition unless a window opens see-through (next row) | Windows draws glass; the Direct3D 11 renderer is not vendored and cannot compile against the glass primitive. `platform.rs`: a window needs either renderer, not Direct3D 11 alone, or every start ends in a panic. A push to `test-build/**` opens it on Windows |
+| `gpui`, `gpui_renderer_wgpu`, `gpui_platform_windows` | `WindowParams::transparent`; `WgpuSurfaceConfig::composition_visual`; `Composition` in `wgpu_graphics.rs`: a window that opens with a background other than opaque has no redirection bitmap and presents to a DirectComposition visual, whose alpha the desktop shows through. Every other window is as before | the mini player is see-through, and wgpu's swap chain for a plain window has no alpha |
 
 Known gaps in the fork, owned by the rendering lead:
 
@@ -53,5 +55,5 @@ Known gaps in the fork, owned by the rendering lead:
   (prototypes/gpui-shell/FINDINGS.md, question 3). On 2026-12-20 an idle window answered its
   first query with the whole tree (47 lines), so the gap did not reproduce on macOS. It stays
   on the Narrator and Orca audit list until those confirm it.
-- Windows windows are opaque under wgpu. A transparent window needs wgpu to present through
-  DirectComposition, which the adapter does not do yet.
+- On Windows a window is see-through only if it opens that way. One that opens opaque cannot
+  become transparent later.

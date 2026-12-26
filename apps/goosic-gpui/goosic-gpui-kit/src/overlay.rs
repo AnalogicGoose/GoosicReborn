@@ -9,9 +9,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, App, Context, ElementId,
-    Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
-    Size as GpuiSize, Window,
+    anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, AnyWindowHandle, App, Context,
+    ElementId, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role,
+    SharedString, Size as GpuiSize, Window,
 };
 
 use crate::components::{draw_glyph, focus_ring, text, Glyph};
@@ -279,6 +279,24 @@ pub struct Menu {
     entries: Vec<MenuEntry>,
     focus: Option<FocusHandle>,
     on_dismiss: Option<Callback>,
+    /// The window it belongs to, when it has one of its own, and the room it leaves round itself.
+    apart: Option<(AnyWindowHandle, Pixels)>,
+}
+
+/// How high a row of a menu is, and a line between two groups with the space round it.
+const MENU_ROW: Pixels = px(32.);
+const MENU_LINE: Pixels = px(1.);
+const MENU_NARROWEST: Pixels = px(200.);
+const MENU_ROW_WIDEST: Pixels = px(320.);
+
+/// Has `act` done in `owner`, once the window that asks has been put back.
+fn elsewhere(act: Callback, owner: AnyWindowHandle) -> Callback {
+    Rc::new(move |_, cx| {
+        let act = act.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, cx| act(window, cx));
+        })
+    })
 }
 
 impl Menu {
@@ -291,7 +309,53 @@ impl Menu {
             entries: Vec::new(),
             focus: None,
             on_dismiss: None,
+            apart: None,
         }
+    }
+
+    /// Draws it over all of a window made for it, except for a `margin` round it where its shadow
+    /// falls. What it does is still done in `owner`, the window it was opened from.
+    pub fn apart(mut self, owner: AnyWindowHandle, margin: Pixels) -> Self {
+        self.apart = Some((owner, margin));
+        self
+    }
+
+    /// How large it is where nothing holds it back.
+    pub fn size(&self, window: &Window, theme: &Theme) -> GpuiSize<Pixels> {
+        let measure = |words: &SharedString, role: TextRole| {
+            let style = theme.text(role);
+            let mut font = gpui::font(".SystemUIFont");
+            font.weight = style.weight;
+            let run = gpui::TextRun {
+                len: words.len(),
+                font,
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window
+                .text_system()
+                .shape_line(words.clone(), style.size, &[run], None);
+            line.width().ceil()
+        };
+        let (mut width, mut height) = (px(0.), Space::XS * 2.);
+        for entry in &self.entries {
+            match entry {
+                MenuEntry::Separator => height += MENU_LINE + Space::XS * 2.,
+                MenuEntry::Item(item) => {
+                    height += MENU_ROW;
+                    let shortcut = item.shortcut.as_ref().map_or(px(0.), |shortcut| {
+                        Space::S + measure(shortcut, TextRole::Secondary)
+                    });
+                    let words = measure(&item.label, TextRole::Body);
+                    // The last point keeps rounding from cutting a name short.
+                    width = width.max(px(20.) + Space::S * 3. + words + shortcut + px(1.));
+                }
+            }
+        }
+        let width = width.min(MENU_ROW_WIDEST) + Space::XS * 2.;
+        gpui::size(width.max(MENU_NARROWEST), height)
     }
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
@@ -328,15 +392,26 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let state = overlay_state(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
         let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
+        if let Some((owner, _)) = self.apart {
+            for entry in &mut self.entries {
+                if let MenuEntry::Item(item) = entry {
+                    item.on_click = item.on_click.take().map(|act| elsewhere(act, owner));
+                }
+            }
+            self.on_dismiss = self.on_dismiss.map(|act| elsewhere(act, owner));
+        }
         let dismiss = self.on_dismiss;
         // It comes out of whatever opened it.
         let from = if self.above { OPENS_FROM } else { -OPENS_FROM };
+        let room = self
+            .apart
+            .map_or(WINDOW_MARGIN + Space::XS, |(_, margin)| margin);
 
         // What each enabled-or-not row does, by row index among items, for the keyboard.
         let mut enabled = Vec::new();
@@ -360,7 +435,7 @@ impl RenderOnce for Menu {
                 MenuEntry::Separator => {
                     rows.push(
                         div()
-                            .h(px(1.))
+                            .h(MENU_LINE)
                             .my(Space::XS)
                             .mx(Space::S)
                             .bg(theme.colors.hairline)
@@ -387,7 +462,7 @@ impl RenderOnce for Menu {
                 .flex()
                 .items_center()
                 .gap(Space::S)
-                .h(px(32.))
+                .h(MENU_ROW)
                 .px(Space::S)
                 .rounded(Radius::ROW)
                 .when(highlighted, |row| row.bg(theme.colors.fill_hover));
@@ -450,7 +525,8 @@ impl RenderOnce for Menu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(px(200.))
+            .min_w(MENU_NARROWEST)
+            .when(self.apart.is_some(), |list| list.w_full())
             .p(Space::XS)
             .rounded(Radius::POPOVER)
             .top(from * (1. - shown))
@@ -463,8 +539,8 @@ impl RenderOnce for Menu {
                     .id("menu-rows")
                     .flex()
                     .flex_col()
-                    .max_w(px(320.))
-                    .max_h(window.viewport_size().height - WINDOW_MARGIN * 2. - Space::S * 2.)
+                    .when(self.apart.is_none(), |rows| rows.max_w(MENU_ROW_WIDEST))
+                    .max_h(window.viewport_size().height - room * 2. - Space::XS * 2.)
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .children(rows.into_iter().map(|row| div().flex_none().child(row))),
@@ -505,6 +581,9 @@ impl RenderOnce for Menu {
                 // It was the menu's: what is under it, such as the full player, hears it no more.
                 cx.stop_propagation();
             });
+        if self.apart.is_some() {
+            return list.into_any_element();
+        }
         deferred(
             anchored()
                 .anchor(if self.above {
@@ -517,6 +596,7 @@ impl RenderOnce for Menu {
                 .child(list),
         )
         .priority(1)
+        .into_any_element()
     }
 }
 

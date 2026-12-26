@@ -17,7 +17,7 @@ use gpui::{
     FontWeight, Pixels, Subscription, Task, Window,
 };
 
-use crate::bleed::{Bleed, Cut, FIELD_FRAME};
+use crate::bleed::{over_colours, Bleed, Cut, FIELD_FRAME};
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::Kind;
@@ -250,6 +250,7 @@ impl FullPlayer {
                         play: px(46.),
                         button: px(48.),
                         play_button: px(60.),
+                        quiet_modes: false,
                     },
                     cx,
                 )
@@ -336,18 +337,7 @@ impl FullPlayer {
 
 impl Render for FullPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut theme = Theme::new(true);
-        {
-            let outer = cx.global::<Theme>();
-            theme.glass_tint = outer.glass_tint;
-            theme.reduce_motion = outer.reduce_motion;
-            theme.reduce_transparency = outer.reduce_transparency;
-            theme.performance = outer.performance;
-            theme.increase_contrast = outer.increase_contrast;
-        }
-        // Over a picture grey is lost; white that lets a little of it through is not.
-        theme.colors.text_secondary = gpui::white().opacity(0.74);
-        theme.colors.text_tertiary = gpui::white().opacity(0.55);
+        let theme = over_colours(cx.global::<Theme>());
         let (song, request) = {
             let player = self.player.read(cx);
             (player.song.clone(), player.artwork_request())
