@@ -446,6 +446,7 @@ jobs:
         needs: [guard, rust, performance, coverage, shell-gtk, shell-flatpak, shell-macos, shell-windows, shell-gpui, shell-javascript]
         if: >-
             always()
+            && !cancelled()
             && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
             && needs.guard.outputs.known-good == 'false'
             && needs.guard.outputs.rust == 'true'
@@ -454,15 +455,37 @@ jobs:
             && !contains(needs.*.result, 'failure')
             && !contains(needs.*.result, 'cancelled')
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            actions: read
         steps:
             # The repository's default GITHUB_TOKEN is read-only, and opening it up for every
             # workflow to write one tag would be the wrong trade. Use the repository's CI token.
             -   uses: actions/checkout@v7
                 with:
                     token: ${{ secrets.PROPAGATE_TOKEN }}
+            # GitHub's matrix aggregate can say success while an individual leg
+            # was cancelled before it ran. Read the exact attempt's named jobs
+            # before applying a reusable tree stamp. A partial rerun without all
+            # this attempt's evidence fails closed; rerun all jobs in that case.
+            -   name: Verify every selected job in this attempt
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                    CI_GUARD_KNOWN_GOOD: ${{ needs.guard.outputs.known-good }}
+                    CI_GUARD_RUST: ${{ needs.guard.outputs.rust }}
+                    CI_GUARD_SWIFT: ${{ needs.guard.outputs.swift }}
+                    CI_GUARD_LINUX: ${{ needs.guard.outputs.linux }}
+                    CI_GUARD_WINDOWS: ${{ needs.guard.outputs.windows }}
+                    CI_GUARD_GPUI: ${{ needs.guard.outputs.gpui }}
+                run: |
+                    set -euo pipefail
+                    endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+                    gh api "$endpoint" | python3 tools/check-ci-seal.py
             -   name: Tag the tree
                 run: |
+                    set -euo pipefail
                     TREE="${{ needs.guard.outputs.tree }}"
+                    test "$(git rev-parse HEAD^{tree})" = "$TREE"
                     git tag "ci-passed/$TREE" || exit 0
                     git push origin "refs/tags/ci-passed/$TREE" || true
 
