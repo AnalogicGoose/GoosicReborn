@@ -515,7 +515,7 @@ impl Render for Dialog {
                 None if matches!(self.ask, Ask::Changelog) => self.archive_nav_focus.clone(),
                 None if self.inbox.is_some() => self.inbox.as_ref().unwrap().read(cx).focus(cx),
                 None if self.taste_card.is_some() => {
-                    self.taste_card.as_ref().unwrap().read(cx).focus(cx)
+                    self.taste_card.as_ref().unwrap().read(cx).focus()
                 }
                 None => self.focus.clone(),
             };

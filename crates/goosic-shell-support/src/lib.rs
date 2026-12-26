@@ -71,6 +71,7 @@ pub mod saved_queue;
 pub mod sidebar_pins;
 pub mod sidebar_visibility;
 pub mod taste_card;
+pub mod taste_picks;
 mod text;
 pub mod track_order;
 pub mod update_feed;

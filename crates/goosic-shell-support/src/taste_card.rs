@@ -1,13 +1,28 @@
-//! A private, in-memory card made only from links chosen by the listener and their own labels.
-//! The renderer can preview and copy it on request; this module never performs I/O.
+//! A private, in-memory card. It is filled from the listener's own music (see `taste_picks`), and
+//! they swap, remove or add picks. The renderer can preview and copy it on request; this module
+//! never performs I/O, and nothing here leaves the device before the listener saves or copies.
+use std::collections::VecDeque;
 use url::Url;
 
 pub const MAX_ITEMS: usize = 8;
+/// How many picks a card is filled to, which leaves room to add some.
+pub const FILLED_TO: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pick {
     pub link: String,
     pub label: String,
+    /// Whose song it is, when Goosic chose the pick. Words of the listener's own stand alone.
+    pub by: Option<String>,
+    /// The listener added it and worded it. Goosic offers to swap only what it found itself.
+    pub own: bool,
+}
+
+/// A pick as the picture shows it, without its link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub label: String,
+    pub by: Option<String>,
 }
 
 impl Pick {
@@ -78,6 +93,8 @@ impl Card {
         let pick = Pick {
             link,
             label: label.into(),
+            by: None,
+            own: true,
         };
         if let Some(old) = self.picks.iter_mut().find(|old| old.link == pick.link) {
             *old = pick;
@@ -92,14 +109,19 @@ impl Card {
     pub fn remove(&mut self, link: &str) {
         self.picks.retain(|pick| pick.link != link);
     }
-    /// The exact, plain-text preview. No account identifiers, history, artwork or inferred tastes.
+    fn holds(&self, link: &str) -> bool {
+        self.picks.iter().any(|pick| pick.link == link)
+    }
+    /// The exact, plain-text preview: names and links, with no account, dates or artwork.
     pub fn preview(&self) -> Option<String> {
         if self.picks.is_empty() {
             return None;
         }
         let mut text = String::from("My Taste Card · Goosic\n");
         for (i, pick) in self.picks.iter().enumerate() {
-            text.push_str(&format!("\n{}. {}\n{}\n", i + 1, pick.label, pick.link));
+            let by = pick.by.iter().map(|by| format!(", {by}"));
+            let by: String = by.collect();
+            text.push_str(&format!("\n{}. {}{by}\n{}\n", i + 1, pick.label, pick.link));
         }
         Some(text)
     }
@@ -112,6 +134,8 @@ pub struct Draft {
     owner: Option<uuid::Uuid>,
     card: Card,
     preview: Option<String>,
+    /// What else of the listener's music could go on the card, the best first.
+    more: VecDeque<Pick>,
 }
 
 impl Draft {
@@ -120,6 +144,7 @@ impl Draft {
             owner: (current == Some(owner)).then_some(owner),
             card: Card::default(),
             preview: None,
+            more: VecDeque::new(),
         }
     }
     pub fn active(&self, current: Option<uuid::Uuid>) -> bool {
@@ -130,6 +155,7 @@ impl Draft {
             self.owner = None;
             self.card = Card::default();
             self.preview = None;
+            self.more.clear();
             true
         } else {
             false
@@ -164,17 +190,81 @@ impl Draft {
             self.preview = None;
         }
     }
+    /// Takes the listener's own music, the best first. With `fill` it goes on the card as far as
+    /// [`FILLED_TO`], after anything they added meanwhile; the rest waits to be swapped in.
+    pub fn offer(&mut self, current: Option<uuid::Uuid>, picks: Vec<Pick>, fill: bool) {
+        self.restrict(current);
+        if !self.active(current) {
+            return;
+        }
+        self.more = picks.into();
+        self.more.retain(|pick| !self.card.holds(&pick.link));
+        if fill {
+            while self.card.picks.len() < FILLED_TO && self.add_next(current) {}
+            self.sort_artists_first();
+        }
+    }
+    /// Artists over songs, as the card is first filled. What the listener does later stays put.
+    fn sort_artists_first(&mut self) {
+        self.card.picks.sort_by_key(|pick| !pick.is_artist());
+        self.preview = None;
+    }
+    /// Whether there is more of their music to swap in or add.
+    pub fn has_more(&self, current: Option<uuid::Uuid>) -> bool {
+        self.active(current) && !self.more.is_empty()
+    }
+    /// Adds the next of their music. False when the card is full or nothing is left.
+    pub fn add_next(&mut self, current: Option<uuid::Uuid>) -> bool {
+        self.restrict(current);
+        if !self.active(current) || self.card.picks.len() >= MAX_ITEMS {
+            return false;
+        }
+        while let Some(pick) = self.more.pop_front() {
+            if !self.card.holds(&pick.link) {
+                self.card.picks.push(pick);
+                self.preview = None;
+                return true;
+            }
+        }
+        false
+    }
+    /// Puts the next of their music where `link` is, an artist for an artist while there is one.
+    /// What it replaces goes to the end of the line, so swapping on comes round to it again.
+    pub fn swap(&mut self, current: Option<uuid::Uuid>, link: &str) -> bool {
+        self.restrict(current);
+        if !self.active(current) {
+            return false;
+        }
+        let card = &self.card;
+        self.more.retain(|pick| !card.holds(&pick.link));
+        let Some(place) = self.card.picks.iter().position(|pick| pick.link == link) else {
+            return false;
+        };
+        let artist = self.card.picks[place].is_artist();
+        let alike = self.more.iter().position(|pick| pick.is_artist() == artist);
+        let Some(next) = self.more.remove(alike.unwrap_or(0)) else {
+            return false;
+        };
+        let old = std::mem::replace(&mut self.card.picks[place], next);
+        self.more.push_back(old);
+        self.preview = None;
+        true
+    }
     pub fn show_preview(&mut self, current: Option<uuid::Uuid>) {
         self.restrict(current);
         if self.active(current) {
             self.preview = self.card.preview();
         }
     }
-    /// Only these explicitly previewed words may enter the image renderer. It receives no
-    /// references, account identity, inferred taste or history.
-    pub fn preview_labels(&self, current: Option<uuid::Uuid>) -> Option<Vec<String>> {
+    /// Only these previewed words may enter the image renderer. It receives no references, no
+    /// account identity, and nothing of when or how often anything was played.
+    pub fn preview_lines(&self, current: Option<uuid::Uuid>) -> Option<Vec<Line>> {
         self.preview_text(current)?;
-        Some(self.card.picks.iter().map(|p| p.label.clone()).collect())
+        let line = |pick: &Pick| Line {
+            label: pick.label.clone(),
+            by: pick.by.clone(),
+        };
+        Some(self.card.picks.iter().map(line).collect())
     }
 
     /// Only the exact current preview can be copied, and only under the opening scope.
@@ -190,6 +280,88 @@ mod tests {
     use super::*;
     const SONG: &str = "https://music.youtube.com/watch?v=ABCDEFGHIJK";
     const ARTIST: &str = "https://music.youtube.com/browse/UC0123456789012345678901";
+
+    fn words(draft: &Draft, current: Option<uuid::Uuid>) -> Vec<String> {
+        let lines = draft.preview_lines(current).unwrap();
+        lines.into_iter().map(|line| line.label).collect()
+    }
+
+    fn found(id: usize, artist: bool) -> Pick {
+        Pick {
+            link: if artist {
+                format!("https://music.youtube.com/browse/UC{id:022}")
+            } else {
+                format!("https://music.youtube.com/watch?v={id:011}")
+            },
+            label: format!("Found {id}"),
+            by: (!artist).then(|| "Someone".into()),
+            own: false,
+        }
+    }
+
+    fn labels(draft: &Draft, current: Option<uuid::Uuid>) -> Vec<&str> {
+        let picks = draft.picks(current).iter();
+        picks.map(|pick| pick.label.as_str()).collect()
+    }
+
+    #[test]
+    fn a_card_fills_itself_round_what_was_added_and_keeps_the_rest_for_swaps() {
+        let current = Some(uuid::Uuid::from_u128(9));
+        let mut draft = Draft::new(current.unwrap(), current);
+        // Added by hand while the music was read, and one of what is found.
+        draft.keep(current, &found(2, false).link, "Ours").unwrap();
+        let music = (0..9).map(|id| found(id, id == 0 || id == 8)).collect();
+        draft.offer(current, music, true);
+        assert_eq!(
+            labels(&draft, current),
+            ["Found 0", "Ours", "Found 1", "Found 3", "Found 4", "Found 5"]
+        );
+        assert!(draft.preview_text(current).is_none(), "drawn afresh");
+        // An artist for an artist, a song for a song, and round again to the first.
+        assert!(draft.swap(current, &found(0, true).link));
+        assert_eq!(labels(&draft, current)[0], "Found 8");
+        assert!(draft.swap(current, &found(1, false).link));
+        assert_eq!(labels(&draft, current)[2], "Found 6");
+        assert!(draft.swap(current, &found(6, false).link));
+        assert!(draft.swap(current, &found(7, false).link));
+        assert_eq!(labels(&draft, current)[2], "Found 1");
+        // What is removed is not offered again.
+        draft.remove(current, &found(1, false).link);
+        while draft.add_next(current) {}
+        assert_eq!(draft.picks(current).len(), MAX_ITEMS);
+        assert!(!labels(&draft, current).contains(&"Found 1"));
+        assert!(!draft.add_next(current));
+        assert!(!draft.has_more(current));
+        assert!(!draft.swap(current, &found(3, false).link));
+        assert_eq!(draft.picks(current).len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn music_found_goes_with_the_account_it_is_of() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mut draft = Draft::new(a, Some(a));
+        draft.offer(Some(a), (0..9).map(|id| found(id, false)).collect(), true);
+        assert!(draft.has_more(Some(a)));
+        assert!(draft.restrict(Some(b)));
+        assert!(!draft.has_more(Some(a)) && draft.picks(Some(a)).is_empty());
+        assert!(!draft.add_next(Some(a)));
+        draft.offer(Some(b), vec![found(1, false)], true);
+        assert!(draft.picks(Some(b)).is_empty());
+    }
+
+    #[test]
+    fn the_text_names_whose_song_it_is() {
+        let mut draft = Draft::new(uuid::Uuid::from_u128(3), Some(uuid::Uuid::from_u128(3)));
+        let current = Some(uuid::Uuid::from_u128(3));
+        draft.offer(current, vec![found(1, false)], true);
+        draft.show_preview(current);
+        let text = draft.preview_text(current).unwrap();
+        assert!(text.contains("1. Found 1, Someone\n"), "{text}");
+        // Their own words replace both.
+        draft.keep(current, &found(1, false).link, "Ours").unwrap();
+        draft.show_preview(current);
+        assert!(draft.preview_text(current).unwrap().contains("1. Ours\n"));
+    }
 
     #[test]
     fn preview_is_explicit_edited_picks_revoke_copy_and_scope_loss_is_permanent() {
@@ -223,25 +395,22 @@ mod tests {
     }
 
     #[test]
-    fn image_labels_are_scoped_preview_only_and_do_not_include_references() {
+    fn image_lines_are_scoped_preview_only_and_do_not_include_references() {
         let owner = uuid::Uuid::from_u128(7);
         let current = Some(owner);
         let mut d = Draft::new(owner, current);
         d.keep(current, &format!("{SONG}&si=secret"), "First choice")
             .unwrap();
-        assert!(d.preview_labels(current).is_none());
+        assert!(d.preview_lines(current).is_none());
         d.show_preview(current);
-        assert_eq!(d.preview_labels(current).unwrap(), ["First choice"]);
-        assert!(d.preview_labels(Some(uuid::Uuid::from_u128(8))).is_none());
+        assert_eq!(words(&d, current), ["First choice"]);
+        assert!(d.preview_lines(Some(uuid::Uuid::from_u128(8))).is_none());
         d.keep(current, ARTIST, "Another").unwrap();
-        assert!(d.preview_labels(current).is_none());
+        assert!(d.preview_lines(current).is_none());
         d.show_preview(current);
-        assert_eq!(
-            d.preview_labels(current).unwrap(),
-            ["First choice", "Another"]
-        );
+        assert_eq!(words(&d, current), ["First choice", "Another"]);
         assert!(d.restrict(None));
-        assert!(d.preview_labels(current).is_none());
+        assert!(d.preview_lines(current).is_none());
     }
 
     #[test]

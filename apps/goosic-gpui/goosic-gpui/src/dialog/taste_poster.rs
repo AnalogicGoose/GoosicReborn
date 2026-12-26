@@ -1,10 +1,11 @@
-//! The card as a picture: an opaque PNG of the labels the listener saw, never a URL, cover or
+//! The card as a picture: an opaque PNG of the names the listener saw, never a URL, cover or
 //! account field.
 //!
 //! It is set like a sleeve and like the full player's lyrics: large white words, low on a soft
 //! field of colour, with nothing between them. The colours come from the labels themselves, so
 //! the same picks always make the same card.
 use crate::fonts::PosterFonts;
+use goosic_shell_support::taste_card::Line;
 use gpui::{size, DevicePixels, RenderImage, SvgRenderer, SvgSize, SvgTextFont};
 use image::{codecs::png::PngEncoder, ExtendedColorType, Frame, ImageEncoder, RgbaImage};
 use std::{
@@ -21,12 +22,15 @@ pub(super) const HEIGHT: u32 = 1350;
 const MARGIN: f32 = 88.;
 const FAMILY: &str = "IBM Plex Sans, sans-serif";
 /// The largest that fits is used, so one pick fills the card and eight long ones still fit whole.
-const SIZES: [f32; 13] = [
-    104., 92., 82., 74., 66., 59., 52., 46., 41., 36., 32., 28., 24.,
+const SIZES: [f32; 14] = [
+    104., 92., 82., 74., 66., 59., 52., 46., 41., 36., 32., 28., 24., 21.,
 ];
 /// From here down a word wider than the card is broken; above, the words get smaller instead.
 const BREAKS_WORDS_FROM: f32 = 46.;
 const LINE: f32 = 1.14;
+/// Whose song it is, under its title: this part of the title's size, and never too small to read.
+const BY: f32 = 0.52;
+const BY_LEAST: f32 = 20.;
 const BETWEEN: f32 = 0.42;
 /// The room for the picks: under the mark, and over the foot with a line for the card's name.
 const PICKS_TOP: f32 = 190.;
@@ -71,6 +75,10 @@ fn escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn by_size(size: f32) -> f32 {
+    (size * BY).max(BY_LEAST)
+}
+
 /// The colour a label brings, the same every time and on every system.
 fn colour(label: &str) -> usize {
     let hash = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -82,11 +90,11 @@ fn colour(label: &str) -> usize {
 /// The ground, which is the first pick's, and the three colours over it. The next picks choose
 /// those from the ground's neighbours on the wheel, so that a card is of one mood and never a
 /// rainbow, and no colour comes twice.
-fn palette(labels: &[String]) -> [usize; 4] {
-    let ground = labels.first().map_or(0, |label| colour(label));
+fn palette(labels: &[Line]) -> [usize; 4] {
+    let ground = labels.first().map_or(0, |line| colour(&line.label));
     let mut near = vec![1, COLOURS.len() - 1, 2, COLOURS.len() - 2, 3];
     let mut next = |place: usize| {
-        let at = labels.get(place).map_or(0, |label| colour(label));
+        let at = labels.get(place).map_or(0, |line| colour(&line.label));
         (ground + near.remove(at % near.len())) % COLOURS.len()
     };
     [ground, next(1), next(2), next(3)]
@@ -179,27 +187,45 @@ impl Words {
     }
 }
 
-/// User-entered labels appear only as escaped text nodes. All geometry, paint and asset references
+/// A pick set at one size: its lines, and those of whose it is.
+type Set = (Vec<String>, Vec<String>);
+
+/// Names appear only as escaped text nodes. All geometry, paint and asset references
 /// are fixed constants. A long label wraps, and every label is shown whole.
-fn design(labels: &[String], measure: impl Fn(&str) -> Option<f32>) -> Option<String> {
+fn design(labels: &[Line], measure: impl Fn(&str) -> Option<f32>) -> Option<String> {
     if !(1..=8).contains(&labels.len()) {
         return None;
     }
     let available = (WIDTH as f32 - 2. * MARGIN) * 0.98;
     let words = labels
         .iter()
-        .map(|label| Words::new(label, &measure))
+        .map(|line| {
+            let by = match &line.by {
+                Some(by) => Some(Words::new(by, &measure)?),
+                None => None,
+            };
+            Some((Words::new(&line.label, &measure)?, by))
+        })
         .collect::<Option<Vec<_>>>()?;
-    let height = |size: f32, lines: usize| {
-        size * (LINE * lines as f32 + BETWEEN * (labels.len() - 1) as f32)
+    let height = |size: f32, picks: &[Set]| {
+        let lines: usize = picks.iter().map(|pick| pick.0.len()).sum();
+        let by: usize = picks.iter().map(|pick| pick.1.len()).sum();
+        size * (LINE * lines as f32 + BETWEEN * (picks.len() - 1) as f32)
+            + by_size(size) * LINE * by as f32
     };
     let (font, picks) = SIZES.into_iter().find_map(|size| {
         let picks = words
             .iter()
-            .map(|words| words.balanced(size, available, &measure))
-            .collect::<Option<Vec<_>>>()?;
-        let lines = picks.iter().map(Vec::len).sum();
-        (height(size, lines) <= PICKS_BOTTOM - PICKS_TOP).then_some((size, picks))
+            .map(|(label, by)| {
+                let label = label.balanced(size, available, &measure)?;
+                let by = match by {
+                    Some(by) => by.balanced(by_size(size), available, &measure)?,
+                    None => Vec::new(),
+                };
+                Some((label, by))
+            })
+            .collect::<Option<Vec<Set>>>()?;
+        (height(size, &picks) <= PICKS_BOTTOM - PICKS_TOP).then_some((size, picks))
     })?;
 
     let hex = |at: usize| {
@@ -244,18 +270,19 @@ fn design(labels: &[String], measure: impl Fn(&str) -> Option<f32>) -> Option<St
         svg,
         r##"<g fill="#fff" font-family="{FAMILY}"><path d="M92 92v32l28-16z" stroke="#fff" stroke-width="8" stroke-linejoin="round"/><text x="140" y="120" font-size="34" font-weight="700">Goosic</text><text x="{MARGIN}" y="{foot}" font-size="34" font-weight="500">My Taste Card</text>"##
     );
-    let lines = picks.iter().map(Vec::len).sum();
-    let mut y = PICKS_BOTTOM - height(font, lines);
-    for pick in picks {
-        for line in pick {
-            // The line's own box, with the letters set in its middle.
-            let _ = write!(
-                svg,
-                r##"<text x="{MARGIN}" y="{:.1}" font-size="{font}" font-weight="700">{}</text>"##,
-                y + font * 0.92,
-                escape(&line)
-            );
-            y += font * LINE;
+    let mut y = PICKS_BOTTOM - height(font, &picks);
+    for (label, by) in picks {
+        for (lines, size, weight) in [(label, font, 700), (by, by_size(font), 500)] {
+            for line in lines {
+                // The line's own box, with the letters set in its middle.
+                let _ = write!(
+                    svg,
+                    r##"<text x="{MARGIN}" y="{:.1}" font-size="{size}" font-weight="{weight}">{}</text>"##,
+                    y + size * 0.92,
+                    escape(&line)
+                );
+                y += size * LINE;
+            }
         }
         y += font * BETWEEN;
     }
@@ -263,8 +290,15 @@ fn design(labels: &[String], measure: impl Fn(&str) -> Option<f32>) -> Option<St
     Some(svg)
 }
 
+fn spoken(line: &Line) -> String {
+    match &line.by {
+        Some(by) => format!("{}, {by}", line.label),
+        None => line.label.clone(),
+    }
+}
+
 /// Draws the card, and its preview `across` device pixels wide.
-pub(super) fn render(labels: &[String], across: u32) -> Option<Poster> {
+pub(super) fn render(labels: &[Line], across: u32) -> Option<Poster> {
     const MEASURED_AT: f32 = 100.;
     let renderer = &*RENDERER;
     let font = SvgTextFont {
@@ -305,7 +339,10 @@ pub(super) fn render(labels: &[String], across: u32) -> Option<Poster> {
     Some(Poster {
         preview: preview(bgra, across)?,
         png: png.into(),
-        alt: format!("Taste Card image: {}", labels.join("; ")),
+        alt: format!(
+            "Taste Card image: {}",
+            labels.iter().map(spoken).collect::<Vec<_>>().join("; ")
+        ),
     })
 }
 
@@ -363,8 +400,12 @@ mod tests {
         Some(text.chars().count() as f32 * 0.66)
     }
 
-    fn cards(labels: &[&str]) -> Vec<String> {
-        labels.iter().map(|label| (*label).to_owned()).collect()
+    fn cards(labels: &[&str]) -> Vec<Line> {
+        let line = |label: &&str| Line {
+            label: (*label).to_owned(),
+            by: None,
+        };
+        labels.iter().map(line).collect()
     }
 
     /// The words of each line, and how large they are.
@@ -411,8 +452,9 @@ mod tests {
             let svg = design(&labels, wide).unwrap();
             let lines = lines(&svg);
             let squeezed = |text: &str| text.replace(' ', "");
+            let whole: String = labels.iter().map(|line| line.label.as_str()).collect();
             let shown: String = lines.iter().map(|(text, _)| squeezed(text)).collect();
-            assert_eq!(shown, squeezed(&labels.concat()));
+            assert_eq!(shown, squeezed(&whole));
             for (text, size) in lines {
                 let end = MARGIN + wide(&text).unwrap() * size;
                 assert!(end <= WIDTH as f32 - MARGIN, "{text}");
@@ -432,6 +474,22 @@ mod tests {
         assert_eq!(size(1), SIZES[0]);
         assert!(size(4) <= size(1));
         assert!(size(8) < size(4));
+    }
+
+    #[test]
+    fn whose_song_it_is_stands_smaller_under_its_title_and_fits_with_eight() {
+        let with = |label: &str, by: &str| Line {
+            label: label.into(),
+            by: Some(by.into()),
+        };
+        let shown = lines(&design(&[with("Morning air", "The Lake")], plain).unwrap());
+        assert_eq!([&shown[0].0, &shown[1].0], ["Morning air", "The Lake"]);
+        assert!(shown[1].1 < shown[0].1 * 0.6);
+        let long = with(&"W".repeat(80), &"W".repeat(60));
+        let svg = design(&vec![long; 8], |text| {
+            Some(text.chars().count() as f32 * 0.93)
+        });
+        assert!(svg.is_some(), "eight of the longest still fit");
     }
 
     #[test]

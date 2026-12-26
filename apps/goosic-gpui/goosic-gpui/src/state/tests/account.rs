@@ -1,4 +1,4 @@
-use super::super::{Order, Place, Playlists, Section, ShellState, LIKED_MUSIC};
+use super::super::{Heard, Order, Place, Playlists, Section, ShellState, LIKED_MUSIC};
 use crate::web_host::protocol::{
     Change, Code, Command, Engine, Event, OwnPlaylist, Rating, Reader,
 };
@@ -1496,4 +1496,121 @@ fn enqueue_on_an_empty_queue_is_a_new_play_choice_and_waits_for_account_quiet() 
         .take_orders()
         .iter()
         .any(|order| matches!(order, Order::Play(_))));
+}
+
+// ---- For a Taste Card ---------------------------------------------------------------------
+
+/// The two lists asked for, Liked Music's and the history's.
+fn asked_for_taste(state: &mut ShellState) -> [NonZeroU64; 2] {
+    let sent = commands(state);
+    let reads: Vec<_> = sent
+        .iter()
+        .filter_map(|command| match command {
+            Command::Read {
+                request_id,
+                reader: Reader::Browse { browse_id, .. },
+                ..
+            } => Some((*request_id, browse_id.as_str())),
+            _ => None,
+        })
+        .collect();
+    match reads[..] {
+        [(liked, "VLLM"), (recent, "FEmusic_history")] => [liked, recent],
+        _ => panic!("{sent:?}"),
+    }
+}
+
+fn page_of(songs: &[&str], shelved: bool) -> Box<CatalogPage> {
+    let songs = songs.iter().map(|name| song(name)).collect();
+    let mut page = CatalogPage::default();
+    if shelved {
+        page.shelves = vec![goosic_protocol::CatalogShelf {
+            id: "today".into(),
+            title: "Today".into(),
+            items: songs,
+            layout: Default::default(),
+        }];
+    } else {
+        page.tracks = songs;
+    }
+    Box::new(page)
+}
+
+fn heard(list: &Heard) -> Vec<&str> {
+    match list {
+        Heard::Known(songs) => songs.iter().map(|song| song.video_id.as_str()).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_taste_card_reads_likes_and_history_in_either_order() {
+    let (mut state, _) = signed_in();
+    assert_eq!(*state.taste(), [Heard::Unasked, Heard::Unasked]);
+    assert!(state.read_taste());
+    assert_eq!(*state.taste(), [Heard::Reading, Heard::Reading]);
+    let [liked, recent] = asked_for_taste(&mut state);
+    for (request_id, page) in [
+        (recent, page_of(&["b", "c"], true)),
+        (liked, page_of(&["a"], false)),
+    ] {
+        state.hear(Event::Page {
+            request_id,
+            page,
+            entries: vec![],
+            cursor: None,
+        });
+    }
+    assert_eq!(heard(&state.taste()[0]), ["a"]);
+    assert_eq!(heard(&state.taste()[1]), ["b", "c"]);
+    state.forget_taste();
+    assert_eq!(*state.taste(), [Heard::Unasked, Heard::Unasked]);
+}
+
+#[test]
+fn a_taste_card_knows_which_list_failed_and_ignores_an_answer_to_an_earlier_one() {
+    let (mut state, _) = signed_in();
+    state.read_taste();
+    let [old, _] = asked_for_taste(&mut state);
+    state.read_taste();
+    let [liked, recent] = asked_for_taste(&mut state);
+    for request in [old, recent] {
+        state.hear(Event::Error {
+            code: Code::Unavailable,
+            request_id: Some(request),
+        });
+    }
+    assert_eq!(*state.taste(), [Heard::Reading, Heard::Failed]);
+    state.forget_taste();
+    state.hear(Event::Page {
+        request_id: liked,
+        page: page_of(&["a"], false),
+        entries: vec![],
+        cursor: None,
+    });
+    assert_eq!(*state.taste(), [Heard::Unasked, Heard::Unasked]);
+}
+
+#[test]
+fn a_guest_has_no_music_to_read_and_an_account_takes_its_own_with_it() {
+    let mut state = ShellState::default();
+    state.hear(Event::Ready {
+        engine: Engine::WKWebView,
+    });
+    state.take_snapshot(snapshot(1, false));
+    commands(&mut state);
+    assert!(!state.read_taste());
+    assert!(commands(&mut state).is_empty());
+
+    let (mut state, _) = signed_in();
+    state.read_taste();
+    let [liked, _] = asked_for_taste(&mut state);
+    state.take_snapshot(snapshot(2, false));
+    state.hear(Event::Page {
+        request_id: liked,
+        page: page_of(&["a"], false),
+        entries: vec![],
+        cursor: None,
+    });
+    assert!(!matches!(state.taste()[0], Heard::Known(_)));
 }

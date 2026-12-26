@@ -10,7 +10,7 @@ use crate::web_host::protocol::{
     Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
 };
 use goosic_protocol::CatalogPage;
-use goosic_shell_support::catalog::{PageView, Track};
+use goosic_shell_support::catalog::{Card, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
 use std::collections::HashMap;
@@ -35,6 +35,25 @@ pub(super) enum Asked {
     Change(Change, String),
     /// The account's own picture.
     Picture,
+    /// One of the two lists a Taste Card is filled from.
+    Taste(Source),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Liked,
+    Recent,
+}
+
+/// One list of the account's music, read for a Taste Card.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Heard {
+    #[default]
+    Unasked,
+    Reading,
+    /// The first part of the list, the newest first. Empty when there is nothing in it.
+    Known(Vec<Track>),
+    Failed,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +73,8 @@ pub struct Library {
     ratings: HashMap<String, Rating>,
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,
+    /// Liked Music and what was played lately, only while a Taste Card is open.
+    taste: [Heard; 2],
 }
 
 impl ShellState {
@@ -145,6 +166,7 @@ impl ShellState {
                     self.say("YouTube Music didn't make that change. Try again.");
                 }
             }
+            Asked::Taste(source) => self.library.taste[source as usize] = Heard::Failed,
             Asked::Likes | Asked::Picture => {}
         }
     }
@@ -182,6 +204,9 @@ impl ShellState {
                 self.radio_answered(request, Some(page));
             }
             Some(Asked::Likes) => self.learn_likes(&page),
+            Some(Asked::Taste(source)) => {
+                self.library.taste[source as usize] = Heard::Known(songs(&page));
+            }
             _ => {}
         }
     }
@@ -203,6 +228,33 @@ impl ShellState {
             // A choice made since is newer than the page.
             self.library.ratings.entry(id).or_insert(Rating::Like);
         }
+    }
+
+    // ---- For a Taste Card -------------------------------------------------------------------
+
+    /// Reads Liked Music and the listening history afresh. False, with nothing asked, for a guest.
+    pub fn read_taste(&mut self) -> bool {
+        self.forget_taste();
+        for (source, reader) in [
+            (Source::Liked, Some(liked_music())),
+            (Source::Recent, Place::History.personal_reader()),
+        ] {
+            let sent = reader.is_some_and(|reader| self.read(reader, None, Asked::Taste(source)));
+            self.library.taste[source as usize] = if sent { Heard::Reading } else { Heard::Failed };
+        }
+        self.personal()
+    }
+
+    /// Liked Music, and what was played lately.
+    pub fn taste(&self) -> &[Heard; 2] {
+        &self.library.taste
+    }
+
+    /// Lets both lists go. An answer still on its way is ignored.
+    pub fn forget_taste(&mut self) {
+        self.asked
+            .retain(|_, asked| !matches!(asked, Asked::Taste(_)));
+        self.library.taste = Default::default();
     }
 
     pub(super) fn fetch_personal_radio(
@@ -705,6 +757,14 @@ pub(super) fn liked_music_place() -> Place {
         entity: EntityReference::Playlist(LIKED_MUSIC.into()),
         title: "Liked Music".into(),
     }
+}
+
+/// The songs of a page in their order, whether it lists them or shelves them by day.
+fn songs(page: &CatalogPage) -> Vec<Track> {
+    let page = PageView::from_wire(page);
+    let shelved = page.shelves.iter().flat_map(|shelf| &shelf.cards);
+    let shelved = shelved.filter_map(Card::track).cloned().collect::<Vec<_>>();
+    page.tracks.into_iter().chain(shelved).collect()
 }
 
 fn liked_music() -> Reader {

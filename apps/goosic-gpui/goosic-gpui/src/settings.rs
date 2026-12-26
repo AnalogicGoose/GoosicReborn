@@ -1066,7 +1066,7 @@ pub fn page(
         "Personal",
         vec![row(
             "Taste Card",
-            Some("Put the music you love on a card, to save as an image or copy as text."),
+            Some("A card made from your likes and recent listening, to save as an image or copy as text."),
             Button::new("open-taste-card", "Create…")
                 .disabled(card_scope.is_none())
                 .on_click(move |_, window, cx| {
