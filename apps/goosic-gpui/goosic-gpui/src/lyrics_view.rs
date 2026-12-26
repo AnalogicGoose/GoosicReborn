@@ -22,6 +22,7 @@ use gpui::{
 
 use crate::lyric_text::{Column, Look, LyricText};
 use crate::player::Player;
+use crate::preferences::Preferences;
 
 /// How often a line sung word by word is drawn.
 const SWEEP: Duration = Duration::from_millis(16);
@@ -137,6 +138,8 @@ pub struct LyricsView {
     moving: Option<(Pixels, Pixels, Instant)>,
     /// What the heights of the rows held by `scroll` were measured for.
     measured: Option<Measure>,
+    /// Rows are measured at the new text size before a followed line is anchored again.
+    reanchor_after_resize: bool,
     /// Draws again when something changes next. Dropping it cancels it.
     tick: Option<Task<()>>,
     _player: Subscription,
@@ -214,6 +217,7 @@ impl LyricsView {
             active: None,
             moving: None,
             measured: None,
+            reanchor_after_resize: false,
             tick: None,
             _player: heard,
             _state: changed,
@@ -225,15 +229,6 @@ impl LyricsView {
         self.follows = true;
         self.active = None;
         cx.notify();
-    }
-
-    fn font(&self, window: &Window) -> Pixels {
-        if self.immersive {
-            let height = f32::from(window.viewport_size().height);
-            px((height * 0.048).round().clamp(36., 48.))
-        } else {
-            px(25.)
-        }
     }
 
     /// Keeps the current line a third of the way down.
@@ -333,9 +328,18 @@ impl LyricsView {
         let resting = active
             .and_then(|index| motion::rest_start(lines, index))
             .is_some_and(|start| whole >= start);
-        let size = self.font(window);
-        if synced && self.follows && active != self.active {
-            let jump = self.active.is_none() || theme.reduce_motion;
+        let size = px(Preferences::get(cx)
+            .lyric_text_size
+            .points(self.immersive, window.viewport_size().height.into()));
+        let resized = self.measured.as_ref().is_some_and(|last| last.size != size);
+        let recenter = std::mem::replace(&mut self.reanchor_after_resize, resized);
+        if resized {
+            // The scroll handle still has the old rows. Drop any old motion and let the
+            // measurement pass below request a frame before consulting the new geometry.
+            self.moving = None;
+        }
+        if !resized && synced && self.follows && (active != self.active || recenter) {
+            let jump = self.active.is_none() || recenter || theme.reduce_motion;
             self.active = active;
             self.scroll_to(active.unwrap_or(0), !jump, window);
         }
@@ -632,6 +636,7 @@ impl Render for LyricsView {
         let (song, words) = (state.lyrics.video_id.clone(), state.lyrics.words.clone());
         if self.song != song {
             self.song = song;
+            self.reanchor_after_resize = false;
             self.follows = true;
             self.active = None;
             self.moving = None;
@@ -766,6 +771,7 @@ mod tests {
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
             goosic_gpui_kit::init(cx);
+            Preferences::hold(cx);
             let mut theme = Theme::new(false);
             theme.reduce_motion = true;
             cx.set_global(theme);
@@ -807,6 +813,35 @@ mod tests {
                 "no wall-clock timer can reach the second row"
             );
         });
+        // While paused on a line, resize all the real measured rows; no clock tick or
+        // new player event is needed. Do not resume following if the listener was exploring.
+        let queue = view.read_with(cx, |v, cx| v.state.read(cx).queue());
+        for (size, points, following) in [
+            (crate::lyric_text_size::LyricTextSize::Large, 30., true),
+            (
+                crate::lyric_text_size::LyricTextSize::ExtraLarge,
+                35.,
+                false,
+            ),
+        ] {
+            if !following {
+                view.update(cx, |v, cx| {
+                    v.follows = false;
+                    cx.notify();
+                });
+            }
+            cx.update(|_, cx| {
+                Preferences::change(cx, |p| p.lyric_text_size = size);
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |v, cx| {
+                assert_eq!(v.measured.as_ref().unwrap().size, px(points));
+                assert_eq!(v.follows, following);
+                assert_eq!(v.active, Some(0));
+                assert_eq!(v.state.read(cx).queue(), queue);
+            });
+        }
     }
 
     #[test]

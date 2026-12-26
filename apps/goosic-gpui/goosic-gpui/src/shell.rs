@@ -113,6 +113,9 @@ pub struct Shell {
     song_photos: Entity<crate::backgrounds::Backgrounds>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
+    /// Memory only, scoped to one verified account and Library tab.
+    library_find: Entity<TextField>,
+    library_find_scope: Option<(goosic_gpui::state::Section, uuid::Uuid)>,
     /// What the theme was last made from: the system's own appearance and the settings.
     system_dark: bool,
     themed_by: (String, bool),
@@ -242,6 +245,9 @@ impl Shell {
         let menus = cx.new(|cx| Menus::new(state.clone(), player.clone(), choose.clone(), cx));
         let full = cx.new(|cx| FullPlayer::new(state.clone(), player.clone(), choose, cx));
         let find = cx.new(|cx| TextField::new(cx, "Find in playlist", "Find in playlist"));
+        let library_find =
+            cx.new(|cx| TextField::new(cx, "Find in Library", "Find in this section"));
+        let library_find_scope = Self::library_scope(state.read(cx));
         let backgrounds = crate::backgrounds::Backgrounds::shared(cx);
         let song_photos = crate::backgrounds::Backgrounds::song_shared(cx);
         song_photos.update(cx, |photos, cx| photos.sync_song(&state, &player, cx));
@@ -305,6 +311,25 @@ impl Shell {
                     }
                 });
             }),
+            cx.subscribe_in(&library_find, window, |shell, field, event, window, cx| {
+                if !shell.can_find_library(cx) {
+                    field.update(cx, |field, cx| field.set_text("", cx));
+                    return;
+                }
+                match event {
+                    TextFieldEvent::Submitted(_) => return,
+                    TextFieldEvent::Cancelled => {
+                        if field.read(cx).text().is_empty() {
+                            shell.take_focus(window, cx);
+                        }
+                        field.update(cx, |field, cx| field.set_text("", cx));
+                    }
+                    TextFieldEvent::Changed(_) => {}
+                }
+                shell.sight.invalidate_measurements();
+                shell.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                cx.notify();
+            }),
             cx.observe(&search, |_, _, cx| cx.notify()),
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
@@ -367,6 +392,8 @@ impl Shell {
             backgrounds,
             song_photos,
             find,
+            library_find,
+            library_find_scope,
             system_dark,
             themed_by,
             scroll: ScrollHandle::new(),
@@ -550,7 +577,13 @@ impl Shell {
                 .update(cx, |photos, cx| photos.dismiss_preview(cx));
         }
         let state = self.state.read(cx);
-        if state.route != self.shown {
+        let library_scope = Self::library_scope(state);
+        if self.library_find_scope != library_scope {
+            self.library_find_scope = library_scope;
+            self.library_find
+                .update(cx, |field, cx| field.set_text("", cx));
+        }
+        if self.state.read(cx).route != self.shown {
             self.shown = self.state.read(cx).route.clone();
             self.about_open = false;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -660,6 +693,17 @@ impl Shell {
             Choice::Section(section) => self.ask(cx, |state| {
                 let _ = state.show_library_section(section);
             }),
+            Choice::ClearLibraryFind => {
+                if self.can_find_library(cx) {
+                    self.library_find
+                        .update(cx, |field, cx| field.set_text("", cx));
+                    let focus = self.library_find.read(cx).focus_handle();
+                    window.focus(&focus, cx);
+                    self.sight.invalidate_measurements();
+                    self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    cx.notify();
+                }
+            }
             Choice::Save(saved) => self.keep_page(saved, cx),
             Choice::Subscribe(on) => self.keep_page(on, cx),
             Choice::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
@@ -950,7 +994,10 @@ impl Shell {
                 self.open_search(window, cx)
             }
             Shortcut::Find => {
-                if self.finds(cx) && !self.full_open {
+                if self.can_find_library(cx) && !self.full_open {
+                    let field = self.library_find.read(cx).focus_handle();
+                    window.focus(&field, cx);
+                } else if self.finds(cx) && !self.full_open {
                     let field = self.find.read(cx).focus_handle();
                     window.focus(&field, cx);
                 }
@@ -977,6 +1024,25 @@ impl Shell {
                 }
             }
         }
+    }
+
+    fn library_scope(state: &ShellState) -> Option<(goosic_gpui::state::Section, uuid::Uuid)> {
+        let Place::Library(section) = Place::parse(&state.route)? else {
+            return None;
+        };
+        if state.loading().is_some() || state.failed().is_some() || !state.signed_in() {
+            return None;
+        }
+        Some((section, state.inbox_profile()?))
+    }
+
+    fn can_find_library(&self, cx: &gpui::App) -> bool {
+        self.library_find_scope.is_some()
+            && self.library_find_scope == Self::library_scope(self.state.read(cx))
+    }
+
+    fn filtering_library(&self, cx: &gpui::App) -> bool {
+        self.can_find_library(cx) && !self.library_find.read(cx).text().trim().is_empty()
     }
 
     /// The page on screen is a playlist, whose songs can be found and sorted.
@@ -1007,6 +1073,7 @@ impl Shell {
             return cx.stop_propagation();
         }
         let field = self.find.read(cx).focus_handle().is_focused(window)
+            || self.library_find.read(cx).focus_handle().is_focused(window)
             || self.search.read(cx).is_typing(window, cx);
         let bare = self.focus.is_focused(window)
             || self.full.read(cx).is_focused(window)
@@ -1403,6 +1470,9 @@ impl Shell {
                 kept,
                 busy,
                 find,
+                library_find: self
+                    .can_find_library(cx)
+                    .then(|| (&self.library_find, self.library_find.read(cx).text())),
                 count: state.song_count(),
                 has_more: page.truncated || state.next_cursor.is_some(),
                 current,
@@ -1494,7 +1564,8 @@ impl Shell {
             _ if loading => page::loading(place.as_ref(), insets, width, self.workspace_layout),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
-                wants_more = state.next_cursor.is_some()
+                wants_more = !self.filtering_library(cx)
+                    && state.next_cursor.is_some()
                     && !state.loading_more()
                     && !state.refreshing()
                     && !state.more_failed()
@@ -1541,6 +1612,38 @@ impl Shell {
                 &page_theme,
             )],
         });
+        if self.filtering_library(cx) && state.next_cursor.is_some() && !state.more_failed() {
+            let busy = state.loading_more() || state.refreshing();
+            let expected = self.library_find_scope;
+            let cursor = state.next_cursor.clone();
+            sections.push(
+                div()
+                    .pl(insets.left)
+                    .child(
+                        Button::new(
+                            "library-find-more",
+                            if busy {
+                                "Loading more…"
+                            } else {
+                                "Load more items"
+                            },
+                        )
+                        .disabled(busy)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            let state = shell.state.read(cx);
+                            if shell.library_find_scope == expected
+                                && shell.filtering_library(cx)
+                                && !state.loading_more()
+                                && !state.refreshing()
+                                && state.next_cursor == cursor
+                            {
+                                shell.load_more(cx);
+                            }
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if state.more_failed() {
             sections.push(
                 div()
@@ -1581,7 +1684,10 @@ impl Shell {
         if wants_more {
             cx.defer_in(window, |shell, _, cx| {
                 let state = shell.state.read(cx);
-                if !state.loading_more() && state.loading().is_none() {
+                if !shell.filtering_library(cx)
+                    && !state.loading_more()
+                    && state.loading().is_none()
+                {
                     shell.load_more(cx);
                 }
             });
@@ -1605,7 +1711,7 @@ impl Shell {
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
                 if custom_browsing {
-                    photos.read(cx).layer(&theme)
+                    photos.read(cx).layer(&theme, cx)
                 } else {
                     self.backdrop.layer(tint)
                 }
@@ -2266,7 +2372,7 @@ mod tests {
                 let theme = cx.global::<Theme>();
                 assert_eq!(theme.performance, performance);
                 assert_eq!(photos.custom(), stored);
-                assert_eq!(photos.layer(theme).is_some(), visible);
+                assert_eq!(photos.layer(theme, cx).is_some(), visible);
             });
         };
         power(cx, false);
@@ -2322,6 +2428,60 @@ mod tests {
         assert!(player
             .read_with(cx, |player, cx| player.on_air_caption(cx))
             .is_empty());
+    }
+
+    #[gpui::test]
+    fn lyric_text_size_can_be_changed_from_settings_without_changing_playback(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::lyric_text_size::LyricTextSize;
+        use crate::preferences::Preferences;
+
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
+        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        state.update(cx, |s, cx| {
+            s.play_page(false);
+            s.take_orders(); // Synthetic queue, no host playback.
+            cx.notify();
+        });
+        shell.update_in(cx, |s, window, cx| s.press(Shortcut::Settings, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let before = state.read_with(cx, |s, _| s.queue());
+        assert!(!before.entries.is_empty());
+        let focused_size = |cx: &mut VisualTestContext| {
+            cx.update(|win, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&win.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["gpui_focus"]
+                    .as_str()
+                    .is_some_and(|key| tree["nodes"][key]["aria"]["label"] == "Lyrics text size")
+            })
+        };
+        for _ in 0..100 {
+            if focused_size(cx) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        assert!(
+            focused_size(cx),
+            "the size control must be keyboard reachable"
+        );
+        for (key, size) in [
+            ("right", LyricTextSize::Large),
+            ("right", LyricTextSize::ExtraLarge),
+            ("left", LyricTextSize::Large),
+            ("left", LyricTextSize::Standard),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(Preferences::get(cx).lyric_text_size, size));
+            shell.read_with(cx, |s, _| assert_eq!(s.player, player));
+            state.read_with(cx, |s, _| assert_eq!(s.queue(), before));
+        }
     }
 
     #[gpui::test]
@@ -2415,6 +2575,129 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.route, Route::Home.raw_value())
         });
+    }
+
+    #[gpui::test]
+    fn library_find_filters_loaded_cards_and_clears_on_scope_change(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Section;
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let page = |title: &str| {
+            let mut album = song(title);
+            album.kind = CatalogItemKind::Album;
+            album.id = format!("album-{title}");
+            album.video_id = None;
+            album.subtitle = "Synthetic curator".into();
+            album
+        };
+        let source = CatalogPage {
+            shelves: vec![CatalogShelf {
+                id: "fixture".into(),
+                title: "Albums".into(),
+                items: vec![page("Quiet Morning"), page("Evening Water")],
+                layout: ShelfLayout::Cards,
+            }],
+            ..Default::default()
+        };
+        let profile = |id: u128, cx: &mut VisualTestContext| {
+            let id = uuid::Uuid::from_u128(id).to_string();
+            state.update(cx, |s, cx| {
+                s.accounts = Some(AccountsSnapshot {
+                    epoch: 1,
+                    active_account_id: Some(id.clone()),
+                    accounts: vec![AccountSummary {
+                        id: id.clone(),
+                        webkit_profile_id: id,
+                        display_name: "Synthetic user".into(),
+                        email: None,
+                        channel: None,
+                        avatar_url: None,
+                    }],
+                });
+                s.accounts_failed = false;
+                s.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                s.route = Place::Library(Section::Albums).key();
+                let mut page = PageView::from_wire(&source);
+                page.truncated = true; // partial even without an advanceable cursor
+                s.page = Some(page);
+                s.next_cursor = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let has = |role: &str, label: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|n| n["aria"]["role"] == role && n["aria"]["label"] == label)
+            })
+        };
+        profile(111, cx);
+        assert!(has("TextInput", "Find in Library", cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Find, window, cx)
+        });
+        cx.simulate_keystrokes("w a t e r");
+        cx.run_until_parked();
+        assert!(has("Status", "1 match in loaded albums", cx));
+        assert!(has("ListItem", "Evening Water", cx));
+        assert!(!has("ListItem", "Quiet Morning", cx));
+        // A continuation arriving/available does not shift the card action or silently fetch
+        // every page because a filter leaves a short grid near the scroll edge.
+        state.update(cx, |s, cx| {
+            s.next_cursor = Some("17".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(has("Button", "Load more items", cx));
+        assert!(!state.read_with(cx, |s, _| s.loading_more()));
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        assert!(has("Status", "No matches in loaded albums", cx));
+        assert!(!has("Status", "No albums yet", cx));
+        state.update(cx, |s, cx| {
+            s.next_cursor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(has("ListItem", "Quiet Morning", cx));
+        cx.simulate_keystrokes("q u i e t");
+        cx.run_until_parked();
+        assert!(!has("ListItem", "Evening Water", cx));
+        profile(222, cx); // same route, different owner
+        assert!(has("ListItem", "Evening Water", cx));
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.library_find.read(cx).text().is_empty())
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Find, window, cx)
+        });
+        cx.simulate_keystrokes("w a t e r");
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("catalog-card")
+            .expect("one visible match")
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let expected = Place::Entity {
+            entity: EntityReference::Album("album-Evening Water".into()),
+            title: "Evening Water".into(),
+        }
+        .key();
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), expected);
     }
 
     #[gpui::test]
@@ -3290,6 +3573,34 @@ mod tests {
             shell.read_with(cx, |shell, _| shell.panel),
             Some(Panel::UpNext)
         );
+    }
+
+    #[gpui::test]
+    fn quick_actions_finds_the_announced_chord_without_running_a_global_shortcut(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let (query, spoken) = if cfg!(target_os = "macos") {
+            (
+                "o p t i o n space c o m m a n d space u",
+                "Option + Command + U",
+            )
+        } else {
+            ("c o n t r o l space q", "Control + Q")
+        };
+        cx.simulate_keystrokes(query);
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Toggle Up Next"));
+        assert!(tree.contains(&format!("Keyboard shortcut: {spoken}")));
+        assert!(shell.read_with(cx, |s, _| s.quick.is_some() && s.panel.is_none()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.quick.is_none()
+            && s.panel == Some(Panel::UpNext)));
     }
 
     #[gpui::test]

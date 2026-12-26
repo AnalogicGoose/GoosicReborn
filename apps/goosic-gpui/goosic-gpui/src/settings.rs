@@ -1,6 +1,7 @@
 //! Settings, as a page of its own: Windows and Linux have no Settings window (UI_DESIGN.md). The
 //! groups and their words are the Mac's.
 
+mod photo_framing;
 mod sidebar_editor;
 
 pub(crate) fn open_sidebar_editor(cx: &mut gpui::App) {
@@ -15,10 +16,7 @@ use goosic_gpui_kit::{
 use goosic_shell_support::christmas::greeting_offered;
 use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::updates::UpdateChannel;
-use gpui::{
-    div, img, prelude::*, px, AnyElement, App, ClipboardItem, Entity, ObjectFit, SharedString,
-    Window,
-};
+use gpui::{div, prelude::*, px, AnyElement, App, ClipboardItem, Entity, SharedString, Window};
 
 use crate::appearance;
 use crate::dialog::Ask;
@@ -370,7 +368,7 @@ fn photo_card(
     Some(div().flex().flex_col().gap(Space::S).px(Space::L).py(Space::M)
         .child(div().text_size(theme.text(TextRole::ShelfTitle).size).child(heading))
         .child(div().relative().w_full().h(px(112.)).rounded(Radius::ARTWORK).overflow_hidden()
-            .child(img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover))
+            .child(Preferences::get(cx).photo_framing.layer(image, theme))
             .child(div().relative().size_full().flex().flex_col().justify_center().items_center()
                 .child(div().font_weight(gpui::FontWeight::BOLD).text_color(theme.colors.text_primary).child("Goosic"))
                 .child(div().text_color(detail.color).text_size(detail.size).child("Your music, your space"))))
@@ -649,6 +647,26 @@ pub fn page(
         }),
         theme,
     ));
+    let lyric_sizes = crate::lyric_text_size::LyricTextSize::CHOICES;
+    general.push(row(
+        "Lyrics text size",
+        Some("Changes only the words in Lyrics, including the mini player and Full Player."),
+        Segmented::new(
+            "lyric-text-size",
+            "Lyrics text size",
+            lyric_sizes.iter().map(|size| size.label().into()).collect(),
+            lyric_sizes
+                .iter()
+                .position(|size| *size == preferences.lyric_text_size)
+                .unwrap_or(0),
+        )
+        .on_select(move |index, _, cx| {
+            if let Some(size) = lyric_sizes.get(index).copied() {
+                keep(cx, |kept| kept.lyric_text_size = size);
+            }
+        }),
+        theme,
+    ));
     let performance_selected = PERFORMANCE_MODES
         .iter()
         .position(|mode| *mode == preferences.performance_mode)
@@ -733,6 +751,12 @@ pub fn page(
         cx,
     ));
     general.extend(song_photo_rows(entity, song_photos, theme, cx));
+    if [backgrounds, song_photos].iter().any(|photos| {
+        let photos = photos.read(cx);
+        photos.custom() || photos.has_preview()
+    }) {
+        general.push(photo_framing::row(theme, cx));
+    }
 
     // On Mac keep the user's accessibility preference editable even when Performance mode
     // temporarily replaces glass. On other platforms keep the existing Settings layout.

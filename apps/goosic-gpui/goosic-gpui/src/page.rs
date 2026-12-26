@@ -52,6 +52,7 @@ pub enum Choice {
     Ask(Ask),
     /// One of the library's lists.
     Section(Section),
+    ClearLibraryFind,
     Save(bool),
     Subscribe(bool),
     /// Shows or hides the panel beside the page.
@@ -93,6 +94,8 @@ pub struct Showing<'a> {
     pub kept: Option<bool>,
     /// That is being changed.
     pub busy: bool,
+    /// This section’s local-only filter; separate from both Search and playlist rows.
+    pub library_find: Option<(&'a Entity<TextField>, &'a str)>,
     /// The field that finds a song in this playlist, and how it is sorted.
     pub find: Option<(&'a Entity<TextField>, &'static str)>,
     /// "12 songs", or "100+ songs" while more are to come.
@@ -292,14 +295,16 @@ fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
 fn cards<'a>(
     key: &'a str,
     shelf: &'a catalog::Shelf,
+    order: Option<&'a [usize]>,
     built: Range<usize>,
     size: Pixels,
     scale: f32,
     choose: &'a OnChoose,
 ) -> impl Iterator<Item = AnyElement> + 'a {
-    let count = shelf.cards.len();
+    let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     built.map(move |i| {
-        let card = &shelf.cards[i];
+        let original = order.map_or(i, |rows| rows[i]);
+        let card = &shelf.cards[original];
         let artist = matches!(
             card.action,
             Some(CardAction::Show(EntityReference::Artist(_)))
@@ -313,7 +318,7 @@ fn cards<'a>(
             _ => cover(card.thumbnail.as_deref(), art, scale),
         };
         let mut view = Card::new(
-            ElementId::NamedInteger(format!("{key}-card").into(), i as u64),
+            ElementId::NamedInteger(format!("{key}-card").into(), original as u64),
             card.title.clone(),
             artwork,
         )
@@ -350,11 +355,12 @@ fn grid_columns(width: Pixels, card_size: Pixels) -> usize {
 fn grid(
     key: &str,
     shelf: &catalog::Shelf,
+    order: Option<&[usize]>,
     showing: &Showing,
     choose: &OnChoose,
     theme: &Theme,
 ) -> impl IntoElement {
-    let count = shelf.cards.len();
+    let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     let width = showing.width - showing.insets.left - showing.insets.right;
     let size = showing.card_size(shelf);
     let step = card_height(shelf, size, theme) + Space::GRID_ROW_GAP;
@@ -366,7 +372,15 @@ fn grid(
         .gap_y(Space::GRID_ROW_GAP);
     // Lines of one width can be counted without being laid out.
     if shelf.cards.iter().any(is_wide) {
-        return wraps.children(cards(key, shelf, 0..count, size, showing.scale, choose));
+        return wraps.children(cards(
+            key,
+            shelf,
+            order,
+            0..count,
+            size,
+            showing.scale,
+            choose,
+        ));
     }
     let across = grid_columns(width, size);
     let lines = count.div_ceil(across);
@@ -385,7 +399,7 @@ fn grid(
         .child(watch)
         .children(room(above))
         .children(
-            cards(key, shelf, shown, size, showing.scale, choose)
+            cards(key, shelf, order, shown, size, showing.scale, choose)
                 .map(|card| div().h(height).child(card)),
         )
         .children(room(below))
@@ -428,7 +442,7 @@ fn found(
                     theme,
                 ))
             }
-            None => list.child(grid(&key, section, showing, choose, theme)),
+            None => list.child(grid(&key, section, None, showing, choose, theme)),
         })
         .into_any_element()
 }
@@ -508,7 +522,7 @@ fn shelf(
         0..count
     };
     let (before, after) = (step * built.start as f32, step * (count - built.end) as f32);
-    let items = cards(&key, shelf, built, size, scale, choose);
+    let items = cards(&key, shelf, None, built, size, scale, choose);
     place(
         section
             .items(items)
@@ -1202,7 +1216,27 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
     let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
     if let Place::Library(section) = showing.place {
-        // One grid down the page, which goes on for as long as it is scrolled.
+        let shelf = page.shelves.first();
+        let query = showing.library_find.map_or("", |(_, text)| text.trim());
+        let filtering = !query.is_empty();
+        let matches = shelf.and_then(|s| s.matching_library_cards(query));
+        let count = matches
+            .as_ref()
+            .map_or_else(|| shelf.map_or(0, |s| s.cards.len()), Vec::len);
+        let matches_label = match count {
+            0 => "No matches".to_owned(),
+            1 => "1 match".to_owned(),
+            n => format!("{n} matches"),
+        };
+        let matches_label = if showing.has_more {
+            format!(
+                "{matches_label} in loaded {}",
+                section.label().to_lowercase()
+            )
+        } else {
+            matches_label
+        };
+        // Only the matching positions change. Card actions still use the original item.
         return vec![div()
             .pl(insets.left)
             .pr(insets.right)
@@ -1210,40 +1244,55 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .flex_col()
             .gap(Space::XL)
             .child(sections_bar(*section, choose))
-            .children(
-                page.shelves
-                    .first()
-                    .filter(|shelf| !shelf.cards.is_empty())
-                    .map(|shelf| {
-                        let grid = grid("library", shelf, showing, choose, theme);
-                        arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
-                    }),
-            )
-            .when(
-                !showing.has_more
-                    && page
-                        .shelves
-                        .first()
-                        .is_none_or(|shelf| shelf.cards.is_empty()),
-                |body| {
-                    body.child(message(
-                        format!("No {} yet", section.label().to_lowercase()).into(),
-                        match section {
-                            Section::Playlists => "Create a playlist or save one to your library.",
-                            Section::Albums => "Save an album to see it here.",
-                            Section::Artists => "Save music from artists to see them here.",
-                            Section::Subscriptions => "Subscribe to an artist to see them here.",
-                        }
-                        .into(),
-                        None,
-                        Insets {
-                            left: px(0.),
-                            right: px(0.),
-                        },
-                        theme,
-                    ))
-                },
-            )
+            .when_some(showing.library_find, |body, (field, _)| {
+                let clear = choose.clone();
+                body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(Space::M)
+                        .child(div().w(px(260.)).max_w_full().child(field.clone()))
+                        .when(filtering, |bar| {
+                            bar.child(Button::new("clear-library-find", "Clear filter").on_click(
+                                move |_, window, cx| clear(Choice::ClearLibraryFind, window, cx),
+                            ))
+                        }),
+                )
+            })
+            .when(filtering, |body| {
+                let label: SharedString = matches_label.into();
+                body.child(
+                    div()
+                        .id("library-find-count")
+                        .role(gpui::Role::Status)
+                        .aria_label(label.clone())
+                        .text_color(theme.colors.text_secondary)
+                        .child(label),
+                )
+            })
+            .children(shelf.filter(|_| count > 0).map(|shelf| {
+                let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
+                arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
+            }))
+            .when(!filtering && !showing.has_more && count == 0, |body| {
+                body.child(message(
+                    format!("No {} yet", section.label().to_lowercase()).into(),
+                    match section {
+                        Section::Playlists => "Create a playlist or save one to your library.",
+                        Section::Albums => "Save an album to see it here.",
+                        Section::Artists => "Save music from artists to see them here.",
+                        Section::Subscriptions => "Subscribe to an artist to see them here.",
+                    }
+                    .into(),
+                    None,
+                    Insets {
+                        left: px(0.),
+                        right: px(0.),
+                    },
+                    theme,
+                ))
+            })
             .into_any_element()];
     }
     let kind = collection_kind(showing.place);

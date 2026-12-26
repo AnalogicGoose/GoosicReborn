@@ -24,6 +24,7 @@ use gpui::{
 use image::{
     imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -36,6 +37,39 @@ const OUT_HEIGHT: u32 = 1000;
 // in its appearance. A fixed darker or lighter scrim is not enough in all renderers.
 const DARK_MAX: f32 = 46.;
 const LIGHT_MIN: f32 = 225.;
+
+/// How a listener's own photos fit a browsing surface. This does not apply to any
+/// catalog cover, and changes only layout: the saved derivative is never recropped.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhotoFraming {
+    #[default]
+    Fill,
+    Fit,
+}
+
+impl PhotoFraming {
+    fn object_fit(self) -> ObjectFit {
+        match self {
+            Self::Fill => ObjectFit::Cover,
+            Self::Fit => ObjectFit::Contain,
+        }
+    }
+
+    /// The editor and browsing use the same drawing path. A neutral, opaque matte in
+    /// Fit's empty space keeps text readable even over transparent window materials.
+    pub fn layer(self, image: Arc<RenderImage>, theme: &Theme) -> AnyElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.colors.background)
+            .child(img(image).size_full().object_fit(self.object_fit()))
+            .into_any_element()
+    }
+}
 
 type PhotoResult<T> = Result<T, &'static str>;
 const INVALID_IMAGE: &str = "Choose a still JPEG or PNG, up to 20 MB and 24 megapixels.";
@@ -1343,20 +1377,15 @@ impl Backgrounds {
             .or_else(|| self.current.as_ref().map(|photo| photo.draw(dark)))
     }
 
-    pub fn layer(&self, theme: &Theme) -> Option<AnyElement> {
+    pub fn layer(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
         if solid_for_accessibility(theme) {
             return None;
         }
-        let image = self.current.as_ref()?.draw(theme.dark);
+        let photo = self.current.as_ref()?.draw(theme.dark);
         Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .overflow_hidden()
-                .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                .into_any_element(),
+            crate::preferences::Preferences::get(cx)
+                .photo_framing
+                .layer(photo, theme),
         )
     }
 }
@@ -1401,6 +1430,36 @@ mod tests {
         SongBinding {
             profile: Some(synthetic_profile(profile)),
             video: Some(video.into()),
+        }
+    }
+
+    #[test]
+    fn photo_framing_preserves_the_whole_picture_or_fills_without_stretching() {
+        use gpui::{point, px, size, Bounds, DevicePixels};
+
+        let frame = Bounds::new(point(px(10.), px(30.)), size(px(200.), px(100.)));
+        let photo = |width, height| size(DevicePixels(width), DevicePixels(height));
+        for (pixels, fit, fill) in [
+            (
+                photo(100, 200),
+                Bounds::new(point(px(85.), px(30.)), size(px(50.), px(100.))),
+                Bounds::new(point(px(10.), px(-120.)), size(px(200.), px(400.))),
+            ),
+            (
+                photo(400, 100),
+                Bounds::new(point(px(10.), px(55.)), size(px(200.), px(50.))),
+                Bounds::new(point(px(-90.), px(30.)), size(px(400.), px(100.))),
+            ),
+            (photo(200, 100), frame, frame),
+        ] {
+            assert_eq!(
+                PhotoFraming::Fit.object_fit().get_bounds(frame, pixels),
+                fit
+            );
+            assert_eq!(
+                PhotoFraming::Fill.object_fit().get_bounds(frame, pixels),
+                fill
+            );
         }
     }
 
