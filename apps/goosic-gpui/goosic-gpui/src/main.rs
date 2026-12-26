@@ -2,7 +2,8 @@
 //!
 //! Development switches: `GOOSIC_KIT_GALLERY=1` opens the kit's gallery instead of the shell,
 //! `GOOSIC_START_ROUTE` opens on another page, `GOOSIC_WINDOW=1280x816` sets the size,
-//! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1), and
+//! `GOOSIC_GLASS_TINT=0.5` sets the glass from clear (0) to tinted (1),
+//! `GOOSIC_TODAY=2026-12-25` sets the date the Christmas greeting goes by, and
 //! `GOOSIC_DEMO_SONG=<video id>` plays one song until the queue is connected.
 
 // An installed app has no console window behind it. A development build keeps its log there.
@@ -13,6 +14,7 @@ mod appearance;
 mod artwork;
 mod backdrop;
 mod bleed;
+mod christmas;
 mod covers;
 mod dialog;
 mod discord;
@@ -22,6 +24,7 @@ mod former;
 mod frame;
 mod full_player;
 mod gallery;
+mod graphics;
 mod hero;
 mod logging;
 mod lyric_text;
@@ -37,6 +40,7 @@ mod page_art;
 mod paths;
 mod player;
 mod player_bar;
+mod power;
 mod preferences;
 mod queue_panel;
 mod saved_queue;
@@ -70,6 +74,9 @@ fn main() {
     logging::start();
     #[cfg(not(any(windows, target_os = "macos")))]
     former::bring_over();
+    let initial_prefs = preferences::Preferences::peek();
+    let initial_power = power::read();
+    graphics::configure_at_startup(&initial_prefs.graphics, initial_power);
     let app = application()
         .with_assets(goosic_gpui_kit::Assets)
         .with_quit_mode(gpui::QuitMode::Explicit);
@@ -88,6 +95,8 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        power::start(cx, initial_power);
+        graphics::install(initial_prefs.graphics.clone(), cx);
         accessibility::start(cx);
         if std::env::var_os("GOOSIC_KIT_GALLERY").is_some() {
             gallery::open(cx);

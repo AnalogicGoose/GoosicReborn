@@ -8,8 +8,68 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Global};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+
+use crate::power::PowerSource;
+
+/// Whether Performance mode is always on, always off, or active automatically on battery.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PerformanceMode {
+    #[default]
+    Auto,
+    Off,
+    On,
+}
+
+impl PerformanceMode {
+    pub fn is_active(self, source: PowerSource) -> bool {
+        match self {
+            Self::Auto => source == PowerSource::Battery,
+            Self::Off => false,
+            Self::On => true,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PerformanceMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            // Preserve the boolean preference written by 0.5.0-beta.2 and earlier.
+            Raw::Bool(true) => Ok(Self::On),
+            Raw::Bool(false) => Ok(Self::Off),
+            Raw::Text(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "auto" => Ok(Self::Auto),
+                "off" => Ok(Self::Off),
+                "on" => Ok(Self::On),
+                other => Err(serde::de::Error::unknown_variant(
+                    other,
+                    &["auto", "off", "on"],
+                )),
+            },
+        }
+    }
+}
+
+/// Which physical GPU Goosic should prefer when opening its renderer.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum GpuChoice {
+    #[default]
+    Auto,
+    #[serde(rename_all = "camelCase")]
+    Device { vendor_id: u32, device_id: u32 },
+}
 
 fn default_close_to_tray() -> bool {
     true
@@ -24,7 +84,9 @@ pub struct Preferences {
     /// Glass is drawn solid.
     pub reduce_transparency: bool,
     /// Glass is a plain tint, and decoration that only costs power is left out.
-    pub performance_mode: bool,
+    pub performance_mode: PerformanceMode,
+    /// Preferred graphics processor (applied on restart).
+    pub graphics: GpuChoice,
     /// Technical detail in Settings and in the player.
     pub debug_mode: bool,
     /// The playing song is shown on the listener's Discord profile.
@@ -34,6 +96,8 @@ pub struct Preferences {
     pub close_to_tray: bool,
     /// The last packaged version whose What's New dialog the listener has seen.
     pub last_seen_version: Option<String>,
+    /// The last year whose Christmas greeting opened by itself.
+    pub greeted_christmas: Option<i32>,
 }
 
 impl Default for Preferences {
@@ -42,11 +106,13 @@ impl Default for Preferences {
             recent_searches: Vec::new(),
             glass_tint: None,
             reduce_transparency: false,
-            performance_mode: false,
+            performance_mode: PerformanceMode::Auto,
+            graphics: GpuChoice::Auto,
             debug_mode: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
             last_seen_version: None,
+            greeted_christmas: None,
         }
     }
 }
@@ -64,6 +130,11 @@ impl Preferences {
         let path = path();
         let preferences = Self::load(path.as_deref());
         cx.set_global(Kept { preferences, path });
+    }
+
+    /// Reads the saved preferences without an [`App`], for startup renderer configuration.
+    pub fn peek() -> Self {
+        Self::load(path().as_deref())
     }
 
     /// The first ones, kept nowhere.
@@ -137,6 +208,7 @@ mod tests {
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
+            greeted_christmas: Some(2026),
             ..Default::default()
         };
         assert!(Preferences::default().close_to_tray);
@@ -152,8 +224,8 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    /// A later build may keep a setting in another shape, as Performance mode is about to be, and
-    /// going back to this one must cost that setting alone.
+    /// A later build may keep a setting in another shape, and going back to this one must cost
+    /// that setting alone.
     #[test]
     fn a_setting_of_another_shape_leaves_the_others_as_they_were() {
         let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
@@ -163,10 +235,16 @@ mod tests {
             &path,
             br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
                 "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
-                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
+                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2","greetedChristmas":2026}"#,
         )
         .unwrap();
         let read = Preferences::load(Some(&path));
+        std::fs::write(
+            &path,
+            br#"{"performanceMode":42,"debugMode":true,"closeToTray":false}"#,
+        )
+        .unwrap();
+        let bad_mode = Preferences::load(Some(&path));
         std::fs::remove_dir_all(folder).unwrap();
         assert_eq!(
             read,
@@ -174,12 +252,41 @@ mod tests {
                 recent_searches: vec!["one".into()],
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
-                performance_mode: false,
+                performance_mode: PerformanceMode::Auto,
+                graphics: GpuChoice::Auto,
                 debug_mode: true,
                 discord_status: true,
                 close_to_tray: false,
                 last_seen_version: Some("0.5.0-beta.2".into()),
+                greeted_christmas: Some(2026),
             }
         );
+        assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);
+        assert!(bad_mode.debug_mode && !bad_mode.close_to_tray);
+    }
+
+    #[test]
+    fn performance_mode_reads_legacy_booleans_and_defaults_to_auto() {
+        let plain: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(plain.performance_mode, PerformanceMode::Auto);
+        assert_eq!(plain.graphics, GpuChoice::Auto);
+
+        let on: Preferences = serde_json::from_str(r#"{"performanceMode":true}"#).unwrap();
+        assert_eq!(on.performance_mode, PerformanceMode::On);
+
+        let off: Preferences = serde_json::from_str(r#"{"performanceMode":false}"#).unwrap();
+        assert_eq!(off.performance_mode, PerformanceMode::Off);
+
+        let saved = Preferences {
+            performance_mode: PerformanceMode::On,
+            graphics: GpuChoice::Device {
+                vendor_id: 0x10de,
+                device_id: 0x2860,
+            },
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&saved).unwrap();
+        let decoded: Preferences = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, saved);
     }
 }

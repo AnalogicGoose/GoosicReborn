@@ -730,14 +730,9 @@ table above reads:
   (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
   moves only while its song plays in the active window. Nothing asks for a frame once it has
   settled, and reduced motion settles at once.
-- **Performance mode:** off until the listener turns it on in Settings › General, on every system.
-  Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent
-  opaque; 60 for a round control or a control over artwork), with the same shape and hairline and
-  no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in
-  half as many steps, and go without the softening and the glow. The full player's colours hold
-  still. Layout, controls and page motion do not change; Reduce Motion is a separate choice, and
-  reduced transparency still makes the surface solid. It takes over WinUI's Efficiency mode, whose
-  setting is brought over on the first start.
+- **Performance mode:** a three-option segmented control (`Auto`, `Off`, `On`) in Settings › General on every system, defaulting to `Auto` (active on battery, off on AC or desktop machines without a battery). Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent opaque; 60 for a round control or a control over artwork), with the same shape and hairline and no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in half as many steps, and go without the softening and the glow. The full player's colours hold still. While Performance mode is active, the `Reduce transparency` switch and the `Liquid Glass` slider are hidden from Settings › General (system-level Reduce Transparency still applies). Layout, controls and page motion do not change; Reduce Motion is a separate choice. It takes over WinUI's Efficiency mode, whose setting is brought over on the first start.
+- **Reduce transparency:** replaces glass with solid surfaces for readability. While active (either by the app switch or the system setting), the `Liquid Glass` slider is hidden from Settings › General.
+- **Graphics:** on computers with more than one physical GPU, Settings › General offers a segmented control with `Auto` (prefers discrete graphics while plugged in and integrated graphics on battery, falling back safely if a surface cannot be configured) followed by each detected hardware GPU. It is hidden on single-GPU machines and takes effect on restart.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
   down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
   press opens the menu a right click does.
@@ -810,6 +805,21 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   motion. The picture leaves with the scroll and fades, and the words pass under a bar of the sheet's
   own colours. At narrow widths the version index becomes a horizontal strip.
   Tab stays in the sheet; arrows select a version and the reader accepts page and arrow keys.
+- **Christmas greeting:** Goosic says Merry Christmas over the whole window, once a year, from
+  December 24 to 31 by the listener's own calendar (`christmas` in `goosic-shell-support`). It opens
+  as the window does, or as it is come back to, and only when no dialog, menu or full player is open;
+  what is open is let finish, so it follows What's New and never lies over it. Music goes on beneath
+  it. Escape, Return or its one button ends it. Afterwards Settings › General offers it again until
+  Twelfth Night, and in debug mode on any day. The notes of the release that brought it offer it too,
+  with a View Greeting button under that change in What's New and in the Changelog, on any day; the
+  notes come back as they were left. A line of `<!-- show: christmas -->` in the notes puts the
+  button there. The scene is night in either appearance, as the full
+  player is: a bauble in the icon's blue with its play mark, on a frosted bough hung from the window's
+  top edge, with snow and lights that swell slowly and never blink. The words stand below the baubles
+  at every window size, at the app's own type and never a decorative one, and no light lies behind
+  them. Snow and lights hold still under reduced motion, in Performance mode and while another window
+  is active, and nothing under the greeting is drawn while it is up. The picture is Goosic's own;
+  `tools/christmas-artwork` makes it.
 - **Liquid Glass slider:** the player, buttons and menus follow the same setting as macOS, clear to
   tinted, and the middle is the default. It is not a plain opacity: towards clear it lets more
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The

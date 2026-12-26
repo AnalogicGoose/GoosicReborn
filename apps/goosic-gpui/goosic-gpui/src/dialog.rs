@@ -2,12 +2,15 @@
 
 mod archive;
 mod changelog;
+mod christmas;
 mod stage;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Privacy;
+use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
     glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
@@ -20,11 +23,11 @@ use goosic_shell_support::update_feed::releases_page;
 use goosic_shell_support::update_feed::{releases_page, FeedOffer};
 use goosic_shell_support::updates::UpdateChannel;
 use gpui::{
-    deferred, div, prelude::*, px, Context, Entity, FocusHandle, ScrollHandle, SharedString,
-    Subscription, Window,
+    deferred, div, prelude::*, px, Bounds, Context, Entity, FocusHandle, Pixels, ScrollHandle,
+    SharedString, Subscription, Window,
 };
 
-use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNotes};
+use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNotes, Section};
 
 /// What to ask, with the id and the name it is about.
 #[derive(Clone)]
@@ -36,6 +39,8 @@ pub enum Ask {
     SignOut(String, String),
     WhatsNew,
     Changelog,
+    /// Goosic's own greeting, over the whole window.
+    Christmas,
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
 }
@@ -55,6 +60,11 @@ pub struct Dialog {
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
     stage: crate::bleed::Bleed,
+    greeting: Option<christmas::Greeting>,
+    /// The notes the greeting was opened from, which come back after it.
+    notes_after: Option<Ask>,
+    /// Where the notes' own button is, once it has been drawn.
+    offer: Rc<Cell<Option<Bounds<Pixels>>>>,
     archive_nav_focus: FocusHandle,
     archive_filter_focus: FocusHandle,
     archive_reader_focus: FocusHandle,
@@ -133,7 +143,14 @@ fn note_block(index: usize, block: &Block, theme: &Theme) -> gpui::Div {
     }
 }
 
-fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Stateful<gpui::Div>> {
+/// What a change offers to show, under its notes.
+type Offer<'a> = &'a dyn Fn(&Section) -> Option<gpui::Div>;
+
+fn release_sections(
+    notes: &ReleaseNotes,
+    offer: Offer,
+    theme: &Theme,
+) -> Vec<gpui::Stateful<gpui::Div>> {
     let body = theme.text(TextRole::Body);
     let line = px(20.);
     notes
@@ -164,6 +181,7 @@ fn release_sections(notes: &ReleaseNotes, theme: &Theme) -> Vec<gpui::Stateful<g
                         .enumerate()
                         .map(|(index, block)| note_block(index, block, theme)),
                 )
+                .children(offer(section))
         })
         .collect()
 }
@@ -228,6 +246,7 @@ impl Dialog {
                 None,
             )
         });
+        let greeting = matches!(ask, Ask::Christmas).then(Default::default);
         let nav_scroll = ScrollHandle::new();
         if let Some(a) = &archive {
             nav_scroll.scroll_to_item(a.selected);
@@ -241,6 +260,9 @@ impl Dialog {
             nav_scroll,
             archive,
             stage: Default::default(),
+            greeting,
+            notes_after: None,
+            offer: Default::default(),
             archive_nav_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_filter_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -258,6 +280,48 @@ impl Dialog {
         window.focus(&self.focus, cx);
     }
 
+    /// A modal shares the window's tab map, but only its own live controls may receive Tab.
+    /// Step within the map until a descendant is found; if there are none, keep the dialog root.
+    /// GPUI renders after this dispatch, so no underlying control is acted upon en route.
+    fn move_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut seen = Vec::new();
+        loop {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if self.focus.contains_focused(window, cx) {
+                return;
+            }
+            let Some(at) = window.focused(cx) else {
+                break;
+            };
+            if seen.contains(&at) {
+                break;
+            }
+            seen.push(at);
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ask(&self) -> &Ask {
+        &self.ask
+    }
+
+    /// The Changelog, open on one release.
+    #[cfg(test)]
+    pub(crate) fn read_release(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.archive = Some(archive::Archive::new(ChangelogFilter::All, Some(version)));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Whether Return with nothing in focus answers yes. What takes something away stops
     /// listening for it once the keyboard was handed back: that Return may have been meant for
     /// what is gone. Its buttons and Escape still answer.
@@ -270,7 +334,12 @@ impl Dialog {
         let dialog = cx.entity();
         window.defer(cx, move |window, cx| {
             // Its pictures would stay in the window's memory after it.
-            dialog.update(cx, |dialog, cx| dialog.stage.rest(window, cx));
+            dialog.update(cx, |dialog, cx| {
+                dialog.stage.rest(window, cx);
+                if let Some(greeting) = &mut dialog.greeting {
+                    greeting.rest(window, cx);
+                }
+            });
             close(window, cx)
         });
     }
@@ -287,13 +356,13 @@ impl Dialog {
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
+        if !self.ready(cx) || self.leave(cx) {
             return;
         }
         let name = self.name(cx);
         let privacy = PRIVACIES[self.privacy].0;
         match &self.ask {
-            Ask::WhatsNew | Ask::Changelog => {}
+            Ask::WhatsNew | Ask::Changelog | Ask::Christmas => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
@@ -310,7 +379,7 @@ impl Dialog {
                         Ask::Rename(id, _) => state.rename_playlist(id, &name),
                         Ask::Delete(id, title) => state.delete_playlist(id, title),
                         Ask::SignOut(id, _) => state.remove_account(id),
-                        Ask::WhatsNew | Ask::Changelog => Ok(()),
+                        Ask::WhatsNew | Ask::Changelog | Ask::Christmas => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -321,12 +390,80 @@ impl Dialog {
         self.close(window, cx);
     }
 
-    fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The greeting fades before it goes. Every other question is gone at once.
+    fn leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(greeting) = &mut self.greeting else {
+            return false;
+        };
+        greeting.leave();
+        cx.notify();
+        true
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave(cx) {
+            return;
+        }
         #[cfg(not(target_os = "macos"))]
         if let Ask::Update(offer) = &self.ask {
             crate::updater::Updates::dismiss_prompt(offer.build, cx);
         }
         self.close(window, cx);
+    }
+
+    /// The button under a change that can be seen from its notes.
+    fn offer(&self, cx: &Context<Self>) -> impl Fn(&Section) -> Option<gpui::Div> {
+        let dialog = cx.entity().downgrade();
+        let at = self.offer.clone();
+        at.set(None);
+        move |section| {
+            let (dialog, at) = (dialog.clone(), at.clone());
+            section.shows_greeting.then(|| {
+                div()
+                    .flex()
+                    .pt(Space::S)
+                    .on_children_prepainted(move |bounds, _, _| at.set(bounds.first().copied()))
+                    .child(div().debug_selector(|| "notes-greeting".to_owned()).child(
+                        Button::new("notes-greeting", "View Greeting").on_click(move |_, _, cx| {
+                            let _ = dialog.update(cx, |dialog, cx| dialog.greet(cx));
+                        }),
+                    ))
+            })
+        }
+    }
+
+    /// Shows the greeting in place of the notes, for as long as it is up.
+    fn greet(&mut self, cx: &mut Context<Self>) {
+        // Seen here, it need not open by itself as soon as the notes are closed.
+        crate::christmas::wish(cx);
+        self.notes_after = Some(std::mem::replace(&mut self.ask, Ask::Christmas));
+        self.greeting = Some(Default::default());
+        self.focused = false;
+        cx.notify();
+    }
+
+    /// Ends the greeting: the notes it was opened from come back as they were left.
+    fn greeted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(notes) = self.notes_after.take() else {
+            return self.close(window, cx);
+        };
+        let dialog = cx.entity();
+        window.defer(cx, move |window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                if let Some(mut greeting) = dialog.greeting.take() {
+                    greeting.rest(window, cx);
+                }
+                let reading = matches!(notes, Ask::Changelog);
+                dialog.ask = notes;
+                let focus = if reading {
+                    &dialog.archive_reader_focus
+                } else {
+                    &dialog.focus
+                };
+                window.focus(focus, cx);
+                cx.notify();
+            });
+        });
     }
 
     fn open_changelog(&mut self, cx: &mut Context<Self>) {
@@ -349,7 +486,7 @@ impl Render for Dialog {
         if !std::mem::replace(&mut self.focused, true) {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
-                None if self.archive.is_some() => self.archive_nav_focus.clone(),
+                None if matches!(self.ask, Ask::Changelog) => self.archive_nav_focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -361,13 +498,20 @@ impl Render for Dialog {
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
                 .into_any_element(),
+            Ask::Christmas => self.render_christmas(&theme, window, cx).into_any_element(),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(offer) => self
                 .render_update(offer.clone(), shown, &theme, cx)
                 .into_any_element(),
             _ => self.render_standard(shown, &theme, cx).into_any_element(),
         };
-        let is_changelog = matches!(self.ask, Ask::Changelog);
+        // The Changelog covers most of the page, so the page steps further back. The greeting
+        // covers all of it, and comes and goes in its own time.
+        let (scrim, shown) = match self.ask {
+            Ask::Christmas => (0., 1.),
+            Ask::Changelog => (0.4, shown),
+            _ => (0.28, shown),
+        };
         deferred(
             div()
                 .id("dialog-scrim")
@@ -378,19 +522,27 @@ impl Render for Dialog {
                 .occlude()
                 .flex()
                 .items_center()
-                // The Changelog covers most of the page, so the page steps further back.
-                .bg(gpui::black().opacity(if is_changelog { 0.4 } else { 0.28 }))
+                .bg(gpui::black().opacity(scrim))
                 .justify_center()
                 .opacity(shown)
+                .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
+                    dialog.move_focus(true, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_action(cx.listener(|dialog, _: &FocusPrevious, window, cx| {
+                    dialog.move_focus(false, window, cx);
+                    cx.stop_propagation();
+                }))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
-                        // Nothing under a question hears the keyboard.
                         match event.keystroke.key.as_str() {
                             "escape" => dialog.dismiss(window, cx),
                             "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
                                 dialog.accept(window, cx)
                             }
-                            _ => {}
+                            // Ordinary character events must reach GPUI's input handler. The
+                            // underlying shell declines window shortcuts while the modal is open.
+                            _ => return,
                         }
                         cx.stop_propagation();
                     }),
@@ -433,6 +585,7 @@ impl Dialog {
             ),
             Ask::WhatsNew => ("What's New".into(), None, "Done"),
             Ask::Changelog => ("Changelog".into(), None, "Done"),
+            Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
         };
@@ -524,7 +677,7 @@ impl Dialog {
         let large = theme.text(TextRole::ShelfTitle);
         let secondary = theme.text(TextRole::Secondary);
         let is_current = option_env!("GOOSIC_VERSION") == Some(notes.version.as_str());
-        let sections = release_sections(&notes, theme);
+        let sections = release_sections(&notes, &self.offer(cx), theme);
 
         div()
             .id("dialog")

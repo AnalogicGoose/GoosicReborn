@@ -6,6 +6,7 @@ use goosic_protocol::SettingsSnapshot;
 use gpui::{App, Window, WindowAppearance};
 
 use crate::accessibility::System;
+use crate::power::Power;
 use crate::preferences::Preferences;
 
 /// Whether the system shows this window dark.
@@ -32,7 +33,9 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
         system.reduce_motion || settings.is_some_and(|settings| settings.reduce_motion);
     theme.reduce_transparency = system.reduce_transparency || preferences.reduce_transparency;
     theme.increase_contrast = system.increase_contrast;
-    theme.performance = preferences.performance_mode;
+    theme.performance = preferences
+        .performance_mode
+        .is_active(Power::get(cx).source);
     theme
 }
 
@@ -53,7 +56,9 @@ pub fn changed(cx: &mut App) {
     theme.increase_contrast = old.increase_contrast;
     theme.reduce_transparency =
         System::get(cx).reduce_transparency || Preferences::get(cx).reduce_transparency;
-    theme.performance = Preferences::get(cx).performance_mode;
+    theme.performance = Preferences::get(cx)
+        .performance_mode
+        .is_active(Power::get(cx).source);
     cx.set_global(theme);
     cx.refresh_windows();
 }
@@ -131,13 +136,37 @@ mod tests {
     }
 
     #[gpui::test]
-    fn performance_mode_follows_its_switch(cx: &mut gpui::TestAppContext) {
+    fn performance_mode_follows_auto_off_and_on_with_power_source(cx: &mut gpui::TestAppContext) {
+        use crate::power::PowerSource;
+        use crate::preferences::PerformanceMode;
+
         cx.update(|cx| {
             Preferences::hold(cx);
+            cx.set_global(Power {
+                source: PowerSource::Ac,
+            });
             let plain = theme(true, None, cx);
             assert!(!plain.performance);
             cx.set_global(plain);
-            Preferences::change(cx, |kept| kept.performance_mode = true);
+
+            // Auto activates on battery and turns back off on AC.
+            cx.set_global(Power {
+                source: PowerSource::Battery,
+            });
+            changed(cx);
+            assert!(cx.global::<Theme>().performance);
+            assert!(theme(false, None, cx).performance);
+
+            // Off stays off even on battery.
+            Preferences::change(cx, |kept| kept.performance_mode = PerformanceMode::Off);
+            changed(cx);
+            assert!(!cx.global::<Theme>().performance);
+
+            // On stays on even on AC.
+            cx.set_global(Power {
+                source: PowerSource::Ac,
+            });
+            Preferences::change(cx, |kept| kept.performance_mode = PerformanceMode::On);
             changed(cx);
             assert!(cx.global::<Theme>().performance);
             assert!(theme(false, None, cx).performance);
