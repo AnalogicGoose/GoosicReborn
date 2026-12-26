@@ -15,7 +15,7 @@ use goosic_gpui::web_host::protocol::Privacy;
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
-    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
+    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Size, Space, TextField,
     TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
@@ -259,7 +259,7 @@ impl Dialog {
             None
         };
         let taste_card = if let Ask::TasteCard(owner) = &ask {
-            Some(cx.new(|cx| taste_card::Pane::new(*owner, state.clone(), cx)))
+            Some(cx.new(|cx| taste_card::Pane::new(*owner, state.clone(), window, cx)))
         } else {
             None
         };
@@ -380,7 +380,11 @@ impl Dialog {
         let name = self.name(cx);
         let privacy = PRIVACIES[self.privacy].0;
         match &self.ask {
-            Ask::WhatsNew | Ask::Changelog | Ask::Christmas | Ask::Inbox(..) | Ask::TasteCard(..) => {}
+            Ask::WhatsNew
+            | Ask::Changelog
+            | Ask::Christmas
+            | Ask::Inbox(..)
+            | Ask::TasteCard(..) => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
@@ -397,9 +401,11 @@ impl Dialog {
                         Ask::Rename(id, _) => state.rename_playlist(id, &name),
                         Ask::Delete(id, title) => state.delete_playlist(id, title),
                         Ask::SignOut(id, _) => state.remove_account(id),
-                        Ask::WhatsNew | Ask::Changelog | Ask::Christmas | Ask::Inbox(..) | Ask::TasteCard(..) => {
-                            Ok(())
-                        }
+                        Ask::WhatsNew
+                        | Ask::Changelog
+                        | Ask::Christmas
+                        | Ask::Inbox(..)
+                        | Ask::TasteCard(..) => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -519,7 +525,9 @@ impl Render for Dialog {
         let shown = appear("dialog-shown", Motion::Popup, window, cx);
         let card = match &self.ask {
             Ask::Inbox(..) => self.render_inbox(shown, &theme, cx).into_any_element(),
-            Ask::TasteCard(..) => self.render_taste_card(shown, &theme, cx).into_any_element(),
+            Ask::TasteCard(..) => self
+                .render_taste_card(shown, &theme, window, cx)
+                .into_any_element(),
             Ask::WhatsNew => self.render_whats_new(shown, &theme, cx).into_any_element(),
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
@@ -724,8 +732,12 @@ impl Dialog {
         &self,
         shown: f32,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // Room for the card beside what it is made from, or for one over the other.
+        let narrow = window.viewport_size().width < Size::NARROW_BELOW;
+        let width = if narrow { px(520.) } else { px(780.) };
         div()
             .id("taste-card-dialog")
             .role(gpui::Role::Dialog)
@@ -734,13 +746,14 @@ impl Dialog {
             .relative()
             .top(px(14.) * (1. - shown))
             .occlude()
-            .w(px(540.))
+            .w(width)
             .max_w_full()
-            .max_h_full()
-            .p(px(20.))
+            // The page still shows round it when there are more picks than fit.
+            .max_h(window.viewport_size().height - Space::L * 2.)
+            .p(Space::XL)
             .flex()
             .flex_col()
-            .gap(Space::M)
+            .gap(Space::L)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
             .child(glass_surface(Glass::Card, theme))
@@ -748,6 +761,9 @@ impl Dialog {
                 div()
                     .id("taste-card-content")
                     .relative()
+                    // What scrolls is cut off at its edge, so focus rings need room inside it.
+                    .m(-Space::M)
+                    .p(Space::M)
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(pane)

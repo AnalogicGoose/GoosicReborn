@@ -22,6 +22,8 @@ log = "0.4"
 futures = "0.3"
 # The blurred cover behind the page (backdrop.rs) is a picture GPUI draws; this is GPUI's own version.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Where a long word on the Taste Card may break (dialog/taste_poster.rs), as in the kit's text field.
+unicode-segmentation = "1"
 # The listener's own date (christmas.rs); this is GPUI's own version.
 jiff = "0.2"
 # Anonymous artwork fetching (artwork.rs). Cookies are a cargo feature of ureq and stay off, so the

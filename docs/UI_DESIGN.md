@@ -735,19 +735,32 @@ must not accidentally stop or restart playback.
 
 ## Settings, feedback and loading
 
-In the GPUI Personal settings group, Taste Card opens a private session-only draft. The listener
-manually enters up to eight public-facing YouTube Music song or artist references and their own
-labels. Goosic keeps only the canonical reference and the words they type; it neither checks
-remote visibility nor reads their music history. Preview shows the exact plain text; editing the
-selection invalidates the preview, and only a deliberate Copy action places the current preview
-on the clipboard. Alternatively, Preview image draws a private PNG from just those labels, with
-no automatic links, covers, history or account identifiers. The listener sees the exact image
-and chooses Save PNG to create a new file in a location they select. Editing a pick or changing
-scope also invalidates that image and an open file chooser. An existing file is never replaced.
-Goosic does not upload either format or create a social profile. Saved files stay where placed. The
-system clipboard may retain or sync copied text; Goosic does not clear or revoke those copies.
-Closing the dialog, losing the known account scope or changing profiles discards only the
-in-app draft. The Copy action and discarded-draft notice explain this boundary.
+In the GPUI Personal settings group, Taste Card opens a private session-only draft. The card
+itself is the largest thing in the dialog and is redrawn as picks are added, changed and removed,
+so there is no separate preview step. Wide windows put it beside the picks it is made from; narrow
+ones put it above them, with its actions at its side, and nothing is left out. An Image and Text
+switch under the card chooses the form, and the one prominent button saves or copies the form
+that shows. The whole form works from the keyboard: Return in the link moves to the words, and
+Return in the words adds the pick.
+
+The image is a 4:5 portrait drawn like a sleeve: the picks in large bold type, low on a soft field
+of colour, with only the Goosic name and "My Taste Card" as quiet text. It has no numbers, boxes
+or rules. Fewer picks are set larger, and every word is always shown whole. The colours come from
+the picks' own words, so the same picks always give the same card, and each of them keeps white
+text at 4.5:1 or better. Goosic's bundled faces draw it, so Latin text is identical on every
+system. This field is content, like artwork; the dialog around it keeps the neutral palette.
+
+The listener manually enters up to eight public-facing YouTube Music song or artist references
+and their own labels. Goosic keeps only the canonical reference and the words they type; it
+neither checks remote visibility nor reads their music history. The text form shows exactly what
+Copy Text places on the clipboard, links included. The image holds just the labels, with no
+automatic links, covers, history or account identifiers, and Save Image creates a new file in a
+location the listener selects. Changing the picks makes the old image unavailable until the new
+one is drawn, and that or a change of scope also invalidates an open file chooser. An existing
+file is never replaced. Goosic does not upload either form or create a social profile. Saved files
+stay where placed. The system clipboard may retain or sync copied text; Goosic does not clear or
+revoke those copies. Closing the dialog, losing the known account scope or changing profiles
+discards only the in-app draft.
 
 Changes apply as they are made and are saved by the shared model, so there is no Cancel or OK
 behind which an edit could be lost. On macOS, Settings lives in its own window, apart from the

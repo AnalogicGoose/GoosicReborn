@@ -182,6 +182,12 @@ impl TextField {
         self
     }
 
+    /// Reached with Tab, for a form with more than one field.
+    pub fn tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
+        self
+    }
+
     /// The current text.
     pub fn text(&self) -> &str {
         &self.content

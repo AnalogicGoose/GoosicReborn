@@ -10,6 +10,13 @@ pub struct Pick {
     pub label: String,
 }
 
+impl Pick {
+    /// What the link points to, which its canonical shape already says.
+    pub fn is_artist(&self) -> bool {
+        self.link.contains("/browse/")
+    }
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     picks: Vec<Pick>,
@@ -291,6 +298,7 @@ mod tests {
         card.keep(ARTIST, "My artist").unwrap();
         card.keep(SONG, "Updated label").unwrap();
         assert_eq!(card.picks().len(), 2);
+        assert_eq!([false, true], [0, 1].map(|at| card.picks()[at].is_artist()));
         let preview = card.preview().unwrap();
         assert_eq!(
             preview,
