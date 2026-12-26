@@ -535,13 +535,14 @@ impl Render for Dialog {
                 }))
                 .on_key_down(
                     cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
-                        // Nothing under a question hears the keyboard.
                         match event.keystroke.key.as_str() {
                             "escape" => dialog.dismiss(window, cx),
                             "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
                                 dialog.accept(window, cx)
                             }
-                            _ => {}
+                            // Ordinary character events must reach GPUI's input handler. The
+                            // underlying shell declines window shortcuts while the modal is open.
+                            _ => return,
                         }
                         cx.stop_propagation();
                     }),

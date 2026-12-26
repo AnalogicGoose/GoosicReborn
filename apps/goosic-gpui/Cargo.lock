@@ -2403,6 +2403,7 @@ dependencies = [
  "gpui",
  "gpui_http_client",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "image",
  "jiff 0.2.46",
  "log",

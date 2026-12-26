@@ -12,9 +12,11 @@ use gpui::{div, prelude::*, px, AnyElement, App, Entity, SharedString, Window};
 
 use crate::appearance;
 use crate::dialog::Ask;
+use crate::graphics;
 use crate::menus::Kind;
 use crate::page::{cover, Choice, Insets, OnChoose};
-use crate::preferences::Preferences;
+use crate::power::Power;
+use crate::preferences::{GpuChoice, PerformanceMode, Preferences};
 use crate::updater::Updates;
 
 const START_PAGES: [(&str, &str); 4] = [
@@ -24,6 +26,11 @@ const START_PAGES: [(&str, &str); 4] = [
     ("liked", "Liked Music"),
 ];
 const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+const PERFORMANCE_MODES: [PerformanceMode; 3] = [
+    PerformanceMode::Auto,
+    PerformanceMode::Off,
+    PerformanceMode::On,
+];
 const CHANNELS: [(&str, &str); 2] = [("stable", "Stable"), ("experimental", "Experimental")];
 
 /// The release this was packaged as, or a development build's.
@@ -299,23 +306,81 @@ pub fn page(
             theme,
         ),
     ];
-    // Where the system draws the glass, its own setting says how clear it is.
-    if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed) {
-        general.push(row(
-            "Liquid Glass",
-            Some("From clear to tinted."),
-            div().w(px(180.)).child(
-                Slider::new("glass-tint", "Liquid Glass", tint)
-                    .value_text(format!("{:.0}% tinted", tint * 100.))
-                    .on_change(|tint, _, cx| keep(cx, |kept| kept.glass_tint = Some(tint))),
+    let performance_selected = PERFORMANCE_MODES
+        .iter()
+        .position(|mode| *mode == preferences.performance_mode)
+        .unwrap_or(0);
+    let performance_detail = match preferences.performance_mode {
+        PerformanceMode::Auto if Power::on_battery(cx) => {
+            "Active on battery. Using simpler materials and fewer effects."
+        }
+        PerformanceMode::Auto => {
+            "Uses simpler materials and fewer effects automatically on battery."
+        }
+        PerformanceMode::Off => "Use full Liquid Glass and visual effects.",
+        PerformanceMode::On => "Using simpler materials and fewer effects to save power.",
+    };
+    general.push(row(
+        "Performance mode",
+        Some(performance_detail),
+        Segmented::new(
+            "performance-mode",
+            "Performance mode",
+            vec!["Auto".into(), "Off".into(), "On".into()],
+            performance_selected,
+        )
+        .on_select(|index, _, cx| {
+            let mode = PERFORMANCE_MODES[index];
+            keep(cx, |kept| kept.performance_mode = mode);
+        }),
+        theme,
+    ));
+
+    let adapters = graphics::available(cx);
+    if adapters.len() > 1 {
+        let mut options = Vec::with_capacity(adapters.len() + 1);
+        options.push(SharedString::from("Auto"));
+        for label in graphics::labels(adapters) {
+            options.push(label.into());
+        }
+        let choices: Vec<GpuChoice> = std::iter::once(GpuChoice::Auto)
+            .chain(adapters.iter().map(|gpu| GpuChoice::Device {
+                vendor_id: gpu.vendor_id,
+                device_id: gpu.device_id,
+            }))
+            .collect();
+        let selected = choices
+            .iter()
+            .position(|choice| choice == &preferences.graphics)
+            .unwrap_or(0);
+        let detail: SharedString = if graphics::needs_restart(&preferences.graphics, cx) {
+            "Restart Goosic to switch graphics processors.".into()
+        } else if preferences.graphics == GpuChoice::Auto {
+            "Dedicated graphics while plugged in, integrated on battery.".into()
+        } else if selected > 0 {
+            format!("Using {}.", adapters[selected - 1].name).into()
+        } else {
+            "Dedicated graphics while plugged in, integrated on battery.".into()
+        };
+        general.push(row_saying(
+            "Graphics",
+            Some(detail),
+            Segmented::new("graphics", "Graphics", options, selected).on_select(
+                move |index, _, cx| {
+                    let chosen = choices[index].clone();
+                    keep(cx, |kept| kept.graphics = chosen);
+                },
             ),
             theme,
         ));
     }
-    general.extend([
-        row(
+
+    // Performance mode already replaces glass with a simplified material, so both glass controls
+    // stay hidden while it is active.
+    if !theme.performance {
+        general.push(row(
             "Reduce transparency",
-            Some("Draw glass solid."),
+            Some("Replace glass with solid surfaces for readability."),
             Switch::new(
                 "reduce-transparency",
                 "Reduce transparency",
@@ -324,19 +389,25 @@ pub fn page(
             .bare()
             .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
             theme,
-        ),
-        row(
-            "Performance mode",
-            Some("Use a simpler material and fewer effects, to save power."),
-            Switch::new(
-                "performance-mode",
-                "Performance mode",
-                preferences.performance_mode,
-            )
-            .bare()
-            .on_change(|on, _, cx| keep(cx, |kept| kept.performance_mode = on)),
-            theme,
-        ),
+        ));
+        // Where the system draws the glass, its own setting says how clear it is.
+        if !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+            && !theme.reduce_transparency
+        {
+            general.push(row(
+                "Liquid Glass",
+                Some("From clear to tinted."),
+                div().w(px(180.)).child(
+                    Slider::new("glass-tint", "Liquid Glass", tint)
+                        .value_text(format!("{:.0}% tinted", tint * 100.))
+                        .on_change(|tint, _, cx| keep(cx, |kept| kept.glass_tint = Some(tint))),
+                ),
+                theme,
+            ));
+        }
+    }
+
+    general.extend([
         row(
             "Album art background",
             Some("Blur the playing song's artwork behind the window."),

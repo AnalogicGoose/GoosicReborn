@@ -19,7 +19,7 @@ use goosic_shell_support::catalog::Track;
 use goosic_shell_support::media::{CommandAvailability, MediaSnapshot, NowPlaying};
 use goosic_shell_support::navigation::PlaybackTransition;
 use goosic_shell_support::playback::{
-    EndGuard, PendingSeek, PlaybackInterruption, PlaybackWatch, SleepHold, SongPlace,
+    EndGuard, EndVerdict, PendingSeek, PlaybackInterruption, PlaybackWatch, SleepHold, SongPlace,
     StallRecovery, StallStep, StartProblem, StartStep, StartWatch, WatchChange, WatchSample,
 };
 use goosic_shell_support::{media, playback, player_text, ServiceClient};
@@ -67,6 +67,35 @@ impl Progress {
 
     pub fn playing(&self) -> bool {
         self.state == "playing"
+    }
+}
+
+/// Neither an unsolicited page completion nor a refusal is permission to change tracks while
+/// the listener's pause (including a sleep hold) is still in effect.
+fn automatic_movement_allowed(listener_paused: bool, hold: &SleepHold) -> bool {
+    !listener_paused && !hold.held
+}
+
+fn observe_play_end(
+    end: &mut EndGuard,
+    progress: Progress,
+    seeking: bool,
+    listener_paused: bool,
+    hold: &SleepHold,
+) -> EndVerdict {
+    let paused = !automatic_movement_allowed(listener_paused, hold);
+    if seeking || paused {
+        // Keep tracking advertisement handoffs, but don't consume an unsolicited/stale end.
+        end.observe_while_seeking(progress.advertisement, progress.state, paused)
+    } else {
+        end.observe(
+            true,
+            progress.advertisement,
+            progress.state,
+            progress.position,
+            progress.duration,
+            false,
+        )
     }
 }
 
@@ -148,6 +177,9 @@ pub struct Player {
     /// What a test's host was told. A test has no program to start, so this stands in for one.
     #[cfg(test)]
     sent: Option<Vec<Command>>,
+    /// Unit tests that inject lease replies must not start a real service/deadline thread.
+    #[cfg(test)]
+    manual_lease: bool,
 }
 
 /// Whether the media controls, which count the seconds themselves, still show the truth.
@@ -251,6 +283,8 @@ impl Player {
             progress: None,
             #[cfg(test)]
             sent: None,
+            #[cfg(test)]
+            manual_lease: false,
         }
     }
 
@@ -270,10 +304,14 @@ impl Player {
 
     /// Asks Rust for the lease at the generation it reports. Nothing loads until it is granted.
     fn claim(&mut self, song: Track, cx: &mut Context<Self>) {
-        let (Some(client), true) = (self.client.clone(), self.has_host()) else {
+        let client = self.client.clone();
+        let has_service = client.is_some();
+        #[cfg(test)]
+        let has_service = has_service || self.manual_lease;
+        if !has_service || !self.has_host() {
             self.stop("Playback is not available", cx);
             return;
-        };
+        }
         // The old song stops now, not when the new one loads: if the claim is refused, nothing
         // else would ever stop it.
         if let Some(generation) = self.generation {
@@ -296,7 +334,14 @@ impl Player {
         self.reviving = self.place.is_kept();
         cx.notify();
 
-        self.take_lease(client);
+        match client {
+            Some(client) => self.take_lease(client),
+            // The fixture answers with a real Update::Granted or Refused on GPUI's test
+            // scheduler. Keep the normal pending-lease/watch state until that answer.
+            #[cfg(test)]
+            None if self.manual_lease => self.leasing = true,
+            None => unreachable!("service availability was checked"),
+        }
         self.watch_start(cx);
     }
 
@@ -461,10 +506,10 @@ impl Player {
                 let now = std::time::SystemTime::now();
                 let gap = now.duration_since(last).unwrap_or_default();
                 last = now;
-                let alive = this.update(cx, |player, _| {
+                let alive = this.update(cx, |player, cx| {
                     if gap > SLEPT {
                         let now = player.now();
-                        player.hold.sleeping(player.generation.is_some());
+                        player.mark_sleep(cx);
                         player.hold.woke(now);
                     }
                 });
@@ -476,11 +521,24 @@ impl Player {
         .detach();
     }
 
+    /// A track can be chosen while its Rust lease is still in flight. Hold it as well: a late
+    /// grant will load the official page under the existing pause latch, and any unsolicited
+    /// playing sample after it loads is repaused by the normal sleep hold.
+    fn mark_sleep(&mut self, cx: &mut Context<Self>) {
+        let pending = self.generation.is_none() && self.awaiting_start && self.song.is_some();
+        self.hold.sleeping(self.generation.is_some() || pending);
+        if pending {
+            self.listener_paused = true;
+            self.asked = false;
+            cx.notify();
+        }
+    }
+
     /// The computer is going to sleep. A song the listener had already paused is held too, so that
     /// nothing starts it on waking.
     #[cfg(target_os = "macos")]
     pub fn sleeping(&mut self, cx: &mut Context<Self>) {
-        self.hold.sleeping(self.generation.is_some());
+        self.mark_sleep(cx);
         self.pause(cx);
     }
 
@@ -532,7 +590,7 @@ impl Player {
         let (Some(generation), true) = (self.generation, self.presents) else {
             return;
         };
-        let snapshot = self.snapshot(cx);
+        let snapshot = self.system_snapshot(cx);
         let (now, can) = (
             NowPlaying::from_snapshot(&snapshot),
             CommandAvailability::from_snapshot(&snapshot),
@@ -550,9 +608,9 @@ impl Player {
             },
             position: now.elapsed_time,
             duration: now.duration,
-            next: can.next,
-            previous: can.previous,
-            seek: can.change_position,
+            next: can.next && !self.hold.held,
+            previous: can.previous && !self.hold.held,
+            seek: can.change_position && !self.hold.held,
         });
         if let Some((lease, last, at)) = &self.presented {
             if *lease == generation && still_shown(last.as_ref(), shown.as_ref(), at.elapsed()) {
@@ -578,25 +636,104 @@ impl Player {
         });
     }
 
+    /// The system can act only on the current acknowledged lease and an available profile.
+    /// No native media command may reverse an in-flight listener or recovery intention.
+    fn system_ready(&self, generation: u64, cx: &gpui::App) -> bool {
+        let state = self.state.read(cx);
+        self.generation == Some(generation)
+            && self.profile_open
+            && !self.leasing
+            && !self.quieting
+            && !state.account_busy()
+            && state.player.as_ref().is_some_and(|playback| {
+                playback.generation == generation
+                    && playback.owner == Owner::OfficialWebView
+                    && playback.account_id.as_ref()
+                        == state
+                            .accounts
+                            .as_ref()
+                            .and_then(|a| a.active_account_id.as_ref())
+            })
+            && !self.end.handled
+            && !self.stopped()
+            && !self.is_loading()
+            && !self.awaiting_start
+            && !self.asked
+            && self.seeking.is_none()
+            && self
+                .progress
+                .is_some_and(|p| matches!(p.state, "playing" | "paused") && !p.buffering)
+    }
+
+    /// System controls see accepted position; an optimistic slider value is not a media-clock
+    /// sample. Preserve the UI/tray snapshot's existing behavior.
+    fn system_snapshot(&self, cx: &gpui::App) -> MediaSnapshot {
+        let mut snapshot = self.snapshot(cx);
+        snapshot.current_time = self.progress.map_or(0., |p| p.position);
+        snapshot.is_paused = !self.progress.is_some_and(|p| p.playing());
+        if !self.generation.is_some_and(|g| self.system_ready(g, cx)) {
+            snapshot.transition = PlaybackTransition::Releasing;
+        }
+        snapshot
+    }
+
     /// A media key, a headset, or a button of the system's own. It asks; what the app itself would
-    /// refuse is refused here.
-    fn pressed(&mut self, press: MediaCommand, cx: &mut Context<Self>) {
-        let can = CommandAvailability::from_snapshot(&self.snapshot(cx));
-        let playing = self.is_playing();
-        match press {
-            MediaCommand::Play {} => {
-                let now = self.now();
-                if !playing && can.play && self.hold.allows_system_play(now) {
-                    self.toggle(cx);
+    /// refuse is refused here. A generation-tagged native request is checked again here.
+    fn pressed(&mut self, generation: u64, press: MediaCommand, cx: &mut Context<Self>) {
+        if !self.system_ready(generation, cx) {
+            return;
+        }
+        let snapshot = self.system_snapshot(cx);
+        let can = CommandAvailability::from_snapshot(&snapshot);
+        let Some(progress) = self.progress else {
+            return;
+        };
+        let confirmed = if progress.playing() {
+            media::MediaPlaybackState::Playing
+        } else {
+            media::MediaPlaybackState::Paused
+        };
+        let command = match press {
+            MediaCommand::Play {} => Some(media::MediaCommand::Play),
+            MediaCommand::Pause {} => Some(media::MediaCommand::Pause),
+            MediaCommand::Stop {} => Some(media::MediaCommand::Stop),
+            _ => None,
+        };
+        if let Some(command) = command {
+            match media::explicit_transport(
+                command,
+                can,
+                confirmed,
+                self.listener_paused,
+                self.asked,
+            ) {
+                Some(media::TransportAction::Play) => {
+                    let now = self.now();
+                    if self.hold.allows_system_play(now) {
+                        self.listener_paused = false;
+                        self.ask_to_play(generation, cx);
+                        cx.notify();
+                    }
                 }
+                Some(media::TransportAction::Pause) => {
+                    self.listener_paused = true;
+                    self.asked = false;
+                    self.send(Command::Pause { generation });
+                    cx.notify();
+                }
+                None => {}
             }
-            MediaCommand::Pause {} if playing && can.pause => self.toggle(cx),
-            MediaCommand::Stop {} if playing && can.stop => self.toggle(cx),
+            return;
+        }
+        if self.hold.held {
+            return;
+        }
+        match press {
             MediaCommand::Next {} if can.next => self.skip(true, cx),
             MediaCommand::Previous {} if can.previous => self.skip(false, cx),
             MediaCommand::SeekTo { position } if can.change_position => self.seek(position, cx),
             MediaCommand::SeekBy { offset } if can.change_position => {
-                self.seek((self.position() + offset).max(0.), cx)
+                self.seek((progress.position + offset).max(0.), cx)
             }
             _ => {}
         }
@@ -831,6 +968,10 @@ impl Player {
                 Some(song) if !self.awaiting_start => self.claim(song, cx),
                 _ => {
                     self.listener_paused = !self.listener_paused;
+                    if !self.listener_paused {
+                        // Explicit Play releases a sleep hold even before Rust grants the lease.
+                        self.hold.release();
+                    }
                     self.watch_resumed_start(cx);
                 }
             }
@@ -1166,8 +1307,12 @@ impl Player {
                     self.restarts = 0;
                     self.problem = None;
                 }
-                if self.hold.should_repause(progress.state, self.now()) {
+                if self.hold.held {
+                    // An ended/paused sample under the wake hold still belongs to a paused play.
                     self.listener_paused = true;
+                    self.asked = false;
+                }
+                if self.hold.should_repause(progress.state, self.now()) {
                     self.send(Command::Pause { generation });
                 }
                 // An ad's position is not confirmation of a seek in the song.
@@ -1180,22 +1325,13 @@ impl Player {
                 }
                 self.progress = Some(progress);
                 self.advertising(progress.advertisement, cx);
-                let verdict = if self.seeking.is_some() {
-                    self.end.observe_while_seeking(
-                        progress.advertisement,
-                        progress.state,
-                        self.listener_paused,
-                    )
-                } else {
-                    self.end.observe(
-                        true,
-                        progress.advertisement,
-                        progress.state,
-                        progress.position,
-                        progress.duration,
-                        self.listener_paused,
-                    )
-                };
+                let verdict = observe_play_end(
+                    &mut self.end,
+                    progress,
+                    self.seeking.is_some(),
+                    self.listener_paused,
+                    &self.hold,
+                );
                 if verdict.resume {
                     self.send(Command::Play { generation });
                 }
@@ -1301,7 +1437,7 @@ impl Player {
         }
         match event {
             Event::Media { generation, press } if Some(generation) == self.generation => {
-                self.pressed(press, cx)
+                self.pressed(generation, press, cx)
             }
             Event::Sample {
                 generation,
@@ -1373,17 +1509,27 @@ impl Player {
             Event::MovedOn {
                 generation,
                 outcome,
-            } if Some(generation) == self.generation => match outcome {
-                Moved::Ended if self.end.page_ended(true) => self.ended(cx),
-                // An early switch the host cannot adopt is a refusal without waiting for the
-                // start deadline. It must spend the same refusal budget as that deadline.
-                Moved::Refused => match self.start.refused_track() {
-                    StartStep::Skip => self.refused(cx),
-                    StartStep::Keep(problem) => self.keep(problem.message(), cx),
-                    _ => unreachable!("a refused track either skips or keeps its place"),
-                },
-                Moved::Ended => {}
-            },
+            } if Some(generation) == self.generation => {
+                if !automatic_movement_allowed(self.listener_paused, &self.hold) {
+                    // The host has already paused the stray page. Keep the queue entry and the
+                    // refusal budget: explicit Play will ask it for the granted track again.
+                    self.listener_paused = true;
+                    self.asked = false;
+                    cx.notify();
+                    return;
+                }
+                match outcome {
+                    Moved::Ended if self.end.page_ended(true) => self.ended(cx),
+                    // An early switch the host cannot adopt is a refusal without waiting for the
+                    // start deadline. It must spend the same refusal budget as that deadline.
+                    Moved::Refused => match self.start.refused_track() {
+                        StartStep::Skip => self.refused(cx),
+                        StartStep::Keep(problem) => self.keep(problem.message(), cx),
+                        _ => unreachable!("a refused track either skips or keeps its place"),
+                    },
+                    Moved::Ended => {}
+                }
+            }
             Event::Error {
                 code: Code::NoProfile,
                 request_id: None,
@@ -1420,6 +1566,61 @@ fn lease(answer: Option<goosic_protocol::ResponseEnvelope>) -> Option<PlaybackSt
 mod tests {
     use super::*;
     use gpui::AppContext as _;
+
+    #[gpui::test]
+    fn system_transport_only_acts_on_current_confirmed_intent(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        report(&player, at("playing", 30.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.pressed(999, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.pressed(1, MediaCommand::Play {}, cx);
+            assert!(player.listener_paused);
+        });
+        assert_eq!(told(&player, cx), [Command::Pause { generation: 1 }]);
+        report(&player, at("paused", 30.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            assert!(!player.listener_paused);
+        });
+        assert_eq!(told(&player, cx), [Command::Play { generation: 1 }]);
+
+        report(&player, at("playing", 31.), cx);
+        told(&player, cx);
+        player.update(cx, |player, cx| {
+            player.awaiting_start = true;
+            player.pressed(1, MediaCommand::Play {}, cx);
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.awaiting_start = false;
+            player.quieting = true;
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.quieting = false;
+            player.profile_open = false;
+            player.pressed(1, MediaCommand::Pause {}, cx);
+        });
+        assert_eq!(told(&player, cx), []);
+        player.update(cx, |player, cx| {
+            player.profile_open = true;
+            player.state.update(cx, |state, _| {
+                state.player.as_mut().unwrap().account_id = Some("other-account".into());
+            });
+            player.pressed(1, MediaCommand::Pause {}, cx);
+            player.state.update(cx, |state, _| {
+                state.player.as_mut().unwrap().account_id = None
+            });
+            player.hold.sleeping(true);
+            player.listener_paused = true;
+            player.progress = Some(at("paused", 31.));
+            player.pressed(1, MediaCommand::Play {}, cx);
+            assert!(player.listener_paused && player.hold.held);
+        });
+        assert_eq!(told(&player, cx), []);
+    }
 
     /// A player with a song under generation 1, and a host that writes down what it is told.
     fn playing_one(cx: &mut gpui::TestAppContext) -> (Entity<ShellState>, Entity<Player>) {
@@ -1809,14 +2010,40 @@ mod tests {
         );
     }
 
-    /// Stands in for the service, which it never answers. Nor does a request run out of time: that
-    /// is counted on a thread of its own, in real seconds, and on a slow machine it woke a test
-    /// that had already ended, which stops the whole run.
-    fn silent_service() -> Arc<ServiceClient> {
-        let service = goosic_shell_support::ServiceClientBuilder::new("sort")
-            .timeouts(|_| Duration::from_secs(60 * 60))
-            .spawn();
-        Arc::new(service.expect("a program that waits"))
+    #[gpui::test]
+    fn manual_service_fixture_waits_for_the_explicit_lease_answer(cx: &mut gpui::TestAppContext) {
+        let (_, player) = playing_one(cx);
+        player.update(cx, |player, cx| {
+            player.manual_lease = true;
+            player.play(song("synthetic"), cx);
+            assert!(player.client.is_none());
+            assert!(player.leasing && player.awaiting_start && player.generation.is_none());
+        });
+        assert_eq!(
+            loaded_at(&told(&player, cx)),
+            None,
+            "no load before a lease"
+        );
+        player.update(cx, |player, cx| {
+            let request = player.request;
+            player.apply(Update::Refused { request }, cx);
+            assert!(!player.leasing && !player.is_loading() && player.generation.is_none());
+        });
+        assert_eq!(loaded_at(&told(&player, cx)), None, "no load after refusal");
+        player.update(cx, |player, cx| {
+            player.play(song("synthetic"), cx);
+            assert!(player.leasing && player.generation.is_none());
+            let request = player.request;
+            player.apply(
+                Update::Granted {
+                    request,
+                    generation: 2,
+                },
+                cx,
+            );
+            assert!(!player.leasing && player.generation == Some(2));
+        });
+        assert_eq!(loaded_at(&told(&player, cx)), Some(0.));
     }
 
     /// Does what `session.rs` does with the queue's orders, and Rust grants every lease. Answers
@@ -1833,6 +2060,7 @@ mod tests {
             loaded.push(track.video_id.clone());
             player.update(cx, |player, cx| {
                 player.play(track, cx);
+                assert!(player.leasing && player.generation.is_none());
                 let (request, generation) = (player.request, player.request + 1);
                 player.apply(
                     Update::Granted {
@@ -1853,7 +2081,7 @@ mod tests {
     ) -> (Entity<ShellState>, Entity<Player>) {
         let (state, player) = playing_one(cx);
         player.update(cx, |player, _| {
-            player.client = Some(silent_service());
+            player.manual_lease = true;
             player.generation = None;
         });
         state.update(cx, |state, _| {
@@ -2508,6 +2736,176 @@ mod tests {
         assert_eq!(told(&player, cx), []);
     }
 
+    /// Sleep in the narrow window between selecting a track and receiving its lease. The host
+    /// may claim that its page started despite the queued pause, but cannot clear the sleep hold.
+    #[gpui::test]
+    fn sleeping_during_an_inflight_lease_holds_the_granted_page(cx: &mut gpui::TestAppContext) {
+        for already_paused in [false, true] {
+            let (_, player) = playing_one(cx);
+            player.update(cx, |player, cx| {
+                player.awaiting_start = true;
+                player.leasing = true;
+                player.generation = None;
+                player.listener_paused = already_paused;
+                player.mark_sleep(cx);
+                assert!(player.hold.held);
+                assert!(player.listener_paused);
+                player.hold.woke(player.now());
+                assert!(!player.hold.allows_system_play(player.now()));
+                player.apply(
+                    Update::Granted {
+                        request: player.request,
+                        generation: 2,
+                    },
+                    cx,
+                );
+            });
+            assert!(matches!(
+                told(&player, cx).as_slice(),
+                [
+                    Command::Load { generation: 2, .. },
+                    Command::Pause { generation: 2 }
+                ]
+            ));
+            report(&player, at("playing", 1.), cx);
+            assert!(told(&player, cx).contains(&Command::Pause { generation: 2 }));
+            assert!(!player.read_with(cx, |player, _| player.is_playing()));
+        }
+    }
+
+    #[gpui::test]
+    fn explicit_play_while_the_lease_is_pending_releases_the_sleep_hold(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, player) = playing_one(cx);
+        player.update(cx, |player, cx| {
+            player.awaiting_start = true;
+            player.leasing = true;
+            player.generation = None;
+            player.mark_sleep(cx);
+            player.hold.woke(player.now());
+            assert!(player.hold.held);
+            player.toggle(cx);
+            assert!(!player.hold.held);
+            assert!(!player.listener_paused);
+            player.apply(
+                Update::Granted {
+                    request: player.request,
+                    generation: 2,
+                },
+                cx,
+            );
+        });
+        assert!(matches!(
+            told(&player, cx).as_slice(),
+            [Command::Load { generation: 2, .. }]
+        ));
+    }
+
+    #[gpui::test]
+    fn a_paused_or_sleep_held_queue_ignores_unsolicited_end_and_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (held, already_paused, choose_next) in [
+            (false, true, false),
+            (true, true, false),
+            (true, true, true),
+            // The non-Mac wake detector may have armed the hold before pausing the UI.
+            (true, false, false),
+        ] {
+            // An acknowledged terminal sample, the host leaving a heard track, or an early
+            // page switch/refusal while the user had paused its start.
+            for moved in [None, Some(Moved::Ended), Some(Moved::Refused)] {
+                let (state, player) = queue_of(&["s0", "s1"], cx);
+                let early = matches!(&moved, Some(Moved::Refused));
+                if !early {
+                    report(&player, at("playing", 199.), cx);
+                }
+                player.update(cx, |player, cx| {
+                    if already_paused {
+                        player.pause(cx);
+                    }
+                    assert_eq!(player.listener_paused, already_paused);
+                    if held {
+                        player.mark_sleep(cx);
+                        player.hold.woke(player.now());
+                    }
+                });
+                if !early && already_paused {
+                    report(&player, at("paused", 199.), cx);
+                }
+                let current = state.read_with(cx, |state, _| state.queue().current);
+                let mut previous_start = player.read_with(cx, |player, _| player.start);
+                told(&player, cx);
+                if let Some(outcome) = moved {
+                    player.update(cx, |player, cx| {
+                        let generation = player.generation.unwrap();
+                        player.hear(
+                            Heard::Event(Event::MovedOn {
+                                generation,
+                                outcome,
+                            }),
+                            cx,
+                        );
+                    });
+                } else {
+                    report(&player, at("ended", 200.), cx);
+                }
+                assert!(carry_out(&state, &player, cx).is_empty());
+                assert_eq!(
+                    state.read_with(cx, |state, _| state.queue().current),
+                    current
+                );
+                player.read_with(cx, |player, _| {
+                    assert!(player.listener_paused && !player.is_playing());
+                    assert_eq!(player.hold.held, held);
+                    assert!(!player.end.handled);
+                    assert_eq!(player.song.as_ref().unwrap().video_id, "s0");
+                });
+                assert!(!told(&player, cx)
+                    .iter()
+                    .any(|command| matches!(command, Command::Play { .. } | Command::Load { .. })));
+                if early {
+                    // Probe copies without spending the actual start watch's refusal budget.
+                    let mut current_start = player.read_with(cx, |player, _| player.start);
+                    for _ in 0..playback::REFUSALS_IN_A_ROW {
+                        assert_eq!(
+                            current_start.refused_track(),
+                            previous_start.refused_track()
+                        );
+                    }
+                }
+
+                if choose_next {
+                    // An intentional Next is not an unsolicited end; the new lease may play.
+                    state.update(cx, |state, _| state.move_track(true, false, 0.));
+                    assert_eq!(carry_out(&state, &player, cx), ["s1"]);
+                    assert!(!player.read_with(cx, |player, _| player.hold.held));
+                    assert!(told(&player, cx)
+                        .iter()
+                        .any(|command| matches!(command, Command::Load { .. })));
+                } else {
+                    // Explicit in-app Play resumes the same granted track (the host reloads its
+                    // own stray page when necessary), without advancing the queue.
+                    player.update(cx, |player, cx| player.toggle(cx));
+                    assert!(!player.read_with(cx, |player, _| player.hold.held));
+                    assert_eq!(
+                        state.read_with(cx, |state, _| state.queue().current),
+                        current
+                    );
+                    assert!(told(&player, cx)
+                        .iter()
+                        .any(|command| matches!(command, Command::Play { .. })));
+                    if early {
+                        // A real refusal after deliberate Play still follows the ordinary policy.
+                        page_refused(&player, cx);
+                        assert_eq!(carry_out(&state, &player, cx), ["s1"]);
+                    }
+                }
+            }
+        }
+    }
+
     /// The computer slept and woke. Nothing may start by itself, also not by being loaded again.
     #[gpui::test]
     fn a_song_held_since_the_computer_slept_is_not_loaded_again(cx: &mut gpui::TestAppContext) {
@@ -2583,9 +2981,10 @@ mod tests {
     /// Play is pressed, and Rust grants a lease if one was asked for.
     fn press_play(player: &Entity<Player>, cx: &mut gpui::TestAppContext) -> Vec<Command> {
         player.update(cx, |player, cx| {
-            player.client = Some(silent_service());
+            player.manual_lease = true;
             player.toggle(cx);
             if player.generation.is_none() {
+                assert!(player.leasing, "Play must have asked for the lease");
                 let request = player.request;
                 let granted = Update::Granted {
                     request,
@@ -2860,8 +3259,9 @@ mod tests {
             report(&player, at("playing", 90.), cx);
             player.update(cx, |player, cx| {
                 player.keep(PlaybackInterruption::Stalled.message(false), cx);
-                player.client = Some(silent_service());
+                player.manual_lease = true;
                 player.play(song(chosen), cx);
+                assert!(player.leasing && player.generation.is_none());
                 let request = player.request;
                 let granted = Update::Granted {
                     request,

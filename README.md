@@ -61,7 +61,7 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.9** (macOS and Windows) &#x2014; the Christmas Update: a greeting once a year, on top of the mini player, the recovery for songs that stall and the steadier lyrics of 0.4.8.
-- **Latest experimental:** **0.5.0 beta 4** (macOS, Windows, and Linux) &#x2014; one new app on all three, with pages in the colors of their covers, a new Changelog, music that keeps playing with the window closed on Windows and Linux, and a Christmas greeting.
+- **Latest experimental:** **0.5.0 beta 4** (macOS, Windows, and Linux) &#x2014; one new app on all three, with pages in the colors of their covers, a new Changelog, music that keeps playing with the window closed on Windows and Linux, a way from any song to its album or artist, and a Christmas greeting.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |

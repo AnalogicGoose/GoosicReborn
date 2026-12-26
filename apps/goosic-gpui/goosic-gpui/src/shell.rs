@@ -275,9 +275,12 @@ impl Shell {
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
+            cx.observe_global::<crate::power::Power>(|shell, cx| shell.retheme(cx)),
+            cx.observe_global::<crate::graphics::Graphics>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |shell, window, cx| {
                 if window.is_window_active() {
                     crate::accessibility::again(cx);
+                    crate::power::again(cx);
                     // Goosic may have been open since before Christmas.
                     shell.greet(window, cx);
                 }
@@ -749,6 +752,11 @@ impl Shell {
     }
 
     pub fn press(&mut self, pressed: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        // Native menu-bar actions can arrive without a raw key event. Do not operate the window
+        // underneath a question; the system media controls have a separate, intentional path.
+        if self.dialog.is_some() {
+            return;
+        }
         let at = self.player.read(cx).position();
         match pressed {
             Shortcut::Toggle => {
@@ -826,6 +834,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The modal owns the keyboard; unhandled text still needs the platform input method.
+        if self.dialog.is_some() {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "escape" && !key.modifiers.modified() {
             if self.full_open {
@@ -1955,6 +1967,43 @@ mod tests {
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
         assert!(hears(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn modal_name_field_receives_typing_without_window_shortcuts(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(
+                Ask::Rename("PLfixture".into(), "Old name".into()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let expanded = shell.read_with(cx, |shell, _| shell.expanded);
+        // Paste/selection are handled by the field and ordinary characters by the input method.
+        cx.simulate_keystrokes("secondary-a n e w space n a m e");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "TextInput"
+                    && aria["label"] == "Name"
+                    && aria["value"] == "new name"
+            }),
+            "{json}"
+        );
+        // Also imitate the native menu-bar's already-dispatched shortcut.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Sidebar, window, cx)
+        });
+        assert_eq!(shell.read_with(cx, |shell, _| shell.expanded), expanded);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
     }
 
     #[gpui::test]
