@@ -4535,6 +4535,112 @@ mod tests {
         })
     }
 
+    fn release_a11y_nodes(cx: &mut VisualTestContext) -> Vec<(String, accesskit::NodeId)> {
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter_map(|node| {
+                    let label = node["aria"]["label"].as_str()?;
+                    let id = node["accesskit_id"].as_str()?.parse().ok()?;
+                    Some((label.to_owned(), accesskit::NodeId(id)))
+                })
+                .collect()
+        })
+    }
+
+    fn release_a11y_click(cx: &mut VisualTestContext, id: accesskit::NodeId) {
+        cx.simulate_accessibility_action(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn stale_accessible_quick_action_does_not_run_its_replacement(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let search = release_a11y_nodes(cx)
+            .into_iter()
+            .find(|(s, _)| s == "Search music")
+            .unwrap()
+            .1;
+        cx.simulate_keystrokes("u p space n e x t");
+        cx.run_until_parked();
+        release_a11y_click(cx, search);
+        assert!(
+            shell.read_with(cx, |s, _| s.quick.is_some()),
+            "stale Search activated a different action"
+        );
+        let next = release_a11y_nodes(cx)
+            .into_iter()
+            .find(|(s, _)| s == "Toggle Up Next")
+            .unwrap()
+            .1;
+        release_a11y_click(cx, next);
+        assert!(shell.read_with(cx, |s, _| s.quick.is_none()
+            && s.panel == Some(Panel::UpNext)));
+    }
+
+    #[gpui::test]
+    fn stale_accessible_release_cannot_select_a_different_edition(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Changelog, window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let get = |cx: &mut VisualTestContext, label: &str| {
+            release_a11y_nodes(cx)
+                .into_iter()
+                .find(|(s, _)| s == label)
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .1
+        };
+        let stable = get(cx, "Stable");
+        release_a11y_click(cx, stable);
+        let stables: Vec<_> = release_a11y_nodes(cx)
+            .into_iter()
+            .filter(|(s, _)| s.ends_with(" · Stable"))
+            .collect();
+        assert!(!stables.is_empty());
+        let experimental = get(cx, "Experimental");
+        release_a11y_click(cx, experimental);
+        let trials: Vec<_> = release_a11y_nodes(cx)
+            .into_iter()
+            .filter(|(s, _)| s.ends_with(" · Experimental"))
+            .collect();
+        assert!(!trials.is_empty());
+        assert!(
+            stables
+                .iter()
+                .all(|(_, old)| !trials.iter().any(|(_, new)| old == new)),
+            "filtered release nodes must not be reused for a different version"
+        );
+        release_a11y_click(cx, stables[0].1);
+        assert_eq!(
+            trials.len(),
+            release_a11y_nodes(cx)
+                .iter()
+                .filter(|(s, _)| s.ends_with(" · Experimental"))
+                .count()
+        );
+        // The same release must retain its identity when both channels are shown.
+        let all = get(cx, "All");
+        release_a11y_click(cx, all);
+        for (name, id) in trials {
+            assert_eq!(get(cx, &name), id);
+        }
+    }
+
     #[gpui::test]
     fn quick_actions_status_tracks_keyboard_selection_without_moving_field_focus(
         cx: &mut TestAppContext,

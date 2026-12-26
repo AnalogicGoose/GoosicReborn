@@ -418,7 +418,9 @@ impl Render for QuickActions {
                 let binding = chord::direct(action, cfg!(target_os = "macos"))
                     .map(|key| chord::hint(key, cfg!(target_os = "macos")));
                 div()
-                    .id(("quick-action", index))
+                    // A filtered row may take another row's old position. The static,
+                    // unique command label keeps its accessibility action with its command.
+                    .id(entry.label)
                     .role(Role::Button)
                     .aria_label(entry.label)
                     .when_some(binding.as_ref(), |row, (_, words)| {
@@ -473,7 +475,13 @@ impl Render for QuickActions {
                         )
                     })
                     .on_click(cx.listener(move |palette, _, window, cx| {
-                        (palette.finish)(Some(action), window, cx)
+                        if palette
+                            .entries(cx)
+                            .iter()
+                            .any(|entry| entry.action == action)
+                        {
+                            (palette.finish)(Some(action), window, cx)
+                        }
                     }))
             })
             .collect::<Vec<_>>();
@@ -624,6 +632,13 @@ mod tests {
         );
         assert!(matches("sleep 99999999999999999").is_empty());
         assert!(matches("rm -rf").is_empty());
+    }
+
+    #[test]
+    fn command_ids_are_unique_after_filtering_and_reordering() {
+        let labels: std::collections::HashSet<_> =
+            ENTRIES.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels.len(), ENTRIES.len());
     }
 
     #[test]
