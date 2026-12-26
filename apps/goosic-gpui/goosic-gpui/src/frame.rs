@@ -82,41 +82,7 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
         return None;
     }
     let can = window.window_controls();
-    let button = |name: &'static str, glyph: Icon, area: WindowControlArea| {
-        let close = area == WindowControlArea::Close;
-        let hover = if close {
-            gpui::rgb(0xC42B1C).into()
-        } else {
-            theme.colors.fill_strong
-        };
-        div()
-            .id(name)
-            .role(Role::Button)
-            .aria_label(name)
-            .tooltip(tooltip(name))
-            .window_control_area(area)
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(Size::CAPTION_WIDTH)
-            .h(Size::CAPTION_HEIGHT)
-            .hover(move |style| style.bg(hover))
-            .child(
-                icon(glyph)
-                    .size(px(18.))
-                    .text_color(theme.colors.text_primary),
-            )
-            // Windows acts on the area itself, and would then act twice.
-            .when(!cfg!(target_os = "windows"), |button| {
-                button.on_click(move |_, window, _| match area {
-                    WindowControlArea::Min => window.minimize_window(),
-                    WindowControlArea::Max => window.zoom_window(),
-                    WindowControlArea::Close => window.remove_window(),
-                    WindowControlArea::Drag => {}
-                })
-            })
-    };
+    let button = |name, glyph, area| caption_button(name, glyph, area, theme);
     let (zoom, glyph) = if window.is_maximized() {
         ("Restore", Icon::WindowRestore)
     } else {
@@ -142,6 +108,76 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
             .child(button("Close", Icon::Close, WindowControlArea::Close))
             .into_any_element(),
     )
+}
+
+/// Minimise and Close alone, for a window too small to have use for Maximise, whose corners are
+/// `corner` round.
+pub fn small_caption(window: &Window, theme: &Theme, corner: gpui::Pixels) -> Option<Div> {
+    if !draws_caption(window) {
+        return None;
+    }
+    let button = |name, glyph, area| {
+        caption_button(name, glyph, area, theme)
+            // On Windows a press is the system's, and the keyboard has the system's own keys.
+            .when(!cfg!(target_os = "windows"), |button| button.tab_index(0))
+            .focus_visible(|style| style.bg(theme.colors.fill_strong))
+    };
+    let close = button("Close", Icon::Close, WindowControlArea::Close).rounded_tr(corner);
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .when(window.window_controls().minimize, |row| {
+                row.child(button(
+                    "Minimize",
+                    Icon::WindowMinimize,
+                    WindowControlArea::Min,
+                ))
+            })
+            .child(close),
+    )
+}
+
+fn caption_button(
+    name: &'static str,
+    glyph: Icon,
+    area: WindowControlArea,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let hover = if area == WindowControlArea::Close {
+        gpui::rgb(0xC42B1C).into()
+    } else {
+        theme.colors.fill_strong
+    };
+    div()
+        .id(name)
+        .role(Role::Button)
+        .aria_label(name)
+        .tooltip(tooltip(name))
+        .window_control_area(area)
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(Size::CAPTION_WIDTH)
+        .h(Size::CAPTION_HEIGHT)
+        .hover(move |style| style.bg(hover))
+        .child(
+            icon(glyph)
+                .size(px(18.))
+                .text_color(theme.colors.text_primary),
+        )
+        // Windows acts on the area itself, and would then act twice.
+        .when(!cfg!(target_os = "windows"), |button| {
+            button.on_click(move |_, window, _| match area {
+                WindowControlArea::Min => window.minimize_window(),
+                WindowControlArea::Max => window.zoom_window(),
+                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Drag => {}
+            })
+        })
 }
 
 /// The edges to resize by and a hairline round the window, where a Linux desktop leaves both to

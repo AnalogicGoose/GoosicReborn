@@ -1018,9 +1018,11 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   blur for an app, so the tint is 0.8 there, which keeps a busy desktop from fighting the text.
   With increased contrast it is 0.92. The window is solid with Reduce transparency or Performance
   mode on, and where the desktop cannot show through at all. The title keeps a contrast of 4.5,
-  and the smaller grey text 3, over white and over black, and a test holds that. Three round buttons stand at the leading edge
-  while the controls show, at the size the Mac draws them: close, minimize, and Show in Goosic in
-  place of zoom. macOS shows its own.
+  and the smaller grey text 3, over white and over black, and a test holds that. The window buttons
+  come out with the controls and are each system's own. macOS shows its three at the leading edge.
+  Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
+  and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
+  desktop that frames the window itself keeps its own buttons.
 - **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
   the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
   Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could
