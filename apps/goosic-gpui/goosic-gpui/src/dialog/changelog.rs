@@ -6,7 +6,7 @@ use goosic_gpui_kit::themed;
 use gpui::{point, size, FontWeight, Pixels, Role, Toggled};
 
 use super::stage::{self, Place};
-use super::{archive, channel_badge, default_channel};
+use super::{archive, channel_badge, default_channel, Offer};
 use super::{releases_page, Button, ButtonStyle, ChangelogFilter, Dialog};
 use super::{Block, Context, Radius, ReleaseNotes, Space, Theme, Window};
 use crate::whats_new::showcase::{self, Showcase, ShowcaseImage, ICON};
@@ -182,6 +182,7 @@ fn tagline(section: &Section) -> Option<(&str, &[Block])> {
 fn chapter(
     index: usize,
     section: &Section,
+    offer: Offer,
     sheet: Sheet,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -197,7 +198,7 @@ fn chapter(
             .child(section.title.clone())
     };
     let chapter = div().id(("release-section", index)).flex().flex_col();
-    match tagline(section) {
+    let chapter = match tagline(section) {
         Some((line, rest)) => chapter
             .gap(Space::S)
             .child(heading(if sheet.compact { px(21.) } else { px(26.) }))
@@ -220,7 +221,8 @@ fn chapter(
                 .enumerate()
                 .map(|(i, part)| block(i, part, px(13.), theme)),
         ),
-    }
+    };
+    chapter.children(offer(section))
 }
 
 /// A stable release: its picture, what it is about in a few large words, and its changes.
@@ -228,6 +230,7 @@ fn edition(
     notes: &ReleaseNotes,
     showcase: Showcase,
     picture: Option<gpui::AnyElement>,
+    offer: Offer,
     sheet: Sheet,
     theme: &Theme,
 ) -> gpui::Div {
@@ -293,11 +296,9 @@ fn edition(
                         .flex_col()
                         .gap(px(40.))
                         .children(
-                            notes
-                                .sections
-                                .iter()
-                                .enumerate()
-                                .map(|(index, section)| chapter(index, section, sheet, theme)),
+                            notes.sections.iter().enumerate().map(|(index, section)| {
+                                chapter(index, section, offer, sheet, theme)
+                            }),
                         )
                         .children(showcase.image.map(|image| {
                             let words = format!("Pictured: {}", image.caption);
@@ -308,7 +309,7 @@ fn edition(
 }
 
 /// An experimental build: every note, at one size, with nothing staged around it.
-fn plain(notes: &ReleaseNotes, sheet: Sheet, theme: &Theme) -> gpui::Div {
+fn plain(notes: &ReleaseNotes, offer: Offer, sheet: Sheet, theme: &Theme) -> gpui::Div {
     div()
         .w_full()
         .flex_none()
@@ -363,6 +364,7 @@ fn plain(notes: &ReleaseNotes, sheet: Sheet, theme: &Theme) -> gpui::Div {
                                 .enumerate()
                                 .map(|(i, part)| block(i, part, px(13.), theme)),
                         )
+                        .children(offer(section))
                 })),
         )
 }
@@ -606,6 +608,19 @@ impl Dialog {
             .child(index)
     }
 
+    /// Moves the keyboard from the notes to the button in them, and brings it into view.
+    fn focus_offer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+        let Some(at) = self.offer.get() else { return };
+        let page = self.scroll.bounds();
+        if at.top() < page.top() + BAR || at.bottom() > page.bottom() - Space::L {
+            let max = self.scroll.max_offset().y;
+            let y = self.scroll.offset().y + page.center().y - at.center().y;
+            self.scroll.set_offset(point(px(0.), y.clamp(-max, px(0.))));
+            cx.notify();
+        }
+    }
+
     fn page_notes(&self, key: &str) -> bool {
         let max = self.scroll.max_offset().y;
         let current = self.scroll.offset().y;
@@ -692,9 +707,12 @@ impl Dialog {
             .archive
             .as_ref()
             .expect("history is created before opening the archive");
+        let offer = self.offer(cx);
         let content = match (notes, showcase) {
-            (Some(notes), Some(showcase)) => edition(notes, showcase, picture, sheet, &theme),
-            (Some(notes), None) => plain(notes, sheet, &theme),
+            (Some(notes), Some(showcase)) => {
+                edition(notes, showcase, picture, &offer, sheet, &theme)
+            }
+            (Some(notes), None) => plain(notes, &offer, sheet, &theme),
             (None, _) => div()
                 .p(sheet.inset)
                 .child(small("No releases in this channel.", &theme)),
@@ -797,11 +815,14 @@ impl Dialog {
             .flex()
             .flex_col()
             .text_color(theme.colors.text_primary)
-            // The filter is the first tab stop and the reader is the last in both layouts.
+            // The filter is the first tab stop and the reader, with what its notes offer, is the
+            // last in both layouts.
             // Keep Tab in this actual modal, rather than moving into the player beneath it.
             .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
-                if dialog.archive_reader_focus.is_focused(window) || dialog.focus.is_focused(window)
-                {
+                let reader = &dialog.archive_reader_focus;
+                if reader.is_focused(window) && dialog.offer.get().is_some() {
+                    dialog.focus_offer(window, cx);
+                } else if reader.contains_focused(window, cx) || dialog.focus.is_focused(window) {
                     window.focus(&dialog.archive_filter_focus, cx);
                 } else {
                     window.focus_next(cx);
@@ -812,6 +833,9 @@ impl Dialog {
                 if dialog.archive_filter_focus.is_focused(window) || dialog.focus.is_focused(window)
                 {
                     window.focus(&dialog.archive_reader_focus, cx);
+                    if dialog.offer.get().is_some() {
+                        dialog.focus_offer(window, cx);
+                    }
                 } else {
                     window.focus_prev(cx);
                 }
@@ -868,7 +892,12 @@ mod tests {
             assert!(s.width < px(width) && s.height < px(height));
             assert_eq!(s.compact, width < 700.);
             // The words are seen under it before anything is scrolled.
-            for image in [ICON, showcase_image("0.4.7"), showcase_image("0.4.8")] {
+            for image in [
+                ICON,
+                showcase_image("0.4.7"),
+                showcase_image("0.4.8"),
+                showcase_image("0.4.9"),
+            ] {
                 let tall = s.head() + s.picture(image).height;
                 assert!(tall > px(0.) && tall < s.height * 0.75, "{width}x{height}");
             }
@@ -937,6 +966,8 @@ mod tests {
                 )
             }
         });
+        // A release with a picture, whose notes have nothing of their own to press.
+        dialog.update(cx, |dialog, cx| dialog.read_release("0.4.8", cx));
         cx.simulate_resize(size(px(552.), px(560.)));
         cx.run_until_parked();
         let bounds = cx.debug_bounds("changelog-sheet").unwrap();

@@ -96,6 +96,8 @@ pub struct Preferences {
     pub close_to_tray: bool,
     /// The last packaged version whose What's New dialog the listener has seen.
     pub last_seen_version: Option<String>,
+    /// The last year whose Christmas greeting opened by itself.
+    pub greeted_christmas: Option<i32>,
 }
 
 impl Default for Preferences {
@@ -110,6 +112,7 @@ impl Default for Preferences {
             discord_status: false,
             close_to_tray: default_close_to_tray(),
             last_seen_version: None,
+            greeted_christmas: None,
         }
     }
 }
@@ -205,6 +208,7 @@ mod tests {
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
+            greeted_christmas: Some(2026),
             ..Default::default()
         };
         assert!(Preferences::default().close_to_tray);
@@ -231,7 +235,7 @@ mod tests {
             &path,
             br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
                 "performanceMode":"auto","graphics":"auto","debugMode":true,"discordStatus":true,
-                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2"}"#,
+                "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2","greetedChristmas":2026}"#,
         )
         .unwrap();
         let read = Preferences::load(Some(&path));
@@ -254,6 +258,7 @@ mod tests {
                 discord_status: true,
                 close_to_tray: false,
                 last_seen_version: Some("0.5.0-beta.2".into()),
+                greeted_christmas: Some(2026),
             }
         );
         assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);
