@@ -121,6 +121,58 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn playlist_menu_and_create_intents_cannot_cross_a_real_account_snapshot_transition() {
+    use crate::web_host::protocol::Privacy;
+    use goosic_shell_support::catalog::Track;
+    let (mut state, sent) = signed_in();
+    own(&mut state, &sent, "PL1");
+    let first = state.playlist_intent().unwrap();
+    let track = Track::from_catalog(&song("synthetic")).unwrap();
+    commands(&mut state);
+    // Positive control: the same account's exact playlist and track are sent.
+    state.add_to_playlist_for(&first, "PL1", &track).unwrap();
+    assert!(commands(&mut state).iter().any(|c| matches!(c,
+        Command::Change { change: Change::AddToPlaylist { playlist_id, video_id }, ..}
+        if playlist_id == "PL1" && video_id == &track.video_id)));
+
+    let mut switched = snapshot(2, true);
+    switched.accounts[0].id = "33333333-3333-4333-8333-333333333333".into();
+    switched.accounts[0].webkit_profile_id = "44444444-4444-4444-8444-444444444444".into();
+    switched.active_account_id = Some(switched.accounts[0].id.clone());
+    assert!(state.take_snapshot(switched));
+    let sent = commands(&mut state);
+    own(&mut state, &sent, "PL2");
+    let second = state.playlist_intent().unwrap();
+    assert_ne!(first, second);
+    commands(&mut state);
+    // The new account's list is now available. A stale old menu could otherwise add to it,
+    // and a stale create dialog could make a playlist in it.
+    assert!(state.add_to_playlist_for(&first, "PL2", &track).is_err());
+    assert!(state
+        .create_playlist_for(Some(&first), "Old draft", Privacy::Private, Some(&track))
+        .is_err());
+    assert!(state.add_to_playlist_for(&second, "PL1", &track).is_err());
+    assert!(
+        commands(&mut state).is_empty(),
+        "no host action from stale intent or departed playlist"
+    );
+    let mut invalid = track.clone();
+    invalid.video_id.clear();
+    assert!(state.add_to_playlist_for(&second, "PL2", &invalid).is_err());
+    assert!(state
+        .create_playlist_for(Some(&second), "No track", Privacy::Private, Some(&invalid))
+        .is_err());
+    assert!(commands(&mut state).is_empty());
+    // A deliberately reopened dialog in the current profile is still functional.
+    state
+        .create_playlist_for(Some(&second), "New draft", Privacy::Private, Some(&track))
+        .unwrap();
+    assert!(commands(&mut state).iter().any(|c| matches!(c,
+        Command::Change { change: Change::CreatePlaylist { title, video_ids, .. }, ..}
+        if title == "New draft" && video_ids == &vec![track.video_id.clone()])));
+}
+
+#[test]
 fn local_inbox_uses_only_the_confirmed_canonical_active_profile() {
     let mut state = ShellState::default();
     assert!(state.inbox_profile().is_none());

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::shell::Shell;
 use goosic_gpui::state::{Section, ShellState};
+use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::{
     glass_surface, icon, Glass, Icon, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
 };
@@ -23,12 +24,10 @@ const CONTEXT: &str = "GoosicQuickActions";
 actions!(goosic_quick_actions, [MoveDown, MoveUp]);
 
 pub fn init(cx: &mut App) {
-    // Tab also stays in the palette. It is an alternate way to move its highlighted action.
+    // The shared FocusNext/Previous actions for Tab are handled by the palette card below.
     cx.bind_keys([
         KeyBinding::new("down", MoveDown, Some(CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
-        KeyBinding::new("tab", MoveDown, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", MoveUp, Some(CONTEXT)),
     ]);
 }
 
@@ -355,12 +354,32 @@ impl QuickActions {
         cx.stop_propagation();
     }
 
+    fn tab_step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // Context-less Tab bindings have the depth of the focused TextField, not
+        // the outer palette context. Intercept the actual kit focus action on its
+        // ancestor card, without changing Tab in any other window or control.
+        if self.field.read(cx).focus_handle().is_focused(window) {
+            self.step(delta, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn run_selected(&self, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.entries(cx);
         if let Some(index) = self.selected_index(&entries) {
             (self.finish)(Some(entries[index].action), window, cx);
         }
     }
+}
+
+/// GPUI has no Div builder for live regions. Its public subtree callback can
+/// configure the *real* status node without injecting an extra accessibility
+/// child or pretending that the highlighted button has text-field focus.
+fn write_selection_status(node: &mut accesskit::Node, label: &str) {
+    node.set_label(label);
+    node.set_live(accesskit::Live::Polite);
+    node.set_live_atomic();
 }
 
 impl Render for QuickActions {
@@ -376,6 +395,17 @@ impl Render for QuickActions {
             self.selected = Some(Action::Key(Shortcut::Find));
         }
         let stale_find = self.selected == Some(Action::Key(Shortcut::Find)) && selected.is_none();
+        // A stable status id and label reflect only the actual rendered selection or its
+        // loss. In particular, a progress sample or redraw with unchanged selection must
+        // not manufacture a new message. The description never includes the typed query.
+        let selection_status = if let Some(index) = selected {
+            format!("Selected: {}", entries[index].label)
+        } else if stale_find {
+            "This view changed. Select an action again.".into()
+        } else {
+            "No available actions match.".into()
+        };
+        let accessible_status = selection_status.clone();
         let heading = theme.text(TextRole::ShelfTitle);
         let detail = theme.text(TextRole::Secondary);
         let body = theme.text(TextRole::Body);
@@ -395,7 +425,6 @@ impl Render for QuickActions {
                         row.aria_description(format!("Keyboard shortcut: {words}"))
                     })
                     .aria_selected(active)
-                    .when(active, |row| row.aria_active_descendant())
                     .relative()
                     .flex_none()
                     .h(px(36.))
@@ -458,6 +487,8 @@ impl Render for QuickActions {
             .key_context(CONTEXT)
             .on_action(cx.listener(|palette, _: &MoveDown, _, cx| palette.step(1, cx)))
             .on_action(cx.listener(|palette, _: &MoveUp, _, cx| palette.step(-1, cx)))
+            .on_action(cx.listener(|palette, _: &FocusNext, window, cx| palette.tab_step(1, window, cx)))
+            .on_action(cx.listener(|palette, _: &FocusPrevious, window, cx| palette.tab_step(-1, window, cx)))
             .occlude()
             .relative()
             .w_full()
@@ -476,15 +507,18 @@ impl Render for QuickActions {
                     .child("Quick Actions"),
             )
             .child(div().relative().child(self.field.clone()))
-            .when(stale_find, |card| {
-                card.child(div()
-                    .id("quick-find-view-changed")
+            .child(
+                div()
+                    .id("quick-action-selection-status")
                     .role(Role::Status)
-                    .aria_label("This view changed. Select an action again.")
+                    .a11y_synthetic_children(move |builder| {
+                        write_selection_status(builder.parent_node(), &accessible_status);
+                    })
                     .text_color(theme.colors.text_secondary)
                     .text_size(detail.size)
-                    .child("This view changed. Select an action again."))
-            })
+                    .line_height(detail.line_height)
+                    .child(selection_status),
+            )
             .child(
                 div()
                     .id("quick-action-results")
@@ -494,21 +528,16 @@ impl Render for QuickActions {
                     .flex()
                     .flex_col()
                     .max_h(
-                        (window.viewport_size().height - px(184.))
+                        (window.viewport_size().height
+                            - px(184.)
+                            - detail.line_height * 2.
+                            - Space::S)
                             .max(px(72.))
                             .min(px(300.)),
                     )
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .children(rows)
-                    .when(entries.is_empty() && !stale_find, |list| {
-                        list.child(
-                            div()
-                                .p(Space::M)
-                                .text_color(theme.colors.text_secondary)
-                                .child("No available actions match."),
-                        )
-                    }),
+                    .children(rows),
             )
             .child(
                 div()
@@ -553,6 +582,25 @@ impl Render for QuickActions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_status_is_a_polite_atomic_accesskit_node_without_focus_or_click() {
+        let mut node = accesskit::Node::new(Role::Status);
+        for label in [
+            "Selected: Search music",
+            "Selected: Toggle Up Next",
+            "This view changed. Select an action again.",
+            "No available actions match.",
+        ] {
+            write_selection_status(&mut node, label);
+            assert_eq!(node.role(), Role::Status);
+            assert_eq!(node.label(), Some(label));
+            assert_eq!(node.live(), Some(accesskit::Live::Polite));
+            assert!(node.is_live_atomic());
+            assert!(!node.supports_action(accesskit::Action::Focus));
+            assert!(!node.supports_action(accesskit::Action::Click));
+        }
+    }
 
     #[test]
     fn fixed_actions_filter_by_words_not_executable_commands() {

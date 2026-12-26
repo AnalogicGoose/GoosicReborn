@@ -128,7 +128,9 @@ platform shortcut to find it. When a command has a shortcut, the palette display
 combination and gives screen readers its spoken name. It does not search the catalog or capture
 keys outside the app. The current page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
 move the highlighted available command, Return runs it, and Escape closes the palette and restores
-the original focus. Mouse clicks choose the same command. The palette uses the shared card
+the original focus. A single visible polite live status names the actual highlighted command
+or explains why nothing can run; the text field keeps its keyboard focus for typing.
+Mouse clicks choose the same command. The palette uses the shared card
 material and neutral selection, with no new playback or account permissions. Timer choices use
 the same mutually exclusive timed/end-of-song/cancel behavior as the player menu.
 **Find on this page** goes to the local Library or playlist filter only when that field exists
@@ -252,15 +254,23 @@ the list of hideable destinations for every shell. Adoption on macOS and GTK rem
 
 In the GPUI shell, the pencil in expanded navigation and Settings › General › Sidebar open
 the same inline editor. Its nine switches change the expanded list and the compact rail together;
-hiding a shortcut never closes its page. Search, Home and Settings remain available. The More
-menu on a playlist the listener owns offers **Pin to sidebar**. Up to 30 pinned playlists sit
-below Home; use Move up, Move down or Unpin in the editor without dragging. Pins on this device
-belong to the confirmed signed-in profile. Only IDs and their order are kept, not titles or
-artwork: the current library supplies those when available. Uncertain account status hides pins;
-switching accounts does not mix them, and removing a profile drops its pins. These shortcuts
-do not edit the YouTube Music library. Album, artist and song pins are not part of this GPUI feature.
+hiding a shortcut never closes its page. Search, Home and Settings remain available. More and
+context menus on a public album or artist, or a playlist the listener owns, offer **Pin to sidebar**.
+One **Pins** group below Home holds up to 30 mixed items in the chosen order; use Move up, Move down
+or Unpin in the editor without dragging. The expanded rows identify both title and type, and the
+rail uses the corresponding glyph and a type-specific tooltip.
 
-Keyboard reordering follows the same playlist: at the first or last position, focus moves to
+Pins belong to the confirmed signed-in profile on this device. Only typed IDs, order and the
+listener-selected public album/artist display titles are kept; no artwork URLs are stored. Owned
+playlist titles and existing cover shortcuts come only from the current known library. If a saved
+playlist is unavailable, the editor retains its generic **Unavailable playlist** row for local move
+or removal (no stale name or ID displayed), but the rail and expanded navigation omit it; the pin
+still counts toward the limit until removed. Public pins need no owned-playlist fetch, new artwork
+request, or background lookup. Uncertain account status hides the pins, switching accounts does
+not mix them, and removing a profile drops its pins. These shortcuts do not edit the YouTube Music
+library, start music, or subscribe or save an item. Song pins are not part of this GPUI feature.
+
+Keyboard reordering follows the same pin: at the first or last position, focus moves to
 its available reverse action. Unpinning focuses the next surviving pin, or the previous one
 when the last was removed. With no pins left, focus returns to **Done editing sidebar**.
 
@@ -323,6 +333,12 @@ menu above the name with Go to Album followed by Go to Artist. A missing link di
 With neither link, during advertisements or while idle, the text has no menu. The
 macOS menus are the reference; Windows draws its flyouts with rounded rows highlighted in a
 neutral fill, which is the nearest native equivalent.
+
+In GPUI, Add to Playlist and the New Playlist dialog belong to the verified account and
+WebView profile that opened them, with the selected song held unchanged. An account or profile
+transition must not replace the menu's destinations or submit the old dialog into the new
+account. The listener reopens the action after that transition. Existing playlist ownership is
+checked again at activation, and the same-account operation still uses the current playlist ID.
 
 Browsing Backgrounds (GPUI) offers Artwork (the existing setting), Solid and Your Photo.
 The photo picker accepts a still local JPEG/PNG only; a bounded, metadata-free derivative and
@@ -448,9 +464,11 @@ upstream's audience line under it when there is one. Under those sit three round
 (the description, audience and subscriber count, in a popover) to the left, a larger white Play
 in the middle that plays the top songs in order and pauses them when they are already playing,
 and Subscribe to the right, filled when the account follows the artist and shown only with an
-account; without one its place stays empty so Play remains centred. Share and More stay in the
-window toolbar, as on every page, and on an artist page More adds Shuffle beside Play Next and
-Start Radio. A "Top Songs" heading and the shelves follow.
+account; without one its place stays empty so Play remains centred. The artist toolbar has
+More for both guests and confirmed signed-in listeners. Its existing actions include Copy Link,
+Save to Listening Inbox when that scope is available, and Start Radio from the first loaded
+song when there is one. It never duplicates the hero's Subscribe button or implies a separate
+artist-specific Mix endpoint. A "Top Songs" heading and the shelves follow.
 
 The banner and every fact come from the artist header the catalog reads, the `artist` field of
 an artist page, and from nowhere else. When the header has a square portrait and no banner, the

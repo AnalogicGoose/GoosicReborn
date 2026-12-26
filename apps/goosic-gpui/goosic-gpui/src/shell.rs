@@ -466,7 +466,7 @@ impl Shell {
                             let _ = state.sign_in();
                         }),
                         "new-playlist" => {
-                            shell.choose(Choice::Ask(Ask::NewPlaylist(None)), window, cx)
+                            shell.choose(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
                         }
                         "whats-new" => shell.choose(Choice::Ask(Ask::WhatsNew), window, cx),
                         "changelog" => shell.choose(Choice::Ask(Ask::Changelog), window, cx),
@@ -681,17 +681,20 @@ impl Shell {
     }
 
     fn go(&mut self, to: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        if let Destination::Pinned(owner, id, _) = &to {
-            if sidebar::pin_scope(self.state.read(cx)) != Some(*owner)
-                || !sidebar::own(self.state.read(cx), id)
-                || !crate::preferences::Preferences::get(cx)
-                    .sidebar_playlist_pins
-                    .contains(*owner, id)
-            {
+        let to = if let Destination::Pinned(owner, key, _) = &to {
+            let Some(verified) = sidebar::resolve_pinned(
+                self.state.read(cx),
+                &crate::preferences::Preferences::get(cx).sidebar_playlist_pins,
+                owner,
+                key,
+            ) else {
                 // Even dismissing the overlay is wrong for an obsolete personal shortcut.
                 return;
-            }
-        }
+            };
+            verified
+        } else {
+            to
+        };
         self.library_return = None;
         if !self.docked {
             self.expanded = false;
@@ -704,7 +707,10 @@ impl Shell {
             to => {
                 let key = to.place().key();
                 let state = self.state.read(cx);
-                let here = state.loading().unwrap_or(&state.route) == key;
+                let shown = state.loading().unwrap_or(&state.route);
+                let here = shown == key
+                    || matches!(&to, Destination::Pinned(..))
+                        && Place::parse(shown).is_some_and(|place| to.leads_to(&place));
                 if !here || state.failed().is_some() {
                     self.open(to.place(), true, false, cx);
                 }
@@ -829,7 +835,7 @@ impl Shell {
     }
 
     fn open_dialog(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(ask, Ask::NewPlaylist(_)) && !self.state.read(cx).signed_in() {
+        if matches!(ask, Ask::NewPlaylist(..)) && !self.state.read(cx).signed_in() {
             return self.say("Sign in to make playlists.".into(), cx);
         }
         self.finish_quick(None, window, cx);
@@ -1601,6 +1607,11 @@ impl Shell {
                 busy,
                 find,
                 library_tools,
+                pin_context: if settled {
+                    crate::menus::PinContext::capture(state)
+                } else {
+                    None
+                },
                 count: state.song_count(),
                 has_more: page.truncated || state.next_cursor.is_some(),
                 current,
@@ -1616,6 +1627,18 @@ impl Shell {
             let details = showing.as_ref().filter(|_| settled);
             page::artist(&title, details, hero_height, &choose, &page_theme)
         });
+        let artist_more = if settled
+            && matches!(
+                &place,
+                Some(Place::Entity {
+                    entity: EntityReference::Artist(_),
+                    ..
+                })
+            ) {
+            crate::menus::ArtistPageTarget::capture(state)
+        } else {
+            None
+        };
         let showing = showing.filter(|showing| {
             settled && !wants_account && page::show_empty_or_populated(showing.place, showing.page)
         });
@@ -1894,20 +1917,49 @@ impl Shell {
         // Back stands after the button that expands the rail.
         let beside_menu =
             (sidebar::rail_button(window) + Size::MIN_HIT_TARGET + Space::S) * (1. - docked);
-        let title_bar = frame::drag_band("title-band", window, cx).when(can_go_back, |bar| {
-            bar.child(
-                div()
-                    .absolute()
-                    .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
-                    .left(insets.left.max(beside_menu))
-                    .child(frame::on_band(themed(
-                        page_theme,
-                        IconButton::new("back", Icon::Back, "Back")
-                            .style(ButtonStyle::Glass)
-                            .on_click(cx.listener(|shell, _, _, cx| shell.back(cx))),
-                    ))),
-            )
-        });
+        let title_bar = frame::drag_band("title-band", window, cx)
+            .when(can_go_back, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
+                        .left(insets.left.max(beside_menu))
+                        .child(frame::on_band(themed(
+                            page_theme.clone(),
+                            IconButton::new("back", Icon::Back, "Back")
+                                .style(ButtonStyle::Glass)
+                                .on_click(cx.listener(|shell, _, _, cx| shell.back(cx))),
+                        ))),
+                )
+            })
+            .when_some(artist_more, |bar, target| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "artist-toolbar-more".into())
+                        .absolute()
+                        .top((Size::TITLE_BAR - Size::CONTROL_HEIGHT) / 2.)
+                        // On Windows the caption is ours; keep entirely outside it and the side pane.
+                        .right(panel.max(frame::caption_width(window)) + Space::L)
+                        .child(frame::on_band(themed(
+                            page_theme,
+                            IconButton::new("artist-more", Icon::More, "More artist options")
+                                .style(ButtonStyle::Glass)
+                                .on_click(cx.listener(
+                                    move |shell, event: &gpui::ClickEvent, window, cx| {
+                                        shell.choose(
+                                            Choice::Menu(
+                                                crate::menus::Kind::ArtistPage(target.clone()),
+                                                event.position(),
+                                                false,
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                        ))),
+                )
+            });
 
         div()
             .size_full()
@@ -2015,6 +2067,7 @@ impl Shell {
                         current: place.clone(),
                         visibility: crate::preferences::Preferences::get(cx).hidden_sidebar_items,
                         who: Who::of(self.state.read(cx)).with_pins(
+                            self.state.read(cx),
                             &crate::preferences::Preferences::get(cx).sidebar_playlist_pins,
                         ),
                         scale: window.scale_factor(),
@@ -3216,6 +3269,471 @@ mod tests {
     }
 
     #[gpui::test]
+    fn artist_toolbar_more_keeps_play_centered_and_uses_original_page_scope(
+        cx: &mut TestAppContext,
+    ) {
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot, ArtistHeader};
+        let (shell, cx) = open(cx);
+        // A versioned build may open the startup release notes before this fixture.
+        // Dismiss them through the real UI so they do not occlude the toolbar under test.
+        cx.run_until_parked();
+        if shell.read_with(cx, |shell, cx| {
+            shell.dialog.as_ref().is_some_and(|dialog| {
+                matches!(dialog.read(cx).ask(), Ask::WhatsNew | Ask::Christmas)
+            })
+        }) {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let route = Place::Entity {
+            entity: EntityReference::Artist("UCfixture".into()),
+            title: "Synthetic Artist".into(),
+        }
+        .key();
+        let source = CatalogPage {
+            id: "UCfixture".into(),
+            title: "Synthetic Artist".into(),
+            artist: Some(ArtistHeader {
+                description: Some("An invented artist.".into()),
+                ..Default::default()
+            }),
+            tracks: vec![song("fixture-song")],
+            ..Default::default()
+        };
+        let owner = uuid::Uuid::from_u128(123).to_string();
+        let has = |role: &str, label: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+            })
+        };
+        let scope = |signed: bool, cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| {
+                s.accounts = Some(if signed {
+                    AccountsSnapshot {
+                        epoch: 2,
+                        active_account_id: Some(owner.clone()),
+                        accounts: vec![AccountSummary {
+                            id: owner.clone(),
+                            webkit_profile_id: owner.clone(),
+                            display_name: "Synthetic listener".into(),
+                            email: None,
+                            channel: None,
+                            avatar_url: None,
+                        }],
+                    }
+                } else {
+                    AccountsSnapshot::default()
+                });
+                s.accounts_failed = false;
+                s.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                s.stay_here();
+                s.route = route.clone();
+                s.page = Some(PageView::from_wire(&source));
+                s.next_cursor = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let focused_more = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["gpui_focus"].as_str().is_some_and(|focus| {
+                    tree["nodes"][focus]["aria"]["label"] == "More artist options"
+                })
+            })
+        };
+        let tab_to_more = |cx: &mut VisualTestContext| {
+            for _ in 0..128 {
+                if focused_more(cx) {
+                    return;
+                }
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+            }
+            assert!(focused_more(cx), "More artist options is reachable by Tab");
+        };
+        let keyboard_open = |cx: &mut VisualTestContext| {
+            tab_to_more(cx);
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            assert!(has("MenuItem", "Copy Link", cx));
+            assert!(has("MenuItem", "Start Radio", cx));
+        };
+        // The three original hero slots have identical geometry in either profile and More
+        // never replaces Subscribe or enters the centered action row.
+        for (width, height) in [(552., 560.), (1280., 800.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            scope(false, cx);
+            let geometry = |cx: &mut VisualTestContext| {
+                let about = cx.debug_bounds("artist-about").expect("About");
+                let play = cx.debug_bounds("artist-play").expect("Play");
+                let slot = cx
+                    .debug_bounds("artist-subscribe-slot")
+                    .expect("right slot");
+                let more = cx
+                    .debug_bounds("artist-toolbar-more")
+                    .expect("artist toolbar More");
+                assert!(
+                    (play.center().x - (about.center().x + slot.center().x) / 2.).abs() <= px(1.)
+                );
+                assert!(about.right() < play.left() && play.right() < slot.left());
+                let caption = cx.update(|window, _| frame::caption_width(window));
+                assert!(
+                    more.top() >= px(0.)
+                        && more.bottom() <= Size::TITLE_BAR
+                        && more.right() <= px(width) - caption - Space::L
+                );
+                assert!(about.top() > more.bottom());
+                (about.center(), play.center(), slot.center(), more.center())
+            };
+            let guest = geometry(cx);
+            assert!(!has("Button", "Subscribe", cx));
+            cx.simulate_click(guest.3, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(has("MenuItem", "Copy Link", cx));
+            assert!(has("MenuItem", "Start Radio", cx));
+            assert!(!has("MenuItem", "Subscribe", cx));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            keyboard_open(cx);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(
+                focused_more(cx),
+                "Escape restores the uniquely named toolbar opener"
+            );
+
+            scope(true, cx);
+            let signed = geometry(cx);
+            assert_eq!(guest, signed);
+            assert!(has("Button", "Subscribe", cx));
+            cx.simulate_click(signed.3, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(has("MenuItem", "Copy Link", cx));
+            assert!(has("MenuItem", "Start Radio", cx));
+            assert!(
+                !has("MenuItem", "Subscribe", cx),
+                "the hero already offers this action"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            keyboard_open(cx);
+            // A scope renewal cannot change an open artist menu into the new session's menu.
+            state.update(cx, |s, cx| {
+                s.accounts.as_mut().unwrap().epoch += 1;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(!shell.read_with(cx, |s, cx| s.menus.read(cx).is_open()));
+            assert!(!has("MenuItem", "Copy Link", cx));
+            // Focus is not stranded on the removed menu; the new, current opener is reachable.
+            tab_to_more(cx);
+        }
+        // Reject a stale toolbar target at the click boundary too, not just on redraw.
+        let old = state.read_with(cx, |s, _| {
+            crate::menus::ArtistPageTarget::capture(s).unwrap()
+        });
+        state.update(cx, |s, cx| {
+            s.route = Place::Entity {
+                entity: EntityReference::Artist("UCother".into()),
+                title: "Another artist".into(),
+            }
+            .key();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.choose(
+                Choice::Menu(
+                    crate::menus::Kind::ArtistPage(old),
+                    gpui::point(px(200.), px(20.)),
+                    false,
+                ),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, cx| s.menus.read(cx).is_open()));
+
+        state.update(cx, |s, cx| {
+            s.page = Some(PageView::from_wire(&CatalogPage {
+                id: "UCother".into(),
+                title: "Another artist".into(),
+                ..Default::default()
+            }));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let more = cx
+            .debug_bounds("artist-toolbar-more")
+            .expect("a loaded artist route without a hero still has More");
+        cx.simulate_click(more.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(has("MenuItem", "Copy Link", cx));
+        assert!(has("MenuItem", "Subscribe", cx));
+        assert!(!has("MenuItem", "Start Radio", cx));
+    }
+
+    #[gpui::test]
+    fn public_album_and_artist_pin_actions_use_drawn_targets_and_confirmed_scope(
+        cx: &mut TestAppContext,
+    ) {
+        use goosic_gpui::web_host::protocol::{Command, Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot, ArtistHeader};
+        use goosic_shell_support::sidebar_pins::PinKey;
+        let (shell, cx) = open(cx);
+        cx.run_until_parked();
+        if shell.read_with(cx, |shell, cx| {
+            shell
+                .dialog
+                .as_ref()
+                .is_some_and(|d| matches!(d.read(cx).ask(), Ask::WhatsNew | Ask::Christmas))
+        }) {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        assert!(shell.read_with(cx, |s, _| s.dialog.is_none()));
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let owner = uuid::Uuid::from_u128(311);
+        let album_id = "MPREb_fixture";
+        let artist_id = "UC0000000000000000000001";
+        let album = PinKey::album(album_id).unwrap();
+        let artist = PinKey::artist(artist_id).unwrap();
+        let card = |id: &str, title: &str, kind: CatalogItemKind| {
+            let mut item = song(title);
+            item.id = id.to_owned();
+            item.kind = kind;
+            item.video_id = None;
+            item
+        };
+        let home = CatalogPage {
+            shelves: vec![CatalogShelf {
+                id: "fixture".into(),
+                title: "Public collection".into(),
+                items: vec![
+                    card(album_id, "Public Album", CatalogItemKind::Album),
+                    card(artist_id, "Public Artist", CatalogItemKind::Artist),
+                ],
+                layout: ShelfLayout::Cards,
+            }],
+            ..Default::default()
+        };
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some(owner.to_string()),
+                accounts: vec![AccountSummary {
+                    id: owner.to_string(),
+                    webkit_profile_id: owner.to_string(),
+                    display_name: "Synthetic listener".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            s.stay_here();
+            s.route = Route::Home.raw_value().into();
+            s.page = Some(PageView::from_wire(&home));
+            s.next_cursor = None;
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state.read_with(cx, |s, _| s.sidebar_pin_scope().unwrap().profile),
+            owner
+        );
+
+        let ax = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                serde_json::from_str::<serde_json::Value>(&window.debug_a11y_tree_json().unwrap())
+                    .unwrap()
+            })
+        };
+        let tab_to = |name: &str, by_id: bool, cx: &mut VisualTestContext| {
+            for _ in 0..160 {
+                let tree = ax(cx);
+                if tree["gpui_focus"].as_str().is_some_and(|id| {
+                    let node = &tree["nodes"][id];
+                    if by_id {
+                        node["element_id"]
+                            .as_str()
+                            .is_some_and(|id| id.contains(name))
+                    } else {
+                        node["aria"]["label"] == name
+                    }
+                }) {
+                    return;
+                }
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+            }
+            panic!("{name} should be keyboard reachable");
+        };
+        let highlight = |label: &str, cx: &mut VisualTestContext| {
+            for _ in 0..30 {
+                let tree = ax(cx);
+                if tree["active_descendant_focus"]
+                    .as_str()
+                    .is_some_and(|id| tree["nodes"][id]["aria"]["label"] == label)
+                {
+                    return;
+                }
+                cx.simulate_keystrokes("down");
+                cx.run_until_parked();
+            }
+            panic!("{label} should appear in the open menu");
+        };
+        let action = |label: &str, cx: &mut VisualTestContext| {
+            highlight(label, cx);
+            let before = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
+            state.update(cx, |s, _| {
+                s.take_orders();
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(
+                state.read_with(cx, |s, _| (s.route.clone(), s.queue())),
+                before
+            );
+            let orders = state.update(cx, |s, _| s.take_orders());
+            assert!(!orders.iter().any(|order| matches!(
+                order,
+                goosic_gpui::state::Order::Play(_)
+                    | goosic_gpui::state::Order::SeekToStart
+                    | goosic_gpui::state::Order::Quiet
+                    | goosic_gpui::state::Order::StopForSleep
+                    | goosic_gpui::state::Order::Host(
+                        Command::Read { .. } | Command::Change { .. }
+                    )
+            )));
+        };
+        let card_menu = |name: &str, cx: &mut VisualTestContext| {
+            tab_to(name, false, cx);
+            cx.simulate_keystrokes("shift-f10");
+            cx.run_until_parked();
+        };
+        let more = |name: &str, by_id: bool, cx: &mut VisualTestContext| {
+            tab_to(name, by_id, cx);
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
+        let pinned = |key: &PinKey, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::preferences::Preferences::get(cx)
+                    .sidebar_playlist_pins
+                    .list(owner)
+                    .iter()
+                    .find(|pin| &pin.key == key)
+                    .cloned()
+            })
+        };
+
+        // The actual rendered CardAction offers a safe local pin, using the catalog title.
+        card_menu("Public Album", cx);
+        action("Pin to sidebar", cx);
+        assert_eq!(
+            pinned(&album, cx).unwrap().title.as_deref(),
+            Some("Public Album")
+        );
+
+        // A lost/renewed scope cannot turn highlighted Pin into another menu action.
+        card_menu("Public Artist", cx);
+        highlight("Pin to sidebar", cx);
+        state.update(cx, |s, cx| {
+            s.accounts.as_mut().unwrap().epoch += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(pinned(&artist, cx).is_none());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        card_menu("Public Artist", cx);
+        action("Pin to sidebar", cx);
+        assert_eq!(
+            pinned(&artist, cx).unwrap().title.as_deref(),
+            Some("Public Artist")
+        );
+        assert!(pinned(&album, cx).is_some());
+
+        // Each detail toolbar uses the actual settled entity and can unpin by the same key.
+        for (entity, title, key) in [
+            (
+                EntityReference::Album(album_id.into()),
+                "Public Album",
+                &album,
+            ),
+            (
+                EntityReference::Artist(artist_id.into()),
+                "Public Artist",
+                &artist,
+            ),
+        ] {
+            let is_artist = matches!(&entity, EntityReference::Artist(_));
+            state.update(cx, |s, cx| {
+                s.stay_here();
+                s.route = Place::Entity {
+                    entity: entity.clone(),
+                    title: title.into(),
+                }
+                .key();
+                s.page = Some(PageView::from_wire(&CatalogPage {
+                    id: key.id().into(),
+                    title: title.into(),
+                    tracks: vec![song("fixture")],
+                    artist: is_artist.then(ArtistHeader::default),
+                    ..Default::default()
+                }));
+                s.next_cursor = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            if is_artist {
+                more("More artist options", false, cx);
+            } else {
+                more("page-more", true, cx);
+            }
+            action("Unpin from sidebar", cx);
+            assert!(pinned(key, cx).is_none());
+        }
+        // All operations were local preferences, not any personal-library mutation.
+        assert!(
+            !state.update(cx, |s, _| s.take_orders().iter().any(|order| matches!(
+                order,
+                goosic_gpui::state::Order::Host(Command::Change { .. })
+            )))
+        );
+    }
+
+    #[gpui::test]
     fn focused_full_player_is_idempotent_and_keeps_the_browsing_session(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1280.), px(800.)));
@@ -3951,6 +4469,104 @@ mod tests {
         assert_eq!(focused(cx), before);
     }
 
+    fn quick_action_status(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let mut nodes = tree["nodes"].as_object().unwrap().values().filter(|node| {
+                node["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("quick-action-selection-status"))
+            });
+            let status = nodes.next().expect("the real palette live-status node");
+            assert!(
+                nodes.next().is_none(),
+                "one status, not an extra synthetic duplicate"
+            );
+            assert_eq!(status["aria"]["role"], "Status");
+            assert_ne!(status["synthetic"], true);
+            assert!(!status["aria"]["on_action"]
+                .as_array()
+                .is_some_and(|actions| {
+                    actions
+                        .iter()
+                        .any(|action| action == "Focus" || action == "Click")
+                }));
+            let focus = tree["gpui_focus"]
+                .as_str()
+                .expect("the palette field has focus");
+            assert_eq!(tree["nodes"][focus]["aria"]["label"], "Find an action");
+            assert!(
+                tree["active_descendant_focus"].is_null(),
+                "do not report a sibling as focused"
+            );
+            status["aria"]["label"].as_str().unwrap().to_owned()
+        })
+    }
+
+    #[gpui::test]
+    fn quick_actions_status_tracks_keyboard_selection_without_moving_field_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.press(Shortcut::Search, window, cx)
+        });
+        cx.run_until_parked();
+        let before = focused(cx);
+        let state = shell.read_with(cx, |s, _| s.state.clone());
+        let original = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let field = focused(cx);
+        assert_ne!(field, before);
+        assert_eq!(quick_action_status(cx), "Selected: Search music");
+        for (key, label) in [
+            ("down", "Selected: Toggle Up Next"),
+            ("tab", "Selected: Toggle Lyrics"),
+            ("shift-tab", "Selected: Toggle Up Next"),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(quick_action_status(cx), label);
+            assert_eq!(focused(cx), field);
+        }
+        // An unrelated notified state redraw does not manufacture a new message.
+        state.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "Selected: Toggle Up Next");
+        assert_eq!(focused(cx), field);
+        cx.simulate_keystrokes("u p space n e x t");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "Selected: Toggle Up Next");
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "No available actions match.");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "No available actions match.");
+        assert_eq!(
+            state.read_with(cx, |s, _| (s.route.clone(), s.queue())),
+            original
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(focused(cx), before);
+        assert!(shell.read_with(cx, |s, _| s.quick.is_none()));
+
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("u p space n e x t");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "Selected: Toggle Up Next");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.quick.is_none()
+            && s.panel == Some(Panel::UpNext)));
+    }
+
     #[gpui::test]
     fn quick_actions_keyboard_runs_only_the_selected_available_action(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
@@ -4159,7 +4775,10 @@ mod tests {
         profile(222, cx);
         assert!(!action("Find on this page", false, cx));
         assert!(action("Open Settings", false, cx));
-        assert!(tree(cx).contains("This view changed. Select an action again."));
+        assert_eq!(
+            quick_action_status(cx),
+            "This view changed. Select an action again."
+        );
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.quick.is_some()));
@@ -4169,7 +4788,7 @@ mod tests {
         );
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
-        assert!(!tree(cx).contains("This view changed. Select an action again."));
+        assert!(quick_action_status(cx).starts_with("Selected: "));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.quick.is_none()));
@@ -4185,6 +4804,10 @@ mod tests {
         profile(333, cx);
         assert!(action("Search music", false, cx));
         assert!(!action("Search music", true, cx));
+        assert_eq!(
+            quick_action_status(cx),
+            "This view changed. Select an action again."
+        );
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.quick.is_some()));

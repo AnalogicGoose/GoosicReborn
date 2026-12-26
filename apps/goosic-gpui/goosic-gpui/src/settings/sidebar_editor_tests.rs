@@ -3,6 +3,7 @@ use goosic_gpui::state::Playlists;
 use goosic_gpui::web_host::protocol::{Engine, Event, OwnPlaylist};
 use goosic_protocol::{AccountSummary, AccountsSnapshot};
 use gpui::{Context, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use uuid::Uuid;
 
 struct Fixture(Entity<ShellState>, FocusHandle, gpui::ScrollHandle);
 impl Render for Fixture {
@@ -97,7 +98,10 @@ fn sidebar_pin_keyboard_keeps_identity_at_edges_and_after_removal(cx: &mut TestA
             })
             .collect();
         state.library.playlists_are = Playlists::Known;
-        assert_eq!(sidebar::pin_scope(&state), Some(owner));
+        assert_eq!(
+            sidebar::pin_scope(&state).map(|scope| scope.profile),
+            Some(owner)
+        );
         state
     });
     let scroll = gpui::ScrollHandle::new();
@@ -115,51 +119,57 @@ fn sidebar_pin_keyboard_keeps_identity_at_edges_and_after_removal(cx: &mut TestA
             Preferences::get(cx)
                 .sidebar_playlist_pins
                 .list(owner)
-                .to_vec()
+                .iter()
+                .map(|pin| pin.key.id().to_owned())
+                .collect::<Vec<_>>()
         })
     };
 
-    tab_to("pin-up-PLB", cx);
+    tab_to("pin-up-playlist-PLB", cx);
     activate(cx);
     assert_eq!(order(cx), ["PLB", "PLA", "PLC"]);
     assert!(
-        focused(cx).contains("pin-down-PLB"),
+        focused(cx).contains("pin-down-playlist-PLB"),
         "first item has a usable reverse action"
     );
 
     activate(cx);
     assert_eq!(order(cx), ["PLA", "PLB", "PLC"]);
     assert!(
-        focused(cx).contains("pin-down-PLB"),
+        focused(cx).contains("pin-down-playlist-PLB"),
         "an interior move keeps its direction"
     );
 
     activate(cx);
     assert_eq!(order(cx), ["PLA", "PLC", "PLB"]);
     assert!(
-        focused(cx).contains("pin-up-PLB"),
+        focused(cx).contains("pin-up-playlist-PLB"),
         "last item has a usable reverse action"
     );
 
-    tab_to("pin-off-PLB", cx);
+    tab_to("pin-off-playlist-PLB", cx);
     activate(cx);
     assert_eq!(order(cx), ["PLA", "PLC"]);
     assert!(
-        focused(cx).contains("pin-up-PLC"),
+        focused(cx).contains("pin-up-playlist-PLC"),
         "removing the last item lands on its predecessor"
     );
 
-    tab_to("pin-off-PLA", cx);
+    tab_to("pin-off-playlist-PLA", cx);
     activate(cx);
     assert_eq!(order(cx), ["PLC"]);
     assert!(
-        focused(cx).contains("pin-off-PLC"),
+        focused(cx).contains("pin-off-playlist-PLC"),
         "removing the first item lands on its successor"
     );
 
     // Narrow/short Settings window scrolled to the last pin, with more Settings below:
     // shrinking the pin list alone cannot reveal the disclosure several hundred pixels above.
-    let pin_y = cx.debug_bounds("sidebar-editor-pin-PLC").unwrap().top() - scroll.offset().y;
+    let pin_y = cx
+        .debug_bounds("sidebar-editor-pin-playlist-PLC")
+        .unwrap()
+        .top()
+        - scroll.offset().y;
     cx.simulate_resize(gpui::size(px(640.), px(320.)));
     cx.update(|window, _| {
         scroll.set_offset(gpui::point(px(0.), px(96.) - pin_y));
@@ -167,7 +177,7 @@ fn sidebar_pin_keyboard_keeps_identity_at_edges_and_after_removal(cx: &mut TestA
     });
     cx.run_until_parked();
     let visible = scroll.bounds();
-    let pin = cx.debug_bounds("sidebar-editor-pin-PLC").unwrap();
+    let pin = cx.debug_bounds("sidebar-editor-pin-playlist-PLC").unwrap();
     assert!(pin.top() >= visible.top() && pin.bottom() <= visible.bottom());
     assert!(cx
         .debug_bounds("sidebar-editor-disclosure")
@@ -185,4 +195,266 @@ fn sidebar_pin_keyboard_keeps_identity_at_edges_and_after_removal(cx: &mut TestA
         focused(cx).contains("sidebar-edit-toggle"),
         "the editor is still operable when empty"
     );
+}
+
+// All inputs and profiles are synthetic. Equal titles and the same raw opaque ID
+// across an album and an owned playlist are intentionally different typed targets.
+#[gpui::test]
+fn sidebar_mixed_pins_keep_typed_focus_and_hide_private_rows_on_scope_loss(
+    cx: &mut TestAppContext,
+) {
+    let owner = Uuid::from_u128(42);
+    let other = Uuid::from_u128(43);
+    let playlist = PinKey::playlist("MPREfixture").unwrap();
+    let album = PinKey::album("MPREfixture").unwrap();
+    let artist = PinKey::artist("UC0000000000000000000001").unwrap();
+    let missing = PinKey::playlist("PLmissing").unwrap();
+    cx.update(|cx| {
+        goosic_gpui_kit::init(cx);
+        cx.set_global(Theme::new(false));
+        Preferences::hold(cx);
+        Preferences::change(cx, |p| {
+            for key in [&playlist, &album, &missing, &artist] {
+                let title = if matches!(key, PinKey::Playlist(_)) {
+                    "Former private playlist name"
+                } else {
+                    "Shared title"
+                };
+                p.sidebar_playlist_pins
+                    .insert(owner, Pin::new(key.clone(), title).unwrap());
+            }
+            p.sidebar_playlist_pins.insert(
+                other,
+                Pin::new(PinKey::album("MPREother").unwrap(), "Other owner title").unwrap(),
+            );
+        });
+        show(true, cx);
+    });
+    let snapshot = |id: Uuid, epoch: u64| AccountsSnapshot {
+        active_account_id: Some(id.to_string()),
+        epoch,
+        accounts: vec![AccountSummary {
+            id: id.to_string(),
+            webkit_profile_id: id.to_string(),
+            display_name: "Synthetic listener".into(),
+            email: None,
+            channel: None,
+            avatar_url: None,
+        }],
+    };
+    let state = cx.new(|_| {
+        let mut state = ShellState::default();
+        state.accounts = Some(snapshot(owner, 1));
+        state.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        state.library.playlists = vec![OwnPlaylist {
+            id: playlist.id().to_owned(),
+            title: "Shared title".into(),
+            subtitle: String::new(),
+            thumbnail: None,
+        }];
+        state.library.playlists_are = Playlists::Known;
+        state
+    });
+    let fixture_state = state.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let root = cx.focus_handle();
+        window.focus(&root, cx);
+        Fixture(fixture_state, root, gpui::ScrollHandle::new())
+    });
+    cx.simulate_resize(gpui::size(px(880.), px(1800.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let order = |id, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            Preferences::get(cx)
+                .sidebar_playlist_pins
+                .list(id)
+                .iter()
+                .map(|pin| pin.key.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let groups = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| {
+                    node["element_id"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("pin-controls-"))
+                        && node["aria"]["role"] == "Group"
+                })
+                .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    };
+    let has_group =
+        |label: &str, cx: &mut VisualTestContext| groups(cx).iter().any(|name| name == label);
+    assert!(has_group("Pinned playlist: Shared title, 1 of 4", cx));
+    assert!(has_group("Pinned album: Shared title, 2 of 4", cx));
+    assert!(has_group("Unavailable pinned playlist, 3 of 4", cx));
+    assert!(has_group("Pinned artist: Shared title, 4 of 4", cx));
+    assert!(!groups(cx)
+        .iter()
+        .any(|name| name.contains("Former private")));
+
+    // A callback from the older editor frame cannot swap two no-longer-adjacent
+    // rows or clear newer pins inserted/reordered by another window.
+    let old_scope = state.read_with(cx, |s, _| sidebar::pin_scope(s).unwrap());
+    let old_order = order(owner, cx);
+    cx.update(|window, cx| {
+        Preferences::change(cx, |p| {
+            p.sidebar_playlist_pins.swap_keys(owner, &playlist, &artist);
+        });
+        let transfer = cx.new(|cx| Transfer {
+            anchor: cx.focus_handle(),
+            landing: None,
+        });
+        for action in [
+            PinEdit::Move(album.clone(), playlist.clone()),
+            PinEdit::Clear,
+        ] {
+            edit(
+                &state,
+                &old_scope,
+                &old_order,
+                &action,
+                Some(Landing::Done),
+                &transfer,
+                &ClickEvent::default(),
+                window,
+                cx,
+            );
+        }
+        assert!(transfer.read(cx).landing.is_none());
+    });
+    assert_eq!(
+        order(owner, cx),
+        [
+            artist.clone(),
+            album.clone(),
+            missing.clone(),
+            playlist.clone()
+        ]
+    );
+    cx.update(|window, cx| {
+        Preferences::change(cx, |p| {
+            p.sidebar_playlist_pins.swap_keys(owner, &playlist, &artist);
+        });
+        window.refresh();
+    });
+    cx.run_until_parked();
+
+    tab_to("pin-up-album-MPREfixture", cx);
+    activate(cx);
+    assert_eq!(
+        order(owner, cx),
+        [
+            album.clone(),
+            playlist.clone(),
+            missing.clone(),
+            artist.clone()
+        ]
+    );
+    assert!(focused(cx).contains("pin-down-album-MPREfixture"));
+    activate(cx);
+    assert_eq!(
+        order(owner, cx),
+        [
+            playlist.clone(),
+            album.clone(),
+            missing.clone(),
+            artist.clone()
+        ]
+    );
+    assert!(focused(cx).contains("pin-down-album-MPREfixture"));
+    activate(cx);
+    assert_eq!(
+        order(owner, cx),
+        [
+            playlist.clone(),
+            missing.clone(),
+            album.clone(),
+            artist.clone()
+        ]
+    );
+
+    // Public pins remain visible with a confirmed profile while the owned-playlists
+    // list is reloading; no cached/previous library playlist title may survive.
+    state.update(cx, |s, cx| {
+        s.library.playlists_are = Playlists::Loading;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(has_group("Unavailable pinned playlist, 1 of 4", cx));
+    assert!(has_group("Unavailable pinned playlist, 2 of 4", cx));
+    assert!(has_group("Pinned album: Shared title, 3 of 4", cx));
+    assert!(has_group("Pinned artist: Shared title, 4 of 4", cx));
+    assert!(!groups(cx)
+        .iter()
+        .any(|name| name.starts_with("Pinned playlist:")));
+    // Missing playlists can still be removed from this device, without clearing other pins.
+    tab_to("pin-off-playlist-PLmissing", cx);
+    activate(cx);
+    assert_eq!(
+        order(owner, cx),
+        [playlist.clone(), album.clone(), artist.clone()]
+    );
+    assert!(focused(cx).contains("pin-up-album-MPREfixture"));
+
+    state.update(cx, |s, cx| {
+        s.library.playlists_are = Playlists::Known;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    tab_to("pin-off-album-MPREfixture", cx);
+    activate(cx);
+    assert_eq!(order(owner, cx), [playlist.clone(), artist.clone()]);
+    assert!(focused(cx).contains("pin-up-artist-UC0000000000000000000001"));
+
+    // The old editor's visible rows cannot be read or edited as a guest, or while
+    // the account status is uncertain. Another confirmed owner sees only their pins.
+    state.update(cx, |s, cx| {
+        let mut guest = snapshot(owner, 2);
+        guest.active_account_id = None;
+        s.accounts = Some(guest);
+        s.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(groups(cx).is_empty());
+    activate(cx);
+    assert_eq!(order(owner, cx), [playlist.clone(), artist.clone()]);
+
+    state.update(cx, |s, cx| {
+        s.accounts = Some(snapshot(owner, 3));
+        s.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        s.accounts_failed = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(groups(cx).is_empty());
+
+    state.update(cx, |s, cx| {
+        s.accounts_failed = false;
+        s.accounts = Some(snapshot(other, 4));
+        s.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(groups(cx), ["Pinned album: Other owner title, 1 of 1"]);
+    assert_eq!(order(owner, cx), [playlist, artist]);
+    assert_eq!(order(other, cx), [PinKey::album("MPREother").unwrap()]);
 }

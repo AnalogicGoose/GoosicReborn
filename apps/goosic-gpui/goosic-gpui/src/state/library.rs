@@ -20,6 +20,14 @@ use std::num::NonZeroU64;
 /// The account's list of what it liked.
 pub const LIKED_MUSIC: &str = "LM";
 
+/// A menu/dialog's verified account, not whichever profile is live on a later redraw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistIntent {
+    account: String,
+    profile: uuid::Uuid,
+    epoch: u64,
+}
+
 /// What a request to the host was for.
 #[derive(Debug, Clone)]
 pub(super) enum Asked {
@@ -565,6 +573,63 @@ impl ShellState {
             },
             format!("Saved “{}” to {}.", track.title, playlist.title),
         )
+    }
+
+    pub fn playlist_intent(&self) -> Option<PlaylistIntent> {
+        Some(PlaylistIntent {
+            account: self.account()?.id.clone(),
+            profile: self.inbox_profile()?,
+            epoch: self.accounts.as_ref()?.epoch,
+        })
+    }
+
+    pub fn playlist_intent_live(&self, intent: &PlaylistIntent) -> bool {
+        self.playlist_intent().as_ref() == Some(intent)
+    }
+
+    fn check_playlist_intent(
+        &mut self,
+        intent: Option<&PlaylistIntent>,
+    ) -> Result<(), Unavailable> {
+        if intent.is_some_and(|intent| self.playlist_intent_live(intent)) {
+            Ok(())
+        } else {
+            self.say("The account changed or is unavailable. Open the playlist action again.");
+            Err(Unavailable("account"))
+        }
+    }
+
+    pub fn add_to_playlist_for(
+        &mut self,
+        intent: &PlaylistIntent,
+        playlist_id: &str,
+        track: &Track,
+    ) -> Result<(), Unavailable> {
+        self.check_playlist_intent(Some(intent))?;
+        let Some(playlist) = self.own_playlist(playlist_id).cloned() else {
+            self.say("This playlist is no longer available. Open the playlist action again.");
+            return Err(Unavailable("playlist"));
+        };
+        if track.video_id.trim().is_empty() {
+            self.say("The selected song is no longer available.");
+            return Err(Unavailable("song"));
+        }
+        self.add_to_playlist(&playlist, track)
+    }
+
+    pub fn create_playlist_for(
+        &mut self,
+        intent: Option<&PlaylistIntent>,
+        title: &str,
+        privacy: Privacy,
+        first: Option<&Track>,
+    ) -> Result<(), Unavailable> {
+        self.check_playlist_intent(intent)?;
+        if first.is_some_and(|track| track.video_id.trim().is_empty()) {
+            self.say("The selected song is no longer available.");
+            return Err(Unavailable("song"));
+        }
+        self.create_playlist(title, privacy, first)
     }
 
     /// The playlist on screen, by its bare id.

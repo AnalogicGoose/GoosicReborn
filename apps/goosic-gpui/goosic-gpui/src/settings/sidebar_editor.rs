@@ -2,10 +2,9 @@
 //! optional destination hidden. Actions below change only local, presentation preferences.
 use super::*;
 use crate::sidebar::{self, PinEdit};
-use goosic_shell_support::sidebar_pins::playlist_key;
+use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use gpui::{Bounds, ClickEvent, FocusHandle, Global, Pixels, RenderOnce};
 use std::{cell::Cell, rc::Rc};
-use uuid::Uuid;
 
 struct Visible(bool);
 impl Global for Visible {}
@@ -19,7 +18,7 @@ pub(super) fn show(open: bool, cx: &mut App) {
 // tab stop: after the new tree is painted, GPUI enters the first enabled button in that row.
 #[derive(Clone)]
 enum Landing {
-    Pin(Uuid, String),
+    Pin(PinScope, PinKey),
     Done,
 }
 
@@ -108,14 +107,13 @@ impl RenderOnce for Editor {
         }
         let live = self.0.read(cx);
         let pin = match landing {
-            Some(Landing::Pin(owner, id))
-                if sidebar::pin_scope(live) == Some(owner)
+            Some(Landing::Pin(owner, key))
+                if sidebar::pin_scope(live).as_ref() == Some(&owner)
                     && Preferences::get(cx)
                         .sidebar_playlist_pins
-                        .contains(owner, &id)
-                    && live.owns_playlist(&id) =>
+                        .contains_key(owner.profile, &key) =>
             {
-                Some(id)
+                Some(key)
             }
             _ => None,
         };
@@ -127,14 +125,19 @@ impl RenderOnce for Editor {
             opened,
             &transfer,
             frame.as_ref(),
-            pin.as_deref(),
+            pin.as_ref(),
         )
     }
 }
 
+fn same_order(stored: &[Pin], expected: &[PinKey]) -> bool {
+    stored.iter().map(|pin| &pin.key).eq(expected)
+}
+
 fn edit(
     state: &Entity<ShellState>,
-    owner: Uuid,
+    owner: &PinScope,
+    expected: &[PinKey],
     action: &PinEdit,
     landing: Option<Landing>,
     transfer: &Entity<Transfer>,
@@ -142,17 +145,30 @@ fn edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // Another window can edit the local preferences before this rendered row's
+    // event arrives. Never apply an old positional move or clear a changed list,
+    // and never use the old neighboring focus target in a new account.
+    if sidebar::pin_scope(state.read(cx)).as_ref() != Some(owner)
+        || !same_order(
+            Preferences::get(cx)
+                .sidebar_playlist_pins
+                .list(owner.profile),
+            expected,
+        )
+    {
+        cx.refresh_windows();
+        return;
+    }
     // A pointer or a rejected stale action never initiates a keyboard handoff.
     let landing = landing.filter(|_| matches!(event, ClickEvent::Keyboard(_)));
-    let before = landing.as_ref().map(|_| {
-        Preferences::get(cx)
-            .sidebar_playlist_pins
-            .list(owner)
-            .to_vec()
-    });
     sidebar::edit_pins(state, owner, action, cx);
-    if let (Some(target), Some(before)) = (landing, before) {
-        if before != Preferences::get(cx).sidebar_playlist_pins.list(owner) {
+    if let Some(target) = landing {
+        if !same_order(
+            Preferences::get(cx)
+                .sidebar_playlist_pins
+                .list(owner.profile),
+            expected,
+        ) {
             transfer.update(cx, |s, _| s.landing = Some(target));
             window.focus(&transfer.read(cx).anchor.clone(), cx);
         }
@@ -166,11 +182,11 @@ fn build(
     opened: bool,
     transfer: &Entity<Transfer>,
     frame: Option<&DestinationFrame>,
-    pin: Option<&str>,
+    pin: Option<&PinKey>,
 ) -> AnyElement {
     let mut editor = div().flex().flex_col().child(row(
         "Sidebar",
-        Some("Choose your destinations and arrange pinned playlists on this device."),
+        Some("Choose your destinations and arrange pinned music on this device."),
         DestinationFrame::wrapper(frame.filter(|_| pin.is_none()))
             .id("sidebar-editor-disclosure")
             .debug_selector(|| "sidebar-editor-disclosure".into())
@@ -232,46 +248,72 @@ fn build(
     let Some(owner) = sidebar::pin_scope(live) else {
         return editor
             .child(row(
-                "Pinned playlists",
-                Some("Available after your signed-in library has loaded."),
+                "Pinned music",
+                Some("Available after your signed-in account is confirmed."),
                 div(),
                 theme,
             ))
             .into_any_element();
     };
-    let stored = prefs.sidebar_playlist_pins.list(owner);
-    let current: Vec<_> = stored
+    let stored = prefs.sidebar_playlist_pins.list(owner.profile);
+    // Share one captured typed order among buttons, not a copy per row.
+    let expected: Rc<[PinKey]> = stored
         .iter()
-        .filter_map(|id| {
-            live.library
-                .playlists
-                .iter()
-                .find(|p| playlist_key(&p.id) == Some(id.as_str()))
-        })
-        .collect();
+        .map(|pin| pin.key.clone())
+        .collect::<Vec<_>>()
+        .into();
+    let at_limit = stored.len() == LIMIT;
     editor = editor.child(row(
-        "Pinned playlists",
-        Some(
-            "On a playlist you own, open More and choose Pin to sidebar. Only this device changes.",
-        ),
+        "Pinned music",
+        Some(if at_limit {
+            "The sidebar is full (30 pins). Unpin one to add another."
+        } else {
+            "On an album, artist or your own playlist, open More and choose Pin to sidebar. Only this device changes."
+        }),
         div(),
         theme,
     ));
-    for (index, playlist) in current.iter().enumerate() {
-        let id = playlist.id.clone();
-        let top = index.checked_sub(1).map(|i| current[i].id.clone());
-        let next = current.get(index + 1).map(|p| p.id.clone());
+    let mut has_unavailable = false;
+    // Keep the entire stored order, including temporarily missing playlists. These rows
+    // are local preferences and may be moved or unpinned without looking up another account.
+    for (index, saved) in stored.iter().enumerate() {
+        let key = saved.key.clone();
+        let kind = key.kind_label();
+        let kind_lower = kind.to_ascii_lowercase();
+        let element = format!("{kind_lower}-{}", key.id());
+        let live_title = sidebar::pin_title(live, saved);
+        let unavailable = live_title.is_none();
+        has_unavailable |= unavailable;
+        let title = live_title.unwrap_or_else(|| format!("Unavailable {kind_lower}"));
+        let group_label = if unavailable {
+            format!(
+                "Unavailable pinned {kind_lower}, {} of {}",
+                index + 1,
+                stored.len()
+            )
+        } else {
+            format!(
+                "Pinned {kind_lower}: {title}, {} of {}",
+                index + 1,
+                stored.len()
+            )
+        };
+        let top = index.checked_sub(1).map(|i| stored[i].key.clone());
+        let next = stored.get(index + 1).map(|p| p.key.clone());
         let button =
-            |key: &str, label: &'static str, action: Option<PinEdit>, landing: Option<Landing>| {
+            |verb: &str, label: &'static str, action: Option<PinEdit>, landing: Option<Landing>| {
                 let state = state.clone();
                 let transfer = transfer.clone();
-                Button::new(SharedString::from(format!("pin-{key}-{id}")), label)
+                let owner = owner.clone();
+                let expected = expected.clone();
+                Button::new(SharedString::from(format!("pin-{verb}-{element}")), label)
                     .disabled(action.is_none())
                     .on_click(move |event, window, cx| {
                         if let Some(action) = &action {
                             edit(
                                 &state,
-                                owner,
+                                &owner,
+                                &expected,
                                 action,
                                 landing.clone(),
                                 &transfer,
@@ -282,14 +324,14 @@ fn build(
                         }
                     })
             };
-        // Wrap on narrow windows rather than shrinking targets. Visible names are taken from
-        // this profile's current library; never cache them for another account.
+        // The group and IDs distinguish equal song/entity names by kind and opaque
+        // identity. A missing playlist never displays its old private title or ID.
         let survivor = next
             .as_ref()
             .or(top.as_ref())
-            .map(|neighbor| Landing::Pin(owner, neighbor.clone()))
+            .map(|neighbor| Landing::Pin(owner.clone(), neighbor.clone()))
             .unwrap_or(Landing::Done);
-        let same_row = || Landing::Pin(owner, id.clone());
+        let same_row = || Landing::Pin(owner.clone(), key.clone());
         let controls = div()
             .flex()
             .flex_wrap()
@@ -297,45 +339,50 @@ fn build(
             .child(button(
                 "up",
                 "Move up",
-                top.map(|x| PinEdit::Move(id.clone(), x)),
+                top.map(|x| PinEdit::Move(key.clone(), x)),
                 (index == 1).then(same_row),
             ))
             .child(button(
                 "down",
                 "Move down",
-                next.map(|x| PinEdit::Move(id.clone(), x)),
-                (index + 2 == current.len()).then(same_row),
+                next.map(|x| PinEdit::Move(key.clone(), x)),
+                (index + 2 == stored.len()).then(same_row),
             ))
             .child(button(
                 "off",
                 "Unpin",
-                Some(PinEdit::Set(id.clone(), false)),
+                Some(PinEdit::Remove(key.clone())),
                 Some(survivor),
             ));
         editor = editor.child(
-            DestinationFrame::wrapper(frame.filter(|_| pin == Some(id.as_str())))
-                .id(SharedString::from(format!("pin-controls-{id}")))
-                .debug_selector(|| format!("sidebar-editor-pin-{id}"))
+            DestinationFrame::wrapper(frame.filter(|_| pin == Some(&key)))
+                .id(SharedString::from(format!("pin-controls-{element}")))
+                .debug_selector(|| format!("sidebar-editor-pin-{element}"))
                 .role(gpui::Role::Group)
-                .aria_label(format!(
-                    "Pinned playlist: {}, {} of {}",
-                    playlist.title,
-                    index + 1,
-                    current.len()
-                ))
-                .child(row(playlist.title.clone(), None, controls, theme)),
+                .aria_label(group_label)
+                .child(row(
+                    title,
+                    Some(if unavailable {
+                        "Not currently available. You can move or unpin this shortcut."
+                    } else {
+                        kind
+                    }),
+                    controls,
+                    theme,
+                )),
         );
     }
-    // Not every playlist that used to exist will still be returned by the account. Do not
-    // silently remove missing items after a transient or clamped catalog response.
-    if stored.len() > current.len() {
+    // Keep the existing device-only Clear All path, while also allowing individual
+    // unavailable pins to be removed without destroying the whole list.
+    if has_unavailable {
         let state = state.clone();
         let transfer = transfer.clone();
         let clear = Button::new("sidebar-clear-all-pins", "Clear all pins").on_click(
             move |event, window, cx| {
                 edit(
                     &state,
-                    owner,
+                    &owner,
+                    &expected,
                     &PinEdit::Clear,
                     Some(Landing::Done),
                     &transfer,
@@ -347,7 +394,7 @@ fn build(
         );
         editor = editor.child(row(
             "Unavailable pins",
-            Some("Some saved playlists are not in this library. Clear all pins to remove these shortcuts as well."),
+            Some("Clear all pins to remove every shortcut from this device, including unavailable items."),
             clear,
             theme,
         ));
