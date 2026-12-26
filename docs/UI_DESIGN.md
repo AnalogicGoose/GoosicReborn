@@ -758,36 +758,47 @@ once only when there is no music to fill the card from. A guest, an empty librar
 each say what is the matter, and a failed read offers Try Again. Everything works from the
 keyboard: Return in the link moves to the words, and Return in the words adds the pick.
 
-The image is a 4:5 portrait drawn like a sleeve: the picks in large bold type, each song with whose
-it is smaller beneath, low on a soft field of colour, with only the Goosic name and "My Taste Card"
-as quiet text. It has no numbers, boxes or rules. Fewer picks are set larger, and every word is
-always shown whole. The colours come from the picks' own words, so the same picks always give the
-same card, and each of them keeps white text at 4.5:1 or better. Goosic's bundled faces draw it, so
-Latin text is identical on every system. This field is content, like artwork; the dialog around it
-keeps the neutral palette.
+The image is a 4:5 portrait led by one photograph. It shows the artist of the first pick, or
+whoever's song that is, edge to edge at the top, and going down it blurs and darkens into the colour
+of its own lower part, where the words are. The first pick is large; the rest follow small and in
+order, each song with whose it is beside it in a quieter tone, or beneath where there is no room.
+Only the Goosic name and "My Taste Card" are added. It has no numbers, boxes or rules, and every
+word is always shown whole. The list beside it carries the same pictures small, round for an artist
+and square for a song, with a quiet glyph where there is none.
+
+The photograph is the one on the artist's public page, read as that page is and through the same
+artwork rules. The square portrait is preferred. A wide one is asked for as a square, and what
+still comes wide is cut round its busiest part. One too small to stay sharp gives only its colours.
+Whatever the photograph, what lies behind the words is held dark enough for white text at 4.5:1 or
+better, the quiet words included. While it is on its way, when there is none and when it can't be
+read, the words stand on a soft field of colour made from the picks' own words, so the card is
+complete from the start and the same picks always give the same field. A photograph that failed is
+asked for once more. Goosic's bundled faces draw the words, so Latin text is identical on every
+system. The card is content, like artwork; the dialog around it keeps the neutral palette.
 
 The card moves as one piece of work with the list beside it. While the music is read, a soft
 neutral light passes slowly over the empty card and over quiet marks where the picks will be, which
 also hold the dialog at its size. When the picks are known the colours open from among the words, and
-the picks rise into place one after another, on the card and in the list in the same step. A swap
-crosses only the words that changed, picks that move slide, and the card's colours turn to the new
-ones; every change turns from where things are, so quick ones neither jump nor queue. The colours
-stir a little after each change and lie still again within seven seconds. Then nothing is drawn
-again, and what shows is the saved picture's own pixels made smaller, which is always a still. Save
-and Copy answer on the button itself with a check, only once the file is written or the text is on
-the clipboard. Performance mode leaves out the passing light and the stirring; under reduced motion
-every change is in place at once.
+the picks rise into place one after another, on the card and in the list in the same step. The
+photograph comes up through the colours a little close and settles back into place. A swap crosses
+only the words that changed, picks that move slide, and one photograph gives way to the next; every
+change turns from where things are, so quick ones neither jump nor queue. The colours stir a little
+after each change and lie still again within seven seconds. Then nothing is drawn again, and what
+shows is the saved picture's own pixels made smaller, which is always a still. Save and Copy answer
+on the button itself with a check, only once the file is written or the text is on the clipboard.
+Performance mode leaves out the passing light and the stirring; under reduced motion every change is
+in place at once.
 
-What was read stays in memory for as long as the dialog is open, and only names and canonical
-references go on the card: no covers, dates, order of listening or account identifiers. The text
-form shows exactly what Copy Text places on the clipboard, links included. The image holds just the
-names, and Save Image creates a new file in a location the listener selects. Changing the picks
-makes the old image unavailable until the new one is drawn, and that or a change of scope also
-invalidates an open file chooser. An existing file is never replaced. Goosic does not upload either
-form or create a social profile, and does not check that a link is public. Saved files stay where
-placed. The system clipboard may retain or sync copied text; Goosic does not clear or revoke those
-copies. Closing the dialog, losing the known account scope or changing profiles discards only the
-in-app draft and the lists it came from.
+What was read stays in memory for as long as the dialog is open. Names, canonical references and
+that one public photograph go on the card: no dates, order of listening or account identifiers. The
+text form shows exactly what Copy Text places on the clipboard, links included. The image holds just
+the names and the photograph, and Save Image creates a new file in a location the listener selects.
+Changing the picks makes the old image unavailable until the new one is drawn, and that or a change
+of scope also invalidates an open file chooser. An existing file is never replaced. Goosic does not
+upload either form or create a social profile, and does not check that a link is public. Saved files
+stay where placed. The system clipboard may retain or sync copied text; Goosic does not clear or
+revoke those copies. Closing the dialog, losing the known account scope or changing profiles
+discards only the in-app draft and the lists it came from.
 
 Changes apply as they are made and are saved by the shared model, so there is no Cancel or OK
 behind which an edit could be lost. On macOS, Settings lives in its own window, apart from the

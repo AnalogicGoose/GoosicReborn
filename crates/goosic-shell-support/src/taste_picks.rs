@@ -86,6 +86,8 @@ impl<'a> Song<'a> {
             label: self.label.clone(),
             by: line(name(&self.track.artist), BY),
             own: false,
+            cover: self.track.thumbnail.clone(),
+            artist: self.track.artist_id.clone(),
         }
     }
 }
@@ -125,6 +127,8 @@ impl Artist<'_> {
             label: self.name.clone(),
             by: None,
             own: false,
+            cover: None,
+            artist: None,
         }
     }
 }

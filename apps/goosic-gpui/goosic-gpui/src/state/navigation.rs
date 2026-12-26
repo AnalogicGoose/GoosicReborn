@@ -59,7 +59,7 @@ pub(super) struct Copy {
 
 /// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
 /// empty page, not one to try again.
-fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
+pub(super) fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
     if answer
         .error
         .is_some_and(|error| error.code == "catalogEmpty")

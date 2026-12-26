@@ -126,6 +126,25 @@ pub fn sized_artwork_url(url: &str, pixels: u32) -> Option<String> {
     Some(with_size(url, edge))
 }
 
+/// The same picture asked for as a square as high as it is, and no higher than 1080. Its `p` has
+/// the host choose what to keep; one without it, or without a size, is left as it is.
+pub fn squared(url: &str) -> String {
+    let crops = |url: &str| {
+        let options = url.rsplit_once('=').map_or("", |(_, options)| options);
+        options.split('-').any(|option| option == "p")
+    };
+    match explicit_dimensions(url) {
+        Some((width, height)) if width != height && crops(url) => {
+            let edge = height.min(1080);
+            url.replace(
+                &format!("=w{width}-h{height}"),
+                &format!("=w{edge}-h{edge}"),
+            )
+        }
+        _ => url.to_owned(),
+    }
+}
+
 /// Only a positive, explicit w<n>-h<n> pair is evidence of a rectangular source.
 /// An unknown or malformed size must never create an invented aspect ratio.
 fn explicit_dimensions(url: &str) -> Option<(u64, u64)> {
@@ -394,6 +413,24 @@ pub fn install(cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_picture_the_host_crops_is_asked_for_as_a_square() {
+        let base = "https://lh3.googleusercontent.com/a";
+        for (options, square) in [
+            ("=w2880-h1200-p-l90-rj", "=w1080-h1080-p-l90-rj"),
+            ("=w1440-h600-p-l90-rj", "=w600-h600-p-l90-rj"),
+            ("=w2880-h1200-l90-rj", "=w2880-h1200-l90-rj"),
+            ("=w544-h544-p-l90-rj", "=w544-h544-p-l90-rj"),
+            ("=s1080-p", "=s1080-p"),
+            ("", ""),
+        ] {
+            assert_eq!(
+                squared(&format!("{base}{options}")),
+                format!("{base}{square}")
+            );
+        }
+    }
 
     #[test]
     fn the_shared_rule_decides_the_host_and_this_adds_url_shape() {

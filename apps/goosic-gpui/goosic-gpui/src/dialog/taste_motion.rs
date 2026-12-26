@@ -5,7 +5,11 @@
 use super::poster::{Paint, Scene, Strip};
 use goosic_gpui_kit::{motion::Course, Motion};
 use goosic_shell_support::taste_card::FILLED_TO;
-use std::time::{Duration, Instant};
+use gpui::RenderImage;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// How far a pick rises into place in the list, and on the card in the card's own measures.
 pub(super) const LIST_RISE: f32 = 12.;
@@ -421,6 +425,108 @@ impl Colours {
     }
 }
 
+// ── The photograph ──────────────────────────────────────────────────────────────────────────
+
+/// How much nearer a photograph is as it comes. It settles back to the card's own measure.
+const NEAR: f32 = 1.07;
+
+struct Shot {
+    artist: String,
+    top: f32,
+    picture: Arc<RenderImage>,
+    shown: Course,
+    near: Course,
+}
+
+/// The card's photograph, and any it is still taking the place of, which lie under it.
+#[derive(Default)]
+pub(super) struct Photos(Vec<Shot>);
+
+impl Photos {
+    /// This is the photograph now, for words that begin at `top`. The same one again is not seen
+    /// to come: only what melts under the words is another. Gives back what is no longer drawn.
+    pub(super) fn show(
+        &mut self,
+        artist: &str,
+        top: f32,
+        picture: Arc<RenderImage>,
+        now: Instant,
+    ) -> Vec<Arc<RenderImage>> {
+        let mut near = Course::resting(NEAR);
+        near.turn(1., Motion::Bloom, Duration::ZERO, now);
+        if let Some(last) = self.0.last_mut().filter(|last| last.artist == artist) {
+            if last.top == top {
+                last.shown.turn(1., Motion::Backdrop, Duration::ZERO, now);
+                return vec![std::mem::replace(&mut last.picture, picture)];
+            }
+            near = last.near;
+        }
+        let mut shown = Course::resting(0.);
+        shown.turn(1., Motion::Backdrop, Duration::ZERO, now);
+        self.0.push(Shot {
+            artist: artist.to_owned(),
+            top,
+            picture,
+            shown,
+            near,
+        });
+        Vec::new()
+    }
+
+    /// The card has no photograph now, and its colours come through.
+    pub(super) fn leave(&mut self, now: Instant) {
+        for shot in &mut self.0 {
+            shot.shown.turn(0., Motion::Backdrop, Duration::ZERO, now);
+        }
+    }
+
+    /// Takes out what is wholly under another, or gone.
+    pub(super) fn sweep(&mut self, now: Instant) -> Vec<Arc<RenderImage>> {
+        let covers = |shot: &Shot| shot.shown.at(now) == (1., true);
+        let over = self.0.iter().rposition(covers).unwrap_or(0);
+        let (gone, here): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0)
+            .into_iter()
+            .enumerate()
+            .partition(|(at, shot)| *at < over || shot.shown.at(now) == (0., true));
+        self.0 = here.into_iter().map(|(_, shot)| shot).collect();
+        gone.into_iter().map(|(_, shot)| shot.picture).collect()
+    }
+
+    pub(super) fn settle(&mut self) {
+        for shot in &mut self.0 {
+            for course in [&mut shot.shown, &mut shot.near] {
+                *course = Course::resting(course.to());
+            }
+        }
+    }
+
+    pub(super) fn moves(&self, now: Instant) -> bool {
+        let still = |shot: &Shot| shot.shown.at(now).1 && shot.near.at(now).1;
+        !self.0.iter().all(still)
+    }
+
+    /// Nothing under it can be seen.
+    pub(super) fn covers(&self, now: Instant) -> bool {
+        self.0.iter().any(|shot| shot.shown.at(now) == (1., true))
+    }
+
+    /// Each picture with how much of it is there and how near it is, the lowest first.
+    pub(super) fn seen(
+        &self,
+        now: Instant,
+    ) -> impl Iterator<Item = (Arc<RenderImage>, f32, f32)> + '_ {
+        let one = move |shot: &Shot| {
+            let shown = shot.shown.at(now).0.clamp(0., 1.);
+            (shot.picture.clone(), shown, shot.near.at(now).0)
+        };
+        self.0.iter().map(one)
+    }
+
+    pub(super) fn into_all(self) -> Vec<Arc<RenderImage>> {
+        self.0.into_iter().map(|shot| shot.picture).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,6 +683,37 @@ mod tests {
         colours.close(start);
         colours.settle();
         assert!(colours.is_shut(start));
+    }
+
+    #[test]
+    fn a_photograph_settles_and_the_next_one_comes_over_it() {
+        let picture = || {
+            let frame = image::Frame::new(image::RgbaImage::new(1, 1));
+            Arc::new(RenderImage::new([frame]))
+        };
+        let start = Instant::now();
+        let mut photos = Photos::default();
+        assert!(photos.show("a", 600., picture(), start).is_empty());
+        let (_, shown, near) = photos.seen(start).next().unwrap();
+        assert_eq!((shown, near), (0., NEAR));
+        assert!(photos.moves(start) && !photos.covers(start));
+        // Other words under the same photograph do not bring it nearer again.
+        let soon = start + ms(500);
+        let near = photos.seen(soon).next().unwrap().2;
+        photos.show("a", 700., picture(), soon);
+        assert_eq!(photos.seen(soon).last().unwrap().2, near);
+        let rests = soon + ms(3000);
+        assert!(photos.covers(rests) && !photos.moves(rests));
+        assert_eq!(photos.sweep(rests).len(), 1);
+        // Only the drawing is another.
+        assert_eq!(photos.show("a", 700., picture(), rests).len(), 1);
+        assert!(!photos.moves(rests));
+        photos.show("b", 700., picture(), rests);
+        assert_eq!(photos.seen(rests).last().unwrap().2, NEAR);
+        photos.leave(rests + ms(100));
+        let end = rests + ms(3000);
+        assert_eq!(photos.sweep(end).len(), 2);
+        assert!(photos.into_all().is_empty());
     }
 
     #[test]

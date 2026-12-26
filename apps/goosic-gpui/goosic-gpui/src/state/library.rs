@@ -2,14 +2,15 @@
 //! host. Nothing is shown as changed before the account says it is, because YouTube Music answers
 //! a change it refuses much like one it makes.
 use super::accounts::Host;
-use super::navigation::Direction;
+use super::navigation::{answered, Direction};
 use super::place::{bare_playlist, Section};
 use super::playing::queued;
+use super::snapshots::Reply;
 use super::{Place, ShellState, Unavailable};
 use crate::web_host::protocol::{
     Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
 };
-use goosic_protocol::CatalogPage;
+use goosic_protocol::{ArtistHeader, CatalogPage};
 use goosic_shell_support::catalog::{Card, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
@@ -56,6 +57,14 @@ pub enum Heard {
     Failed,
 }
 
+/// The pictures at the head of an artist's page, read for a Taste Card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Portrait {
+    Reading,
+    Known(ArtistHeader),
+    Failed,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Playlists {
     #[default]
@@ -75,6 +84,8 @@ pub struct Library {
     subscriptions: HashMap<String, bool>,
     /// Liked Music and what was played lately, only while a Taste Card is open.
     taste: [Heard; 2],
+    /// By the artist's id, for as long.
+    pub(super) portraits: HashMap<String, Portrait>,
 }
 
 impl ShellState {
@@ -255,6 +266,50 @@ impl ShellState {
         self.asked
             .retain(|_, asked| !matches!(asked, Asked::Taste(_)));
         self.library.taste = Default::default();
+        self.library.portraits.clear();
+    }
+
+    /// Reads an artist's public page for its pictures, from the same catalog and as anonymously as
+    /// opening it does, so a guest's card has them too. One that failed is asked for again.
+    pub fn read_portrait(&mut self, id: &str) {
+        if !matches!(self.portrait(id), None | Some(Portrait::Failed)) {
+            return;
+        }
+        let place = Place::Entity {
+            entity: EntityReference::Artist(id.to_owned()),
+            title: String::new(),
+        };
+        let sent = self.connection.as_ref().and_then(|connection| {
+            let (command, request) = place.read()?;
+            let (replies, id) = (connection.replies.clone(), id.to_owned());
+            connection.client.send(command, request, move |result| {
+                let page = result.ok().and_then(answered);
+                let _ = replies.unbounded_send(Reply::Portrait(id, page));
+            })
+        });
+        let now = match sent {
+            Some(_) => Portrait::Reading,
+            None => Portrait::Failed,
+        };
+        self.library.portraits.insert(id.to_owned(), now);
+    }
+
+    pub fn portrait(&self, id: &str) -> Option<&Portrait> {
+        self.library.portraits.get(id)
+    }
+
+    /// False, with nothing changed, for one no longer waited for.
+    pub(super) fn portrait_answered(&mut self, id: String, page: Option<CatalogPage>) -> bool {
+        match self.library.portraits.get_mut(&id) {
+            Some(waits @ Portrait::Reading) => {
+                *waits = match page {
+                    Some(page) => Portrait::Known(page.artist.unwrap_or_default()),
+                    None => Portrait::Failed,
+                };
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn fetch_personal_radio(

@@ -1,4 +1,4 @@
-use super::super::{Heard, Order, Place, Playlists, Section, ShellState, LIKED_MUSIC};
+use super::super::{Heard, Order, Place, Playlists, Portrait, Section, ShellState, LIKED_MUSIC};
 use crate::web_host::protocol::{
     Change, Code, Command, Engine, Event, OwnPlaylist, Rating, Reader,
 };
@@ -1613,4 +1613,39 @@ fn a_guest_has_no_music_to_read_and_an_account_takes_its_own_with_it() {
         cursor: None,
     });
     assert!(!matches!(state.taste()[0], Heard::Known(_)));
+}
+
+#[test]
+fn an_artists_pictures_are_read_once_and_a_late_answer_is_not_heard() {
+    let artist = "UC0123456789012345678901";
+    let page = |banner: &str| CatalogPage {
+        artist: Some(goosic_protocol::ArtistHeader {
+            banner: Some(banner.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // As it is once the question is on its way.
+    let ask = |state: &mut ShellState| {
+        let portraits = &mut state.library.portraits;
+        portraits.insert(artist.into(), Portrait::Reading);
+    };
+    let (mut state, _) = signed_in();
+    assert_eq!(state.portrait(artist), None);
+    ask(&mut state);
+    assert!(state.portrait_answered(artist.into(), Some(page("one"))));
+    let known = state.portrait(artist).cloned();
+    assert!(matches!(&known, Some(Portrait::Known(header)) if header.banner.is_some()));
+    // Neither another answer nor another question changes what is known.
+    assert!(!state.portrait_answered(artist.into(), Some(page("two"))));
+    state.read_portrait(artist);
+    assert_eq!(state.portrait(artist).cloned(), known);
+
+    state.forget_taste();
+    assert_eq!(state.portrait(artist), None);
+    assert!(!state.portrait_answered(artist.into(), Some(page("one"))));
+
+    ask(&mut state);
+    assert!(state.portrait_answered(artist.into(), None));
+    assert_eq!(state.portrait(artist), Some(&Portrait::Failed));
 }

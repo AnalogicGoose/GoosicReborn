@@ -1,20 +1,28 @@
 //! A session-only taste card, filled from the listener's Liked Music and History as it opens.
-//! They swap, remove or add picks, and nothing they do not save or copy leaves the device. The in-app draft is discarded on close or scope change;
+//! They swap, remove or add picks, and nothing they do not save or copy leaves the device: the
+//! artists' photographs are fetched as anonymously as on any public page, and the card is drawn
+//! here. The in-app draft is discarded on close or scope change;
 //! an explicit copy is controlled by the system clipboard, not Goosic.
 //!
 //! The card itself is on one side, drawn again as the picks change, and what it is made from on
 //! the other. It is always the exact thing that would be shared: the picture, or the text.
 #[path = "taste_motion.rs"]
 mod motion;
+#[path = "taste_photo.rs"]
+mod photo;
 #[path = "taste_poster.rs"]
 mod poster;
 use std::{
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use goosic_gpui::state::{Heard, ShellState};
+use futures::AsyncReadExt as _;
+use goosic_gpui::state::{Heard, Portrait, ShellState};
 use goosic_gpui_kit::{
+    components::picture,
+    icon,
     motion::{arrive, follow},
     Button, ButtonStyle, Heading, Icon, IconButton, Motion, Radius, Segmented, Size, Space,
     TextField, TextFieldEvent, TextRole, Theme,
@@ -25,10 +33,13 @@ use goosic_shell_support::{
     taste_picks,
 };
 use gpui::{
-    canvas, div, img, prelude::*, px, App, ClipboardItem, Context, Corners, Div, Entity,
-    FocusHandle, ObjectFit, Pixels, RenderImage, Role, SharedString, Subscription, Task, Window,
+    canvas, div, img, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, Corners,
+    Div, Entity, FocusHandle, ObjectFit, Pixels, RenderImage, Role, SharedString, Subscription,
+    Task, Window,
 };
-use motion::{Colours, Cut, Part, Parts, Pose, Words};
+use http_client::HttpClient;
+use motion::{Colours, Cut, Part, Parts, Photos, Pose, Words};
+use photo::Photo;
 use uuid::Uuid;
 
 /// How wide the card is beside what it is made from, and over it in a narrow window.
@@ -38,8 +49,10 @@ const CARD_NARROW: Pixels = px(176.);
 /// what can be swapped in, but it never rearranges a card that is already on screen.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// The words at the head and the foot of the card, among the links of its picks.
-const HEAD: &str = "head";
+/// How long after a picture could not be had it is asked for once more.
+const AGAIN: Duration = Duration::from_secs(2);
+
+/// The words at the foot of the card, among the links of its picks.
 const FOOT: &str = "foot";
 /// How long a button says that it is done.
 const SAYS_DONE: Duration = Duration::from_millis(1800);
@@ -110,17 +123,41 @@ fn found(heard: &[Heard; 2]) -> Vec<Pick> {
     taste_picks::choose(&songs(&heard[0]), &songs(&heard[1]))
 }
 
+/// The photograph of the artist who leads the card.
+enum Face {
+    Loading,
+    Ready(Arc<Photo>),
+    /// There is none to be had, and the card keeps its colours.
+    Missing,
+}
+
+/// A public picture, as anonymously as every other the app shows.
+async fn fetch(client: Arc<dyn HttpClient>, url: String) -> Option<Photo> {
+    let mut answer = client.get(&url, Default::default(), true).await.ok()?;
+    if !answer.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    answer.body_mut().read_to_end(&mut bytes).await.ok()?;
+    Photo::read(&bytes)
+}
+
 /// What a pick's row says.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Row {
+    /// An artist's picture is round, and a song's cover is not.
+    artist: bool,
+    picture: Option<String>,
     name: SharedString,
     kind: SharedString,
 }
 
 impl Row {
-    fn new(pick: &Pick) -> Self {
+    fn new(pick: &Pick, picture: Option<String>) -> Self {
         let kind = if pick.is_artist() { "Artist" } else { "Song" };
         Self {
+            artist: pick.is_artist(),
+            picture,
             name: pick.label.clone().into(),
             kind: match &pick.by {
                 Some(by) => format!("{kind} · {by}").into(),
@@ -131,8 +168,9 @@ impl Row {
 }
 
 impl Words for Row {
+    /// A picture that arrives late does not bring the words again.
     fn like(&self, old: &Self) -> bool {
-        self == old
+        (&self.name, &self.kind) == (&old.name, &old.kind)
     }
 }
 
@@ -171,6 +209,12 @@ pub(super) struct Pane {
     /// or of the light that passes while there are none.
     colours: Option<Colours>,
     strips: Parts<Cut>,
+    photos: Photos,
+    /// The photographs by the artist's id, and those asked for a second time.
+    faces: HashMap<String, Face>,
+    asked_again: HashSet<String>,
+    /// The leading photograph arrived after the card was drawn.
+    late: bool,
     soft: Option<(poster::Scene, Arc<RenderImage>)>,
     light: Option<Arc<RenderImage>>,
     /// The picks as the list shows them.
@@ -211,6 +255,7 @@ impl Pane {
             cx.observe_in(&state, window, |this, _, window, cx| {
                 if this.current_scope(cx).is_some() {
                     this.listen(window, cx);
+                    this.look(cx);
                 }
             }),
             // Return goes on to the words, and from them adds the pick.
@@ -259,6 +304,10 @@ impl Pane {
             shown: None,
             colours: None,
             strips: Parts::new(motion::CARD_RISE),
+            photos: Photos::default(),
+            faces: HashMap::new(),
+            asked_again: HashSet::new(),
+            late: false,
             soft: None,
             light: None,
             rows: Parts::new(motion::LIST_RISE),
@@ -387,6 +436,7 @@ impl Pane {
         if self.draft.restrict(current) {
             self.forget_image();
             self.clear(cx);
+            self.faces.clear();
             for field in [&self.link, &self.label] {
                 field.update(cx, |field, cx| field.set_text("", cx));
             }
@@ -461,6 +511,7 @@ impl Pane {
         self.colours = None;
         let strips = std::mem::replace(&mut self.strips, Parts::new(motion::CARD_RISE));
         let mut pictures = strip_pictures(strips.into_all());
+        pictures.extend(std::mem::take(&mut self.photos).into_all());
         pictures.extend(self.shown.take());
         pictures.extend(self.soft.take().map(|soft| soft.1));
         pictures.extend(self.light.take());
@@ -477,10 +528,94 @@ impl Pane {
         }
     }
 
+    /// The artist whose photograph is on the card, whether they are a pick or it is their song.
+    fn lead(&self, current: Option<Uuid>) -> Option<&str> {
+        self.draft.picks(current).first()?.portrait()
+    }
+
+    /// Asks for the pictures that the picks have by now: an artist's own, and the photograph of
+    /// whoever leads the card. The card never waits for them.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let current = scope(self.state.read(cx));
+        let lead = self.lead(current).map(str::to_owned);
+        let picks = self.draft.picks(current).iter();
+        let artists = picks.filter(|pick| pick.is_artist());
+        let wanted: Vec<_> = artists
+            .filter_map(|pick| pick.portrait().map(str::to_owned))
+            .chain(lead.clone())
+            .collect();
+        for id in wanted {
+            let known = self.state.read(cx).portrait(&id).cloned();
+            match known {
+                None => self.state.update(cx, |state, cx| {
+                    state.read_portrait(&id);
+                    cx.notify();
+                }),
+                Some(Portrait::Failed) => self.look_again(id, cx),
+                Some(Portrait::Known(header)) if lead.as_ref() == Some(&id) => {
+                    if !self.faces.contains_key(&id) {
+                        self.fetch_face(id, crate::hero::portrait(&header), cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn look_again(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.asked_again.insert(id.clone()) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AGAIN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.faces.remove(&id);
+                this.state.update(cx, |state, cx| {
+                    state.read_portrait(&id);
+                    cx.notify();
+                });
+                this.look(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_face(&mut self, id: String, url: Option<String>, cx: &mut Context<Self>) {
+        let Some(url) = url else {
+            self.faces.insert(id, Face::Missing);
+            return;
+        };
+        self.faces.insert(id.clone(), Face::Loading);
+        let client = cx.http_client();
+        let job = cx.background_executor().spawn(fetch(client, url));
+        cx.spawn(async move |this, cx| {
+            let photo = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if !matches!(this.faces.get(&id), Some(Face::Loading)) {
+                    return;
+                }
+                let current = scope(this.state.read(cx));
+                this.late |= photo.is_some() && this.lead(current) == Some(&id);
+                match photo {
+                    Some(photo) => {
+                        this.faces.insert(id, Face::Ready(Arc::new(photo)));
+                    }
+                    None => {
+                        this.faces.insert(id.clone(), Face::Missing);
+                        this.look_again(id, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Previews the draft as it now is: its text at once, and its picture as soon as it is drawn.
     /// Its colours are known before that, and turn at once.
     fn draw(&mut self, owner: Uuid, window: &Window, cx: &mut Context<Self>) {
         self.forget_image();
+        self.late = false;
         self.status = "";
         self.draft.show_preview(Some(owner));
         let theme = cx.global::<Theme>();
@@ -488,9 +623,9 @@ impl Pane {
         let now = Instant::now();
         let picks = self.draft.picks(Some(owner)).iter();
         let links: Vec<_> = picks.map(|pick| pick.link.clone()).collect();
-        let ends = |key: &str| !links.is_empty() && [HEAD, FOOT].contains(&key);
+        let foot = |key: &str| !links.is_empty() && key == FOOT;
         self.strips
-            .keep(|key| links.iter().any(|link| link == key) || ends(key), now);
+            .keep(|key| links.iter().any(|link| link == key) || foot(key), now);
         let Some(labels) = self.draft.preview_lines(Some(owner)) else {
             self.show(None, cx);
             if let Some(colours) = &mut self.colours {
@@ -498,7 +633,17 @@ impl Pane {
             }
             return;
         };
-        let paints = poster::paints(&labels);
+        let lead = self.lead(Some(owner)).unwrap_or_default().to_owned();
+        let photo = match self.faces.get(&lead) {
+            Some(Face::Ready(photo)) => Some(photo.clone()),
+            _ => None,
+        };
+        let paints = match &photo {
+            Some(photo) => photo.paints(),
+            None => poster::paints(&labels),
+        };
+        // Under a photograph nobody sees them stir.
+        let stirs = stirs && !photo.as_ref().is_some_and(|photo| photo.sharp);
         self.colours
             .get_or_insert_with(|| Colours::new(paints, now))
             .turn(paints, stirs, now);
@@ -507,7 +652,7 @@ impl Pane {
         let across = (f32::from(CARD) * window.scale_factor()).round() as u32;
         let job = cx
             .background_executor()
-            .spawn(async move { poster::render(&labels, across, moves) });
+            .spawn(async move { poster::render(&labels, photo.as_deref(), across, moves) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -520,6 +665,15 @@ impl Pane {
                     Some(poster) => {
                         this.show(Some(poster.preview.clone()), cx);
                         this.place(links, std::mem::take(&mut poster.strips), cx);
+                        let now = Instant::now();
+                        match poster.behind.take() {
+                            Some((top, picture)) => {
+                                for old in this.photos.show(&lead, top, picture, now) {
+                                    cx.drop_image(old, None);
+                                }
+                            }
+                            None => this.photos.leave(now),
+                        }
                     }
                     None => {
                         this.clear(cx);
@@ -531,23 +685,22 @@ impl Pane {
             });
         })
         .detach();
+        self.look(cx);
     }
 
-    /// The new card's words, each going where it now belongs: the head, the picks and the foot.
+    /// The new card's words, each going where it now belongs: the picks and the foot.
     fn place(&mut self, links: Vec<String>, strips: Vec<poster::Strip>, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let last = links.len() + 1;
-        let keys = std::iter::once(HEAD.into())
-            .chain(links)
-            .chain([FOOT.into()]);
+        let last = links.len().saturating_sub(1);
+        let keys = links.into_iter().chain([FOOT.into()]);
         let next = keys
             .zip(strips)
             .map(|(key, strip)| (key, strip.top, Cut::new(strip)))
             .map(|(key, top, cut)| (key, cut, top))
             .collect();
         let filled = self.filled;
-        // The head comes with the first pick, and the foot with the last.
-        let wait = |at: usize| motion::wait(filled, at.min(last - 1).saturating_sub(1), now);
+        // The foot comes with the last pick.
+        let wait = |at: usize| motion::wait(filled, at.min(last), now);
         self.strips.rise = motion::rise(motion::CARD_RISE, filled, now);
         for picture in strip_pictures(self.strips.arrange(next, wait, now)) {
             cx.drop_image(picture, None);
@@ -625,7 +778,7 @@ impl Pane {
                 }
                 this.status = result
                     .err()
-                    .unwrap_or("Image saved. It holds only the names you see on it.");
+                    .unwrap_or("Image saved. It holds only what you see on it.");
                 cx.notify();
             });
         })
@@ -675,6 +828,26 @@ fn soft(picture: Arc<RenderImage>) -> impl IntoElement {
     .size_full()
 }
 
+/// The photograph over all of the sheet, a little nearer than it will rest.
+fn settling(picture: Arc<RenderImage>, near: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (width, height) = (bounds.size.width, bounds.size.height);
+            // About where a face is.
+            let more = near - 1.;
+            let origin = point(
+                bounds.origin.x - width * (more * 0.5),
+                bounds.origin.y - height * (more * 0.3),
+            );
+            let whole = Bounds::new(origin, size(width * near, height * near));
+            let corners = Corners::all(Radius::COVER);
+            let _ = window.paint_image(bounds, whole, corners, picture, 0, false);
+        },
+    )
+    .size_full()
+}
+
 /// How the card is drawn in this frame.
 struct Frame {
     now: Instant,
@@ -696,7 +869,19 @@ impl Pane {
         let now = Instant::now();
         let filled = self.filled;
         let next = picks.iter().enumerate();
-        let next = next.map(|(at, pick)| (pick.link.clone(), Row::new(pick), at as f32));
+        let picture = |pick: &Pick| {
+            if !pick.is_artist() {
+                return pick.cover.clone();
+            }
+            match self.state.read(cx).portrait(pick.portrait()?) {
+                Some(Portrait::Known(header)) => crate::hero::portrait(header),
+                _ => None,
+            }
+        };
+        let next = next.map(|(at, pick)| {
+            let row = Row::new(pick, picture(pick));
+            (pick.link.clone(), row, at as f32)
+        });
         let wait = |at| motion::wait(filled, at, now);
         self.rows.rise = motion::rise(motion::LIST_RISE, filled, now);
         self.rows.arrange(next.collect(), wait, now);
@@ -711,25 +896,32 @@ impl Pane {
             for part in self.strips.here_mut() {
                 part.settle();
             }
+            self.photos.settle();
             if let Some(colours) = &mut self.colours {
                 colours.settle();
             }
         }
         unseen.extend(self.strips.sweep(now));
+        let covered = self.photos.covers(now);
         if self.colours.as_ref().is_some_and(|it| it.is_shut(now)) {
             self.clear(cx);
         }
         let colours = self.colours.as_ref();
         let strips = self.strips.moves(now) || self.strips.here().iter().any(|p| p.what.moves(now));
-        let moves = strips || colours.is_some_and(|colours| colours.moves(now));
-        let stirs = colours.is_some_and(|colours| colours.stirs(now));
+        let moves = strips
+            || self.photos.moves(now)
+            || !covered && colours.is_some_and(|colours| colours.moves(now));
+        let stirs = !covered && colours.is_some_and(|colours| colours.stirs(now));
         let rests = self.shown.is_some() && (still || !moves && !stirs && self.poster.is_some());
         // Without motion nothing takes the sheet's place before the picture itself.
         let colours = colours.filter(|_| !still || self.shown.is_some());
         let open = colours.map_or(0., |colours| colours.open(now));
 
-        let scene = colours.filter(|_| !rests).map(|colours| colours.scene(now));
+        let scene = colours
+            .filter(|_| !rests && !(covered && open == 1.))
+            .map(|colours| colours.scene(now));
         let mut dropped = strip_pictures(unseen);
+        dropped.extend(self.photos.sweep(now));
         if self.soft.as_ref().map(|soft| soft.0) != scene {
             dropped.extend(self.soft.take().map(|soft| soft.1));
             self.soft = scene.map(|scene| (scene, poster::field(&scene)));
@@ -856,6 +1048,9 @@ impl Pane {
             Some(picture) => sheet.child(img(picture).size_full().rounded(Radius::COVER)),
             None => sheet
                 .children(self.soft.as_ref().map(|(_, picture)| soft(picture.clone())))
+                .children(self.photos.seen(frame.now).map(|(picture, shown, near)| {
+                    whole().opacity(shown * open).child(settling(picture, near))
+                }))
                 .children(self.moving_words(width, frame.now)),
         };
         if text.is_none() || self.colours.is_none() {
@@ -894,7 +1089,7 @@ impl Pane {
                     .answer("Saved", self.done == Some(Form::Image))
                     .disabled(self.poster.is_none() || self.saving)
                     .on_click(cx.listener(|pane, _, _, cx| pane.save_image(cx))),
-                "Holds only the names. The links are left out.",
+                "Holds what you see on it. The links are left out.",
             ),
             Form::Text => (
                 Button::new("taste-card-copy", "Copy Text")
@@ -1055,12 +1250,23 @@ impl Pane {
                 .right_0()
                 .h(Size::ROW_HEIGHT)
                 .flex()
-                .flex_col()
-                .justify_center()
-                .gap(Space::S)
+                .items_center()
+                .gap(Space::M)
                 .opacity(shown * faint)
-                .child(bar(width, 9., light))
-                .child(bar(width * 0.55, 7., light))
+                .child(
+                    bar(40., 40., light)
+                        .flex_none()
+                        // Artists come before songs.
+                        .when(at > 1, |tile| tile.rounded(Radius::ROW_ARTWORK)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(Space::S)
+                        .child(bar(width, 9., light))
+                        .child(bar(width * 0.55, 7., light)),
+                )
         };
         (count..FILLED_TO).map(place).collect()
     }
@@ -1082,11 +1288,10 @@ impl Pane {
         let waits = if reading { 1. } else { 0. };
         let waits = follow("taste-waits", waits, Motion::Backdrop, window, cx);
         let label = theme.text(TextRole::Body);
-        let words = |row: &Row, pose: Pose| {
+        let names = |row: &Row| {
             div()
-                .relative()
-                .top(px(pose.lift))
-                .opacity(pose.shown.clamp(0., 1.))
+                .flex_1()
+                .min_w_0()
                 .child(
                     div()
                         .truncate()
@@ -1095,6 +1300,44 @@ impl Pane {
                         .child(row.name.clone()),
                 )
                 .child(quiet(theme, row.kind.clone()).truncate())
+        };
+        let scale = window.scale_factor();
+        let art = |row: &Row| {
+            let edge = Size::ROW_ARTWORK;
+            let radius = match row.artist {
+                true => edge / 2.,
+                false => Radius::ROW_ARTWORK,
+            };
+            // What a pick is still shows where there is no picture of it.
+            let Some(url) = row.picture.as_deref() else {
+                let glyph = match row.artist {
+                    true => Icon::Artists,
+                    false => Icon::Playlist,
+                };
+                return div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(edge)
+                    .rounded(radius)
+                    .bg(theme.colors.fill)
+                    .child(icon(glyph).text_color(theme.colors.text_secondary))
+                    .into_any_element();
+            };
+            let art = crate::page::cover(Some(url), edge, scale);
+            picture(art, (edge, edge), radius, theme)
+        };
+        let words = |row: &Row, pose: Pose| {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(Space::M)
+                .child(art(row))
+                .child(names(row))
+                .top(px(pose.lift))
+                .opacity(pose.shown.clamp(0., 1.))
         };
         let gone = self.rows.gone().iter().map(|part: &Part<Row>| {
             let pose = part.pose(frame.now);
@@ -1113,7 +1356,7 @@ impl Pane {
         let here = self.rows.here().iter().zip(picks).enumerate();
         let here = here.map(|(index, (part, pick))| {
             let (link, other) = (pick.link.clone(), pick.link.clone());
-            let (pose, Row { name, kind }) = (part.pose(frame.now), &part.what);
+            let (pose, Row { name, kind, .. }) = (part.pose(frame.now), &part.what);
             div()
                 .id(("taste-pick", index))
                 .role(Role::ListItem)
@@ -1215,6 +1458,12 @@ impl Pane {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        if self.late && !self.saving {
+            // One that is being saved stays as it was chosen until that is done.
+            if let Some(owner) = self.current_scope(cx) {
+                self.draw(owner, window, cx);
+            }
+        }
         let current = scope(self.state.read(cx));
         let narrow = window.viewport_size().width < Size::NARROW_BELOW;
         let head = div().flex().flex_col().gap(Space::XS).child(Heading::new(

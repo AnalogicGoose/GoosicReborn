@@ -16,6 +16,10 @@ pub struct Pick {
     pub by: Option<String>,
     /// The listener added it and worded it. Goosic offers to swap only what it found itself.
     pub own: bool,
+    /// A song's cover, as the catalog gave it, for its row in the list.
+    pub cover: Option<String>,
+    /// The id of the artist whose song it is.
+    pub artist: Option<String>,
 }
 
 /// A pick as the picture shows it, without its link.
@@ -28,7 +32,16 @@ pub struct Line {
 impl Pick {
     /// What the link points to, which its canonical shape already says.
     pub fn is_artist(&self) -> bool {
-        self.link.contains("/browse/")
+        self.artist_link().is_some()
+    }
+
+    fn artist_link(&self) -> Option<&str> {
+        self.link.rsplit_once("/browse/").map(|(_, id)| id)
+    }
+
+    /// The artist whose picture goes with this pick: itself, or whoever's song it is.
+    pub fn portrait(&self) -> Option<&str> {
+        self.artist_link().or(self.artist.as_deref())
     }
 }
 
@@ -95,6 +108,8 @@ impl Card {
             label: label.into(),
             by: None,
             own: true,
+            cover: None,
+            artist: None,
         };
         if let Some(old) = self.picks.iter_mut().find(|old| old.link == pick.link) {
             *old = pick;
@@ -112,7 +127,7 @@ impl Card {
     fn holds(&self, link: &str) -> bool {
         self.picks.iter().any(|pick| pick.link == link)
     }
-    /// The exact, plain-text preview: names and links, with no account, dates or artwork.
+    /// The exact, plain-text preview: names and links, with no account, dates or pictures.
     pub fn preview(&self) -> Option<String> {
         if self.picks.is_empty() {
             return None;
@@ -296,12 +311,26 @@ mod tests {
             label: format!("Found {id}"),
             by: (!artist).then(|| "Someone".into()),
             own: false,
+            cover: None,
+            artist: (!artist).then(|| "UCsomeone".into()),
         }
     }
 
     fn labels(draft: &Draft, current: Option<uuid::Uuid>) -> Vec<&str> {
         let picks = draft.picks(current).iter();
         picks.map(|pick| pick.label.as_str()).collect()
+    }
+
+    #[test]
+    fn an_artist_and_a_song_lead_to_whose_picture_goes_with_them() {
+        let own = |link: &str| {
+            let mut card = Card::default();
+            card.keep(link, "Ours").unwrap();
+            card.picks()[0].portrait().map(str::to_owned)
+        };
+        assert_eq!(own(ARTIST).as_deref(), ARTIST.rsplit('/').next());
+        assert_eq!(own(SONG), None, "a link to a song doesn't say whose it is");
+        assert_eq!(found(3, false).portrait(), Some("UCsomeone"));
     }
 
     #[test]

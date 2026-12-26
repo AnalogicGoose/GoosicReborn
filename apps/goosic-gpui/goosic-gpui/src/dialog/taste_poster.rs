@@ -1,9 +1,11 @@
-//! The card as a picture: an opaque PNG of the names the listener saw, never a URL, cover or
-//! account field.
+//! The card as a picture: an opaque PNG of the photograph and the names the listener saw, never a
+//! URL or account field.
 //!
-//! It is set like a sleeve and like the full player's lyrics: large white words, low on a soft
-//! field of colour, with nothing between them. The colours come from the labels themselves, so
-//! the same picks always make the same card.
+//! The first pick leads it: the artist's photograph across the card, melting into a colour of its
+//! own, with their name large where it does and the other picks quietly under it. Without a
+//! photograph the same words are on a soft field of colour, whose colours come from the labels
+//! themselves, so the same picks always make the same card.
+use super::photo::Photo;
 use crate::fonts::PosterFonts;
 use goosic_shell_support::taste_card::Line;
 use gpui::{
@@ -25,36 +27,59 @@ pub(super) const WIDTH: u32 = 1080;
 pub(super) const HEIGHT: u32 = 1350;
 pub(super) const MARGIN: f32 = 88.;
 const FAMILY: &str = "IBM Plex Sans, sans-serif";
-/// The largest that fits is used, so one pick fills the card and eight long ones still fit whole.
-const SIZES: [f32; 14] = [
-    104., 92., 82., 74., 66., 59., 52., 46., 41., 36., 32., 28., 24., 21.,
+/// How large the first pick is set, which leads the card, and the others under it. The largest
+/// that fits is used, so eight long ones still fit whole. The first of these is for one alone.
+const SIZES: [(f32, f32); 15] = [
+    (160., 42.),
+    (132., 42.),
+    (120., 42.),
+    (108., 41.),
+    (98., 40.),
+    (88., 38.),
+    (78., 36.),
+    (70., 34.),
+    (62., 32.),
+    (54., 30.),
+    (46., 28.),
+    (40., 26.),
+    (34., 24.),
+    (28., 21.),
+    (24., 19.),
 ];
 /// From here down a word wider than the card is broken; above, the words get smaller instead.
 const BREAKS_WORDS_FROM: f32 = 46.;
 const LINE: f32 = 1.14;
-/// Whose song it is, under its title: this part of the title's size, and never too small to read.
-const BY: f32 = 0.52;
-const BY_LEAST: f32 = 20.;
-const BETWEEN: f32 = 0.42;
-/// How large the words at the head and the foot are.
-const ENDS: f32 = 34.;
-/// The room for the picks: under the mark, and over the foot with a line for the card's name.
-const PICKS_TOP: f32 = 190.;
-const PICKS_BOTTOM: f32 = HEIGHT as f32 - 160.;
+/// Large lines stand closer, and so does what follows them.
+const LEAD_LINE: f32 = 1.02;
+const UNDER_LEAD: f32 = 0.2;
+/// Whose song it is, beside its title when both fit on the line: this part of the title's size,
+/// so far from it, and quieter.
+const BY: f32 = 0.86;
+const BESIDE: f32 = 0.4;
+const QUIET: f32 = 0.8;
+const BETWEEN: f32 = 0.3;
+/// How large the words at the foot are.
+const ENDS: f32 = 32.;
+/// The room for the picks, over the foot. Down to a size that is still easy to read they leave
+/// the upper part of the card to the photograph, and smaller only once they fill the card.
+const PICKS_ROOMY: f32 = 560.;
+const ROOMY_FROM: f32 = 32.;
+const PICKS_TOP: f32 = 150.;
+const PICKS_BOTTOM: f32 = HEIGHT as f32 - 154.;
 
-/// Sleeve colours in their order round the wheel, each deep enough that white is at least 4.5 to 1 on it, and so on any mix of
-/// them. They are content, as artwork is, and not a colour of Goosic's own.
+/// Sleeve colours in their order round the wheel, each deep enough that the quieter words are at
+/// least 4.5 to 1 on it, and so on any mix of them. They are content, as artwork is, and not a colour of Goosic's own.
 const COLOURS: [[u8; 3]; 10] = [
-    [0xA6, 0x2B, 0x3A],
-    [0xA3, 0x47, 0x1C],
-    [0x86, 0x62, 0x14],
-    [0x4F, 0x6E, 0x2C],
-    [0x1F, 0x6E, 0x56],
-    [0x15, 0x68, 0x7E],
-    [0x2B, 0x5C, 0xA6],
-    [0x5B, 0x4B, 0xA8],
-    [0x86, 0x3A, 0x86],
-    [0xA4, 0x31, 0x62],
+    [0x97, 0x34, 0x40],
+    [0x8F, 0x48, 0x27],
+    [0x74, 0x58, 0x1F],
+    [0x4C, 0x64, 0x31],
+    [0x28, 0x66, 0x53],
+    [0x22, 0x64, 0x76],
+    [0x36, 0x5E, 0x99],
+    [0x5F, 0x52, 0x9D],
+    [0x81, 0x44, 0x81],
+    [0x98, 0x3C, 0x63],
 ];
 /// Where each colour after the ground lies, and how far it reaches.
 const PLACES: [(f32, f32, f32); 3] = [
@@ -85,7 +110,7 @@ pub(super) struct Scene {
     pub(super) sway: [(f32, f32, f32); 3],
 }
 
-/// One pick's words, or the words at the head or the foot, on nothing. Its measures are the
+/// One pick's words, or the words at the foot, on nothing. Its measures are the
 /// card's own, whatever size it is shown at.
 pub(super) struct Strip {
     pub(super) image: Arc<RenderImage>,
@@ -101,8 +126,10 @@ pub(super) struct Strip {
 }
 
 pub(super) struct Poster {
-    /// The card taken apart for the screen, to be moved: the head, each pick and the foot.
+    /// The card taken apart for the screen, to be moved: each pick and the foot, and the
+    /// photograph as it is under words that begin where it says.
     pub(super) strips: Vec<Strip>,
+    pub(super) behind: Option<(f32, Arc<RenderImage>)>,
     /// The PNG's own pixels, made smaller for the screen.
     pub(super) preview: Arc<RenderImage>,
     pub(super) png: Arc<[u8]>,
@@ -116,8 +143,9 @@ fn escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn by_size(size: f32) -> f32 {
-    (size * BY).max(BY_LEAST)
+/// How large the words are that say whose song the first pick is.
+fn lead_by(size: f32) -> f32 {
+    (size * 0.34).max(20.)
 }
 
 /// The colour a label brings, the same every time and on every system.
@@ -228,17 +256,29 @@ impl Words {
     }
 }
 
-/// A pick set at one size: its lines, and those of whose it is.
-type Set = (Vec<String>, Vec<String>);
+/// The first pick, and then all the others, set at one size: a title's lines and those of whose
+/// it is. One of the others that fits has both on one line.
+struct Set {
+    label: Vec<String>,
+    by: Vec<String>,
+    /// How far along the title's own line the other words begin.
+    beside: Option<f32>,
+}
+
+/// Where one pick is on the card.
+struct Place {
+    top: f32,
+    bottom: f32,
+    font: f32,
+    lines: Vec<String>,
+}
 
 /// The card's colours and its words, each as SVG, and where every pick is.
 struct Design {
     defs: String,
     field: String,
     words: String,
-    font: f32,
-    /// The first and last of each pick's height, and its lines.
-    places: Vec<(f32, f32, Vec<String>)>,
+    places: Vec<Place>,
 }
 
 impl Design {
@@ -270,7 +310,11 @@ const SHEET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1080" hei
 
 /// Names appear only as escaped text nodes. All geometry, paint and asset references
 /// are fixed constants. A long label wraps, and every label is shown whole.
-fn design(labels: &[Line], measure: impl Fn(&str) -> Option<f32>) -> Option<Design> {
+fn design(
+    labels: &[Line],
+    paints: [Paint; 4],
+    measure: impl Fn(&str) -> Option<f32>,
+) -> Option<Design> {
     if !(1..=8).contains(&labels.len()) {
         return None;
     }
@@ -279,38 +323,78 @@ fn design(labels: &[Line], measure: impl Fn(&str) -> Option<f32>) -> Option<Desi
         .iter()
         .map(|line| {
             let by = match &line.by {
-                Some(by) => Some(Words::new(by, &measure)?),
+                Some(by) => Some((Words::new(by, &measure)?, measure(by)?)),
                 None => None,
             };
             Some((Words::new(&line.label, &measure)?, by))
         })
         .collect::<Option<Vec<_>>>()?;
-    let height = |size: f32, picks: &[Set]| {
-        let lines: usize = picks.iter().map(|pick| pick.0.len()).sum();
-        let by: usize = picks.iter().map(|pick| pick.1.len()).sum();
-        size * (LINE * lines as f32 + BETWEEN * (picks.len() - 1) as f32)
-            + by_size(size) * LINE * by as f32
-    };
-    let (font, picks) = SIZES.into_iter().find_map(|size| {
-        let picks = words
-            .iter()
-            .map(|(label, by)| {
-                let label = label.balanced(size, available, &measure)?;
-                let by = match by {
-                    Some(by) => by.balanced(by_size(size), available, &measure)?,
-                    None => Vec::new(),
+    let height = |(lead, size): (f32, f32), picks: &[Set]| {
+        let lines = |lines: &Vec<String>, size: f32| lines.len() as f32 * size * LINE;
+        let whole = |(at, pick): (usize, &Set)| match at {
+            0 => pick.label.len() as f32 * lead * LEAD_LINE + lines(&pick.by, lead_by(lead)),
+            _ => {
+                let gap = if at == 1 {
+                    lead * UNDER_LEAD
+                } else {
+                    size * BETWEEN
                 };
-                Some((label, by))
-            })
-            .collect::<Option<Vec<Set>>>()?;
-        (height(size, &picks) <= PICKS_BOTTOM - PICKS_TOP).then_some((size, picks))
+                let by = if pick.beside.is_some() {
+                    0.
+                } else {
+                    lines(&pick.by, size * BY)
+                };
+                gap + lines(&pick.label, size) + by
+            }
+        };
+        picks.iter().enumerate().map(whole).sum::<f32>()
+    };
+    let set = |sizes: (f32, f32)| {
+        let each = |(at, (label, by)): (usize, &(Words, Option<(Words, f32)>))| {
+            let (size, by_size) = match at {
+                0 => (sizes.0, lead_by(sizes.0)),
+                _ => (sizes.1, sizes.1 * BY),
+            };
+            let label = label.balanced(size, available, &measure)?;
+            let Some((by, width)) = by else {
+                let by = Vec::new();
+                return Some(Set {
+                    label,
+                    by,
+                    beside: None,
+                });
+            };
+            let along = match &label[..] {
+                [line] if at > 0 => Some(measure(line)? * size + size * BESIDE),
+                _ => None,
+            };
+            let beside = along.filter(|along| along + width * by_size <= available);
+            let by = by.balanced(by_size, available, &measure)?;
+            Some(Set { label, by, beside })
+        };
+        words
+            .iter()
+            .enumerate()
+            .map(each)
+            .collect::<Option<Vec<_>>>()
+    };
+    // First as large as leaves the photograph its room, and then as large as the card holds.
+    let alone = labels.len() == 1;
+    let sizes = SIZES.iter().skip(if alone { 0 } else { 1 });
+    let roomy = sizes.clone().filter(|sizes| sizes.1 >= ROOMY_FROM);
+    let tries = roomy
+        .map(|sizes| (sizes, PICKS_ROOMY))
+        .chain(sizes.map(|sizes| (sizes, PICKS_TOP)));
+    let (sizes, picks) = tries.into_iter().find_map(|(sizes, top)| {
+        let picks = set(*sizes)?;
+        (height(*sizes, &picks) <= PICKS_BOTTOM - top).then_some((*sizes, picks))
     })?;
 
-    let hex = |at: usize| {
-        let [r, g, b] = COLOURS[at];
+    let hex = |paint: Paint| {
+        let [r, g, b] = paint.map(|tone| tone.round() as u8);
         format!("#{r:02x}{g:02x}{b:02x}")
     };
-    let [ground, over @ ..] = palette(labels);
+    let [ground, over @ ..] = paints;
     let mut defs = String::new();
     for (index, (at, (x, y, reach))) in over.into_iter().zip(PLACES).enumerate() {
         let paint = hex(at);
@@ -337,38 +421,67 @@ fn design(labels: &[Line], measure: impl Fn(&str) -> Option<f32>) -> Option<Desi
             r##"<rect width="{WIDTH}" height="{HEIGHT}" fill="url(#c{index})"/>"##
         );
     }
-    // Goosic's play mark and name at the head, the card's own name at its foot.
+    // Goosic's play mark and name, and the card's own, are at the foot, so that nothing is on
+    // the photograph.
     let foot = HEIGHT as f32 - MARGIN;
+    let (left, right) = (MARGIN + 38., WIDTH as f32 - MARGIN);
     let mut svg = format!(
-        r##"<g fill="#fff" font-family="{FAMILY}"><path d="M92 92v32l28-16z" stroke="#fff" stroke-width="8" stroke-linejoin="round"/><text x="140" y="120" font-size="{ENDS}" font-weight="700">Goosic</text><text x="{MARGIN}" y="{foot}" font-size="{ENDS}" font-weight="500">My Taste Card</text>"##
+        r##"<g fill="#fff" font-family="{FAMILY}"><path d="M92 1239v20l18-10z" stroke="#fff" stroke-width="6" stroke-linejoin="round"/><text x="{left}" y="{foot}" font-size="{ENDS}" font-weight="700">Goosic</text><text x="{right}" y="{foot}" text-anchor="end" font-size="{ENDS}" font-weight="500" fill-opacity="{QUIET}">My Taste Card</text>"##
     );
-    let mut y = PICKS_BOTTOM - height(font, &picks);
+    let mut y = PICKS_BOTTOM - height(sizes, &picks);
     let mut places = Vec::new();
-    for (label, by) in picks {
+    for (at, pick) in picks.into_iter().enumerate() {
+        let (font, line, by) = match at {
+            0 => (sizes.0, LEAD_LINE, lead_by(sizes.0)),
+            _ => (sizes.1, LINE, sizes.1 * BY),
+        };
+        y += match at {
+            0 => 0.,
+            1 => sizes.0 * UNDER_LEAD,
+            _ => sizes.1 * BETWEEN,
+        };
         let top = y;
-        let mut words = Vec::new();
-        for (lines, size, weight) in [(label, font, 700), (by, by_size(font), 500)] {
-            for line in lines {
-                // The line's own box, with the letters set in its middle.
-                let _ = write!(
-                    svg,
-                    r##"<text x="{MARGIN}" y="{:.1}" font-size="{size}" font-weight="{weight}">{}</text>"##,
-                    y + size * 0.92,
-                    escape(&line)
-                );
-                y += size * LINE;
-                words.push(line);
+        // Large letters stand a little further in than small ones on the same margin.
+        let x = MARGIN - font * 0.04;
+        let mut text = |x: f32, y: f32, size: f32, (weight, light): (u32, f32), words: &str| {
+            let _ = write!(
+                svg,
+                r##"<text x="{x:.1}" y="{y:.1}" font-size="{size:.1}" font-weight="{weight}" fill-opacity="{light}">{}</text>"##,
+                escape(words)
+            );
+        };
+        let mut lines = Vec::new();
+        for words in pick.label {
+            // The line's own box, with the letters set in its middle.
+            text(x, y + font * (line - 0.22), font, (700, 1.), &words);
+            y += font * line;
+            lines.push(words);
+        }
+        for words in pick.by {
+            match pick.beside {
+                Some(along) => {
+                    text(x + along, y - font * 0.22, by, (500, QUIET), &words);
+                    lines.push(format!("· {words}"));
+                }
+                None => {
+                    text(MARGIN, y + by * (LINE - 0.22), by, (500, QUIET), &words);
+                    y += by * LINE;
+                    lines.push(words);
+                }
             }
         }
-        places.push((top, y, words));
-        y += font * BETWEEN;
+        places.push(Place {
+            top,
+            bottom: y,
+            font,
+            lines,
+        });
     }
     svg.push_str("</g>");
     Some(Design {
         defs,
         field,
         words: svg,
-        font,
         places,
     })
 }
@@ -380,9 +493,14 @@ fn spoken(line: &Line) -> String {
     }
 }
 
-/// Draws the card, and its preview `across` device pixels wide. The words are drawn once more by
-/// themselves when it `moves`.
-pub(super) fn render(labels: &[Line], across: u32, moves: bool) -> Option<Poster> {
+/// Draws the card, and its preview `across` device pixels wide. The words, and what is behind
+/// them, are given once more by themselves when it `moves`.
+pub(super) fn render(
+    labels: &[Line],
+    photo: Option<&Photo>,
+    across: u32,
+    moves: bool,
+) -> Option<Poster> {
     const MEASURED_AT: f32 = 100.;
     let renderer = &*RENDERER;
     let font = SvgTextFont {
@@ -391,7 +509,8 @@ pub(super) fn render(labels: &[Line], across: u32, moves: bool) -> Option<Poster
         weight: "700",
         style: "normal",
     };
-    let design = design(labels, |text| {
+    let colours = photo.map_or_else(|| paints(labels), Photo::paints);
+    let design = design(labels, colours, |text| {
         let width = renderer.measure_text_width(text, &font).ok()?;
         Some(width / MEASURED_AT)
     })?;
@@ -403,11 +522,20 @@ pub(super) fn render(labels: &[Line], across: u32, moves: bool) -> Option<Poster
         let tree = renderer.parse_svg(svg.as_bytes()).ok()?;
         renderer.render_parsed(&tree, whole).ok()
     };
-    let frame = draw(design.svg())?;
+    let photo = photo.filter(|photo| photo.sharp);
+    let words = match moves || photo.is_some() {
+        true => Some(draw(design.words_alone())?),
+        false => None,
+    };
+    let top = design.places.first()?.top;
+    let behind = photo.map(|photo| photo.behind(top));
     // The entire canvas is opaque. The PNG is these pixels as RGB, and the preview is the same
     // pixels again, made smaller; no embedded text, external graphics, EXIF, profile or
     // identifying fields.
-    let bgra = frame.as_bytes(0)?;
+    let bgra = match (&behind, &words) {
+        (Some(behind), Some(words)) => over(behind, words.as_bytes(0)?),
+        _ => draw(design.svg())?.as_bytes(0)?.to_vec(),
+    };
     if bgra.len() != WIDTH as usize * HEIGHT as usize * 4 {
         return None;
     }
@@ -419,19 +547,40 @@ pub(super) fn render(labels: &[Line], across: u32, moves: bool) -> Option<Poster
     PngEncoder::new(&mut png)
         .write_image(&rgb, WIDTH, HEIGHT, ExtendedColorType::Rgb8)
         .ok()?;
-    let strips = match moves.then(|| draw(design.words_alone())).flatten() {
+    let strips = match words.filter(|_| moves) {
         Some(words) => strips(words.as_bytes(0)?, &design, across)?,
         None => Vec::new(),
     };
+    let behind = match behind.filter(|_| moves) {
+        Some(behind) => Some((top, preview(&behind, across)?)),
+        None => None,
+    };
+    let names = labels.iter().map(spoken).collect::<Vec<_>>().join("; ");
+    let shows = if photo.is_some() {
+        "a photo of the artist, "
+    } else {
+        ""
+    };
     Some(Poster {
         strips,
-        preview: preview(bgra, across)?,
+        behind,
+        preview: preview(&bgra, across)?,
         png: png.into(),
-        alt: format!(
-            "Taste Card image: {}",
-            labels.iter().map(spoken).collect::<Vec<_>>().join("; ")
-        ),
+        alt: format!("Taste Card image: {shows}{names}"),
     })
+}
+
+/// White letters, as opaque as they are, over an opaque picture.
+fn over(picture: &[u8], letters: &[u8]) -> Vec<u8> {
+    let pixels = picture.as_chunks::<4>().0.iter();
+    pixels
+        .zip(letters.as_chunks::<4>().0)
+        .flat_map(|(under, letter)| {
+            let part = u32::from(letter[3]);
+            let tone = |tone: u8| ((u32::from(tone) * (255 - part) + 255 * part + 127) / 255) as u8;
+            [tone(under[0]), tone(under[1]), tone(under[2]), 255]
+        })
+        .collect()
 }
 
 /// Drawn at the size it is shown. GPUI samples a picture once a pixel, so letters from one three
@@ -461,16 +610,18 @@ fn strips(bgra: &[u8], design: &Design, across: u32) -> Option<Vec<Strip>> {
     let small = image::imageops::resize(&letters, across, down, filter);
 
     // Half the space between two picks belongs to each.
-    let margin = design.font * BETWEEN / 2.;
-    let (first, last) = (design.places.first()?.0, design.places.last()?.1);
-    let ends = |name: &str| (vec![name.to_owned()], ENDS);
-    let mut cuts = vec![(0., 0., first - margin, ends("head"))];
-    for (top, bottom, lines) in &design.places {
-        let words = (lines.clone(), design.font);
-        cuts.push((*top, top - margin, bottom + margin, words));
-    }
+    let places = &design.places;
     let foot = HEIGHT as f32;
-    cuts.push((foot, last + margin, foot, ends("foot")));
+    let ends = PICKS_BOTTOM + 8.;
+    let mut cuts = Vec::new();
+    for (at, place) in places.iter().enumerate() {
+        let above = at.checked_sub(1).map(|above| places[above].bottom);
+        let from = above.map_or(place.top - 20., |above| (above + place.top) / 2.);
+        let below = places.get(at + 1).map(|below| below.top);
+        let to = below.map_or(ends, |below| (below + place.bottom) / 2.);
+        cuts.push((place.top, from, to, (place.lines.clone(), place.font)));
+    }
+    cuts.push((foot, ends, foot, (vec!["foot".to_owned()], ENDS)));
 
     let unit = down as f32 / HEIGHT as f32;
     let row = |at: f32| ((at * unit).round() as u32).min(down);
@@ -607,11 +758,12 @@ pub(super) fn save_new(path: &Path, png: &[u8]) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::photo::{luminance, tests::photo};
     use super::*;
 
     /// The whole card as SVG.
     fn design(labels: &[Line], measure: impl Fn(&str) -> Option<f32>) -> Option<String> {
-        super::design(labels, measure).map(|design| design.svg())
+        super::design(labels, paints(labels), measure).map(|design| design.svg())
     }
 
     /// Every character two thirds as wide as the letters are high.
@@ -630,7 +782,9 @@ mod tests {
     /// The words of each line, and how large they are.
     fn lines(svg: &str) -> Vec<(String, f32)> {
         svg.split("<text ")
-            .skip(3)
+            .skip(1)
+            // The two at the foot come first.
+            .skip(2)
             .map(|line| {
                 let size = line.split("font-size=\"").nth(1).unwrap();
                 let size = size.split('"').next().unwrap().parse().unwrap();
@@ -690,20 +844,33 @@ mod tests {
         let size = |count| {
             lines(&design(&cards(&["Morning air by the lake"; 8][..count]), plain).unwrap())[0].1
         };
-        assert_eq!(size(1), SIZES[0]);
+        assert_eq!(size(1), 160.);
         assert!(size(4) <= size(1));
         assert!(size(8) < size(4));
     }
 
     #[test]
-    fn whose_song_it_is_stands_smaller_under_its_title_and_fits_with_eight() {
+    fn whose_song_it_is_stands_smaller_with_its_title_and_fits_with_eight() {
         let with = |label: &str, by: &str| Line {
             label: label.into(),
             by: Some(by.into()),
         };
-        let shown = lines(&design(&[with("Morning air", "The Lake")], plain).unwrap());
-        assert_eq!([&shown[0].0, &shown[1].0], ["Morning air", "The Lake"]);
+        let shown = lines(&design(&[with("Morning", "The Lake")], plain).unwrap());
+        assert_eq!([&shown[0].0, &shown[1].0], ["Morning", "The Lake"]);
         assert!(shown[1].1 < shown[0].1 * 0.6);
+        // Under the first pick both are on one line, unless they don't fit it.
+        let rest = |by: &str| {
+            let picks = [with("Lead", "Someone"), with("Morning air", by)];
+            let svg = design(&picks, plain).unwrap();
+            let heights = svg
+                .split(" y=\"")
+                .skip(5)
+                .map(|y| y.split('"').next().unwrap());
+            let heights: Vec<String> = heights.map(str::to_owned).collect();
+            heights[0] == heights[1]
+        };
+        assert!(rest("The Lake"));
+        assert!(!rest("The Lake and everyone who ever sang beside it"));
         let long = with(&"W".repeat(80), &"W".repeat(60));
         let svg = design(&vec![long; 8], |text| {
             Some(text.chars().count() as f32 * 0.93)
@@ -735,18 +902,12 @@ mod tests {
 
     #[test]
     fn white_words_can_be_read_on_every_colour_and_no_card_repeats_one() {
-        let linear = |channel: u8| {
-            let part = f32::from(channel) / 255.;
-            if part <= 0.04045 {
-                part / 12.92
-            } else {
-                ((part + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        for [r, g, b] in COLOURS {
-            let light = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-            let contrast = 1.05 / (light + 0.05);
-            assert!(contrast >= 4.5, "{r:02x}{g:02x}{b:02x} {contrast}");
+        for colour in COLOURS {
+            let ground = colour.map(f32::from);
+            // The quieter words let some of it through.
+            let quiet = ground.map(|tone| tone + (255. - tone) * QUIET);
+            let contrast = (luminance(quiet) + 0.05) / (luminance(ground) + 0.05);
+            assert!(contrast >= 4.5, "{colour:02x?} {contrast}");
         }
         for labels in [
             cards(&["One"]),
@@ -765,7 +926,7 @@ mod tests {
     fn the_preview_is_the_saved_picture() {
         let labels = cards(&["Morning air", "Luz del lago", "Night drive"]);
         // At the card's own size nothing is made smaller, so the two can be held side by side.
-        let whole = render(&labels, WIDTH, false).unwrap();
+        let whole = render(&labels, None, WIDTH, false).unwrap();
         let image = image::load_from_memory_with_format(&whole.png, image::ImageFormat::Png)
             .unwrap()
             .into_rgb8();
@@ -776,10 +937,41 @@ mod tests {
             assert_eq!(rgb.0, [bgra[2], bgra[1], bgra[0]]);
             assert_eq!(bgra[3], 255);
         }
-        let shown = render(&labels, 264, false).unwrap();
+        let shown = render(&labels, None, 264, false).unwrap();
         assert_eq!(shown.png, whole.png);
         let size = shown.preview.size(0);
         assert_eq!((size.width.0, size.height.0), (264, 330));
+    }
+
+    #[test]
+    fn a_photograph_changes_what_is_behind_the_words_and_never_the_words() {
+        let labels = cards(&["Morning air", "Luz del lago", "Night drive"]);
+        let bright = photo((1080, 1080), |x, y| [250, (x / 5) as u8, (y / 5) as u8]);
+        let without = render(&labels, None, 264, true).unwrap();
+        let with = render(&labels, Some(&bright), 264, true).unwrap();
+        assert_ne!(with.png, without.png);
+        assert!(with.alt.contains("photo") && !without.alt.contains("photo"));
+        assert!(without.behind.is_none());
+        let places = |poster: &Poster| -> Vec<_> {
+            let strips = poster.strips.iter();
+            strips.map(|it| (it.top, it.cut, it.height)).collect()
+        };
+        assert_eq!(places(&with), places(&without));
+        // At the top of the picture there is only the photograph.
+        let png = image::load_from_memory(&with.png).unwrap().into_rgb8();
+        for (x, y) in [(10, 10), (540, 150)] {
+            let shown = png.get_pixel(x, y).0;
+            for (tone, was) in shown.iter().zip([250, (x / 5) as u8, (y / 5) as u8]) {
+                assert!(tone.abs_diff(was) <= 1);
+            }
+        }
+        // One too small to show still gives the card its colour.
+        let small = photo((90, 90), |_, _| [20, 160, 60]);
+        let poster = render(&labels, Some(&small), 264, true).unwrap();
+        assert!(poster.behind.is_none() && !poster.alt.contains("photo"));
+        let png = image::load_from_memory(&poster.png).unwrap().into_rgb8();
+        let [r, g, b] = png.get_pixel(540, 675).0;
+        assert!(g > r && g > b);
     }
 
     #[test]
@@ -792,8 +984,8 @@ mod tests {
             with("Morning air", "The Lake"),
             with("Night drive", "Gypsy"),
         ];
-        let poster = render(&labels, 264, true).unwrap();
-        assert_eq!(poster.strips.len(), 4);
+        let poster = render(&labels, None, 264, true).unwrap();
+        assert_eq!(poster.strips.len(), 3);
         let scene = Scene {
             paints: paints(&labels),
             open: 1.,
