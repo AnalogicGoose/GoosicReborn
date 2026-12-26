@@ -304,6 +304,9 @@ pub fn compose(
     scene: Scene,
     (columns, rows): (usize, usize),
 ) -> Vec<u8> {
+    if columns == 0 || rows == 0 {
+        return Vec::new();
+    }
     let (width, height) = (scene.width.max(1.), scene.height.max(1.));
     let longest = width.max(height);
     let (sin, cos) = turn(scene.seconds).sin_cos();
@@ -328,12 +331,20 @@ pub fn compose(
     // A longer gradient should carry colour farther without extending details as streaks.
     let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
+    // Column and row phases are separable. Preserve the original arithmetic order while
+    // avoiding two transcendental calls per output pixel.
+    let columns_phase: Vec<_> = (0..columns)
+        .map(|column| {
+            let x = (column as f64 + 0.5) / columns as f64 * width;
+            (x, (phase * 0.7 + x / reach * 2.).cos())
+        })
+        .collect();
     let mut out = Vec::with_capacity(columns * rows * 4);
     for row in 0..rows {
         let y = (row as f64 + 0.5) / rows as f64 * height;
         let foot = smooth(((scene.controls_y - y) / (0.24 * short)) as f32);
-        for column in 0..columns {
-            let x = (column as f64 + 0.5) / columns as f64 * width;
+        let across_phase = (phase + y / reach * 2.).sin();
+        for &(x, down_phase) in &columns_phase {
             let (mx, my) = (x - width / 2., y - height / 2.);
             let (dx, dy) = (mx - pivot.0, my - pivot.1);
             let turned = (pivot.0 + dx * cos + dy * sin, pivot.1 - dx * sin + dy * cos);
@@ -347,8 +358,8 @@ pub fn compose(
             let kept = (1. - smooth(progress(reach))) * scene.strength as f32;
             // Only stir the continuation. The soft image under the sharp one stays registered.
             let stir = 0.1 * (outside / reach).min(1.);
-            let across = u / wide + stir * (phase + y / reach * 2.).sin();
-            let down = v / tall + stir * (phase * 0.7 + x / reach * 2.).cos();
+            let across = u / wide + stir * across_phase;
+            let down = v / tall + stir * down_phase;
             // Extend the nearest edge instead of reflecting a second copy of a face
             // or a dark rim into the margin.
             let edge = |at: f64| at.clamp(0., 1.) as f32;
@@ -422,6 +433,13 @@ mod tests {
             })
             .collect();
         Texture::new(&pixels, 200, 200).unwrap()
+    }
+
+    #[test]
+    fn empty_fields_have_no_pixels_in_either_orientation() {
+        for dims in [(0, 0), (13, 0), (0, 9)] {
+            assert!(compose(None, None, 0.5, scene(3.), dims).is_empty());
+        }
     }
 
     #[test]
