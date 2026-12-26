@@ -39,6 +39,13 @@ pub fn picture(header: &ArtistHeader) -> Option<(&str, Cut)> {
     banner.or_else(|| header.portrait.as_deref().map(|url| (url, Cut::Circle)))
 }
 
+/// A square picture of the artist: the portrait, or else a square of the banner, which the image
+/// host crops itself, as it cropped the banner. Where it doesn't, whoever draws it has to.
+pub fn portrait(header: &ArtistHeader) -> Option<String> {
+    let banner = || header.banner.as_deref().map(crate::artwork::squared);
+    header.portrait.clone().or_else(banner)
+}
+
 pub fn default_tint() -> Hsla {
     rgb(DEFAULT_TINT).into()
 }
@@ -78,6 +85,21 @@ mod tests {
         assert_eq!(&rgba[..4], [30, 20, 10, 255]);
         assert!(hero::tint(&rgba, width, height).is_some());
         assert_eq!(sampled(&bgra, 40, 40), (Vec::new(), 0, 0));
+    }
+
+    #[test]
+    fn an_artists_square_picture_is_the_portrait_or_a_square_of_the_banner() {
+        let banner = "https://lh3.googleusercontent.com/b=w2880-h1200-p-l90-rj";
+        let mut header = ArtistHeader::default();
+        assert_eq!(portrait(&header), None);
+        header.banner = Some(banner.into());
+        assert_eq!(
+            portrait(&header).unwrap(),
+            "https://lh3.googleusercontent.com/b=w1080-h1080-p-l90-rj"
+        );
+        let own = "https://lh3.googleusercontent.com/p=w1080-h1080-p-l90-rj";
+        header.portrait = Some(own.into());
+        assert_eq!(portrait(&header).unwrap(), own);
     }
 
     #[test]

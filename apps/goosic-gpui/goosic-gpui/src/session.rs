@@ -23,6 +23,7 @@ use gpui::{
 use goosic_gpui_kit::{tokens, Size, Space};
 
 use crate::discord::Presence;
+use crate::listening_room::ListeningRoom;
 use crate::mini_player::MiniPlayer;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
@@ -61,7 +62,9 @@ pub struct Session {
     pub state: Entity<ShellState>,
     pub player: Entity<Player>,
     discord: Presence,
-    queue_saved: (u64, Option<u64>),
+    on_air: crate::on_air::Output,
+    on_air_account: Option<uuid::Uuid>,
+    queue_saved: Option<(u64, Option<u64>, bool)>,
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,
@@ -69,6 +72,8 @@ pub struct Session {
     asked_of_main: Option<Asked>,
     mini: Option<WindowHandle<MiniPlayer>>,
     mini_opening: bool,
+    listening_room: Option<WindowHandle<ListeningRoom>>,
+    listening_room_opening: bool,
     last_bounds: Option<WindowBounds>,
     quitting: bool,
     demo_started: bool,
@@ -117,7 +122,6 @@ fn keeps_running_on_close(
 }
 
 impl Session {
-    #[cfg(target_os = "macos")]
     pub fn running(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<Running>().map(|running| running.0.clone())
     }
@@ -144,11 +148,13 @@ impl Session {
         #[cfg(not(target_os = "macos"))]
         let (tray_events, mut tray_rx) = mpsc::unbounded();
 
+        let on_air = crate::on_air::Output::start(cx);
         let entity = cx.new(|cx: &mut Context<Self>| {
             let mut subscriptions = vec![
                 cx.observe(&state, |session, _, cx| session.state_changed(cx)),
                 cx.observe(&player, |session, _, cx| {
                     session.tell_discord(cx);
+                    session.refresh_on_air(cx);
                     #[cfg(target_os = "macos")]
                     session.refresh_menu_bar(cx);
                     #[cfg(not(target_os = "macos"))]
@@ -166,6 +172,7 @@ impl Session {
                     }
                 }),
                 cx.on_app_quit(|session, cx| {
+                    session.on_air.finish(cx);
                     session.save_queue(cx);
                     crate::files::finish();
                     #[cfg(not(target_os = "macos"))]
@@ -185,13 +192,17 @@ impl Session {
                 state: state.clone(),
                 player: player.clone(),
                 discord: Presence::default(),
-                queue_saved: (0, None),
+                on_air,
+                on_air_account: None,
+                queue_saved: None,
                 saving: None,
                 main: None,
                 opening_main: false,
                 asked_of_main: None,
                 mini: None,
                 mini_opening: false,
+                listening_room: None,
+                listening_room_opening: false,
                 last_bounds: None,
                 quitting: false,
                 demo_started: false,
@@ -245,10 +256,17 @@ impl Session {
     }
 
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
+        if self
+            .listening_room
+            .is_some_and(|room| room.window_id() == closed)
+        {
+            self.listening_room = None;
+        }
         if self.mini.is_some_and(|mini| mini.window_id() == closed) {
             self.mini = None;
         }
         if self.main.is_some_and(|main| main.window_id() == closed) {
+            crate::backgrounds::Backgrounds::dismiss_open_preview(cx);
             self.main = None;
             #[cfg(target_os = "macos")]
             let keep = false;
@@ -427,9 +445,61 @@ impl Session {
         .detach();
     }
 
+    /// A normal movable window, never an independent player. No monitor selection or
+    /// forced fullscreen until the native multi-monitor behaviour has been verified.
+    pub fn open_listening_room(&mut self, cx: &mut Context<Self>) {
+        let scope = self.state.read(cx).inbox_profile();
+        if let Some(room) = self.listening_room {
+            if room
+                .update(cx, |room, window, cx| {
+                    // Opening again is an explicit choice to show this confirmed profile.
+                    room.present(scope, cx);
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                return;
+            }
+            self.listening_room = None;
+        }
+        if std::mem::replace(&mut self.listening_room_opening, true) {
+            return;
+        }
+        let (state, player) = (self.state.clone(), self.player.clone());
+        let bounds = Bounds::centered(None, size(px(720.), px(560.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Goosic Listening Room".into()),
+                ..Default::default()
+            }),
+            app_id: Some(APP_ID.into()),
+            window_min_size: Some(size(px(360.), px(360.))),
+            ..Default::default()
+        };
+        let opening = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| ListeningRoom::new(state, player, scope, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |session, cx| {
+                session.listening_room_opening = false;
+                match opened {
+                    Ok(room) => session.listening_room = Some(room),
+                    Err(error) => {
+                        log::warn!("the listening room did not open: {error}");
+                        cx.emit(Notice("The listening room didn't open.".into()));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn choose_from_mini(&mut self, choice: Choice, cx: &mut Context<Self>) {
         match choice {
             Choice::ShowMain => self.open_or_focus_main(cx),
+            Choice::ListeningRoom => self.open_listening_room(cx),
             #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.quit(cx),
             Choice::Shortcut(pressed) => {
@@ -549,6 +619,7 @@ impl Session {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_on_air(cx);
         let volume = self
             .state
             .read(cx)
@@ -565,7 +636,26 @@ impl Session {
                 Order::SeekToStart => self.player.update(cx, |player, cx| player.restart(cx)),
                 Order::StopForSleep => self.player.update(cx, |player, cx| player.pause(cx)),
                 Order::Quiet => self.player.update(cx, |player, cx| player.quiet(cx)),
-                Order::Host(command) => self.player.update(cx, |player, _| player.tell(command)),
+                Order::Host(command) => {
+                    // This event is emitted only once removal/renewal of the old profile is
+                    // confirmed. An ordinary account switch must keep its shortcuts.
+                    if let goosic_gpui::web_host::protocol::Command::Erase { webkit_profile_id } =
+                        &command
+                    {
+                        if let Ok(owner) = uuid::Uuid::parse_str(webkit_profile_id) {
+                            if !crate::preferences::Preferences::get(cx)
+                                .sidebar_playlist_pins
+                                .list(owner)
+                                .is_empty()
+                            {
+                                crate::preferences::Preferences::change(cx, |p| {
+                                    p.sidebar_playlist_pins.clear(owner)
+                                });
+                            }
+                        }
+                    }
+                    self.player.update(cx, |player, _| player.tell(command))
+                }
                 Order::Say(text) => cx.emit(Notice(text)),
             }
         }
@@ -600,10 +690,12 @@ impl Session {
         let version = self.state.read(cx).queue_version();
         if version != self.queue_saved {
             self.queue_saved = version;
-            self.saving = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(QUEUE_SETTLES).await;
-                let _ = this.update(cx, |session, cx| session.save_queue(cx));
-            }));
+            self.saving = version.map(|_| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(QUEUE_SETTLES).await;
+                    let _ = this.update(cx, |session, cx| session.save_queue(cx));
+                })
+            });
         }
     }
 
@@ -624,6 +716,44 @@ impl Session {
             duration: player.duration(),
         });
         self.discord.show(playing);
+    }
+
+    /// Session-only permission belongs to the currently confirmed WebView profile, not the
+    /// reusable local account slot. A missing or refreshing scope grants no permission.
+    fn on_air_scope(&self, cx: &App) -> Option<uuid::Uuid> {
+        if self.quitting {
+            return None;
+        }
+        self.state.read(cx).inbox_profile()
+    }
+
+    fn on_air_caption(&self, cx: &App) -> String {
+        self.player.read(cx).on_air_caption(cx)
+    }
+
+    pub fn set_on_air(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let scope = enabled.then(|| self.on_air_scope(cx)).flatten();
+        self.on_air_account = scope;
+        let caption = if scope.is_some() {
+            self.on_air_caption(cx)
+        } else {
+            String::new()
+        };
+        self.on_air.set_enabled(scope.is_some(), caption, cx);
+    }
+
+    fn refresh_on_air(&mut self, cx: &mut Context<Self>) {
+        let scope = self.on_air_scope(cx);
+        let allowed = scope.is_some() && scope == self.on_air_account;
+        if !allowed {
+            self.on_air_account = None;
+        }
+        let caption = if allowed && cx.global::<crate::on_air::View>().enabled {
+            self.on_air_caption(cx)
+        } else {
+            String::new()
+        };
+        self.on_air.sync(allowed, caption, cx);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -820,6 +950,148 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn on_air_follows_accepted_playback_and_does_not_follow_an_account(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        use std::{fs, thread, time::Instant};
+
+        let folder =
+            std::env::temp_dir().join(format!("goosic-session-on-air-{}", uuid::Uuid::new_v4()));
+        let file = folder.join("now-playing.txt");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&file, "Old session").unwrap();
+
+        let session = start(cx);
+        let (state, player) = session.update(cx, |session, cx| {
+            session.on_air = crate::on_air::Output::at(Some(file.clone()), cx);
+            (session.state.clone(), session.player.clone())
+        });
+        let wait_for = |cx: &mut TestAppContext, expected: &str| {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                session.update(cx, |session, cx| session.on_air.drain_reports(cx));
+                let acknowledged = cx.read(|cx| {
+                    let view = cx.global::<crate::on_air::View>();
+                    !view.pending && !view.failed && view.written == expected
+                });
+                if acknowledged && fs::read_to_string(&file).ok().as_deref() == Some(expected) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the output did not reach the requested state"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for(cx, "");
+        state.update(cx, |state, cx| {
+            state.accounts = Some(AccountsSnapshot::default());
+            state.accounts_failed = false;
+            cx.notify();
+        });
+        // Known account metadata alone is not a confirmed WebView scope.
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        state.update(cx, |state, cx| {
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            cx.notify();
+        });
+        let mut track = song("synthetic-id");
+        track.title = "Evening Water".into();
+        track.artist = "The Harbor Lights".into();
+        player.update(cx, |player, cx| {
+            player.show(Some(&track), cx);
+            player.accept(1, Progress::at("playing", 1.), cx);
+        });
+        cx.run_until_parked();
+        // Merely listening must not turn on the file.
+        wait_for(cx, "");
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        let send = |cx: &mut TestAppContext, sequence, progress| {
+            player.update(cx, |player, cx| player.accept(sequence, progress, cx));
+            cx.run_until_parked();
+        };
+        send(cx, 2, Progress::at("paused", 2.));
+        wait_for(cx, "");
+        // An old playing sample does not restore a title after the accepted pause.
+        send(cx, 1, Progress::at("playing", 1.));
+        wait_for(cx, "");
+        send(cx, 3, Progress::at("playing", 3.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        let mut advertisement = Progress::at("playing", 4.);
+        advertisement.advertisement = true;
+        send(cx, 4, advertisement);
+        wait_for(cx, "");
+        send(cx, 5, Progress::at("playing", 5.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        // The Player may still hold a progress sample when ShellState has invalidated the lease.
+        state.update(cx, |state, cx| {
+            state.player = None;
+            cx.notify();
+        });
+        wait_for(cx, "");
+        assert!(cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        send(cx, 6, Progress::at("playing", 6.));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        session.update(cx, |session, cx| session.set_on_air(false, cx));
+        wait_for(cx, "");
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        // Simulate a different account snapshot even if no preceding busy state was observable.
+        let slot = "test-account";
+        let snapshot = |profile: uuid::Uuid, epoch| AccountsSnapshot {
+            active_account_id: Some(slot.into()),
+            accounts: vec![AccountSummary {
+                id: slot.into(),
+                webkit_profile_id: profile.to_string(),
+                display_name: "Synthetic Account".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+            epoch,
+        };
+        let set_profile = |cx: &mut TestAppContext, profile, epoch| {
+            state.update(cx, |state, cx| {
+                state.accounts = Some(snapshot(profile, epoch));
+                state.player = None;
+                state.hear(Event::Ready {
+                    engine: Engine::WKWebView,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        set_profile(cx, uuid::Uuid::from_u128(10), 1);
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        player.update(cx, |player, cx| {
+            player.accept_for_account(Some(slot.into()), 7, Progress::at("playing", 7.), cx);
+        });
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "Evening Water · The Harbor Lights");
+        // A renewal performed by another copy may replace the WebView UUID under the same id.
+        set_profile(cx, uuid::Uuid::from_u128(11), 2);
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        state.update(cx, |state, cx| {
+            state.host_gone();
+            cx.notify();
+        });
+        session.update(cx, |session, cx| session.set_on_air(true, cx));
+        wait_for(cx, "");
+        assert!(!cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
+        session.update(cx, |session, cx| session.on_air.finish(cx));
+        wait_for(cx, "");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// The window with a song in its player, which `accept` then plays.
     fn listening(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         let session = start(cx);
@@ -861,6 +1133,118 @@ mod tests {
         for at in from + 1..=from + 20 {
             sample(shell, at, Progress::at("playing", at as f64 * 0.5), cx);
         }
+    }
+
+    #[gpui::test]
+    fn player_more_opens_the_room_as_a_separate_window(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::AccountsSnapshot;
+        let session = start(cx);
+        let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot::default());
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            cx.notify();
+        });
+        let mut track = song("listening-room-layout-fixture");
+        track.title = "A Long Title for a Short Window".into();
+        track.artist = "Synthetic Artist".into();
+        player.update(cx, |p, cx| {
+            p.problem = None;
+            p.show(Some(&track), cx);
+            p.accept(1, Progress::at("playing", 1.), cx);
+        });
+        let held = session.clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(held, window, cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.choose(
+                Choice::Menu(
+                    crate::menus::Kind::Player,
+                    gpui::point(px(20.), px(20.)),
+                    false,
+                ),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        // Keep the familiar Full-Screen Player at the end of the menu. The
+        // new companion is its neighbor, reachable entirely from the keyboard.
+        cx.simulate_keystrokes("up up");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let room = session.read_with(cx, |s, cx| {
+            assert_eq!(cx.windows().len(), 2, "browsing window remains open");
+            s.listening_room.expect("the menu opened the companion")
+        });
+        let mut display = VisualTestContext::from_window(room.into(), cx);
+        // Read the rendered view's actual layout boxes, not a parallel geometry model.
+        for (width, height, beside) in
+            [(360., 360., false), (720., 560., false), (900., 360., true)]
+        {
+            display.simulate_resize(gpui::size(px(width), px(height)));
+            display.run_until_parked();
+            let art = display.debug_bounds("room-artwork").expect("visible cover");
+            let words = display.debug_bounds("room-recording").expect("recording");
+            let buttons = display.debug_bounds("room-transport").expect("transport");
+            assert_eq!(art.size.width, art.size.height);
+            assert!(art.left() >= px(0.) && art.top() >= px(0.));
+            assert!(buttons.bottom() <= px(height) && buttons.right() <= px(width));
+            assert!(buttons.size.height >= px(44.) && buttons.size.width >= px(132.));
+            assert!(buttons.top() >= words.bottom());
+            if beside {
+                assert!(
+                    art.size.width >= px(240.),
+                    "use the space beside the recording"
+                );
+                assert!(words.left() >= art.right());
+            } else {
+                assert!(words.top() >= art.bottom(), "keep the centered stack");
+            }
+        }
+        // No stale cover or transport should remain in the split layout during an ad.
+        let mut ad = Progress::at("playing", 2.);
+        ad.advertisement = true;
+        player.update(cx, |p, cx| p.accept(2, ad, cx));
+        display.run_until_parked();
+        assert!(display.debug_bounds("room-artwork").is_none());
+        assert!(display.debug_bounds("room-transport").is_none());
+    }
+
+    #[gpui::test]
+    fn listening_room_reuses_session_and_only_opens_one_window(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
+        let session = start(cx);
+        let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        session.update(cx, |s, cx| {
+            s.open_listening_room(cx);
+            s.open_listening_room(cx);
+        });
+        cx.run_until_parked();
+        let room = session.read_with(cx, |s, cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert_eq!(s.state, state);
+            assert_eq!(s.player, player);
+            s.listening_room.expect("the room")
+        });
+        session.update(cx, |s, cx| s.open_listening_room(cx));
+        cx.run_until_parked();
+        session.read_with(cx, |s, cx| {
+            assert_eq!(s.listening_room, Some(room));
+            assert_eq!(cx.windows().len(), 1);
+        });
+        room.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        session.read_with(cx, |s, cx| {
+            assert!(s.listening_room.is_none());
+            assert!(cx.windows().is_empty());
+            assert_eq!(s.player, player);
+            assert_eq!(s.state, state);
+        });
     }
 
     #[gpui::test]

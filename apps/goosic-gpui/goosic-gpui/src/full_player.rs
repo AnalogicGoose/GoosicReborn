@@ -11,7 +11,6 @@ use goosic_gpui_kit::{
     Space, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
-use goosic_shell_support::immersive;
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Entity, FocusHandle,
     FontWeight, Pixels, Subscription, Task, Window,
@@ -26,6 +25,9 @@ use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, Transport};
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
+use crate::workspace_layout::FullPlayerStart;
+
+mod geometry;
 
 /// Below this the lyrics take the cover's place instead of standing beside it.
 const SIDE_BY_SIDE: Pixels = px(860.);
@@ -101,10 +103,36 @@ impl FullPlayer {
                 state.say("Lyrics are not available for this song.");
                 cx.notify();
             });
-            self.pane = None;
+            self.set_pane(None, cx);
         } else {
-            self.pane = (self.pane != Some(pane)).then_some(pane);
+            self.set_pane((self.pane != Some(pane)).then_some(pane), cx);
         }
+    }
+
+    /// Direct focus is a selection, not a toggle. Repeating it must not reset a manual lyric
+    /// scroll. An unavailable song shows artwork; keeping Lyrics selected lets the next song
+    /// display its words when available without another trip through the menu.
+    pub fn select_view(&mut self, start: FullPlayerStart, cx: &mut Context<Self>) {
+        match start {
+            FullPlayerStart::LastView => {}
+            FullPlayerStart::Artwork => self.set_pane(None, cx),
+            FullPlayerStart::Lyrics => {
+                if self.missing(cx) {
+                    self.state.update(cx, |state, cx| {
+                        state.say("No lyrics for this song. Showing artwork.");
+                        cx.notify();
+                    });
+                }
+                self.set_pane(Some(Panel::Lyrics), cx);
+            }
+        }
+    }
+
+    fn set_pane(&mut self, pane: Option<Panel>, cx: &mut Context<Self>) {
+        if self.pane == pane {
+            return;
+        }
+        self.pane = pane;
         match self.pane {
             Some(Panel::Lyrics) => self.lyrics.update(cx, |lyrics, cx| lyrics.follow(cx)),
             Some(Panel::UpNext) => self.queue.read(cx).show_current(cx),
@@ -278,16 +306,20 @@ impl FullPlayer {
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
             let button = IconButton::new(id, icon, label)
                 .size(Size::TRANSPORT)
+                .selected(on)
                 .on_click(press);
-            let light = Theme::new(false);
-            if on {
-                div()
-                    .relative()
-                    .child(marker.here())
-                    .child(themed(light, button))
+            let mut control_theme = if on {
+                theme.with_appearance(false)
             } else {
-                div().child(button)
-            }
+                theme.clone()
+            };
+            // The travelling marker is the only selection fill, including while a previous
+            // toggle fades out. Preserve the button's pressed state and accessibility options.
+            control_theme.colors.selection = control_theme.colors.selection.opacity(0.);
+            div()
+                .relative()
+                .when(on, |button| button.child(marker.here()))
+                .child(themed(control_theme, button))
         };
         div()
             .relative()
@@ -317,8 +349,21 @@ impl Render for FullPlayer {
         // Over a picture grey is lost; white that lets a little of it through is not.
         theme.colors.text_secondary = gpui::white().opacity(0.74);
         theme.colors.text_tertiary = gpui::white().opacity(0.55);
-        let song = self.player.read(cx).song.clone();
-        let url = song.as_ref().and_then(|song| song.thumbnail.clone());
+        let (song, request) = {
+            let player = self.player.read(cx);
+            (player.song.clone(), player.artwork_request())
+        };
+        let scope = crate::artwork::visual_scope(self.state.read(cx));
+        let allowed = self.cover.context(
+            scope,
+            crate::artwork_attempt::Request::Track(request),
+            window,
+            cx,
+        );
+        let url = song
+            .as_ref()
+            .and_then(|song| song.thumbnail.clone())
+            .filter(|_| allowed);
         self.cover.show(
             url.as_deref(),
             Cut::Edges,
@@ -345,13 +390,14 @@ impl Render for FullPlayer {
             window,
             cx,
         );
-        let at = immersive::layout(
+        let layout = geometry::arrange(
             f32::from(width).into(),
             f32::from(height).into(),
             self.cover.aspect(),
             f32::from(CONTROLS).into(),
             if beside { opened.into() } else { 0. },
         );
+        let at = layout.split;
         let place = |of: f64| px(of as f32);
 
         let shown = (opened > 0.)
@@ -371,33 +417,19 @@ impl Render for FullPlayer {
             });
         let whole = || div().absolute().top_0().left_0().size_full();
         let exit = self.choose.clone();
-        let narrow = (width - px(64.)).min(px(420.));
-        let (controls_x, controls_y, column) = if beside {
-            (
-                place(at.controls_x),
-                place(at.controls_y),
-                place(at.controls_width),
-            )
-        } else {
-            // Clear of the switcher in the corner.
-            ((width - narrow) / 2., height - CONTROLS - px(76.), narrow)
-        };
-        let cover = immersive::fitted_cover(
-            f32::from(controls_x + column / 2.).into(),
-            if beside {
-                at.cover_width
-            } else {
-                f32::from(width).into()
-            },
-            f32::from(controls_y).into(),
-            self.cover.aspect(),
+        let (controls_x, controls_y, column) = (
+            place(layout.controls_x),
+            place(layout.controls_y),
+            place(layout.controls_width),
         );
+        let cover = layout.cover;
         // A narrow window has room for the words or the cover.
         let cover_shown = if beside { 1. } else { 1. - opened };
         let art = (cover_shown > 0.).then(|| {
             let size = (place(cover.width), place(cover.height));
             div()
                 .id("full-cover")
+                .debug_selector(|| "full-cover".into())
                 .role(gpui::Role::Button)
                 .aria_label("Close the full-screen player")
                 .cursor_pointer()
@@ -428,7 +460,11 @@ impl Render for FullPlayer {
                 )))
             })
             .children(shown.map(|pane| {
-                let pane = div().absolute().opacity(opened).child(pane);
+                let pane = div()
+                    .debug_selector(|| "full-listening-pane".into())
+                    .absolute()
+                    .opacity(opened)
+                    .child(pane);
                 if beside {
                     // The words keep their full width as the column opens, so no line wraps on
                     // the way.
@@ -445,6 +481,7 @@ impl Render for FullPlayer {
             }))
             .child(
                 div()
+                    .debug_selector(|| "full-transport-column".into())
                     .absolute()
                     .left(controls_x)
                     .top(controls_y)
