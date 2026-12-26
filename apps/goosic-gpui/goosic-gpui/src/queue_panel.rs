@@ -1,12 +1,17 @@
 //! Up Next: every song in the queue, in the order it plays, beside the page (NativeMacQueuePanel).
 //! A press plays from there; dragging, Alt+Up and Alt+Down, or a row's menu move a song.
 
+mod find_matches;
+
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
-use goosic_gpui_kit::{icon, Button, Icon, ListRow, Size, Space, TextRole, Theme};
+use goosic_gpui_kit::{
+    icon, Button, Icon, IconButton, ListRow, Size, Space, TextField, TextFieldEvent, TextRole,
+    Theme,
+};
 use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
-use goosic_shell_support::queue_engine::PinnedShuffleDraft;
+use goosic_shell_support::queue_engine::{PinnedShuffleDraft, Snapshot};
 use gpui::{
     div, prelude::*, px, uniform_list, Context, Entity, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window,
@@ -55,6 +60,16 @@ fn queue_now(cx: &mut gpui::App) -> f64 {
     }
 }
 
+/// Open only for the lifetime of this window’s Find interaction. No query or result is persisted.
+struct Find {
+    field: Entity<TextField>,
+    matches: find_matches::Matches,
+    profile: Option<String>,
+    epoch: Option<u64>,
+    opener: Option<gpui::FocusHandle>,
+    _events: gpui::Subscription,
+}
+
 pub struct QueuePanel {
     state: Entity<ShellState>,
     choose: OnChoose,
@@ -63,6 +78,7 @@ pub struct QueuePanel {
     scroll: UniformListScrollHandle,
     shuffle_draft: Option<PinnedShuffleDraft>,
     shuffle_changed: bool,
+    find: Option<Find>,
 }
 
 impl QueuePanel {
@@ -74,6 +90,7 @@ impl QueuePanel {
             scroll: UniformListScrollHandle::new(),
             shuffle_draft: None,
             shuffle_changed: false,
+            find: None,
         }
     }
 
@@ -87,6 +104,158 @@ impl QueuePanel {
         if let Some(current) = self.state.read(cx).queue().current {
             self.scroll.scroll_to_item(current, ScrollStrategy::Top);
         }
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(opener) = self
+            .find
+            .take()
+            .and_then(|find| find.opener)
+            .filter(|focus| focus.is_rendered(window))
+        {
+            window.focus(&opener, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.close_find(window, cx);
+            return;
+        }
+        if self.shuffle_draft.is_some() || self.state.read(cx).changing_account() {
+            return;
+        }
+        let opener = window.focused(cx);
+        let field = cx.new(|cx| TextField::new(cx, "Find in queue", "Song title or artist"));
+        let events = cx.subscribe_in(&field, window, |panel, _, event, window, cx| match event {
+            TextFieldEvent::Changed(_) => cx.notify(),
+            TextFieldEvent::Submitted(_) => panel.step_find(true, cx),
+            TextFieldEvent::Cancelled => panel.close_find(window, cx),
+        });
+        window.focus(&field.read(cx).focus_handle(), cx);
+        self.find = Some(Find {
+            field,
+            matches: Default::default(),
+            profile: self
+                .state
+                .read(cx)
+                .account()
+                .map(|a| a.webkit_profile_id.clone()),
+            epoch: self.state.read(cx).accounts.as_ref().map(|a| a.epoch),
+            opener,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn refresh_find(&mut self, queue: &Snapshot, cx: &gpui::App) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let state = self.state.read(cx);
+        if queue.entries.is_empty()
+            || state.changing_account()
+            || find.epoch != state.accounts.as_ref().map(|a| a.epoch)
+            || find.profile.as_deref() != state.account().map(|a| a.webkit_profile_id.as_str())
+        {
+            self.find = None;
+            return;
+        }
+        let changed = find.matches.refresh(
+            find.field.read(cx).text(),
+            queue.revision,
+            queue.entries.iter().enumerate().filter_map(|(i, &entry)| {
+                let track = state.queue_track(entry)?;
+                Some((i, entry, track.title.as_str(), track.artist.as_str()))
+            }),
+        );
+        if changed {
+            if let Some((index, _)) = find.matches.current() {
+                self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            }
+        }
+    }
+
+    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // Navigation and a queue mutation can arrive before the same redraw.
+        self.refresh_find(&self.state.read(cx).queue(), cx);
+        if let Some(find) = &mut self.find {
+            find.matches.step(forward);
+            if let Some((index, _)) = find.matches.current() {
+                self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            }
+        }
+        cx.notify();
+    }
+
+    fn find_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let find = self.find.as_ref()?;
+        let status = find.matches.status();
+        let spoken = find
+            .matches
+            .current()
+            .and_then(|(_, entry)| self.state.read(cx).queue_track(entry))
+            .map(|song| format!("{status}, {}, {}", song.title, song.artist))
+            .unwrap_or_else(|| status.clone());
+        let single = find.matches.count() < 2;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::XS)
+                .child(find.field.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("queue-find-status")
+                                .role(gpui::Role::Status)
+                                .aria_label(spoken)
+                                .text_size(px(12.))
+                                .text_color(theme.colors.text_secondary)
+                                .child(status),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .child(
+                                    div().debug_selector(|| "queue-find-prev".into()).child(
+                                        IconButton::new(
+                                            "queue-find-previous",
+                                            Icon::Back,
+                                            "Previous match",
+                                        )
+                                        .disabled(single)
+                                        .on_click(
+                                            cx.listener(|panel, _, _, cx| {
+                                                panel.step_find(false, cx)
+                                            }),
+                                        ),
+                                    ),
+                                )
+                                .child(
+                                    div().debug_selector(|| "queue-find-next".into()).child(
+                                        IconButton::new(
+                                            "queue-find-next",
+                                            Icon::Forward,
+                                            "Next match",
+                                        )
+                                        .disabled(single)
+                                        .on_click(
+                                            cx.listener(|panel, _, _, cx| {
+                                                panel.step_find(true, cx)
+                                            }),
+                                        ),
+                                    ),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn ask(&self, cx: &mut Context<Self>, ask: impl FnOnce(&mut ShellState)) {
@@ -129,6 +298,7 @@ impl QueuePanel {
     }
 
     fn begin_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
         let queue = self.state.read(cx).queue();
         let seed = goosic_shell_support::playback::random_index(usize::MAX) as u64;
         self.shuffle_draft = PinnedShuffleDraft::new(&queue, seed);
@@ -226,6 +396,11 @@ impl QueuePanel {
         } else {
             row.trailing(track.duration.clone())
         };
+        let found = self
+            .find
+            .as_ref()
+            .and_then(|find| find.matches.current())
+            .is_some_and(|(_, id)| id == entry);
         let dragged = Dragged {
             entry,
             title: track.title.clone().into(),
@@ -246,6 +421,21 @@ impl QueuePanel {
                         .right(px(18.))
                         .h(px(1.))
                         .bg(cx.global::<Theme>().colors.hairline),
+                )
+            })
+            // The find marker is not the playback selection. The actual current song
+            // alone keeps its speaker glyph and selected accessibility state.
+            .when(found, |item| {
+                item.bg(cx.global::<Theme>().colors.fill_strong).child(
+                    div()
+                        .debug_selector(|| "queue-found-marker".into())
+                        .absolute()
+                        .left(px(3.))
+                        .top(px(7.))
+                        .bottom(px(7.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(cx.global::<Theme>().colors.accent),
                 )
             })
             .on_drag(dragged, |dragged, _, _, cx| {
@@ -301,6 +491,7 @@ impl Render for QueuePanel {
             self.shuffle_draft = None;
             self.shuffle_changed = true;
         }
+        self.refresh_find(&queue, cx);
         let count = queue.entries.len();
         let scale = window.scale_factor();
         let list = if count == 0 {
@@ -362,16 +553,19 @@ impl Render for QueuePanel {
                     .pb(Space::S)
                     .gap(Space::S)
                     .child(
-                        div()
-                            .id("queue-title")
-                            .role(gpui::Role::Heading)
-                            .aria_level(2)
-                            .aria_label("Up Next")
-                            .text_size(title.size)
-                            .line_height(title.line_height)
-                            .font_weight(title.weight)
-                            .child("Up Next"),
+                        div().flex().items_center().justify_between()
+                            .child(div().id("queue-title").role(gpui::Role::Heading)
+                                .aria_level(2).aria_label("Up Next").text_size(title.size)
+                                .line_height(title.line_height).font_weight(title.weight).child("Up Next"))
+                            .when(count > 0 && self.shuffle_draft.is_none() && !self.state.read(cx).changing_account(), |head| {
+                                let open = self.find.is_some();
+                                head.child(div().debug_selector(|| "toggle-queue-find".into()).child(
+                                    IconButton::new("toggle-queue-find", if open { Icon::Close } else { Icon::Search },
+                                        if open { "Close find in queue" } else { "Find in queue" })
+                                        .selected(open).on_click(cx.listener(|panel, _, window, cx| panel.toggle_find(window, cx)))))
+                            }),
                     )
+                    .children(self.find_controls(&theme, cx))
                     // Where the queue came from, then how much is left.
                     .when(count > 0, |header| {
                         header
@@ -529,6 +723,85 @@ mod tests {
             !button_visible(mini_cx),
             "must disappear at the shared deadline"
         );
+    }
+
+    #[gpui::test]
+    fn finding_duplicate_entries_reveals_them_without_choosing_or_moving_them(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for i in 0..32 {
+                state.enqueue(
+                    Track {
+                        id: format!("id-{i}"),
+                        video_id: format!("id-{i}"),
+                        title: if i == 20 || i == 30 {
+                            "Quiet Water".into()
+                        } else {
+                            format!("Stone {i}")
+                        },
+                        artist: "Archive".into(),
+                        subtitle: String::new(),
+                        artist_id: None,
+                        album: String::new(),
+                        album_id: None,
+                        duration: String::new(),
+                        explicit: false,
+                        is_video: false,
+                        thumbnail: None,
+                    },
+                    false,
+                );
+            }
+            state.take_orders();
+        });
+        let before = state.read_with(cx, |s, _| s.queue());
+        let (view, cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        cx.simulate_resize(size(px(320.), px(610.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("queue-found-marker").is_none());
+        press(cx, "toggle-queue-find");
+        cx.simulate_keystrokes("q u i e t space a r c h");
+        cx.run_until_parked();
+        let current = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| v.find.as_ref().and_then(|f| f.matches.current()))
+        };
+        assert_eq!(current(cx), Some((20, before.entries[20])));
+        assert!(
+            cx.debug_bounds("queue-found-marker").is_some(),
+            "first offscreen hit was scrolled into view"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(current(cx), Some((30, before.entries[30])));
+        assert!(
+            cx.debug_bounds("queue-found-marker").is_some(),
+            "Enter reveals the next duplicate, not the first occurrence"
+        );
+        press(cx, "queue-find-prev");
+        assert_eq!(current(cx), Some((20, before.entries[20])));
+        press(cx, "toggle-queue-find");
+        assert!(view.read_with(cx, |v, _| v.find.is_none()));
+        assert!(cx.debug_bounds("queue-found-marker").is_none());
+        assert_eq!(
+            state.read_with(cx, |s, _| s.queue()),
+            before,
+            "scrolling is not selecting or reordering"
+        );
+        state.update(cx, |s, _| {
+            assert!(
+                s.take_orders().is_empty(),
+                "finding must not request playback"
+            )
+        });
     }
 
     #[gpui::test]

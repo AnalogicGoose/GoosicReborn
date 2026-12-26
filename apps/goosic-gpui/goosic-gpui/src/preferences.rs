@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::lyric_text_size::LyricTextSize;
 use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
 use goosic_shell_support::{sidebar_pins::SidebarPins, sidebar_visibility::SidebarVisibility};
 use gpui::{App, Global};
@@ -87,6 +88,8 @@ pub struct Preferences {
     pub workspace_layout: WorkspaceLayout,
     /// Full Player's opening pane only; Default preserves the previous session-local behavior.
     pub full_player_start: FullPlayerStart,
+    /// On-device lyric sizing for all presentations. Does not change app or system text.
+    pub lyric_text_size: LyricTextSize,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
     pub glass_tint: Option<f32>,
     /// Glass is drawn solid.
@@ -102,6 +105,8 @@ pub struct Preferences {
     /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    /// Frame only personal browsing photos; missing or invalid values preserve the old Fill.
+    pub photo_framing: crate::backgrounds::PhotoFraming,
     /// The last packaged version whose What's New dialog the listener has seen.
     pub last_seen_version: Option<String>,
     /// The last year whose Christmas greeting opened by itself.
@@ -116,6 +121,7 @@ impl Default for Preferences {
             sidebar_playlist_pins: Default::default(),
             workspace_layout: WorkspaceLayout::Standard,
             full_player_start: FullPlayerStart::LastView,
+            lyric_text_size: LyricTextSize::Standard,
             glass_tint: None,
             reduce_transparency: false,
             performance_mode: PerformanceMode::Auto,
@@ -123,6 +129,7 @@ impl Default for Preferences {
             debug_mode: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
+            photo_framing: Default::default(),
             last_seen_version: None,
             greeted_christmas: None,
         }
@@ -270,6 +277,46 @@ fn path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_framing_round_trips_and_migrates_without_resetting_other_preferences() {
+        use crate::backgrounds::PhotoFraming;
+        for bytes in [
+            br#"{"debugMode":true}"#.as_slice(),
+            br#"{"photoFraming":"future","debugMode":true}"#.as_slice(),
+            br#"{"photoFraming":null,"debugMode":true}"#.as_slice(),
+        ] {
+            let prefs = Preferences::read(bytes);
+            assert_eq!(prefs.photo_framing, PhotoFraming::Fill);
+            assert!(prefs.debug_mode);
+        }
+        let prefs = Preferences {
+            photo_framing: PhotoFraming::Fit,
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&prefs).unwrap();
+        assert_eq!(Preferences::read(&bytes), prefs);
+    }
+
+    #[test]
+    fn lyric_text_size_is_local_durable_and_unknown_values_leave_other_settings_alone() {
+        for old in [
+            r#"{"debugMode":true}"#,
+            r#"{"debugMode":true,"lyricTextSize":"future"}"#,
+        ] {
+            let read = Preferences::read(old.as_bytes());
+            assert_eq!(read.lyric_text_size, LyricTextSize::Standard);
+            assert!(read.debug_mode);
+        }
+        for size in LyricTextSize::CHOICES {
+            let saved = Preferences {
+                lyric_text_size: size,
+                ..Default::default()
+            };
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            assert_eq!(Preferences::read(&bytes).lyric_text_size, size);
+        }
+    }
 
     #[test]
     fn a_read_error_never_reimports_or_overwrites_existing_preferences() {
@@ -449,6 +496,7 @@ mod tests {
                 sidebar_playlist_pins: Default::default(),
                 workspace_layout: WorkspaceLayout::Standard,
                 full_player_start: FullPlayerStart::LastView,
+                lyric_text_size: LyricTextSize::Standard,
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
                 performance_mode: PerformanceMode::Auto,
@@ -456,6 +504,7 @@ mod tests {
                 debug_mode: true,
                 discord_status: true,
                 close_to_tray: false,
+                photo_framing: crate::backgrounds::PhotoFraming::Fill,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),
             }

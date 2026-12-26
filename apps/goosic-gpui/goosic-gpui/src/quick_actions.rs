@@ -1,6 +1,8 @@
 //! A window-local, keyboard-first index of existing Goosic commands. No new playback authority,
 //! background key capture, or network search: an action goes through the main shell's handlers.
 
+mod chord;
+
 use std::rc::Rc;
 
 use goosic_gpui::state::ShellState;
@@ -206,7 +208,8 @@ impl QuickActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new(cx, "Find an action", "Search actions…"));
+        let field =
+            cx.new(|cx| TextField::new(cx, "Find an action", "Search actions or shortcuts…"));
         let subscriptions = vec![
             cx.subscribe_in(
                 &field,
@@ -242,10 +245,15 @@ impl QuickActions {
 
     fn entries(&self, cx: &App) -> Vec<&'static Entry> {
         let query = self.field.read(cx).text();
+        let mac = cfg!(target_os = "macos");
+        let typed_key = chord::parse_query(query, mac);
         ENTRIES
             .iter()
             .filter(|entry| {
-                entry.matches(query)
+                (entry.matches(query)
+                    || typed_key
+                        .as_ref()
+                        .is_some_and(|key| chord::direct(entry.action, mac) == Some(key)))
                     && entry
                         .action
                         .available(self.state.read(cx), self.player.read(cx), cx)
@@ -295,10 +303,15 @@ impl Render for QuickActions {
             .map(|(index, entry)| {
                 let active = selected == Some(index);
                 let action = entry.action;
+                let binding = chord::direct(action, cfg!(target_os = "macos"))
+                    .map(|key| chord::hint(key, cfg!(target_os = "macos")));
                 div()
                     .id(("quick-action", index))
                     .role(Role::Button)
                     .aria_label(entry.label)
+                    .when_some(binding.as_ref(), |row, (_, words)| {
+                        row.aria_description(format!("Keyboard shortcut: {words}"))
+                    })
                     .aria_selected(active)
                     .when(active, |row| row.aria_active_descendant())
                     .relative()
@@ -331,6 +344,15 @@ impl Render for QuickActions {
                             .text_size(body.size)
                             .child(entry.label),
                     )
+                    .when_some(binding, |row, (label, _)| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(detail.size)
+                                .text_color(theme.colors.text_secondary)
+                                .child(label),
+                        )
+                    })
                     .when(active, |row| {
                         row.child(
                             div()
@@ -349,7 +371,7 @@ impl Render for QuickActions {
             .role(Role::Dialog)
             .aria_label("Quick Actions")
             .aria_description(
-                "Type to filter actions. Up and Down select, Return runs, Escape closes.",
+                "Type an action name or keyboard shortcut. Up and Down select, Return runs, Escape closes.",
             )
             .key_context(CONTEXT)
             .on_action(cx.listener(|palette, _: &MoveDown, _, cx| palette.step(1, cx)))

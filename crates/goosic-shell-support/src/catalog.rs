@@ -158,6 +158,30 @@ impl Shelf {
         (tracks.len() == self.cards.len() && !tracks.is_empty()).then_some(tracks)
     }
 
+    /// Original positions of loaded Library cards matching every word in the title or byline.
+    /// A blank query leaves the untouched, virtualized grid in use. No catalog request is made.
+    pub fn matching_library_cards(&self, query: &str) -> Option<Vec<usize>> {
+        let folded = query.to_lowercase();
+        let words: Vec<_> = folded.split_whitespace().collect();
+        if words.is_empty() {
+            return None;
+        }
+        Some(
+            self.cards
+                .iter()
+                .enumerate()
+                .filter_map(|(index, card)| {
+                    let title = card.title.to_lowercase();
+                    let byline = card.subtitle.to_lowercase();
+                    words
+                        .iter()
+                        .all(|&word| title.contains(word) || byline.contains(word))
+                        .then_some(index)
+                })
+                .collect(),
+        )
+    }
+
     /// Keeps the first card for each id. A search page can legitimately return the same album
     /// twice, and duplicate ids render unpredictably in every toolkit's list.
     pub fn uniqued(cards: Vec<Card>) -> Vec<Card> {
@@ -519,6 +543,33 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn library_find_uses_only_visible_labels_and_preserves_original_card_targets() {
+        let mut first = item(
+            CatalogItemKind::Album,
+            "private-synthetic-id",
+            "Café North",
+            None,
+        );
+        first.subtitle = "Ashe".into();
+        let mut second = item(CatalogItemKind::Album, "different", "Blue North", None);
+        second.subtitle = "Ashe".into();
+        let source = page("library", "albums", "Albums", vec![first, second]);
+        let shelf = &source.shelves[0];
+        assert_eq!(shelf.matching_library_cards("   "), None);
+        assert_eq!(shelf.matching_library_cards("ASH NORTH"), Some(vec![0, 1]));
+        assert_eq!(shelf.matching_library_cards(" ashe   CAFÉ "), Some(vec![0]));
+        assert_eq!(
+            shelf.matching_library_cards("private-synthetic-id"),
+            Some(vec![])
+        );
+        let selected = shelf.matching_library_cards("blue").unwrap();
+        assert_eq!(
+            shelf.cards[selected[0]].action,
+            Some(CardAction::Show(EntityReference::Album("different".into())))
+        );
     }
 
     // The same cases as the macOS `ListRulesTests`.
