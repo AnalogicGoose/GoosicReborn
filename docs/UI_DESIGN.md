@@ -123,13 +123,19 @@ compact arrangement; opening a temporary control must not select a different arr
 ## Quick Actions
 
 In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens a small, centered
-command palette. The player's More menu also offers Quick Actions. It searches only the names of
-existing app commands, not the catalog, and does not capture keys outside the app. The current
-page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
+command palette. The player's More menu also offers Quick Actions. Type a command name or its
+platform shortcut to find it. When a command has a shortcut, the palette displays the key
+combination and gives screen readers its spoken name. It does not search the catalog or capture
+keys outside the app. The current page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
 move the highlighted available command, Return runs it, and Escape closes the palette and restores
 the original focus. Mouse clicks choose the same command. The palette uses the shared card
 material and neutral selection, with no new playback or account permissions. Timer choices use
 the same mutually exclusive timed/end-of-song/cancel behavior as the player menu.
+**Find on this page** goes to the local Library or playlist filter only when that field exists
+in the current view; it is distinct from **Search music** and is unavailable in Full Player.
+If that view changes while the palette is open, the previously highlighted Find cannot fall
+through to another action: deliberately choose a new action or reopen the palette.
+Invoking local Find returns the page to its search controls.
 
 ## Curated workspaces (GPUI)
 
@@ -254,6 +260,10 @@ artwork: the current library supplies those when available. Uncertain account st
 switching accounts does not mix them, and removing a profile drops its pins. These shortcuts
 do not edit the YouTube Music library. Album, artist and song pins are not part of this GPUI feature.
 
+Keyboard reordering follows the same playlist: at the first or last position, focus moves to
+its available reverse action. Unpinning focuses the next surviving pin, or the previous one
+when the last was removed. With no pins left, focus returns to **Done editing sidebar**.
+
 Selection uses a restrained rounded row highlight and readable emphasis. Distinguish selected
 navigation from hover and keyboard focus. The navigation list may scroll while its account
 footer remains available; their materials form one continuous region. Avoid an unrelated opaque
@@ -322,7 +332,11 @@ it and returns to Artwork. A failed import, save or reset never replaces the cur
 No custom photo belongs behind Settings, an album, playlist, artist, full player or mini
 player, even while their artwork loads. High contrast, reduced transparency and Performance
 use the ordinary solid browsing canvas instead. A static photo changes no playback behavior,
-requests no network resource, and adds no animation loop.
+requests no network resource, and adds no animation loop. With a photo saved or in preview,
+**Photo framing** chooses how all personal browsing and song photos appear on this device.
+**Fill** keeps the original center crop; **Fit** centers the whole picture without stretching,
+using the page background around it. Both the preview and browsing use that choice, without
+rewriting the saved picture or changing any official artwork.
 
 Photo for current song is a separate opt-in choice: the binding is the acknowledged recording
 and confirmed canonical WebView UUID (not the account-list slot, which can be re-used on
@@ -370,6 +384,18 @@ pick — start a station from the chosen song (`launch_kind_for` in `goosic-shel
 belong to collection browsing and must not silently change the playback queue. Song counts
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
+
+In a loaded, signed-in Library section, **Find in Library** (Command-Shift-F on macOS or Control-Alt-F
+on Windows and Linux) filters the visible labels of items already loaded in that section.
+Each result opens the original item. If more items are available, **Load more items** fetches
+the next page at the listener's request while the filter is active. Switching sections or
+profiles clears the query. Beside Find, **Title A–Z** sorts those loaded cards without changing
+service order, playback or what each card opens. When more pages are available it reads
+**Loaded titles A–Z**. **Library order** restores the original sequence. Like Find, sorting
+resets on a section or profile change.
+Opening a filtered or sorted Library card and immediately choosing Back restores that section’s
+query and order. This temporary return point belongs to the same signed-in session. A new visit,
+a different navigation path or an account change starts clean; no list of results is saved.
 
 In GPUI, Album Spine is a quiet read-only strip just above an album’s track list. Segments follow
 the album’s own order and represent duration only when the full album and every length are known.
@@ -554,7 +580,9 @@ Open **Player → More → Listening Room** to put the current artwork and track
 display while keeping the main window for browsing. Move or maximize the regular window;
 opening it again focuses the same one. Previous, Play/Pause and Next request actions from the
 existing player and queue. Closing the room never stops playback. Native close, fullscreen
-and keyboard-focusable controls remain available; the main window keeps its usual quit/tray rules.
+and keyboard-focusable controls remain available; the main window keeps its usual quit/tray rules. A short,
+wide room puts the artwork beside the title and transport instead of shrinking it above the buttons.
+Narrower and taller rooms keep the centered stack.
 
 Show a recording only after a sample is accepted for the current account and playback lease.
 Hide artwork, artist and controls during ads, rejected or unconfirmed playback, or an unknown
@@ -589,6 +617,23 @@ the draft; Cancel leaves it untouched. The editor is not offered during ordinary
 radio, and the pins disappear when the one-shot edit ends. All three GPUI presentations use
 the same panel and rule.
 
+In Up Next, **Find in queue** searches song titles and artists. **Previous match** and
+**Next match** scroll to matching entries without selecting a new song, playing it, or
+reordering the queue. Two copies of the same song remain separate matches. The query is
+local to the panel, is not saved, and clears when the account changes.
+When a listener is exploring a queue, **Show current song** returns the panel to the selected
+occurrence without starting music or changing its order. The action is unavailable during Find
+or the Pin & Shuffle editor; manual scrolling never enables automatic follow.
+
+On a later row of an ordered queue, **Move to Play Next** brings that exact occurrence
+directly behind the playing song. Right-click the row (or press Shift+F10 on the focused
+row), then choose the command. It doesn't add a copy, start playback, or change history.
+It isn't offered on the current, played or already-next row, during shuffle, radio, a
+detour, repeat-one or end-of-song sleep. A changed queue, playing song or account makes
+an open command stale; reopen the row's menu instead.
+The queue panel that opened the menu reveals the moved row so keyboard focus stays on
+that occurrence even when it moved beyond the visible part of the list.
+
 The queue survives a restart. It comes back positioned on the song the listener was on and
 paused: restoring never plays, and the first sound still waits for the listener and the lease. A
 queue returns only into the account it was built under, with the guest counted as an account of
@@ -599,6 +644,11 @@ The file's format and rules are shared in `goosic_shell_support::saved_queue`, a
 engine restores through `Command::Restore`. Every shell does this: the GTK shell in
 `$XDG_DATA_HOME/goosic/queue.json`, macOS in `Application Support/Goosic/queue.json` and Windows
 in `%LOCALAPPDATA%\Goosic\queue.json`. Play on a restored queue starts the song it is on.
+
+GPUI Settings → General → **Lyrics text size** offers Standard, Large and Extra Large.
+Standard keeps the existing lyric sizes. The other choices enlarge only the lyrics, including
+in the sidebar, mini player and full player. Lines rewrap to the column; changing size does
+not start playback, resume following after a manual scroll, or change source timing.
 
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
@@ -623,8 +673,8 @@ transport, centred on the controls and clear of the window buttons. Its colour c
 window edges. A portrait keeps its top and bottom and a video keeps its width. The sharp image
 fades on all four sides, with a little more room for the fade in the corners. Only the soft foot
 can pass under the track name. The background darkens gradually behind Lyrics and Up Next.
-With both closed, the artwork and controls move to the middle of the window. Pausing leaves
-the cover in place.
+With both closed, the artwork and controls stay centered, including when the window crosses
+the wide-layout breakpoint. Pausing leaves the cover in place.
 
 The shared `immersive` module positions the columns. GPUI uses `fitted_cover` within that layout.
 The native SwiftUI player still starts its cover at the top leading corner and crops portraits

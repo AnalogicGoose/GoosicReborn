@@ -14,12 +14,13 @@ use goosic_shell_support::navigation::EntityReference;
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::{
     canvas, div, prelude::*, App, ClipboardItem, Context, Div, Entity, FocusHandle, HitboxBehavior,
-    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, Window,
+    LongPressEvent, MouseButton, Pixels, Point, Subscription, TouchPhase, WeakEntity, Window,
 };
 
 use crate::dialog::Ask;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
+use crate::queue_panel::QueuePanel;
 
 /// Where a song was pressed, for what only makes sense there.
 #[derive(Clone)]
@@ -27,7 +28,7 @@ pub enum From {
     List,
     /// A row of the page, by its song: the rows can move while the menu is open.
     Row(PageRow),
-    Queue(u64),
+    Queue(u64, Option<WeakEntity<QueuePanel>>),
     Player,
 }
 
@@ -61,6 +62,82 @@ struct Open {
     /// Freeze both the verified profile and the owned playlist when opening the menu.
     /// A state refresh may redraw the menu over a completely different page/account.
     pin_target: Option<(uuid::Uuid, String)>,
+    /// Queue indices, and even entry IDs after a profile change, are not durable targets.
+    move_next: Option<MoveNext>,
+}
+
+/// One occurrence of a song in one listening context, captured when its menu opens.
+#[derive(Clone, PartialEq, Eq)]
+struct MoveNext {
+    entry: u64,
+    playing: u64,
+    next: usize,
+    revision: u64,
+    epoch: u64,
+    profile: Option<(String, String)>,
+}
+
+impl MoveNext {
+    fn capture(state: &ShellState, entry: u64) -> Option<Self> {
+        if !state.account_metadata_available()
+            || state.accounts_refreshing()
+            || state.changing_account()
+            || state.detour_pending()
+        {
+            return None;
+        }
+        let queue = state.queue();
+        // Don't promise the next play during repeat-one/sleep, or compete with a
+        // station's or ordinary shuffle's own ordering. No transport settings change.
+        if queue.shuffle
+            || queue.radio
+            || queue.radio_loading
+            || queue.sleep_at_end
+            || queue.repeat == goosic_shell_support::navigation::RepeatMode::One
+        {
+            return None;
+        }
+        let current = queue.current?;
+        let playing = *queue.entries.get(current)?;
+        let next = current + 1;
+        if !queue
+            .entries
+            .get(next..)?
+            .iter()
+            .skip(1)
+            .any(|id| *id == entry)
+        {
+            return None;
+        }
+        let accounts = state.accounts.as_ref()?;
+        let account = state.account();
+        if accounts.active_account_id.as_deref() != account.map(|a| a.id.as_str()) {
+            return None;
+        }
+        Some(Self {
+            entry,
+            playing,
+            next,
+            revision: queue.revision,
+            epoch: accounts.epoch,
+            profile: account.map(|a| (a.id.clone(), a.webkit_profile_id.clone())),
+        })
+    }
+
+    fn available(&self, state: &ShellState) -> bool {
+        Self::capture(state, self.entry).as_ref() == Some(self)
+    }
+
+    fn apply(&self, state: &mut ShellState) -> bool {
+        if self.available(state) {
+            state.move_in_queue(self.entry, self.next);
+            state.say("Moved to play next.");
+            true
+        } else {
+            state.say("The queue changed. Open the song’s menu again.");
+            false
+        }
+    }
 }
 
 pub struct Menus {
@@ -245,7 +322,12 @@ impl Menus {
                 goosic_shell_support::sidebar_pins::playlist_key(&id)?.to_owned(),
             ))
         });
+        let move_next = match &kind {
+            Kind::Song(_, From::Queue(entry, _)) => MoveNext::capture(self.state.read(cx), *entry),
+            _ => None,
+        };
         self.open = Some(Open {
+            move_next,
             pin_target,
             kind,
             at,
@@ -311,7 +393,7 @@ impl Menus {
                     asks(&self.state, move |state| state.play_row(&row)),
                 ));
             }
-            From::Queue(entry) => {
+            From::Queue(entry, panel) => {
                 let entry = *entry;
                 menu = menu.item(item(
                     "play",
@@ -319,6 +401,33 @@ impl Menus {
                     Icon::Play,
                     asks(&self.state, move |state| state.jump_to(entry)),
                 ));
+                if let Some(target) = self.open.as_ref().and_then(|open| open.move_next.clone()) {
+                    let enabled = target.available(state);
+                    let panel = panel.clone();
+                    let state = self.state.clone();
+                    menu = menu.item(
+                        item(
+                            "move-to-play-next",
+                            "Move to Play Next",
+                            Icon::Next,
+                            Rc::new(move |_, cx| {
+                                let moved = state.update(cx, |state, cx| {
+                                    let moved = target.apply(state);
+                                    cx.notify();
+                                    moved
+                                });
+                                if moved {
+                                    if let Some(panel) = &panel {
+                                        let _ = panel.update(cx, |panel, cx| {
+                                            panel.reveal_entry(target.entry, cx)
+                                        });
+                                    }
+                                }
+                            }),
+                        )
+                        .disabled(!enabled),
+                    );
+                }
             }
             From::Player => {}
         }
@@ -338,7 +447,7 @@ impl Menus {
                     asks(&self.state, move |state| state.enqueue(last.clone(), false)),
                 ));
         }
-        if matches!(from, From::List | From::Row(_) | From::Queue(_)) && !state.detour_pending() {
+        if matches!(from, From::List | From::Row(_) | From::Queue(..)) && !state.detour_pending() {
             let available = self.player.read(cx).offers_detour(track, cx);
             let (player, track) = (self.player.clone(), track.clone());
             menu = menu.item(
@@ -385,7 +494,7 @@ impl Menus {
             Icon::Radio,
             asks(&self.state, move |state| state.start_station(seed.clone())),
         ));
-        if let From::Queue(entry) = *from {
+        if let From::Queue(entry, _) = *from {
             if let Some(place) = queue.entries.iter().position(|one| *one == entry) {
                 let last = place + 1 == queue.entries.len();
                 menu = menu
@@ -1507,6 +1616,188 @@ mod tests {
     }
 
     #[gpui::test]
+    fn move_to_play_next_via_queue_menu_moves_only_the_chosen_duplicate(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let (kind, before) = state.update(cx, |state, _| {
+            state.play_from_page(1);
+            let queue = state.queue();
+            let duplicate = state.queue_track(queue.entries[2]).unwrap().clone();
+            state.enqueue(duplicate.clone(), false);
+            let before = state.queue().entries;
+            let entry = *before.last().unwrap();
+            assert_ne!(entry, before[2]);
+            assert!(MoveNext::capture(state, before[0]).is_none(), "history");
+            assert!(MoveNext::capture(state, before[1]).is_none(), "current");
+            assert!(
+                MoveNext::capture(state, before[2]).is_none(),
+                "already next"
+            );
+            assert!(MoveNext::capture(state, entry).is_some());
+            state.take_orders(); // Only count commands issued by the menu.
+            (
+                Kind::Song(Box::new(duplicate), From::Queue(entry, None)),
+                before,
+            )
+        });
+        // First enabled row is Play; second is Move to Play Next. Follow the real menu's keyboard path.
+        choose(kind, 1, |_| {}, &state, cx);
+        state.update(cx, |state, _| {
+            let mut wanted = before;
+            let selected = wanted.pop().unwrap();
+            wanted.insert(2, selected);
+            let after = state.queue();
+            assert_eq!(after.entries, wanted);
+            assert_eq!(after.current, Some(1));
+            assert_eq!(
+                state.take_orders(),
+                vec![Order::Say("Moved to play next.".into())]
+            );
+            assert!(MoveNext::capture(state, selected).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn move_to_play_next_reveals_a_virtualized_row_and_keeps_keyboard_focus(
+        cx: &mut TestAppContext,
+    ) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        struct Surface {
+            panel: Entity<QueuePanel>,
+            menus: Entity<Menus>,
+        }
+        impl Render for Surface {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(self.panel.clone())
+                    .child(self.menus.clone())
+            }
+        }
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let before = state.update(cx, |state, _| {
+            state.accounts = Some(AccountsSnapshot {
+                active_account_id: None,
+                accounts: vec![],
+                epoch: 1,
+            });
+            for i in 0..48 {
+                state.enqueue(navigation_fixture(&format!("fixture-{i}")), false);
+            }
+            state.take_orders();
+            state.queue()
+        });
+        let entry = *before.entries.last().unwrap();
+        let menus = cx.new(|cx| Menus::new(state.clone(), player, Rc::new(|_, _, _| {}), cx));
+        let panel_menus = menus.clone();
+        let panel = cx.new(|_| {
+            QueuePanel::new(
+                state.clone(),
+                Rc::new(move |choice, window, cx| {
+                    if let Choice::Menu(kind, at, above) = choice {
+                        panel_menus.update(cx, |menus, cx| menus.open(kind, at, above, window, cx));
+                    }
+                }),
+            )
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Surface {
+            panel: panel.clone(),
+            menus: menus.clone(),
+        });
+        cx.simulate_resize(gpui::size(px(320.), px(610.)));
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.reveal_entry(entry, cx));
+        cx.run_until_parked();
+        // Last visible row is the last tab stop. Opening from the keyboard does not select it for playback.
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        let opener = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(menus.read_with(
+            cx,
+            |menus, _| matches!(menus.open.as_ref().map(|open| &open.kind),
+            Some(Kind::Song(_, From::Queue(id, Some(_)))) if *id == entry)
+        ));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
+        assert!(cx.update(|window, _| opener.is_rendered(window) && opener.is_focused(window)));
+        state.update(cx, |state, _| {
+            let mut wanted = before.entries;
+            wanted.pop();
+            wanted.insert(1, entry);
+            assert_eq!(state.queue().entries, wanted);
+            assert_eq!(state.queue().current, before.current);
+            assert_eq!(
+                state.take_orders(),
+                vec![Order::Say("Moved to play next.".into())]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn move_to_play_next_refuses_a_stale_menu_after_account_or_playback_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let (state, cx) = open(cx);
+        let kind = state.update(cx, |state, _| {
+            state.play_from_page(1);
+            let entry = state.queue().entries[4];
+            Kind::Song(
+                Box::new(state.queue_track(entry).unwrap().clone()),
+                From::Queue(entry, None),
+            )
+        });
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let target = menus.update_in(cx, |menus, window, cx| {
+            menus.open(kind, point(px(9.), px(9.)), false, window, cx);
+            menus
+                .open
+                .as_ref()
+                .unwrap()
+                .move_next
+                .clone()
+                .expect("menu captured row")
+        });
+        state.update(cx, |state, _| {
+            let original = state.queue().entries;
+            // Same queue, song ID, row ID and epoch, but a different owner.
+            let old = state.accounts.clone().unwrap();
+            let mut new = old.clone();
+            new.active_account_id = Some("other".into());
+            new.accounts[0].id = "other".into();
+            new.accounts[0].webkit_profile_id = "different-profile".into();
+            state.accounts = Some(new);
+            assert!(!target.available(state));
+            state.take_orders();
+            target.apply(state); // Even a previously installed callback must fail closed.
+            assert_eq!(state.queue().entries, original);
+            assert!(state
+                .take_orders()
+                .iter()
+                .all(|o| matches!(o, Order::Say(_))));
+            state.accounts = Some(old);
+            state.jump_to(original[2]); // A change of song need not change the queue revision.
+            assert!(!target.available(state));
+            state.take_orders();
+            target.apply(state);
+            assert_eq!(state.queue().current, Some(2));
+            assert_eq!(state.queue().entries, original);
+            assert!(state
+                .take_orders()
+                .iter()
+                .all(|o| matches!(o, Order::Say(_))));
+        });
+    }
+
+    #[gpui::test]
     fn a_menu_in_up_next_follows_its_song(cx: &mut TestAppContext) {
         let (state, cx) = open(cx);
         for item in [QUEUE_PLAY, QUEUE_UP, QUEUE_REMOVE] {
@@ -1514,7 +1805,10 @@ mod tests {
                 state.play_from_page(1);
                 let queue = state.queue().entries;
                 let song = state.queue_track(queue[2]).unwrap().clone();
-                (Kind::Song(Box::new(song), From::Queue(queue[2])), queue[0])
+                (
+                    Kind::Song(Box::new(song), From::Queue(queue[2], None)),
+                    queue[0],
+                )
             });
             // The first song leaves the queue and another starts.
             let shift = |state: &mut ShellState| {

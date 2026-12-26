@@ -1,9 +1,12 @@
 //! A window-local, keyboard-first index of existing Goosic commands. No new playback authority,
 //! background key capture, or network search: an action goes through the main shell's handlers.
 
+mod chord;
+
 use std::rc::Rc;
 
-use goosic_gpui::state::ShellState;
+use crate::shell::Shell;
+use goosic_gpui::state::{Section, ShellState};
 use goosic_gpui_kit::{
     glass_surface, icon, Glass, Icon, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
 };
@@ -82,6 +85,45 @@ impl Action {
     }
 }
 
+/// The local search belongs to the view that actually had a Find field when the
+/// palette opened. A changed account or page must not silently retarget it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum FindScope {
+    Library(Section, uuid::Uuid),
+    Playlist {
+        route: String,
+        id: String,
+        account: Option<(u64, Option<String>, Option<String>)>,
+    },
+}
+
+impl FindScope {
+    pub(crate) fn current(state: &ShellState) -> Option<Self> {
+        // While another page is loading there is no authoritative local field to target.
+        if state.loading().is_some()
+            || state.failed().is_some()
+            || state.page.is_none()
+            || state.changing_account()
+        {
+            return None;
+        }
+        if let Some((section, owner)) = Shell::library_scope(state) {
+            return Some(Self::Library(section, owner));
+        }
+        Some(Self::Playlist {
+            route: state.route.clone(),
+            id: state.page_playlist()?.to_owned(),
+            account: state.accounts.as_ref().map(|accounts| {
+                (
+                    accounts.epoch,
+                    accounts.active_account_id.clone(),
+                    state.account().map(|a| a.webkit_profile_id.clone()),
+                )
+            }),
+        })
+    }
+}
+
 struct Entry {
     action: Action,
     label: &'static str,
@@ -119,6 +161,12 @@ const ENTRIES: &[Entry] = &[
         Shortcut::Search,
         "Search music",
         "find browse",
+        Icon::Search,
+    ),
+    Entry::key(
+        Shortcut::Find,
+        "Find on this page",
+        "local filter current library playlist",
         Icon::Search,
     ),
     Entry::key(
@@ -195,18 +243,21 @@ pub struct QuickActions {
     scroll: ScrollHandle,
     finish: Finish,
     focused: bool,
+    local_find: Option<FindScope>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl QuickActions {
-    pub fn new(
+    pub(crate) fn new(
         state: Entity<ShellState>,
         player: Entity<Player>,
         finish: Finish,
+        local_find: Option<FindScope>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new(cx, "Find an action", "Search actions…"));
+        let field =
+            cx.new(|cx| TextField::new(cx, "Find an action", "Search actions or shortcuts…"));
         let subscriptions = vec![
             cx.subscribe_in(
                 &field,
@@ -232,6 +283,7 @@ impl QuickActions {
             scroll: ScrollHandle::new(),
             finish,
             focused: false,
+            local_find,
             _subscriptions: subscriptions,
         }
     }
@@ -242,27 +294,60 @@ impl QuickActions {
 
     fn entries(&self, cx: &App) -> Vec<&'static Entry> {
         let query = self.field.read(cx).text();
-        ENTRIES
+        let mac = cfg!(target_os = "macos");
+        let typed_key = chord::parse_query(query, mac);
+        let state = self.state.read(cx);
+        let current_find = self
+            .local_find
+            .as_ref()
+            .is_some_and(|expected| FindScope::current(state).as_ref() == Some(expected));
+        let mut entries: Vec<_> = ENTRIES
             .iter()
             .filter(|entry| {
-                entry.matches(query)
-                    && entry
-                        .action
-                        .available(self.state.read(cx), self.player.read(cx), cx)
+                (entry.matches(query)
+                    || typed_key
+                        .as_ref()
+                        .is_some_and(|key| chord::direct(entry.action, mac) == Some(key)))
+                    && entry.action.available(state, self.player.read(cx), cx)
+                    && (entry.action != Action::Key(Shortcut::Find) || current_find)
             })
-            .collect()
+            .collect();
+        // Retain the existing empty-palette default and global Search aliases. A
+        // nonempty query that matches both "Find" actions prefers the local one.
+        if !query.trim().is_empty() && current_find {
+            let at = |action| entries.iter().position(|entry| entry.action == action);
+            if let (Some(search), Some(find)) = (
+                at(Action::Key(Shortcut::Search)),
+                at(Action::Key(Shortcut::Find)),
+            ) {
+                if search < find {
+                    entries.swap(search, find);
+                }
+            }
+        }
+        entries
     }
 
     fn selected_index(&self, entries: &[&Entry]) -> Option<usize> {
-        self.selected
-            .and_then(|action| entries.iter().position(|entry| entry.action == action))
-            .or_else(|| (!entries.is_empty()).then_some(0))
+        let selected = self
+            .selected
+            .and_then(|action| entries.iter().position(|entry| entry.action == action));
+        // Do not turn a formerly highlighted local Find into some other command upon
+        // account/page change. Return may run only a newly chosen or queried action.
+        if self.selected == Some(Action::Key(Shortcut::Find)) {
+            selected
+        } else {
+            selected.or_else(|| (!entries.is_empty()).then_some(0))
+        }
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let entries = self.entries(cx);
-        if let Some(index) = self.selected_index(&entries) {
-            let index = (index as isize + delta).rem_euclid(entries.len() as isize) as usize;
+        if !entries.is_empty() {
+            let index = self
+                .selected_index(&entries)
+                .map(|index| (index as isize + delta).rem_euclid(entries.len() as isize) as usize)
+                .unwrap_or_else(|| if delta < 0 { entries.len() - 1 } else { 0 });
             self.selected = Some(entries[index].action);
             self.scroll.scroll_to_item(index);
             cx.notify();
@@ -286,6 +371,11 @@ impl Render for QuickActions {
         let theme = cx.global::<Theme>().clone();
         let entries = self.entries(cx);
         let selected = self.selected_index(&entries);
+        // Remember a rendered local highlight even if it was the implicit first match.
+        if selected.is_some_and(|index| entries[index].action == Action::Key(Shortcut::Find)) {
+            self.selected = Some(Action::Key(Shortcut::Find));
+        }
+        let stale_find = self.selected == Some(Action::Key(Shortcut::Find)) && selected.is_none();
         let heading = theme.text(TextRole::ShelfTitle);
         let detail = theme.text(TextRole::Secondary);
         let body = theme.text(TextRole::Body);
@@ -295,10 +385,15 @@ impl Render for QuickActions {
             .map(|(index, entry)| {
                 let active = selected == Some(index);
                 let action = entry.action;
+                let binding = chord::direct(action, cfg!(target_os = "macos"))
+                    .map(|key| chord::hint(key, cfg!(target_os = "macos")));
                 div()
                     .id(("quick-action", index))
                     .role(Role::Button)
                     .aria_label(entry.label)
+                    .when_some(binding.as_ref(), |row, (_, words)| {
+                        row.aria_description(format!("Keyboard shortcut: {words}"))
+                    })
                     .aria_selected(active)
                     .when(active, |row| row.aria_active_descendant())
                     .relative()
@@ -331,6 +426,15 @@ impl Render for QuickActions {
                             .text_size(body.size)
                             .child(entry.label),
                     )
+                    .when_some(binding, |row, (label, _)| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(detail.size)
+                                .text_color(theme.colors.text_secondary)
+                                .child(label),
+                        )
+                    })
                     .when(active, |row| {
                         row.child(
                             div()
@@ -349,7 +453,7 @@ impl Render for QuickActions {
             .role(Role::Dialog)
             .aria_label("Quick Actions")
             .aria_description(
-                "Type to filter actions. Up and Down select, Return runs, Escape closes.",
+                "Type an action name or keyboard shortcut. Up and Down select, Return runs, Escape closes.",
             )
             .key_context(CONTEXT)
             .on_action(cx.listener(|palette, _: &MoveDown, _, cx| palette.step(1, cx)))
@@ -372,6 +476,15 @@ impl Render for QuickActions {
                     .child("Quick Actions"),
             )
             .child(div().relative().child(self.field.clone()))
+            .when(stale_find, |card| {
+                card.child(div()
+                    .id("quick-find-view-changed")
+                    .role(Role::Status)
+                    .aria_label("This view changed. Select an action again.")
+                    .text_color(theme.colors.text_secondary)
+                    .text_size(detail.size)
+                    .child("This view changed. Select an action again."))
+            })
             .child(
                 div()
                     .id("quick-action-results")
@@ -388,7 +501,7 @@ impl Render for QuickActions {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
-                    .when(entries.is_empty(), |list| {
+                    .when(entries.is_empty() && !stale_find, |list| {
                         list.child(
                             div()
                                 .p(Space::M)

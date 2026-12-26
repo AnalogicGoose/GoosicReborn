@@ -1137,7 +1137,26 @@ mod tests {
 
     #[gpui::test]
     fn player_more_opens_the_room_as_a_separate_window(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::AccountsSnapshot;
         let session = start(cx);
+        let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot::default());
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            cx.notify();
+        });
+        let mut track = song("listening-room-layout-fixture");
+        track.title = "A Long Title for a Short Window".into();
+        track.artist = "Synthetic Artist".into();
+        player.update(cx, |p, cx| {
+            p.problem = None;
+            p.show(Some(&track), cx);
+            p.accept(1, Progress::at("playing", 1.), cx);
+        });
         let held = session.clone();
         let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(held, window, cx));
         shell.update_in(cx, |shell, window, cx| {
@@ -1157,10 +1176,42 @@ mod tests {
         cx.simulate_keystrokes("up up");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        session.read_with(cx, |s, cx| {
-            assert!(s.listening_room.is_some(), "the menu opened the companion");
+        let room = session.read_with(cx, |s, cx| {
             assert_eq!(cx.windows().len(), 2, "browsing window remains open");
+            s.listening_room.expect("the menu opened the companion")
         });
+        let mut display = VisualTestContext::from_window(room.into(), cx);
+        // Read the rendered view's actual layout boxes, not a parallel geometry model.
+        for (width, height, beside) in
+            [(360., 360., false), (720., 560., false), (900., 360., true)]
+        {
+            display.simulate_resize(gpui::size(px(width), px(height)));
+            display.run_until_parked();
+            let art = display.debug_bounds("room-artwork").expect("visible cover");
+            let words = display.debug_bounds("room-recording").expect("recording");
+            let buttons = display.debug_bounds("room-transport").expect("transport");
+            assert_eq!(art.size.width, art.size.height);
+            assert!(art.left() >= px(0.) && art.top() >= px(0.));
+            assert!(buttons.bottom() <= px(height) && buttons.right() <= px(width));
+            assert!(buttons.size.height >= px(44.) && buttons.size.width >= px(132.));
+            assert!(buttons.top() >= words.bottom());
+            if beside {
+                assert!(
+                    art.size.width >= px(240.),
+                    "use the space beside the recording"
+                );
+                assert!(words.left() >= art.right());
+            } else {
+                assert!(words.top() >= art.bottom(), "keep the centered stack");
+            }
+        }
+        // No stale cover or transport should remain in the split layout during an ad.
+        let mut ad = Progress::at("playing", 2.);
+        ad.advertisement = true;
+        player.update(cx, |p, cx| p.accept(2, ad, cx));
+        display.run_until_parked();
+        assert!(display.debug_bounds("room-artwork").is_none());
+        assert!(display.debug_bounds("room-transport").is_none());
     }
 
     #[gpui::test]
