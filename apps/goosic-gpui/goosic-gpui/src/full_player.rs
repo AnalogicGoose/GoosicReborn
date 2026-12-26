@@ -26,6 +26,7 @@ use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, Transport};
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
+use crate::workspace_layout::FullPlayerStart;
 
 /// Below this the lyrics take the cover's place instead of standing beside it.
 const SIDE_BY_SIDE: Pixels = px(860.);
@@ -101,10 +102,36 @@ impl FullPlayer {
                 state.say("Lyrics are not available for this song.");
                 cx.notify();
             });
-            self.pane = None;
+            self.set_pane(None, cx);
         } else {
-            self.pane = (self.pane != Some(pane)).then_some(pane);
+            self.set_pane((self.pane != Some(pane)).then_some(pane), cx);
         }
+    }
+
+    /// Direct focus is a selection, not a toggle. Repeating it must not reset a manual lyric
+    /// scroll. An unavailable song shows artwork; keeping Lyrics selected lets the next song
+    /// display its words when available without another trip through the menu.
+    pub fn select_view(&mut self, start: FullPlayerStart, cx: &mut Context<Self>) {
+        match start {
+            FullPlayerStart::LastView => {}
+            FullPlayerStart::Artwork => self.set_pane(None, cx),
+            FullPlayerStart::Lyrics => {
+                if self.missing(cx) {
+                    self.state.update(cx, |state, cx| {
+                        state.say("No lyrics for this song. Showing artwork.");
+                        cx.notify();
+                    });
+                }
+                self.set_pane(Some(Panel::Lyrics), cx);
+            }
+        }
+    }
+
+    fn set_pane(&mut self, pane: Option<Panel>, cx: &mut Context<Self>) {
+        if self.pane == pane {
+            return;
+        }
+        self.pane = pane;
         match self.pane {
             Some(Panel::Lyrics) => self.lyrics.update(cx, |lyrics, cx| lyrics.follow(cx)),
             Some(Panel::UpNext) => self.queue.read(cx).show_current(cx),
@@ -278,16 +305,20 @@ impl FullPlayer {
             let press = cx.listener(move |full, _, _, cx| full.toggle(pane, cx));
             let button = IconButton::new(id, icon, label)
                 .size(Size::TRANSPORT)
+                .selected(on)
                 .on_click(press);
-            let light = Theme::new(false);
-            if on {
-                div()
-                    .relative()
-                    .child(marker.here())
-                    .child(themed(light, button))
+            let mut control_theme = if on {
+                theme.with_appearance(false)
             } else {
-                div().child(button)
-            }
+                theme.clone()
+            };
+            // The travelling marker is the only selection fill, including while a previous
+            // toggle fades out. Preserve the button's pressed state and accessibility options.
+            control_theme.colors.selection = control_theme.colors.selection.opacity(0.);
+            div()
+                .relative()
+                .when(on, |button| button.child(marker.here()))
+                .child(themed(control_theme, button))
         };
         div()
             .relative()
@@ -317,8 +348,21 @@ impl Render for FullPlayer {
         // Over a picture grey is lost; white that lets a little of it through is not.
         theme.colors.text_secondary = gpui::white().opacity(0.74);
         theme.colors.text_tertiary = gpui::white().opacity(0.55);
-        let song = self.player.read(cx).song.clone();
-        let url = song.as_ref().and_then(|song| song.thumbnail.clone());
+        let (song, request) = {
+            let player = self.player.read(cx);
+            (player.song.clone(), player.artwork_request())
+        };
+        let scope = crate::artwork::visual_scope(self.state.read(cx));
+        let allowed = self.cover.context(
+            scope,
+            crate::artwork_attempt::Request::Track(request),
+            window,
+            cx,
+        );
+        let url = song
+            .as_ref()
+            .and_then(|song| song.thumbnail.clone())
+            .filter(|_| allowed);
         self.cover.show(
             url.as_deref(),
             Cut::Edges,

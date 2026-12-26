@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use gpui::App;
+use gpui::{App, AssetSource, SharedString};
 
 const BUNDLED_FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
@@ -18,6 +18,25 @@ const BUNDLED_FONTS: [&[u8]; 5] = [
 pub fn install(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(bundled()) {
         log::warn!("failed to load bundled fonts: {error:#}");
+    }
+}
+
+/// The faces a picture made to be shared is set in (dialog/taste_poster.rs), so that it looks the
+/// same whichever system made it. GPUI's SVG renderer asks its assets for two faces by these fixed
+/// names and tells them apart by what is inside, so it is given the two weights the card uses.
+pub(crate) struct PosterFonts;
+
+impl AssetSource for PosterFonts {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(match path {
+            "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" => Some(BUNDLED_FONTS[1].into()),
+            "fonts/lilex/Lilex-Regular.ttf" => Some(BUNDLED_FONTS[3].into()),
+            _ => None,
+        })
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
     }
 }
 
