@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use accesskit::ActionData;
 use gpui::{
     canvas, div, prelude::*, px, relative, AccessibleAction, App, Bounds, ElementId, Entity,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role,
@@ -182,7 +183,10 @@ impl RenderOnce for Timeline {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let duration = self.duration;
-        let seekable = self.on_seek.clone().filter(|_| duration > 0.);
+        let seekable = self
+            .on_seek
+            .clone()
+            .filter(|_| duration.is_finite() && duration > 0.);
         let hovered = window.use_keyed_state((self.id.clone(), "hover"), cx, |_, _| false);
         let (focus, ring) = focus_state(&self.id, window, cx);
         let released: OnChange<f32> = match seekable.clone() {
@@ -235,6 +239,21 @@ impl RenderOnce for Timeline {
             })
             .aria_label("Playback position")
             .aria_value(format!("{} of {}", format(position), format(duration)))
+            .when(
+                duration.is_finite() && duration > 0. && position.is_finite(),
+                |line| {
+                    let line = line
+                        .aria_numeric_value(position)
+                        .aria_min_numeric_value(0.)
+                        .aria_max_numeric_value(duration);
+                    // A read-only progress indicator has a range, but never adjustment semantics.
+                    if seekable.is_some() {
+                        line.aria_numeric_value_step(STEP.min(duration))
+                    } else {
+                        line
+                    }
+                },
+            )
             .relative()
             .flex()
             .items_center()
@@ -277,6 +296,7 @@ impl RenderOnce for Timeline {
             })
             .when(ring, |line| line.child(focus_ring(&theme, px(5.))));
         if let Some(seek) = seekable {
+            let absolute = seek.clone();
             let by = move |seconds: f64, window: &mut Window, cx: &mut App| {
                 seek((position + seconds).clamp(0., duration), window, cx)
             };
@@ -286,6 +306,10 @@ impl RenderOnce for Timeline {
                 .track_focus(&focus)
                 .on_mouse_down(MouseButton::Left, drag.press())
                 .on_key_down(move |event, window, cx| {
+                    // Keep the window's skip/seek shortcuts when the timeline has focus.
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
                     let step = match event.keystroke.key.as_str() {
                         "right" => STEP,
                         "left" => -STEP,
@@ -299,6 +323,15 @@ impl RenderOnce for Timeline {
                 })
                 .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
                     back(-STEP, window, cx)
+                })
+                // AT-SPI and other native accessibility range adapters can request an absolute
+                // value rather than an Increment/Decrement. Use the same seek callback.
+                .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                    if let Some(ActionData::NumericValue(seconds)) = data {
+                        if seconds.is_finite() {
+                            absolute(seconds.clamp(0., duration), window, cx);
+                        }
+                    }
                 });
         }
         if !self.large {
@@ -333,6 +366,164 @@ impl RenderOnce for Timeline {
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn timeline_exposes_the_known_numeric_range_without_claiming_unavailable_seeking(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Fixture {
+            duration: f64,
+            seekable: bool,
+            sought: Rc<std::cell::RefCell<Vec<f64>>>,
+        }
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let line = Timeline::new("fixture", 75., self.duration, |v| format!("{v:.0}s"));
+                div().size_full().child(if self.seekable {
+                    let sought = self.sought.clone();
+                    line.on_seek(move |position, _, _| sought.borrow_mut().push(position))
+                } else {
+                    line
+                })
+            }
+        }
+
+        let sought = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = sought.clone();
+        let (fixture, cx) = cx.add_window_view(move |_, cx| {
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            Fixture {
+                duration: 180.,
+                seekable: true,
+                sought: recorded,
+            }
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap())
+        };
+        let dispatch = |cx: &mut gpui::VisualTestContext,
+                        action: AccessibleAction,
+                        data: Option<ActionData>| {
+            // Find the real native accessibility node in the rendered tree, not a guessed ID.
+            let json: serde_json::Value = serde_json::from_str(&tree(cx)).unwrap();
+            let timeline = json["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["label"] == "Playback position")
+                .unwrap();
+            let id = timeline["accesskit_id"].as_str().unwrap().parse().unwrap();
+            cx.simulate_accessibility_action(accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: accesskit::NodeId(id),
+                data,
+            });
+        };
+        let set_value = |cx: &mut gpui::VisualTestContext, value: f64| {
+            dispatch(
+                cx,
+                AccessibleAction::SetValue,
+                Some(ActionData::NumericValue(value)),
+            );
+        };
+        let slider = tree(cx);
+        for property in [
+            r#""label": "Playback position""#,
+            r#""role": "Slider""#,
+            r#""value": "75s of 180s""#,
+            r#""numeric_value": 75.0"#,
+            r#""min_numeric_value": 0.0"#,
+            r#""max_numeric_value": 180.0"#,
+            r#""numeric_value_step": 10.0"#,
+            r#""Increment""#,
+            r#""Decrement""#,
+            r#""SetValue""#,
+        ] {
+            assert!(slider.contains(property), "missing {property}: {slider}");
+        }
+
+        // Dispatch the actual native actions to the window's registered accessibility handlers.
+        for value in [96.5, -20., 200., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            set_value(cx, value);
+        }
+        dispatch(cx, AccessibleAction::SetValue, None);
+        dispatch(
+            cx,
+            AccessibleAction::SetValue,
+            Some(ActionData::Value("90".into())),
+        );
+        dispatch(cx, AccessibleAction::Increment, None);
+        dispatch(cx, AccessibleAction::Decrement, None);
+        assert_eq!(*sought.borrow(), [96.5, 0., 180., 85., 65.]);
+
+        // The short duration, displayed range and actual bounded adjustment must agree.
+        fixture.update(cx, |fixture, cx| {
+            fixture.duration = 4.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let short = tree(cx);
+        assert!(short.contains(r#""max_numeric_value": 4.0"#));
+        assert!(short.contains(r#""numeric_value_step": 4.0"#));
+        set_value(cx, 1.5);
+        set_value(cx, 100.);
+        dispatch(cx, AccessibleAction::Decrement, None);
+        assert_eq!(*sought.borrow(), [96.5, 0., 180., 85., 65., 1.5, 4., 0.]);
+
+        // Advertising/unseekable stream: report progress but do not expose a seek action.
+        fixture.update(cx, |fixture, cx| {
+            fixture.duration = 180.;
+            fixture.seekable = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let progress = tree(cx);
+        assert!(progress.contains(r#""role": "ProgressIndicator""#));
+        assert!(progress.contains(r#""numeric_value": 75.0"#));
+        assert!(progress.contains(r#""max_numeric_value": 180.0"#));
+        assert!(!progress.contains(r#""numeric_value_step""#));
+        assert!(!progress.contains(r#""Increment""#));
+        assert!(!progress.contains(r#""Decrement""#));
+        assert!(!progress.contains(r#""SetValue""#));
+        set_value(cx, 20.);
+        dispatch(cx, AccessibleAction::Increment, None);
+        assert_eq!(sought.borrow().len(), 8);
+
+        // Neither a duration nor an adjustable range can be inferred during an unknown load.
+        fixture.update(cx, |fixture, cx| {
+            fixture.duration = 0.;
+            fixture.seekable = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let unknown = tree(cx);
+        assert!(unknown.contains(r#""role": "ProgressIndicator""#));
+        assert!(!unknown.contains(r#""numeric_value""#));
+        assert!(!unknown.contains(r#""max_numeric_value""#));
+        assert!(!unknown.contains(r#""Increment""#));
+        assert!(!unknown.contains(r#""SetValue""#));
+        set_value(cx, 20.);
+        assert_eq!(sought.borrow().len(), 8);
+
+        // Nonfinite duration is not a known, seekable range either.
+        fixture.update(cx, |fixture, cx| {
+            fixture.duration = f64::INFINITY;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let unknown = tree(cx);
+        assert!(unknown.contains(r#""role": "ProgressIndicator""#));
+        assert!(!unknown.contains(r#""SetValue""#));
+        set_value(cx, 20.);
+        assert_eq!(sought.borrow().len(), 8);
+    }
 
     #[test]
     fn a_drag_past_either_end_stays_on_the_track() {

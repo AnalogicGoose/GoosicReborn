@@ -1313,7 +1313,11 @@ impl MacWindow {
                     if kind == WindowKind::Floating {
                         // Let the window float keep above normal windows.
                         let _: () = msg_send![native_window, setLevel: NSFloatingWindowLevel];
-                        let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::YES];
+                        // GOOSIC-SPIKE: follow the pointer while another window has the keyboard, as
+                        // a normal window does. Without the tracking area the mini player showed its
+                        // controls only after a first click had made it the key window.
+                        let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::NO];
+                        add_mouse_tracking_area(tracking_view);
                     } else {
                         let _: () = msg_send![native_window, setLevel: NSNormalWindowLevel];
                         let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::NO];

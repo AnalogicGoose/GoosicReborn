@@ -12,16 +12,20 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 mod accounts;
+mod detour;
 mod library;
 mod lyrics;
 mod navigation;
 mod operations;
+mod pins;
 mod place;
 mod playing;
 mod preferences;
 mod snapshots;
 
-pub use library::{Library, Playlists, LIKED_MUSIC};
+pub use library::{
+    Heard, Library, PlaylistIntent, Playlists, Portrait, PortraitScope, LIKED_MUSIC,
+};
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
@@ -48,7 +52,7 @@ pub struct ShellState {
     pending: Option<navigation::Pending>,
     revision: u64,
     pub page_failed: bool,
-    failed: Option<(String, navigation::Direction)>,
+    failed: Option<navigation::Failed>,
     pub route: String,
     pub history: Vec<String>,
     pub page: Option<goosic_shell_support::catalog::PageView>,
@@ -58,6 +62,7 @@ pub struct ShellState {
     search_query: String,
     search_filter: Option<SearchFilter>,
     queue: QueueEngine,
+    detour: Option<detour::Detour>,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
     orders: Vec<Order>,
@@ -98,7 +103,6 @@ pub struct ShellState {
     /// The playlist entry each row of the page is, when the account may edit it.
     row_entries: Vec<Option<String>>,
     shown_playlist: Option<String>,
-    play_when_shown: Option<(String, bool)>,
     pub track_order: TrackOrder,
     pub track_filter: String,
 }

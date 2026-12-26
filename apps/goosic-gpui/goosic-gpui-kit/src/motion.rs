@@ -17,9 +17,10 @@ use gpui::{
 
 use crate::tokens::{Motion, Theme};
 
-/// A value on its way to `to`.
+/// A value on its way to `to`, for motion that no single element holds. [`follow`] and the rest
+/// keep one for the element with their id.
 #[derive(Clone, Copy, Debug)]
-struct Course {
+pub struct Course {
     from: f32,
     to: f32,
     motion: Motion,
@@ -28,7 +29,7 @@ struct Course {
 }
 
 impl Course {
-    fn resting(at: f32) -> Self {
+    pub fn resting(at: f32) -> Self {
         Self {
             from: at,
             to: at,
@@ -38,8 +39,13 @@ impl Course {
         }
     }
 
+    /// Where it is going.
+    pub fn to(&self) -> f32 {
+        self.to
+    }
+
     /// Where it is, and whether it has arrived.
-    fn at(&self, now: Instant) -> (f32, bool) {
+    pub fn at(&self, now: Instant) -> (f32, bool) {
         if self.from == self.to {
             return (self.to, true);
         }
@@ -51,7 +57,7 @@ impl Course {
     }
 
     /// Turns towards `to` from wherever it is now, so an interrupted motion never jumps.
-    fn turn(&mut self, to: f32, motion: Motion, delay: Duration, now: Instant) {
+    pub fn turn(&mut self, to: f32, motion: Motion, delay: Duration, now: Instant) {
         if self.to != to {
             *self = Self {
                 from: self.at(now).0,

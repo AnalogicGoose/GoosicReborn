@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::artwork::sized_artwork_url;
+use crate::artwork_attempt::{Attempt, Request, Scope};
 
 /// How strongly the page's own colour lies over the picture, so text stays readable. Under dark
 /// text a dark cover needs more of it than the Mac's 0.55, whose text is vibrant.
@@ -31,6 +32,7 @@ const SIGMA: f32 = 0.08;
 #[derive(Default)]
 pub struct Backdrop {
     url: Option<String>,
+    attempt: Attempt,
     image: Option<Arc<RenderImage>>,
     /// The last song's, until the next has faded in over it.
     before: Option<Arc<RenderImage>>,
@@ -40,11 +42,81 @@ pub struct Backdrop {
 }
 
 impl Backdrop {
+    pub fn context(
+        &mut self,
+        scope: Scope,
+        request: Request,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let allowed = scope.allowed();
+        let failed = self.attempt.failed();
+        if self.attempt.context(scope, request) {
+            self.forget_source(failed, window, cx);
+        }
+        allowed
+    }
+
+    /// A custom browsing photo owns the layer completely. Retire hidden artwork now,
+    /// rather than letting a previous recording's blur reappear when the photo is reset.
+    pub fn show_browsing(
+        &mut self,
+        scope: Scope,
+        request: Request,
+        url: Option<&str>,
+        custom: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let allowed = self.context(scope, request, window, cx);
+        if !allowed || custom {
+            self.rest(window, cx);
+        } else {
+            self.show(url, window, cx);
+        }
+    }
+
+    fn forget_source(&mut self, failed: bool, window: &mut Window, cx: &mut App) {
+        self.evict_failure(failed, cx);
+        self.url = None;
+        self.drop_pixels(window, cx);
+    }
+
+    fn evict_failure(&self, failed: bool, cx: &mut App) {
+        if let Some(url) = self.url.as_ref().filter(|_| failed) {
+            cx.remove_asset::<ImgResourceLoader>(&Resource::Uri(url.clone().into()));
+        }
+    }
+
+    fn drop_pixels(&mut self, window: &mut Window, cx: &mut App) {
+        for image in [self.image.take(), self.before.take()]
+            .into_iter()
+            .flatten()
+        {
+            cx.drop_image(image, Some(window));
+        }
+        self.part = 0.;
+        self.changed = None;
+    }
+
+    fn fail(&mut self, window: &mut Window, cx: &mut App) {
+        self.attempt.fail();
+        self.drop_pixels(window, cx);
+    }
+
     /// Holds the blurred cover for `url`, asking for the cover when it is not here yet. The window
     /// is drawn again once it arrives, and the last one stays until then.
     pub fn show(&mut self, url: Option<&str>, window: &mut Window, cx: &mut App) {
         let wanted = url.and_then(|url| sized_artwork_url(url, 226));
+        if url.is_some() && wanted.is_none() {
+            self.evict_failure(self.attempt.failed(), cx);
+            self.url = None;
+            self.fail(window, cx);
+            return;
+        }
         if self.url != wanted {
+            self.evict_failure(self.attempt.failed(), cx);
+            self.attempt.source_changed();
             if let Some(old) = self.image.take() {
                 if let Some(older) = self.before.replace(old) {
                     cx.drop_image(older, Some(window));
@@ -53,16 +125,38 @@ impl Backdrop {
             self.changed = wanted.is_none().then(Instant::now);
             self.url = wanted;
         }
+        if self.attempt.failed() {
+            self.drop_pixels(window, cx);
+            return;
+        }
         if let Some(url) = self.url.clone().filter(|_| self.image.is_none()) {
             let resource = Resource::Uri(url.into());
-            if let Some(Ok(cover)) = window.use_asset::<ImgResourceLoader>(&resource, cx) {
-                cx.remove_asset::<ImgResourceLoader>(&resource);
-                let size = cover.size(0);
-                let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-                self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
-                    .and_then(|pixels| image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels))
-                    .map(|picture| Arc::new(RenderImage::new(vec![image::Frame::new(picture)])));
-                self.changed = Some(Instant::now());
+            match window.use_asset::<ImgResourceLoader>(&resource, cx) {
+                Some(Ok(cover)) => {
+                    cx.remove_asset::<ImgResourceLoader>(&resource);
+                    let size = cover.size(0);
+                    let (width, height) =
+                        (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+                    self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
+                        .and_then(|pixels| {
+                            image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels)
+                        })
+                        .map(|picture| {
+                            Arc::new(RenderImage::new(vec![image::Frame::new(picture)]))
+                        });
+                    if self.image.is_none() {
+                        self.fail(window, cx);
+                        return;
+                    }
+                    self.changed = Some(Instant::now());
+                }
+                Some(Err(_)) => {
+                    // Keep the failed asset cached for other views, but never keep
+                    // the previous song's picture. Evict only on deliberate retry.
+                    self.fail(window, cx);
+                    return;
+                }
+                None => {} // Pending, in this same account only.
             }
         }
         let still = cx.global::<Theme>().reduce_motion;
@@ -86,8 +180,20 @@ impl Backdrop {
         }
     }
 
+    /// When a different browsing layer owns the page, don't retain an old blurred
+    /// picture that could reappear as a ghost after the custom layer is removed.
+    pub fn rest(&mut self, window: &mut Window, cx: &mut App) {
+        if self.url.is_some() || self.image.is_some() || self.before.is_some() {
+            self.forget_source(self.attempt.failed(), window, cx);
+            self.attempt.source_changed();
+        }
+    }
+
     /// The picture over all of its parent, under `tint`.
     pub fn layer(&self, tint: Hsla) -> Option<AnyElement> {
+        if self.attempt.failed() {
+            return None;
+        }
         let whole = || div().absolute().top_0().left_0().size_full();
         let draw = |image: &Arc<RenderImage>| {
             whole().child(
@@ -178,6 +284,224 @@ fn blurred(pixels: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct BackdropFixture {
+        art: Backdrop,
+        url: &'static str,
+        request: u64,
+        blocked: bool,
+        custom: bool,
+    }
+
+    impl gpui::Render for BackdropFixture {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let scope = Scope::new(Some("synthetic-profile"), self.blocked);
+            self.art.show_browsing(
+                scope,
+                Request::Track(self.request),
+                Some(self.url),
+                self.custom,
+                window,
+                cx,
+            );
+            div()
+                .size_full()
+                .children(self.art.layer(gpui::black().opacity(0.55)))
+        }
+    }
+
+    #[gpui::test]
+    fn failed_backdrop_retires_old_art_and_retries_only_on_request(cx: &mut gpui::TestAppContext) {
+        use std::sync::atomic::Ordering;
+        const OLD: &str = "https://lh3.googleusercontent.com/synthetic-old=s226";
+        const NEXT: &str = "https://lh3.googleusercontent.com/synthetic-next=s226";
+        const MALFORMED: &str = "https://lh3.googleusercontent.com/synthetic-malformed=s226";
+        let (client, calls, mode) = crate::artwork::synthetic_artwork_client();
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            cx.set_http_client(client);
+        });
+        let (page, cx) = cx.add_window_view(|_, _| {
+            let mut art = Backdrop::default();
+            art.attempt.context(
+                Scope::new(Some("synthetic-profile"), false),
+                Request::Track(1),
+            );
+            art.url = sized_artwork_url(OLD, 226);
+            art.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::from_pixel(6, 6, image::Rgba([60, 25, 20, 255])),
+            )])));
+            art.part = 1.;
+            art.changed = Some(Instant::now());
+            BackdropFixture {
+                art,
+                url: OLD,
+                request: 1,
+                blocked: false,
+                custom: false,
+            }
+        });
+        page.update(cx, |page, cx| {
+            page.url = NEXT;
+            page.request = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.attempt.failed());
+            assert!(page.art.image.is_none() && page.art.before.is_none());
+            assert!(page.art.layer(gpui::black()).is_none());
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for _ in 0..12 {
+            page.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        mode.store(1, Ordering::SeqCst);
+        page.update(cx, |page, cx| {
+            page.request = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(!page.art.attempt.failed() && page.art.image.is_some());
+            assert!(page.art.before.is_none());
+            assert_eq!(page.art.part, 1.); // reduced motion, no old ghost
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        mode.store(2, Ordering::SeqCst);
+        page.update(cx, |page, cx| {
+            page.url = MALFORMED;
+            page.request = 4;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.attempt.failed() && page.art.before.is_none())
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        page.update(cx, |page, cx| {
+            page.blocked = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.image.is_none() && page.art.before.is_none())
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[gpui::test]
+    fn resetting_custom_browsing_never_reveals_the_previous_recording(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use http_client::{AsyncBody, FakeHttpClient, Response};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Mutex,
+        };
+
+        const OLD: &str = "https://lh3.googleusercontent.com/synthetic-before-photo=s226";
+        const NEXT: &str = "https://lh3.googleusercontent.com/synthetic-after-photo=s226";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (ready, waiting) = futures::channel::oneshot::channel::<()>();
+        let waiting = Arc::new(Mutex::new(Some(waiting)));
+        let client = FakeHttpClient::create({
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let waiting = waiting
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("one synthetic request");
+                async move {
+                    // Hold the response until the test checks the neutral pending frame.
+                    let _ = waiting.await;
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                        64,
+                        64,
+                        image::Rgba([40, 80, 150, 255]),
+                    ))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                    Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(png.into_inner()))?)
+                }
+            }
+        });
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            cx.set_http_client(client);
+        });
+        let (page, cx) = cx.add_window_view(|_, _| {
+            let mut art = Backdrop::default();
+            art.attempt.context(
+                Scope::new(Some("synthetic-profile"), false),
+                Request::Track(1),
+            );
+            art.url = sized_artwork_url(OLD, 226);
+            art.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::from_pixel(6, 6, image::Rgba([60, 25, 20, 255])),
+            )])));
+            art.part = 1.;
+            BackdropFixture {
+                art,
+                url: OLD,
+                request: 1,
+                blocked: false,
+                custom: false,
+            }
+        });
+        page.read_with(cx, |page, _| assert!(page.art.image.is_some()));
+        page.update(cx, |page, cx| {
+            page.custom = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.image.is_none() && page.art.before.is_none());
+            assert!(page.art.url.is_none() && page.art.changed.is_none());
+        });
+        // Changing recordings while the custom photo owns the page loads no hidden art.
+        page.update(cx, |page, cx| {
+            page.url = NEXT;
+            page.request = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        page.update(cx, |page, cx| {
+            page.custom = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(!page.art.attempt.failed());
+            assert_eq!(page.art.url.as_deref(), Some(NEXT));
+            assert!(page.art.image.is_none() && page.art.before.is_none());
+            assert!(page.art.layer(gpui::black()).is_none());
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        ready.send(()).unwrap();
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.art.image.is_some() && page.art.before.is_none());
+            assert_eq!(page.art.part, 1.);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn a_blur_keeps_a_flat_colour_and_mixes_two() {

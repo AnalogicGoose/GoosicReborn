@@ -3,7 +3,9 @@
 mod archive;
 mod changelog;
 mod christmas;
+mod inbox;
 mod stage;
+pub(crate) mod taste_card;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +15,7 @@ use goosic_gpui::web_host::protocol::Privacy;
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::appear;
 use goosic_gpui_kit::{
-    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Space, TextField,
+    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Size, Space, TextField,
     TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
@@ -33,7 +35,10 @@ use crate::whats_new::{self, Block, ChangelogFilter, ReleaseChannel, ReleaseNote
 #[derive(Clone)]
 pub enum Ask {
     /// The song it starts with, if one was chosen.
-    NewPlaylist(Option<Box<Track>>),
+    NewPlaylist(
+        Option<Box<Track>>,
+        Option<goosic_gpui::state::PlaylistIntent>,
+    ),
     Rename(String, String),
     Delete(String, String),
     SignOut(String, String),
@@ -41,8 +46,94 @@ pub enum Ask {
     Changelog,
     /// Goosic's own greeting, over the whole window.
     Christmas,
+    Inbox(uuid::Uuid, Option<String>),
+    TasteCard(uuid::Uuid),
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
+}
+
+#[cfg(test)]
+mod playlist_intent_tests {
+    use super::*;
+    use goosic_gpui::state::Order;
+    use goosic_gpui::web_host::protocol::{Change, Command, Engine, Event};
+    use goosic_protocol::{AccountSummary, AccountsSnapshot};
+    use gpui::TestAppContext;
+
+    fn account(renewed: bool) -> AccountsSnapshot {
+        let id = if renewed { "second" } else { "first" };
+        AccountsSnapshot {
+            active_account_id: Some(id.into()),
+            epoch: if renewed { 2 } else { 1 },
+            accounts: vec![AccountSummary {
+                id: id.into(),
+                webkit_profile_id: if renewed {
+                    "33333333-3333-4333-8333-333333333333".into()
+                } else {
+                    "22222222-2222-4222-8222-222222222222".into()
+                },
+                display_name: id.into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        }
+    }
+
+    #[gpui::test]
+    fn playlist_intent_dialog_stale_account_refuses_the_text_entry_submit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            state.accounts = Some(account(false));
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+        });
+        let intent = state
+            .read_with(cx, |state, _| state.playlist_intent())
+            .unwrap();
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            Dialog::new(
+                Ask::NewPlaylist(None, Some(intent)),
+                state.clone(),
+                Rc::new(|_, _| {}),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("m i n e");
+        cx.run_until_parked();
+        assert!(dialog.read_with(cx, |dialog, cx| dialog.ready(cx)));
+        state.update(cx, |state, cx| {
+            state.accounts = Some(account(true));
+            state.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            state.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!dialog.read_with(cx, |dialog, cx| dialog.ready(cx)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!state.update(cx, |state, _| state.take_orders().iter().any(
+            |order| matches!(
+                order,
+                Order::Host(Command::Change {
+                    change: Change::CreatePlaylist { .. },
+                    ..
+                })
+            )
+        )));
+    }
 }
 
 const PRIVACIES: [(Privacy, &str); 3] = [
@@ -59,6 +150,8 @@ pub struct Dialog {
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
+    inbox: Option<Entity<inbox::Pane>>,
+    taste_card: Option<Entity<taste_card::Pane>>,
     stage: crate::bleed::Bleed,
     greeting: Option<christmas::Greeting>,
     /// The notes the greeting was opened from, which come back after it.
@@ -194,8 +287,15 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ask = match ask {
+            // A create-from-Library has no song menu to supply its originating account.
+            Ask::NewPlaylist(None, None) => {
+                Ask::NewPlaylist(None, state.read(cx).playlist_intent())
+            }
+            ask => ask,
+        };
         let name = match &ask {
-            Ask::NewPlaylist(_) => Some(String::new()),
+            Ask::NewPlaylist(..) => Some(String::new()),
             Ask::Rename(_, name) => Some(name.clone()),
             _ => None,
         };
@@ -205,6 +305,9 @@ impl Dialog {
             field
         });
         let mut subscriptions = Vec::new();
+        if matches!(ask, Ask::NewPlaylist(..)) {
+            subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        }
         if let Some(field) = &field {
             subscriptions.push(
                 cx.subscribe_in(field, window, |dialog, _, event, window, cx| match event {
@@ -247,6 +350,16 @@ impl Dialog {
             )
         });
         let greeting = matches!(ask, Ask::Christmas).then(Default::default);
+        let inbox = if let Ask::Inbox(scope, link) = &ask {
+            Some(cx.new(|cx| inbox::Pane::new(*scope, link.clone(), state.clone(), cx)))
+        } else {
+            None
+        };
+        let taste_card = if let Ask::TasteCard(owner) = &ask {
+            Some(cx.new(|cx| taste_card::Pane::new(*owner, state.clone(), window, cx)))
+        } else {
+            None
+        };
         let nav_scroll = ScrollHandle::new();
         if let Some(a) = &archive {
             nav_scroll.scroll_to_item(a.selected);
@@ -259,6 +372,8 @@ impl Dialog {
             scroll: ScrollHandle::new(),
             nav_scroll,
             archive,
+            inbox,
+            taste_card,
             stage: Default::default(),
             greeting,
             notes_after: None,
@@ -352,7 +467,16 @@ impl Dialog {
     }
 
     fn ready(&self, cx: &gpui::App) -> bool {
-        self.field.is_none() || !self.name(cx).is_empty()
+        (self.field.is_none() || !self.name(cx).is_empty()) && self.playlist_ready(cx)
+    }
+
+    fn playlist_ready(&self, cx: &gpui::App) -> bool {
+        match &self.ask {
+            Ask::NewPlaylist(_, intent) => intent
+                .as_ref()
+                .is_some_and(|intent| self.state.read(cx).playlist_intent_live(intent)),
+            _ => true,
+        }
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,16 +486,23 @@ impl Dialog {
         let name = self.name(cx);
         let privacy = PRIVACIES[self.privacy].0;
         match &self.ask {
-            Ask::WhatsNew | Ask::Changelog | Ask::Christmas => {}
+            Ask::WhatsNew
+            | Ask::Changelog
+            | Ask::Christmas
+            | Ask::Inbox(..)
+            | Ask::TasteCard(..) => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
                 self.state.update(cx, |state, cx| {
                     // A refusal is said by the state itself.
                     let _ = match &self.ask {
-                        Ask::NewPlaylist(first) => {
-                            state.create_playlist(&name, privacy, first.as_deref())
-                        }
+                        Ask::NewPlaylist(first, intent) => state.create_playlist_for(
+                            intent.as_ref(),
+                            &name,
+                            privacy,
+                            first.as_deref(),
+                        ),
                         Ask::Rename(id, old) if *old == name => {
                             let _ = id;
                             Ok(())
@@ -379,7 +510,11 @@ impl Dialog {
                         Ask::Rename(id, _) => state.rename_playlist(id, &name),
                         Ask::Delete(id, title) => state.delete_playlist(id, title),
                         Ask::SignOut(id, _) => state.remove_account(id),
-                        Ask::WhatsNew | Ask::Changelog | Ask::Christmas => Ok(()),
+                        Ask::WhatsNew
+                        | Ask::Changelog
+                        | Ask::Christmas
+                        | Ask::Inbox(..)
+                        | Ask::TasteCard(..) => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -487,6 +622,10 @@ impl Render for Dialog {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
                 None if matches!(self.ask, Ask::Changelog) => self.archive_nav_focus.clone(),
+                None if self.inbox.is_some() => self.inbox.as_ref().unwrap().read(cx).focus(cx),
+                None if self.taste_card.is_some() => {
+                    self.taste_card.as_ref().unwrap().read(cx).focus()
+                }
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -494,6 +633,10 @@ impl Render for Dialog {
         let theme = cx.global::<Theme>().clone();
         let shown = appear("dialog-shown", Motion::Popup, window, cx);
         let card = match &self.ask {
+            Ask::Inbox(..) => self.render_inbox(shown, &theme, cx).into_any_element(),
+            Ask::TasteCard(..) => self
+                .render_taste_card(shown, &theme, window, cx)
+                .into_any_element(),
             Ask::WhatsNew => self.render_whats_new(shown, &theme, cx).into_any_element(),
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
@@ -561,13 +704,19 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (title, detail, accept): (SharedString, Option<String>, &str) = match &self.ask {
-            Ask::NewPlaylist(first) => (
-                "New Playlist".into(),
-                first
-                    .as_ref()
-                    .map(|track| format!("It starts with “{}”.", track.title)),
-                "Create",
-            ),
+            Ask::NewPlaylist(first, _) => {
+                (
+                    "New Playlist".into(),
+                    if self.playlist_ready(cx) {
+                        first
+                            .as_ref()
+                            .map(|track| format!("It starts with “{}”.", track.title))
+                    } else {
+                        Some("The account changed or is unavailable. Close this dialog and try again.".into())
+                    },
+                    "Create",
+                )
+            }
             Ask::Rename(..) => ("Rename Playlist".into(), None, "Rename"),
             Ask::Delete(_, title) => (
                 format!("Delete “{title}”?").into(),
@@ -586,6 +735,8 @@ impl Dialog {
             Ask::WhatsNew => ("What's New".into(), None, "Done"),
             Ask::Changelog => ("Changelog".into(), None, "Done"),
             Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
+            Ask::Inbox(..) => ("Listening Inbox".into(), None, "Done"),
+            Ask::TasteCard(..) => ("Taste Card".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
         };
@@ -629,7 +780,7 @@ impl Dialog {
                     .clone()
                     .map(|field| div().relative().child(field)),
             )
-            .when(matches!(self.ask, Ask::NewPlaylist(_)), |card| {
+            .when(matches!(self.ask, Ask::NewPlaylist(..)), |card| {
                 let names = PRIVACIES.iter().map(|(_, name)| (*name).into()).collect();
                 card.child(
                     div().relative().flex().child(
@@ -662,6 +813,81 @@ impl Dialog {
                                 cx.listener(|dialog, _, window, cx| dialog.accept(window, cx)),
                             ),
                     ),
+            )
+    }
+
+    fn render_inbox(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("listening-inbox-dialog")
+            .role(gpui::Role::Dialog)
+            .aria_label("Listening Inbox")
+            .track_focus(&self.focus)
+            .relative()
+            .top(px(14.) * (1. - shown))
+            .occlude()
+            .w(px(540.))
+            .max_w_full()
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(Space::M)
+            .rounded(Radius::POPOVER)
+            .text_color(theme.colors.text_primary)
+            .child(glass_surface(Glass::Card, theme))
+            .children(self.inbox.clone().map(|pane| div().relative().child(pane)))
+            .child(
+                div().relative().flex().justify_end().child(
+                    Button::new("inbox-done", "Done")
+                        .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
+                ),
+            )
+    }
+
+    fn render_taste_card(
+        &self,
+        shown: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // Room for the card beside what it is made from, or for one over the other.
+        let narrow = window.viewport_size().width < Size::NARROW_BELOW;
+        let width = if narrow { px(520.) } else { px(780.) };
+        div()
+            .id("taste-card-dialog")
+            .role(gpui::Role::Dialog)
+            .aria_label("Taste Card")
+            .track_focus(&self.focus)
+            .relative()
+            .top(px(14.) * (1. - shown))
+            .occlude()
+            .w(width)
+            .max_w_full()
+            // The page still shows round it when there are more picks than fit.
+            .max_h(window.viewport_size().height - Space::L * 2.)
+            .p(Space::XL)
+            .flex()
+            .flex_col()
+            .gap(Space::L)
+            .rounded(Radius::POPOVER)
+            .text_color(theme.colors.text_primary)
+            .child(glass_surface(Glass::Card, theme))
+            .children(self.taste_card.clone().map(|pane| {
+                div()
+                    .id("taste-card-content")
+                    .relative()
+                    // What scrolls is cut off at its edge, so focus rings need room inside it.
+                    .m(-Space::M)
+                    .p(Space::M)
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(pane)
+            }))
+            .child(
+                div().relative().flex().justify_end().child(
+                    Button::new("taste-card-done", "Done")
+                        .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
+                ),
             )
     }
 

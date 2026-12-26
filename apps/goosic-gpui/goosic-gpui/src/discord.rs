@@ -44,48 +44,118 @@ impl Presence {
     }
 }
 
-/// The latest change wins. Each waits a little first, so that a burst of skips settles into the
-/// song that stays; one Discord did not take is offered again until it does or another replaces it.
+/// The latest change wins. Rate-limit publication, never an observed revocation.
+/// A blocking exchange already in flight must finish before its worker can see a change.
 fn follow(told: &Receiver<Option<Activity>>) {
     let mut connection = None;
     while let Ok(mut latest) = told.recv() {
         let mut wait = discord::MINIMUM_INTERVAL;
         loop {
+            let Some(activity) = latest.as_ref() else {
+                revoke(&mut connection, exchange);
+                break;
+            };
             match told.recv_timeout(wait) {
                 Ok(newer) => {
                     (latest, wait) = (newer, discord::MINIMUM_INTERVAL);
                     continue;
                 }
-                // Discord clears the status itself once the connection closes.
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            if send(&mut connection, latest.as_ref()) || latest.is_none() {
-                break;
+            match offer(&mut connection, activity, told, connect, exchange) {
+                Delivery::Sent => break,
+                Delivery::Retry => wait = discord::RETRY_INTERVAL,
+                Delivery::Newer(newer) => {
+                    (latest, wait) = (newer, discord::MINIMUM_INTERVAL);
+                }
+                Delivery::Closed => return,
             }
-            wait = discord::RETRY_INTERVAL;
         }
     }
 }
 
+struct Link<C> {
+    open: C,
+    // A frame was offered and answered. We do not assume the remote status was
+    // accepted, but there may be activity to clear.
+    may_have_activity: bool,
+}
+
+/// Clear once on a connection which may have published; never reconnect solely
+/// to clear. Close even after a reply, which may not mean the clear was accepted.
+fn revoke<C>(connection: &mut Option<Link<C>>, exchange: impl FnOnce(&mut C, &[u8]) -> bool) {
+    if let Some(mut link) = connection.take().filter(|link| link.may_have_activity) {
+        let frame = discord::set_activity(None, std::process::id());
+        let _ = exchange(&mut link.open, &frame);
+    }
+}
+
+enum Delivery {
+    Sent,
+    Retry,
+    Newer(Option<Activity>),
+    Closed,
+}
+
+/// Check again after any blocking connection/handshake. The chosen activity
+/// cannot overtake a newer request (including an opt-out) waiting in the queue.
+fn pending(told: &Receiver<Option<Activity>>) -> Option<Delivery> {
+    use mpsc::TryRecvError;
+    match told.try_recv() {
+        Ok(newer) => Some(Delivery::Newer(newer)),
+        Err(TryRecvError::Disconnected) => Some(Delivery::Closed),
+        Err(TryRecvError::Empty) => None,
+    }
+}
+
 /// A connection kept from earlier goes stale when Discord restarts, so a failure on one is tried
-/// once more on a new one.
-fn send(connection: &mut Option<Connection>, activity: Option<&Activity>) -> bool {
-    let frame = discord::set_activity(activity, std::process::id());
-    if let Some(open) = connection {
-        if exchange(open, &frame) {
-            return true;
+/// once more on a new one. The actual transport is injectable for offline tests.
+fn offer<C>(
+    connection: &mut Option<Link<C>>,
+    activity: &Activity,
+    told: &Receiver<Option<Activity>>,
+    connect: impl FnOnce() -> Option<C>,
+    mut exchange: impl FnMut(&mut C, &[u8]) -> bool,
+) -> Delivery {
+    let frame = discord::set_activity(Some(activity), std::process::id());
+    if let Some(newer) = pending(told) {
+        return newer;
+    }
+    if let Some(link) = connection {
+        if exchange(&mut link.open, &frame) {
+            link.may_have_activity = true;
+            return Delivery::Sent;
         }
         *connection = None;
     }
-    // Nothing was shown on a connection that is gone, so there is nothing to clear.
-    if activity.is_none() {
-        return true;
+    // A failed exchange can also have taken time. Do not start another handshake
+    // for a song that no longer has permission to be published.
+    if let Some(newer) = pending(told) {
+        return newer;
     }
-    *connection = connect();
-    connection
-        .as_mut()
-        .is_some_and(|open| exchange(open, &frame))
+    *connection = connect().map(|open| Link {
+        open,
+        may_have_activity: false,
+    });
+    if let Some(newer) = pending(told) {
+        // A connection that was just established has not published anything yet.
+        // If sharing was revoked during that handshake, close it without sending.
+        if matches!(&newer, Delivery::Newer(None) | Delivery::Closed) {
+            *connection = None;
+        }
+        return newer;
+    }
+    if let Some(link) = connection {
+        if exchange(&mut link.open, &frame) {
+            link.may_have_activity = true;
+            return Delivery::Sent;
+        }
+        // An unsuccessful exchange cannot confirm what the receiving client did
+        // with the frame. Drop it rather than holding that handle across retries.
+        *connection = None;
+    }
+    Delivery::Retry
 }
 
 fn connect() -> Option<Connection> {
@@ -142,6 +212,147 @@ fn exchange(open: &mut (impl Read + Write), frame: &[u8]) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod disclosure_tests {
+    use super::*;
+    use goosic_shell_support::catalog::Track;
+
+    fn synthetic_activity(title: &str) -> Activity {
+        let track = Track {
+            id: "synthetic".into(),
+            video_id: "abcdefghijk".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            artist: "Synthetic listener choice".into(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: String::new(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        };
+        Activity::new(
+            &Playing {
+                track: &track,
+                position: 1.,
+                duration: 180.,
+            },
+            std::time::Duration::from_secs(1000),
+        )
+    }
+
+    #[test]
+    fn revocation_explicitly_clears_an_existing_connection_then_closes_it() {
+        for accepted in [false, true] {
+            let mut connection = Some(Link {
+                open: (),
+                may_have_activity: true,
+            });
+            let mut calls = 0;
+            revoke(&mut connection, |_, frame| {
+                calls += 1;
+                let body: serde_json::Value = serde_json::from_slice(&frame[8..]).unwrap();
+                assert_eq!(body["cmd"], "SET_ACTIVITY");
+                assert!(body["args"]["activity"].is_null());
+                accepted
+            });
+            assert_eq!(calls, 1);
+            assert!(connection.is_none());
+            revoke(&mut connection, |_, _| {
+                panic!("no connection, no clear attempt");
+            });
+            let mut unpublished = Some(Link {
+                open: (),
+                may_have_activity: false,
+            });
+            revoke(&mut unpublished, |_, _| {
+                panic!("handshake only, no clear attempt");
+            });
+            assert!(unpublished.is_none());
+        }
+    }
+
+    #[test]
+    fn a_revocation_while_connecting_prevents_publication() {
+        let (tell, told) = mpsc::channel();
+        let mut connection = None;
+        let delivery = offer(
+            &mut connection,
+            &synthetic_activity("Old"),
+            &told,
+            || {
+                // Synthetic blocking connect returns after the user turns sharing off.
+                tell.send(None).unwrap();
+                Some(())
+            },
+            |_, _| panic!("must never publish the revoked activity"),
+        );
+        assert!(matches!(delivery, Delivery::Newer(None)));
+        assert!(
+            connection.is_none(),
+            "no clear needed on an unpublished connection"
+        );
+    }
+
+    #[test]
+    fn a_revocation_during_a_failed_exchange_prevents_another_attempt() {
+        let (tell, told) = mpsc::channel();
+        let mut connection = Some(Link {
+            open: (),
+            may_have_activity: true,
+        });
+        let delivery = offer(
+            &mut connection,
+            &synthetic_activity("Old"),
+            &told,
+            || panic!("must not reconnect for a revoked activity"),
+            |_, _| {
+                // An earlier exchange was already in flight when sharing was turned off.
+                tell.send(None).unwrap();
+                false
+            },
+        );
+        assert!(matches!(delivery, Delivery::Newer(None)));
+        assert!(connection.is_none());
+    }
+
+    #[test]
+    fn connecting_catches_a_newer_song_or_closed_session() {
+        let (tell, told) = mpsc::channel();
+        let mut connection = None;
+        let newer = synthetic_activity("New");
+        let delivery = offer(
+            &mut connection,
+            &synthetic_activity("Old"),
+            &told,
+            || {
+                tell.send(Some(newer.clone())).unwrap();
+                Some(())
+            },
+            |_, _| panic!("must not publish the superseded activity"),
+        );
+        assert!(matches!(delivery, Delivery::Newer(Some(activity)) if activity == newer));
+        let delivery = offer(
+            &mut connection,
+            &newer,
+            &told,
+            || panic!("a connection already exists"),
+            |_, _| true,
+        );
+        assert!(matches!(delivery, Delivery::Sent));
+        drop(tell);
+        let delivery = offer(
+            &mut connection,
+            &newer,
+            &told,
+            || panic!("must not initiate a closed session"),
+            |_, _| panic!("must not publish after session close"),
+        );
+        assert!(matches!(delivery, Delivery::Closed));
     }
 }
 
