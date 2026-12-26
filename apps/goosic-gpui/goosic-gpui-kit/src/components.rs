@@ -10,7 +10,7 @@
 //! and callbacks, and the shell binds them to `ShellState`.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, img, point, prelude::*, px, AccessibleAction, App, ClickEvent, ElementId, FocusHandle,
@@ -21,7 +21,7 @@ use gpui::{
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
 use crate::keys::{is_space, SONG};
-use crate::motion::{self, blend, follow, hover_fill, touched, Marker, Touched};
+use crate::motion::{self, blend, follow, follow_after, hover_fill, touched, Marker, Touched};
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
 use crate::tokens::{
@@ -203,6 +203,9 @@ fn light(color: Hsla, radius: Pixels, touch: Touched) -> Option<gpui::Div> {
 
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────
 
+/// How far a button's label and its answer rise as one takes the other's place.
+const ANSWER_RISE: Pixels = px(8.);
+
 /// How a button presents itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ButtonStyle {
@@ -226,6 +229,7 @@ pub struct Button {
     style: ButtonStyle,
     capsule: Option<Pixels>,
     disabled: bool,
+    answer: Option<(SharedString, bool)>,
     on_click: Option<OnClick>,
 }
 
@@ -239,8 +243,17 @@ impl Button {
             style: ButtonStyle::default(),
             capsule: None,
             disabled: false,
+            answer: None,
             on_click: None,
         }
+    }
+
+    /// While `done`, a check and these words stand where the label does. It is still the same
+    /// button, and is read out as what it does; whoever sets this says the outcome elsewhere.
+    /// It also dims softly, and not at all when it is unavailable only for a moment.
+    pub fn answer(mut self, words: impl Into<SharedString>, done: bool) -> Self {
+        self.answer = Some((words.into(), done));
+        self
     }
 
     /// A symbol drawn before the label, as text (an SF Symbols-style glyph or an emoji) until
@@ -300,7 +313,7 @@ impl RenderOnce for Button {
             Radius::CONTROL
         };
         let mut button = div()
-            .id(self.id)
+            .id(self.id.clone())
             .role(Role::Button)
             .aria_label(self.label.clone())
             .relative()
@@ -325,13 +338,28 @@ impl RenderOnce for Button {
             };
             button = button.child(glass_surface(glass, &theme));
         }
+        let dimmed = if self.disabled { 1. } else { 0. };
+        let dimmed = match &self.answer {
+            Some(_) => {
+                let id = (self.id.clone(), "dimmed");
+                let wait = Duration::from_millis(250);
+                follow_after(id, dimmed, Motion::Hover, wait, window, cx)
+            }
+            None => dimmed,
+        };
+        button = button.opacity(1. - 0.6 * dimmed);
         if self.disabled {
             return button
                 .aria_disabled(true)
-                .opacity(0.4)
                 .child(label_row(self.icon, self.label, &theme, fg));
         }
         let on_click = self.on_click;
+        let id = (self.id, "answered");
+        let answer = self.answer.map(|(words, done)| {
+            let at = if done { 1. } else { 0. };
+            (words, follow(id, at, Motion::Symbol, window, cx))
+        });
+        let said = answer.as_ref().map_or(0., |answer| answer.1);
         button = match fill.filter(|_| self.style == ButtonStyle::Primary) {
             Some(fill) => button.bg(blend(fill, hover, touch.hover)),
             None => button.children(light(hover, radius, touch)),
@@ -345,8 +373,22 @@ impl RenderOnce for Button {
             })
             .child(
                 label_row(self.icon, self.label, &theme, fg)
-                    .opacity(touch.scale(PRESSED_ALPHA).min(1.)),
+                    .top(ANSWER_RISE * -said)
+                    .opacity(touch.scale(PRESSED_ALPHA).min(1.) * (1. - said)),
             )
+            .children(answer.filter(|_| said > 0.).map(|(words, said)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        label_row(Some(Icon::Check.into()), words, &theme, fg)
+                            .top(ANSWER_RISE * (1. - said))
+                            .opacity(said),
+                    )
+            }))
             .when(ring, |button| button.child(focus_ring(&theme, radius)))
     }
 }
@@ -745,6 +787,10 @@ impl RenderOnce for Slider {
             slider = slider
                 .cursor_pointer()
                 .on_key_down(move |event, window, cx| {
+                    // Modified arrows belong to the window's transport shortcuts, not the slider.
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
                     if let Some(next) = step_value(value, step, event.keystroke.key.as_str()) {
                         keys(next, window, cx);
                         cx.stop_propagation();
@@ -781,10 +827,30 @@ pub enum Artwork {
     /// Loaded from a URL or file. The shell decides what may be loaded (the artwork allow-list
     /// is a rule in goosic-shell-support), never the kit.
     Image(ImageSource),
+    /// A rectangular recording or video frame remains whole in the normal slot.
+    /// This changes the picture fit, never control or row geometry.
+    WholeImage(ImageSource),
     /// A two-colour gradient, for placeholders and previews.
     Gradient { from: Hsla, to: Hsla, angle: f32 },
     /// Nothing yet: a neutral tile.
     Empty,
+}
+
+impl Artwork {
+    pub fn keep_whole(self) -> Self {
+        match self {
+            Self::Image(source) => Self::WholeImage(source),
+            other => other,
+        }
+    }
+
+    fn fit(&self) -> ObjectFit {
+        if matches!(self, Self::WholeImage(_)) {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        }
+    }
 }
 
 /// The picture itself, `size` square, for screens that place one outside a card or a row.
@@ -800,9 +866,10 @@ pub fn picture(
     radius: Pixels,
     theme: &Theme,
 ) -> gpui::AnyElement {
+    let fit = art.fit();
     match art {
-        Artwork::Image(source) => img(source)
-            .object_fit(ObjectFit::Cover)
+        Artwork::Image(source) | Artwork::WholeImage(source) => img(source)
+            .object_fit(fit)
             .w(width)
             .h(height)
             .rounded(radius)
@@ -1002,6 +1069,7 @@ impl RenderOnce for Card {
             });
         div()
             .id(self.id)
+            .debug_selector(|| "catalog-card".to_owned())
             .role(Role::ListItem)
             .aria_label(self.title.clone())
             .relative()
@@ -1088,6 +1156,8 @@ pub struct Shelf {
     track: Option<ScrollHandle>,
     /// Room for the cards before and after `items`, when only those near the window are built.
     unbuilt: (Pixels, Pixels),
+    /// The rendered width of one uniform card plus its gap, for arrow paging.
+    stride: Pixels,
     height: Pixels,
     resting: Option<Pixels>,
 }
@@ -1103,6 +1173,7 @@ impl Shelf {
             items: Vec::new(),
             track: None,
             unbuilt: (px(0.), px(0.)),
+            stride: Size::CARD + Space::CARD_GAP,
             height: px(0.),
             resting: None,
         }
@@ -1119,6 +1190,13 @@ impl Shelf {
     pub fn unbuilt(mut self, before: Pixels, after: Pixels, height: Pixels) -> Self {
         self.unbuilt = (before, after);
         self.height = height;
+        self
+    }
+
+    /// A compact uniform shelf must move exactly three of its own cards, not
+    /// three cards of the standard size.
+    pub fn stride(mut self, stride: Pixels) -> Self {
+        self.stride = stride.max(px(1.));
         self
     }
 
@@ -1175,8 +1253,8 @@ const ARROW_CARDS: f32 = 3.;
 
 /// Where an arrow scrolls a shelf to: `cards` on (or back, when negative), kept inside the shelf.
 /// Offsets are zero at the start and negative after it, as GPUI's are.
-fn arrow_offset(offset: Pixels, max: Pixels, cards: f32) -> Pixels {
-    (offset - (Size::CARD + Space::CARD_GAP) * cards).clamp(-max.max(px(0.)), px(0.))
+fn arrow_offset(offset: Pixels, max: Pixels, cards: f32, stride: Pixels) -> Pixels {
+    (offset - stride * cards).clamp(-max.max(px(0.)), px(0.))
 }
 
 impl RenderOnce for Shelf {
@@ -1192,17 +1270,22 @@ impl RenderOnce for Shelf {
         };
         // Where an arrow is taking it: from, to and since when. Scrolling it by hand ends that.
         let course = window.use_keyed_state((self.id.clone(), "course"), cx, |_, _| {
-            None::<(Pixels, Pixels, Instant)>
+            None::<(Pixels, Pixels, Instant, Pixels)>
         });
-        if let Some((from, to, since)) = *course.read(cx) {
-            let part = Motion::Shelf
-                .progress(since.elapsed())
-                .filter(|_| !theme.reduce_motion);
-            let x = from + (to - from) * part.unwrap_or(1.);
-            handle.set_offset(point(x, handle.offset().y));
-            match part {
-                Some(_) => window.request_animation_frame(),
-                None => course.update(cx, |course, _| *course = None),
+        if let Some((from, to, since, stride)) = *course.read(cx) {
+            if stride != self.stride {
+                // Don't complete a scroll animation calibrated to the old density.
+                course.update(cx, |course, _| *course = None);
+            } else {
+                let part = Motion::Shelf
+                    .progress(since.elapsed())
+                    .filter(|_| !theme.reduce_motion);
+                let x = from + (to - from) * part.unwrap_or(1.);
+                handle.set_offset(point(x, handle.offset().y));
+                match part {
+                    Some(_) => window.request_animation_frame(),
+                    None => course.update(cx, |course, _| *course = None),
+                }
             }
         }
         let arrival = motion::appear_after(
@@ -1216,6 +1299,7 @@ impl RenderOnce for Shelf {
             return div().h(height);
         }
         let (offset, max) = (handle.offset().x, handle.max_offset().x);
+        let stride = self.stride;
         let arrow = |name: &'static str, icon: Icon, cards: f32, at_end: bool| {
             let (handle, course) = (handle.clone(), course.clone());
             IconButton::new(
@@ -1230,9 +1314,9 @@ impl RenderOnce for Shelf {
                 let now = handle.offset().x;
                 course.update(cx, |course, cx| {
                     // Pressed again on the way, it goes on from where it was going.
-                    let from = course.map_or(now, |(_, to, _)| to);
-                    let to = arrow_offset(from, handle.max_offset().x, cards);
-                    *course = Some((now, to, Instant::now()));
+                    let from = course.map_or(now, |(_, to, _, _)| to);
+                    let to = arrow_offset(from, handle.max_offset().x, cards, stride);
+                    *course = Some((now, to, Instant::now(), stride));
                     cx.notify();
                 });
             })
@@ -1620,7 +1704,7 @@ impl RenderOnce for ListRow {
             .when_some(self.icon, |row, which| {
                 let size = if entry { ENTRY_ICON } else { px(18.) };
                 row.child(match self.thumbnail {
-                    Some(art @ Artwork::Image(_)) => {
+                    Some(art @ (Artwork::Image(_) | Artwork::WholeImage(_))) => {
                         picture(art, (size, size), px(4.), &theme).into_any_element()
                     }
                     _ => draw_glyph(which.into(), size, theme.colors.text_primary),
@@ -1831,12 +1915,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_track_art_fits_the_fixed_player_slot_without_changing_square_default() {
+        let square = Artwork::Image("synthetic.png".into());
+        assert!(matches!(square.fit(), ObjectFit::Cover));
+        let whole = square.keep_whole();
+        assert!(matches!(whole.fit(), ObjectFit::Contain));
+        let slot = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(40.), px(40.)));
+        let wide = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(640), gpui::DevicePixels(360)),
+        );
+        assert_eq!(wide.size, gpui::size(px(40.), px(22.5)));
+        assert_eq!(wide.origin, gpui::point(px(0.), px(8.75)));
+        let tall = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(360), gpui::DevicePixels(640)),
+        );
+        assert_eq!(tall.size, gpui::size(px(22.5), px(40.)));
+        assert_eq!(tall.origin, gpui::point(px(8.75), px(0.)));
+        let square = whole.fit().get_bounds(
+            slot,
+            gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(512)),
+        );
+        assert_eq!(square, slot);
+        assert!(matches!(Artwork::Empty.keep_whole(), Artwork::Empty));
+    }
+
+    #[test]
     fn a_shelf_arrow_moves_three_cards_and_stops_at_the_ends() {
         let step = px(3. * 174.);
-        assert_eq!(arrow_offset(px(0.), px(2000.), 3.), -step);
-        assert_eq!(arrow_offset(-step, px(2000.), -3.), px(0.));
-        assert_eq!(arrow_offset(px(-1900.), px(2000.), 3.), px(-2000.));
-        assert_eq!(arrow_offset(px(0.), px(0.), 3.), px(0.));
+        assert_eq!(arrow_offset(px(0.), px(2000.), 3., px(174.)), -step);
+        assert_eq!(arrow_offset(-step, px(2000.), -3., px(174.)), px(0.));
+        assert_eq!(
+            arrow_offset(px(-1900.), px(2000.), 3., px(174.)),
+            px(-2000.)
+        );
+        assert_eq!(arrow_offset(px(0.), px(0.), 3., px(174.)), px(0.));
+    }
+
+    #[test]
+    fn compact_workspace_shelf_arrow_uses_its_own_card_stride() {
+        let stride = Size::COMPACT_CARD + Space::CARD_GAP;
+        assert_eq!(arrow_offset(px(0.), px(2000.), 3., stride), -stride * 3.);
+        assert_eq!(arrow_offset(-stride * 3., px(2000.), -3., stride), px(0.));
+        assert_eq!(arrow_offset(px(-1950.), px(2000.), 3., stride), px(-2000.));
     }
 
     #[test]
@@ -1849,6 +1971,95 @@ mod tests {
         assert_eq!(step_value(1., 0.1, "right"), None);
         assert_eq!(step_value(0., 0.1, "left"), None);
         assert_eq!(step_value(0.5, 0.1, "a"), None);
+    }
+
+    #[gpui::test]
+    fn control_arrows_step_once_and_leave_modified_arrows_to_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Heard {
+            volume: Vec<f32>,
+            seek: Vec<f64>,
+            window: Vec<gpui::Keystroke>,
+        }
+
+        struct Controls {
+            focus: FocusHandle,
+            heard: Rc<RefCell<Heard>>,
+        }
+
+        impl Render for Controls {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let (volume, seek, window) =
+                    (self.heard.clone(), self.heard.clone(), self.heard.clone());
+                crate::focus_navigation(div().id("fixture").track_focus(&self.focus))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .on_key_down(move |event, _, _| {
+                        window.borrow_mut().window.push(event.keystroke.clone());
+                    })
+                    .child(
+                        Slider::new("fixture-volume", "Volume", 0.5)
+                            .step(0.1)
+                            .on_change(move |value, _, _| volume.borrow_mut().volume.push(value)),
+                    )
+                    .child(
+                        crate::Timeline::new("fixture-timeline", 60., 180., |v| format!("{v:.0}s"))
+                            .on_seek(move |position, _, _| seek.borrow_mut().seek.push(position)),
+                    )
+            }
+        }
+
+        let heard = Rc::new(RefCell::new(Heard::default()));
+        let (_, cx) = cx.add_window_view({
+            let heard = heard.clone();
+            move |window, cx| {
+                crate::init(cx);
+                let mut theme = Theme::new(false);
+                theme.reduce_motion = true;
+                cx.set_global(theme);
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Controls { focus, heard }
+            }
+        });
+        cx.run_until_parked();
+        let focus_next = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focused(cx))
+                .expect("focusable control")
+        };
+        let slider = focus_next(cx);
+        cx.simulate_keystrokes("right ctrl-right cmd-left shift-left alt-left ctrl-up cmd-down");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, cx| window.focused(cx)),
+            Some(slider.clone())
+        );
+        {
+            let heard = heard.borrow();
+            assert_eq!(heard.volume, [0.6]);
+            assert!(heard.seek.is_empty());
+            assert_eq!(heard.window.len(), 6);
+            assert!(heard.window.iter().all(|key| key.modifiers.modified()));
+            assert!(heard.window[0].modifiers.control && heard.window[1].modifiers.platform);
+        }
+
+        let timeline = focus_next(cx);
+        assert_ne!(timeline, slider);
+        cx.simulate_keystrokes("left ctrl-right cmd-left shift-left alt-left");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(timeline));
+        let heard = heard.borrow();
+        assert_eq!(heard.volume, [0.6]);
+        assert_eq!(heard.seek, [50.]);
+        assert_eq!(heard.window.len(), 10);
+        assert!(heard.window.iter().all(|key| key.modifiers.modified()));
     }
 
     #[test]

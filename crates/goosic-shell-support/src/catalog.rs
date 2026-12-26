@@ -130,7 +130,7 @@ impl Card {
         }
     }
 
-    fn track(&self) -> Option<&Track> {
+    pub fn track(&self) -> Option<&Track> {
         match &self.action {
             Some(CardAction::Play(track)) => Some(track.as_ref()),
             _ => None,

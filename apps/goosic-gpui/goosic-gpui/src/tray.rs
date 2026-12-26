@@ -620,7 +620,7 @@ pub struct Tray {
     state: Arc<Mutex<Shown>>,
     revision: Arc<std::sync::atomic::AtomicU32>,
     connection: zbus::blocking::Connection,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -653,7 +653,8 @@ impl Tray {
 #[cfg(target_os = "linux")]
 impl Drop for Tray {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Wake a worker between D-Bus calls before joining it on the UI thread.
+        let _ = self.stop.send(());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -666,7 +667,7 @@ mod registration;
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1039,21 +1040,16 @@ mod linux {
             register_with_watcher(&connection, owner, &bus_name)
         });
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
+        let (stop, stopped) = std::sync::mpsc::channel();
         let conn = connection.clone();
         let thread = std::thread::Builder::new()
             .name("goosic-tray".into())
             .spawn(move || {
-                while !stop_flag.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if stop_flag.load(Ordering::Relaxed) {
-                        break;
-                    }
+                super::registration::poll_until_stopped(stopped, Duration::from_secs(2), || {
                     registration.observe(watcher_has_owner(&conn), |owner| {
                         register_with_watcher(&conn, owner, &bus_name)
                     });
-                }
+                });
             })
             .ok()?;
 

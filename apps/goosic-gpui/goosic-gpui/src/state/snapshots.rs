@@ -20,6 +20,8 @@ pub(super) enum Reply {
     /// A change of account, answered or refused.
     AccountChanged(Option<AccountsSnapshot>),
     Lyrics(u64, LyricsAnswer),
+    /// An artist's public page, read for the pictures at its head.
+    Portrait(String, Option<CatalogPage>),
 }
 
 impl ShellState {
@@ -85,6 +87,7 @@ impl ShellState {
                 self.start_when_known();
             }
             Reply::AccountChanged(answer) => self.account_changed(answer),
+            Reply::Portrait(id, page) => return self.portrait_answered(id, page),
             Reply::Lyrics(ticket, answer) => return self.lyrics_answered(ticket, answer),
             Reply::Settings(ticket, answer) if self.settings_read == Some(ticket) => {
                 self.settings_read = None;
@@ -229,6 +232,225 @@ mod tests {
         assert!(apply(&mut state, known.clone()));
         assert!(state.account_metadata_available());
         assert_eq!(state.accounts, Some(known));
+    }
+
+    fn queue_fixture(id: &str, video_id: &str) -> goosic_shell_support::catalog::Track {
+        goosic_shell_support::catalog::Track {
+            id: id.into(),
+            title: format!("Fixture {id}"),
+            subtitle: String::new(),
+            artist: "Fixture artist".into(),
+            artist_id: None,
+            album: "Fixture album".into(),
+            album_id: None,
+            duration: "3:00".into(),
+            video_id: video_id.into(),
+            explicit: false,
+            is_video: false,
+            thumbnail: None,
+        }
+    }
+
+    fn queue_checkpoint(account: Option<&str>) -> String {
+        use goosic_shell_support::saved_queue::SavedQueue;
+        SavedQueue::around(
+            account,
+            &[
+                queue_fixture("first", "aaaaaaaaaaa"),
+                queue_fixture("duplicate-one", "bbbbbbbbbbb"),
+                queue_fixture("duplicate-two", "bbbbbbbbbbb"),
+            ],
+            2,
+            Some("Fixture album"),
+            Some("album:fixture"),
+        )
+        .unwrap()
+        .to_json()
+    }
+
+    fn unknown_start(checkpoint: &str) -> ShellState {
+        let mut state = ShellState::default();
+        state.start(None, Some(checkpoint.into()));
+        assert!(
+            state.started,
+            "service failure still allows anonymous browsing"
+        );
+        assert!(!state.account_metadata_available());
+        state
+    }
+
+    fn no_play(state: &mut ShellState) {
+        assert!(!state
+            .take_orders()
+            .iter()
+            .any(|order| matches!(order, crate::state::Order::Play(_))));
+    }
+
+    #[test]
+    fn unknown_account_preserves_private_checkpoint_on_quit_and_recovers_silently() {
+        let known = active(2);
+        let checkpoint = queue_checkpoint(known.active_account_id.as_deref());
+        let mut state = unknown_start(&checkpoint);
+        assert!(state.queue().entries.is_empty());
+        assert_eq!(state.saved_queue.as_deref(), Some(checkpoint.as_str()));
+        assert_eq!(state.queue_version(), None);
+        assert_eq!(
+            state.queue_to_save(),
+            None,
+            "quitting before recovery cannot overwrite the checkpoint"
+        );
+        state.clear_upcoming(1.0);
+        assert_eq!(
+            state.saved_queue.as_deref(),
+            Some(checkpoint.as_str()),
+            "empty Clear is disabled/no-op"
+        );
+
+        let ticket = Uuid::new_v4();
+        state.accounts_read = Some(ticket);
+        assert!(state.apply_reply(Reply::Accounts(ticket, None)));
+        assert_eq!(state.saved_queue.as_deref(), Some(checkpoint.as_str()));
+        assert_eq!(state.queue_to_save(), None);
+
+        assert!(apply(&mut state, known));
+        assert!(state.account_metadata_available());
+        assert_eq!(state.current_track().unwrap().id, "duplicate-two");
+        assert_eq!(state.queue().current, Some(2));
+        assert!(state.saved_queue.is_none());
+        let saved = state.queue_to_save().unwrap().unwrap();
+        assert_eq!(saved, checkpoint);
+        no_play(&mut state);
+    }
+
+    #[test]
+    fn clear_up_next_survives_restart_and_explicit_autoplay_on_rearms_the_save() {
+        use goosic_shell_support::saved_queue::SavedQueue;
+        let checkpoint = SavedQueue::around(
+            None,
+            &[
+                queue_fixture("first", "aaaaaaaaaaa"),
+                queue_fixture("second", "bbbbbbbbbbb"),
+                queue_fixture("third", "ccccccccccc"),
+            ],
+            1,
+            None,
+            None,
+        )
+        .unwrap()
+        .to_json();
+        let mut state = unknown_start(&checkpoint);
+        assert!(apply(&mut state, AccountsSnapshot::default()));
+        state.clear_upcoming(1.0);
+        assert_eq!(state.queue().entries.len(), 2);
+        assert!(state.queue().autoplay);
+        let text = state.queue_to_save().unwrap().unwrap();
+        assert!(SavedQueue::from_json(&text).unwrap().cleared_on_purpose);
+        let mut resumed = unknown_start(&text);
+        assert!(apply(&mut resumed, AccountsSnapshot::default()));
+        no_play(&mut resumed);
+        let queue = resumed.queue();
+        assert_eq!(resumed.current_track().unwrap().id, "second");
+        assert!(queue.undo_deadline.is_none());
+        resumed.jump_to(queue.entries[queue.current.unwrap()]);
+        resumed.move_track(true, true, 0.0);
+        assert!(
+            !resumed.queue().radio,
+            "finished deliberately cleared queue stays finished"
+        );
+        let before = resumed.queue_version();
+        let revision = resumed.queue().revision;
+        resumed.set_autoplay(false);
+        assert_eq!(
+            resumed.queue_version(),
+            before,
+            "turning off doesn't release the clear"
+        );
+        resumed.set_autoplay(true);
+        assert_ne!(
+            resumed.queue_version(),
+            before,
+            "save must re-arm without content changes"
+        );
+        assert_eq!(resumed.queue().revision, revision);
+        let text = resumed.queue_to_save().unwrap().unwrap();
+        assert!(!SavedQueue::from_json(&text).unwrap().cleared_on_purpose);
+        let mut restarted = unknown_start(&text);
+        assert!(apply(&mut restarted, AccountsSnapshot::default()));
+        no_play(&mut restarted);
+        assert!(!restarted.queue.cleared_on_purpose());
+    }
+
+    #[test]
+    fn guest_checkpoint_requires_confirmed_guest_and_mismatch_never_restores() {
+        let checkpoint = queue_checkpoint(None);
+        let mut state = unknown_start(&checkpoint);
+        assert!(state.queue().entries.is_empty());
+        assert_eq!(state.queue_to_save(), None);
+        assert!(apply(&mut state, AccountsSnapshot::default()));
+        assert!(state.account_metadata_available() && !state.signed_in());
+        assert_eq!(state.current_track().unwrap().id, "duplicate-two");
+        assert_eq!(state.queue_to_save(), Some(Some(checkpoint)));
+        no_play(&mut state);
+
+        let known = active(3);
+        let private = queue_checkpoint(known.active_account_id.as_deref());
+        for mismatch in [AccountsSnapshot::default(), active(4)] {
+            let mut state = unknown_start(&private);
+            assert!(state.queue_to_save().is_none());
+            assert!(apply(&mut state, mismatch));
+            assert!(state.account_metadata_available());
+            assert!(state.queue().entries.is_empty());
+            assert!(state.saved_queue.is_none());
+            assert_eq!(state.queue_to_save(), Some(None));
+            no_play(&mut state);
+        }
+        let mut state = unknown_start(&queue_checkpoint(None));
+        assert!(apply(&mut state, active(5)));
+        assert!(state.queue().entries.is_empty());
+        assert_eq!(state.queue_to_save(), Some(None));
+        no_play(&mut state);
+    }
+
+    #[test]
+    fn a_new_queue_chosen_while_identity_is_unknown_wins_over_the_checkpoint() {
+        let mut state = unknown_start(&queue_checkpoint(None));
+        state.enqueue(queue_fixture("fresh", "ccccccccccc"), false);
+        assert_eq!(state.current_track().unwrap().id, "fresh");
+        assert!(state.saved_queue.is_none());
+        assert_eq!(state.queue_to_save(), None, "still not a confirmed guest");
+        assert_eq!(
+            state.queue_version(),
+            None,
+            "no debounce write until confirmed"
+        );
+        let before = state.queue();
+        state.take_orders(); // The explicit choice was allowed, not a restore.
+        assert!(apply(&mut state, AccountsSnapshot::default()));
+        assert_eq!(state.current_track().unwrap().id, "fresh");
+        assert_eq!(state.queue().revision, before.revision);
+        assert!(
+            state.queue_version().is_some(),
+            "confirmation re-arms the save without a queue edit"
+        );
+        let saved = goosic_shell_support::saved_queue::SavedQueue::from_json(
+            &state.queue_to_save().unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.tracks[0].id, "fresh");
+        no_play(&mut state);
+
+        // Discovering a signed-in account still resets the anonymous queue;
+        // the previously saved private checkpoint must not then reappear.
+        let known = active(6);
+        let mut state = unknown_start(&queue_checkpoint(known.active_account_id.as_deref()));
+        state.enqueue(queue_fixture("fresh", "ccccccccccc"), false);
+        assert!(state.saved_queue.is_none());
+        assert_eq!(state.queue_to_save(), None);
+        state.take_orders();
+        assert!(apply(&mut state, known));
+        assert!(state.queue().entries.is_empty());
+        assert_eq!(state.queue_to_save(), Some(None));
+        no_play(&mut state);
     }
 
     #[test]
