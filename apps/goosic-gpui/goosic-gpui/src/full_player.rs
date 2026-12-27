@@ -97,6 +97,11 @@ impl FullPlayer {
         self.focus.is_focused(window)
     }
 
+    /// What Up Next is open in here, for the keys typed at it.
+    pub fn open_queue(&self) -> Option<Entity<QueuePanel>> {
+        (self.pane == Some(Panel::UpNext)).then(|| self.queue.clone())
+    }
+
     pub fn toggle(&mut self, pane: Panel, cx: &mut Context<Self>) {
         if pane == Panel::Lyrics && self.missing(cx) {
             self.state.update(cx, |state, cx| {

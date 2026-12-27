@@ -1154,7 +1154,17 @@ impl Shell {
         let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
-            cx.stop_propagation();
+            return cx.stop_propagation();
+        }
+        let queue = if self.full_open {
+            self.full.read(cx).open_queue()
+        } else {
+            (self.panel == Some(Panel::UpNext)).then(|| self.queue.clone())
+        };
+        if let Some(queue) = queue.filter(|_| !field) {
+            if queue.update(cx, |queue, cx| queue.typed(key, window, cx)) {
+                cx.stop_propagation();
+            }
         }
     }
 

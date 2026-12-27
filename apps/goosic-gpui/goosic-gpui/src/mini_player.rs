@@ -1139,6 +1139,13 @@ impl Render for MiniPlayer {
                         keys(Choice::Shortcut(pressed), window, cx)
                     });
                     cx.stop_propagation();
+                } else if mini.pane == Some(Panel::UpNext)
+                    && mini
+                        .queue
+                        .clone()
+                        .update(cx, |queue, cx| queue.typed(&event.keystroke, window, cx))
+                {
+                    cx.stop_propagation();
                 }
             }),
         )

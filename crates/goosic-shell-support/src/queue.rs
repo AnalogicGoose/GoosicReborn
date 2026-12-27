@@ -99,15 +99,9 @@ pub struct PlayNext {
 }
 
 impl PlayNext {
-    /// Only a song after the next one can move. Repeat-one and sleep would not play it next,
-    /// and a station or shuffle keeps its own order.
+    /// Only a song after the next one can move. Repeat-one and sleep would not play it next.
     pub fn capture(queue: &Snapshot, entry: u64) -> Option<Self> {
-        if queue.shuffle
-            || queue.radio
-            || queue.radio_loading
-            || queue.sleep_at_end
-            || queue.repeat == RepeatMode::One
-        {
+        if queue.sleep_at_end || queue.repeat == RepeatMode::One {
             return None;
         }
         let current = queue.current?;
@@ -164,10 +158,14 @@ mod tests {
         for entry in [10, 11, 12, 99] {
             assert!(PlayNext::capture(&queue(), entry).is_none(), "{entry}");
         }
-        let blocked: [fn(&mut Snapshot); 6] = [
-            |q| q.shuffle = true,
-            |q| q.radio = true,
-            |q| q.radio_loading = true,
+        // The listener's choice holds its place there too.
+        let kept: [fn(&mut Snapshot); 2] = [|q| q.shuffle = true, |q| q.radio = true];
+        for change in kept {
+            let mut changed = queue();
+            change(&mut changed);
+            assert!(PlayNext::capture(&changed, 13).is_some());
+        }
+        let blocked: [fn(&mut Snapshot); 3] = [
             |q| q.sleep_at_end = true,
             |q| q.repeat = RepeatMode::One,
             |q| q.current = None,

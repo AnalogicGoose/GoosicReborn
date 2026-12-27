@@ -159,11 +159,22 @@ pub(crate) fn later_button(
     } else {
         (Icon::Clock, "Listen Later")
     };
+    row_button(id, icon, label, color, press).debug_selector(|| "listen-later".into())
+}
+
+/// A round button on a row, for the pointer alone.
+pub(crate) fn row_button(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    label: impl Into<SharedString>,
+    color: gpui::Hsla,
+    press: OnClick,
+) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
     div()
         .id(id)
-        .debug_selector(|| "listen-later".into())
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .flex_none()
         .size(Size::MIN_HIT_TARGET)
         .flex()
