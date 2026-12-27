@@ -39,6 +39,12 @@ Pick what you want someone else to see.
 
 The card suggests picks from Liked Music and History. Remove, swap or add picks and preview the result before saving a PNG or copying the text. A card isn't a public profile: Goosic does not post it or share your history.
 
+## Windows and Linux: a typeface of their own
+
+Goosic, set in AG Pro.
+
+The app on Windows and Linux now uses AG Pro, Goosic's own cut of the open Inter typeface, with a tighter version for large titles. The Mac keeps San Francisco, and pictures you share keep their own type. It still needs a look on real Windows and Linux screens.
+
 ## Under the surface
 
 Scrolling a long queue and reading its playback controls no longer copy the entire queue. Library Find skips work for matches it already knows about, and timed lyrics and cover artwork avoid repeating the same work. The full player's backdrop still draws the same picture. For screen-reader users, filtering Quick Actions or release notes no longer lets an old selection activate a different item.

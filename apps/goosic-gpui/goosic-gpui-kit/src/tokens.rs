@@ -82,6 +82,7 @@ impl Theme {
     pub fn text(&self, role: TextRole) -> TextStyle {
         let (size, weight, secondary) = role.spec();
         TextStyle {
+            family: if size >= 24. { DISPLAY_FONT } else { UI_FONT },
             size: px(size),
             // Apple's own: 13 on 16, 11 on 14, 15 on 18, 30 on 36.
             line_height: px((size * 1.2).ceil()),
@@ -182,7 +183,22 @@ pub mod category {
 
 // ── Type ────────────────────────────────────────────────────────────────────────────────────
 
-/// The platform's UI font (Segoe UI Variable, or the desktop's on Linux) at the shell's sizes.
+/// The family the interface is set in: the system's own on the Mac, Goosic's AG Pro elsewhere.
+pub const UI_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "AG Pro"
+};
+
+/// The family for bold text of 24 points and up. AG Pro has a tighter cut for it; the Mac's
+/// system font changes its own shapes with size. Only semibold and bold exist.
+pub const DISPLAY_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "AG Pro Display"
+};
+
+/// The shell's text roles: San Francisco on the Mac, AG Pro on Windows and Linux ([`UI_FONT`]).
 /// Times and durations use tabular digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
@@ -250,6 +266,7 @@ impl TextRole {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TextStyle {
+    pub family: &'static str,
     pub size: Pixels,
     pub line_height: Pixels,
     pub weight: FontWeight,

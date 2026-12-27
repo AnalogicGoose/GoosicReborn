@@ -59,5 +59,7 @@ pub use spark_glass::GlassPreset;
 pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;
 pub use timeline::Timeline;
-pub use tokens::{Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme};
+pub use tokens::{
+    Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme, DISPLAY_FONT, UI_FONT,
+};
 pub use track_row::{explicit_badge, Lead, TrackRow};
