@@ -1,5 +1,4 @@
 //! A view onto *loaded* Library cards, never a change to the service's order.
-use std::borrow::Cow;
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -36,42 +35,17 @@ impl LibraryOrder {
                 .all(|(c, old)| title(c) == old)
         {
             self.titles = cards.iter().map(|card| title(card).to_owned()).collect();
-            let mut positions: Vec<_> = (0..cards.len()).collect();
-            // Stable for duplicate names. Put missing titles after named cards.
-            positions.sort_by_cached_key(|&i| {
-                let name = self.titles[i].trim();
-                (name.is_empty(), name.to_lowercase())
-            });
+            let positions = goosic_shell_support::catalog::library_title_order(&self.titles);
             self.positions = positions.into();
         }
         Some(Rc::clone(&self.positions))
     }
 }
 
-/// Find produces increasing original positions. Intersect without re-sorting or changing
-/// card identities; an unfiltered title view borrows the cached positions directly.
-pub(crate) fn visible(
-    sorted: Option<&[usize]>,
-    matches: Option<Vec<usize>>,
-) -> Option<Cow<'_, [usize]>> {
-    match (sorted, matches) {
-        (None, matches) => matches.map(Cow::Owned),
-        (Some(sorted), None) => Some(Cow::Borrowed(sorted)),
-        (Some(sorted), Some(matches)) => {
-            let mut keep = vec![false; sorted.len()];
-            for i in matches {
-                keep[i] = true;
-            }
-            Some(Cow::Owned(
-                sorted.iter().copied().filter(|&i| keep[i]).collect(),
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goosic_shell_support::catalog::visible_library_cards as visible;
 
     #[test]
     fn default_is_free_and_title_order_is_stable_even_with_blank_or_folded_names() {
