@@ -83,6 +83,10 @@ impl PinContext {
         })
     }
 
+    pub fn scope(&self) -> &PinScope {
+        &self.scope
+    }
+
     fn valid(&self, state: &ShellState) -> bool {
         state.sidebar_pin_scope().as_ref() == Some(&self.scope)
             && state.route == self.route
@@ -137,6 +141,12 @@ impl PublicPinTarget {
         Self::new(context, entity, title, PinSource::Detail)
     }
 
+    /// With the cover beside the title it was chosen by.
+    pub fn pictured(mut self, picture: Option<&str>) -> Self {
+        self.pin = self.pin.with_picture(picture);
+        self
+    }
+
     fn valid(&self, state: &ShellState) -> bool {
         if !self.context.valid(state) {
             return false;
@@ -147,8 +157,7 @@ impl PublicPinTarget {
         let same = |entity: &EntityReference, title: &str| {
             PinKey::entity(entity)
                 .and_then(|key| Pin::new(key, title))
-                .as_ref()
-                == Some(&self.pin)
+                .is_some_and(|pin| (&pin.key, &pin.title) == (&self.pin.key, &self.pin.title))
         };
         match self.source {
             PinSource::Card => page.shelves.iter().any(|shelf| {

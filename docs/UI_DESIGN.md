@@ -258,19 +258,27 @@ the list of hideable destinations for every shell. Adoption on macOS and GTK rem
 
 In the GPUI shell, the pencil in expanded navigation and Settings › General › Sidebar open
 the same inline editor. Its nine switches change the expanded list and the compact rail together;
-hiding a shortcut never closes its page. Search, Home and Settings remain available. More and
-context menus on a public album or artist, or a playlist the listener owns, offer **Pin to sidebar**.
-One **Pins** group below Home holds up to 30 mixed items in the chosen order; use Move up, Move down
-or Unpin in the editor without dragging. The expanded rows identify both title and type, and the
+hiding a shortcut never closes its page. Search, Home and Settings remain available.
+
+Pinning is done by dragging. An album, an artist or a playlist the listener owns goes from any page
+onto the sidebar: on a pin it takes that pin's place, and anywhere else in the list it goes last.
+A pin is dragged up and down to reorder it, and let go over a page it is unpinned, which its label
+says before the button is released. Escape gives a drag up. The list lights where a drop would
+count, and a drop that cannot count says why. A song, album or playlist dropped on **Listen Later**
+is kept there. Without dragging, More and context menus offer **Pin to sidebar**, and Move up, Move
+down and Unpin are in the editor.
+
+One **Pins** group below Home holds up to 30 mixed items in the chosen order. The expanded rows identify both title and type, and the
 rail uses the corresponding glyph and a type-specific tooltip.
 
-Pins belong to the confirmed signed-in profile on this device. Only typed IDs, order and the
-listener-selected public album/artist display titles are kept; no artwork URLs are stored. Owned
+Pins belong to the confirmed signed-in profile on this device. Only typed IDs, order and, for a
+chosen public album or artist, its title and the address of its public cover are kept, so each pin
+shows its cover. One pinned before covers were kept shows its type's glyph. Owned
 playlist titles and existing cover shortcuts come only from the current known library. If a saved
 playlist is unavailable, the editor retains its generic **Unavailable playlist** row for local move
 or removal (no stale name or ID displayed), but the rail and expanded navigation omit it; the pin
-still counts toward the limit until removed. Public pins need no owned-playlist fetch, new artwork
-request, or background lookup. Uncertain account status hides the pins, switching accounts does
+still counts toward the limit until removed. Public pins need no owned-playlist fetch or
+background lookup. Uncertain account status hides the pins, switching accounts does
 not mix them, and removing a profile drops its pins. These shortcuts do not edit the YouTube Music
 library, start music, or subscribe or save an item. Song pins are not part of this GPUI feature.
 

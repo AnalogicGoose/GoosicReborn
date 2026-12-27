@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub const LIMIT: usize = 30;
 pub const MAX_TITLE_CHARS: usize = 160;
 pub const MAX_TITLE_BYTES: usize = 512;
+const MAX_PICTURE_BYTES: usize = 2048;
 
 fn identifier(id: &str) -> bool {
     !id.is_empty()
@@ -97,6 +98,8 @@ pub struct Pin {
     /// A public display label only for a chosen album/artist. Playlist titles still come from
     /// the current owned library, and the label never participates in target identity.
     pub title: Option<String>,
+    /// Where the public cover of a chosen album or artist is. A playlist's comes from the library.
+    pub picture: Option<String>,
 }
 
 impl Pin {
@@ -116,7 +119,27 @@ impl Pin {
                 Some(title.into())
             }
         };
-        Some(Self { key, title })
+        Some(Self {
+            key,
+            title,
+            picture: None,
+        })
+    }
+
+    /// With the cover the listener saw when choosing it, if it is one that may be shown.
+    pub fn with_picture(mut self, picture: Option<&str>) -> Self {
+        let public = !matches!(self.key, PinKey::Playlist(_));
+        self.picture = picture
+            .filter(|url| public && url.len() <= MAX_PICTURE_BYTES)
+            .filter(|url| crate::artwork::is_allowed(url))
+            .map(Into::into);
+        self
+    }
+
+    /// Checked again, for a pin that was put together elsewhere.
+    fn checked(&self) -> Option<Self> {
+        let pin = Self::new(self.key.clone(), self.title.as_deref().unwrap_or_default())?;
+        Some(pin.with_picture(self.picture.as_deref()))
     }
 
     /// Legacy string entries are intentionally untouched on disk. Tagged public entries have
@@ -132,7 +155,8 @@ impl Pin {
             "artist" => PinKey::artist(id)?,
             _ => return None,
         };
-        Self::new(key, value.get("title")?.as_str()?)
+        let picture = value.get("picture").and_then(|url| url.as_str());
+        Some(Self::new(key, value.get("title")?.as_str()?)?.with_picture(picture))
     }
 }
 
@@ -143,10 +167,14 @@ impl Serialize for Pin {
             PinKey::Album(_) => "album",
             PinKey::Artist(_) => "artist",
         };
-        let mut pin = writer.serialize_struct("PublicPin", 3)?;
+        let fields = if self.picture.is_some() { 4 } else { 3 };
+        let mut pin = writer.serialize_struct("PublicPin", fields)?;
         pin.serialize_field("kind", kind)?;
         pin.serialize_field("id", self.key.id())?;
         pin.serialize_field("title", &self.title)?;
+        if let Some(picture) = &self.picture {
+            pin.serialize_field("picture", picture)?;
+        }
         pin.end()
     }
 }
@@ -208,7 +236,7 @@ impl SidebarPins {
         if profile == GUEST_PROFILE_ID {
             return false;
         }
-        let Some(pin) = Pin::new(pin.key, pin.title.as_deref().unwrap_or_default()) else {
+        let Some(pin) = pin.checked() else {
             return false;
         };
         let current = self.list(profile);
@@ -256,6 +284,28 @@ impl SidebarPins {
             return false;
         }
         list.swap(a, b);
+        true
+    }
+
+    /// Puts a pin in the place of `target`, adding it if it is new. Without a target a new pin goes
+    /// last, and one that is there already stays where it is.
+    pub fn place(&mut self, profile: Uuid, pin: Pin, target: Option<&PinKey>) -> bool {
+        let position =
+            |pins: &Self, key: &PinKey| pins.list(profile).iter().position(|one| &one.key == key);
+        let to = target.and_then(|key| position(self, key));
+        let (from, added) = match position(self, &pin.key) {
+            Some(from) => (from, false),
+            None if self.insert(profile, pin) => (self.list(profile).len() - 1, true),
+            None => return false,
+        };
+        let (Some(to), Some(list)) = (to, self.0.get_mut(&profile)) else {
+            return added;
+        };
+        if from == to {
+            return added;
+        }
+        let pin = list.remove(from);
+        list.insert(to, pin);
         true
     }
 
@@ -374,6 +424,50 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_pin_takes_the_place_it_was_dropped_on() {
+        let a = Uuid::from_u128(9);
+        let mut pins = SidebarPins::default();
+        for id in ["one", "two", "three"] {
+            assert!(pins.set(a, id, true));
+        }
+        let pin = |key: PinKey| Pin::new(key, "Title").unwrap();
+        let [one, two, three] = ["one", "two", "three"].map(playlist);
+        assert!(pins.place(a, pin(one.clone()), Some(&three)));
+        assert_eq!(keys(&pins, a), [two.clone(), three.clone(), one.clone()]);
+        assert!(pins.place(a, pin(one.clone()), Some(&two)));
+        assert_eq!(keys(&pins, a), [one.clone(), two.clone(), three.clone()]);
+        assert!(pins.place(a, pin(album("MPREnew")), Some(&two)));
+        assert!(pins.place(a, pin(artist()), None));
+        let order = [one.clone(), album("MPREnew"), two, three, artist()];
+        assert_eq!(keys(&pins, a), order);
+        // Neither onto itself nor onto nothing does one that is there move.
+        assert!(!pins.place(a, pin(one.clone()), Some(&one)));
+        assert!(!pins.place(a, pin(one), None));
+        assert!(!pins.place(a, pin(artist()), None));
+        assert_eq!(keys(&pins, a), order);
+        assert!(!pins.place(GUEST_PROFILE_ID, pin(artist()), None));
+    }
+
+    #[test]
+    fn a_public_pin_keeps_a_cover_that_may_be_shown() {
+        const COVER: &str = "https://lh3.googleusercontent.com/cover=w60-h60";
+        let pin = |url| {
+            Pin::new(album("MPREcover"), "Title")
+                .unwrap()
+                .with_picture(Some(url))
+        };
+        let kept = pin(COVER);
+        assert_eq!(kept.picture.as_deref(), Some(COVER));
+        assert_eq!(pin("https://example.invalid/cover").picture, None);
+        let own = Pin::new(playlist("mine"), "").unwrap();
+        assert_eq!(own.with_picture(Some(COVER)).picture, None);
+        let mut pins = SidebarPins::default();
+        assert!(pins.insert(Uuid::from_u128(9), kept));
+        let saved = serde_json::to_value(&pins).unwrap();
+        assert_eq!(serde_json::from_value::<SidebarPins>(saved).unwrap(), pins);
+    }
+
+    #[test]
     fn mixed_pins_keep_typed_identity_not_title_or_another_profiles_order() {
         let (a, b) = (Uuid::from_u128(3), Uuid::from_u128(4));
         let mut pins = SidebarPins::default();
@@ -471,10 +565,18 @@ mod tests {
             Uuid::from_u128(6),
             Pin {
                 key: PinKey::Album("bogus".into()),
-                title: Some("Fake".into())
+                title: Some("Fake".into()),
+                picture: None,
             }
         ));
-        assert!(!pins.insert(Uuid::from_u128(6), Pin { key, title: None }));
+        assert!(!pins.insert(
+            Uuid::from_u128(6),
+            Pin {
+                key,
+                title: None,
+                picture: None
+            }
+        ));
     }
 
     fn account(id: &str, profile: Uuid) -> AccountSummary {
