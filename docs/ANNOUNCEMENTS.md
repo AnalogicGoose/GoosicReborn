@@ -14,6 +14,16 @@ through a pull request. While that file is empty, a build asks for nothing. GitH
 described below only once `.github/workflows/announce.yml` is on `main`, which the 0.6 deployment
 brings.
 
+GitHub never shows a secret again once it is stored, so on a Mac the script also keeps a backup of
+the private key in the login Keychain, under the name `goosic-announcements-key`. If the secret is
+deleted, or the repository moves, put the same key back from that Mac:
+
+```sh
+security find-generic-password -s goosic-announcements-key -w | gh secret set ANNOUNCEMENTS_PRIVATE_KEY
+```
+
+Run it exactly like that, as one line: without the second half, the first prints the key.
+
 ## Publishing
 
 Open **Actions → Publish announcement → Run workflow**. `announce` takes a title, a message, a last
