@@ -64,6 +64,10 @@ pub struct Scene {
     pub cover: crate::immersive::Cover,
     /// How far past the cover its colours carry on.
     pub continues: f64,
+    /// For a cover whose two sides look alike, where the words past its trailing edge begin and
+    /// need full contrast: beyond the window when there are none. Without it the colours are
+    /// carried further on the leading side.
+    pub words_x: Option<f64>,
     /// The first row that needs full contrast under the transport.
     pub controls_y: f64,
     /// How strongly they do, from 0 with no cover showing to 1.
@@ -325,9 +329,19 @@ pub fn compose(
     let radius = 0.32 * short;
     // Where the picture nearly meets the window, carry its edge colours all the way to
     // the glass. As the player centres, restore the full fade on the newly exposed side.
+    // With `words_x` both sides have what the leading one does, or the cover looks off its
+    // centre.
+    let even = scene.words_x.is_some();
     let extend = |gap: f64| radius * (1. - f64::from(smooth((gap / radius) as f32)));
-    let leading = extend(scene.cover.x);
+    let sides = extend(scene.cover.x);
     let top = extend(scene.cover.y);
+    // Past the trailing edge the light is kept for as far as there is beside the leading one, at
+    // most half the way to the words, and is back under the contrast limit where they begin.
+    let trailing = scene.cover.x + wide;
+    let words = scene.words_x.unwrap_or(trailing);
+    let room = (words - trailing).max(0.);
+    let held = trailing + scene.cover.x.clamp(0., 0.5 * room);
+    let eases = (words - held).max(1.);
     // A longer gradient should carry colour farther without extending details as streaks.
     let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
@@ -349,7 +363,11 @@ pub fn compose(
             let (dx, dy) = (mx - pivot.0, my - pivot.1);
             let turned = (pivot.0 + dx * cos + dy * sin, pivot.1 - dx * sin + dy * cos);
             let (u, v) = (x - scene.cover.x, y - scene.cover.y);
-            let past = (-u - leading).max(u - wide);
+            let past = if even {
+                (-u).max(u - wide) - sides
+            } else {
+                (-u - sides).max(u - wide)
+            };
             let below = (-v - top).max(v - tall);
             let outside = past.max(below).max(0.);
             // Round off the corners of the colour field as well as the foreground.
@@ -363,9 +381,13 @@ pub fn compose(
             // Extend the nearest edge instead of reflecting a second copy of a face
             // or a dark rim into the margin.
             let edge = |at: f64| at.clamp(0., 1.) as f32;
-            // Carry the original brightness out under the title bar. Bring the contrast
-            // limit back gradually before either the controls or the side pane begins.
-            let side = smooth(((wide - u) / (0.15 * short)) as f32);
+            // Carry the original brightness out under the title bar and to both sides. Bring
+            // the contrast limit back gradually before either the controls or the words begin.
+            let side = if even {
+                1. - smooth(((x - held) / eases) as f32)
+            } else {
+                smooth(((wide - u) / (0.15 * short)) as f32)
+            };
             let place = Place {
                 rear: ((0.5 - mx / longest) as f32, (0.5 - my / longest) as f32),
                 front: (
@@ -374,10 +396,13 @@ pub fn compose(
                 ),
                 cover: (edge(across), edge(down)),
                 kept,
-                // Diffuse the top and leading margins too, so individual stripes in a
+                // Diffuse the top and side margins too, so individual stripes in a
                 // busy sleeve cannot stretch all the way to the window edge.
-                away: smooth(progress(blur_reach) * 2.)
-                    .max(0.65 * smooth((-u.min(v) / (0.1 * short)) as f32)),
+                away: smooth(progress(blur_reach) * 2.).max(
+                    0.65 * smooth(
+                        (if even { (-u).max(u - wide) } else { -u }.max(-v) / (0.1 * short)) as f32,
+                    ),
+                ),
                 light: foot * side,
             };
             let color = match (before, now) {
@@ -410,6 +435,7 @@ mod tests {
                 height: 600.,
             },
             continues: 300.,
+            words_x: None,
             controls_y: 600.,
             strength: 1.,
             seconds,
@@ -492,6 +518,30 @@ mod tests {
         let swirl = compose(Some(&cover), None, 1., alone, (128, 80));
         assert_eq!(pixel(&field, 128, 100, 30), pixel(&swirl, 128, 100, 30));
         assert_ne!(pixel(&field, 128, 62, 30), pixel(&swirl, 128, 62, 30));
+    }
+
+    #[test]
+    fn a_cover_in_the_middle_is_lit_the_same_on_both_sides() {
+        let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
+        let mut view = scene(0.);
+        (view.cover.x, view.cover.y, view.words_x) = (340., 40., Some(2560.));
+        view.controls_y = 700.;
+        let field = compose(Some(&white), None, 1., view, (128, 80));
+        for out in [1, 4, 12, 24] {
+            // The cover runs from column 34 to column 94.
+            let leading = pixel(&field, 128, 34 - out, 30);
+            let trailing = pixel(&field, 128, 93 + out, 30);
+            for channel in 0..3 {
+                assert!(
+                    (leading[channel] - trailing[channel]).abs() < 6.,
+                    "{out}: {leading:?} {trailing:?}"
+                );
+            }
+        }
+        // With words beside it, the light is back under the limit where they begin.
+        view.words_x = Some(1000.);
+        let field = compose(Some(&white), None, 1., view, (128, 80));
+        assert!(pixel(&field, 128, 101, 30)[1] <= LIGHTEST + 1.);
     }
 
     #[test]

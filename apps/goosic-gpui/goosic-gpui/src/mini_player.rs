@@ -543,6 +543,7 @@ impl MiniPlayer {
                     height: wide(high),
                 },
                 continues: wide(view.height - high).max(60.),
+                words_x: None,
                 controls_y: wide(high),
                 strength: 1.,
                 seconds: self.drift,

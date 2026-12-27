@@ -763,6 +763,10 @@ near those edges visible. A single dark side or a pair of letterbox bars keeps t
 On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
 continue for a full player column beyond the artwork, losing detail close to the edge so that
 stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
+In the GPUI shell the two sides of the cover look alike: the light beside its leading edge is kept
+as far beside its trailing one, and returns to the readable limit before the words. A colourful
+cover does not fade at its foot. It carries on under the name and timeline, out of focus and no
+lighter than white words can be read on, the way an artist's banner carries on down its page.
 The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
 30 frames per second during playback. The native SwiftUI player mirrors the edges once per
 cover and moves the colours beneath them.

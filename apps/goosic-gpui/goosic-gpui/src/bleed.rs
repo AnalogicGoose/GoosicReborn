@@ -34,7 +34,7 @@ pub const FIELD_FRAME: Duration = Duration::from_millis(33);
 /// What becomes of a picture's edges.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cut {
-    /// All four fade away, for the full player's cover.
+    /// The head and sides fade away and the foot carries on, for the full player's cover.
     #[default]
     Edges,
     /// The whole picture is kept, and carries on past all four, for a cover on a page: it is
@@ -662,7 +662,11 @@ fn bake(cover: &RenderImage, cut: Cut) -> Option<(Pictures, f64)> {
     let picture = match cut {
         // Black carries on by itself.
         Cut::Edges | Cut::Whole if colors.is_black() => dissolved(pixels, wide, tall, BLACK)?,
-        Cut::Edges => dissolved(pixels, wide, tall, WIDE)?,
+        Cut::Edges => {
+            let (picture, foot) = continued(pixels, wide, tall)?;
+            around.foot = foot;
+            picture
+        }
         Cut::Whole => {
             let picture = bounded(pixels, wide, tall, LONGEST_ON_PAGE)?;
             let reach = (picture.width().min(picture.height()) as f32 * CARRIED) as u32;
@@ -982,17 +986,84 @@ const BLACK: Fade = Fade {
     dark: 0.,
 };
 
-/// Only soften the perimeter. Measure both axes in pixels so that a wide frame and a portrait
-/// fade equally on all four sides. Start earlier in the corners to avoid a square outline.
-fn dissolved(pixels: &[u8], width: u32, height: u32, fade: Fade) -> Option<image::RgbaImage> {
-    let mut picture = bounded(pixels, width, height, LONGEST)?;
+/// How far the full player's cover carries on under its name and timeline, as a part of its
+/// shorter side.
+const CONTINUED: f32 = 0.36;
+/// Where the foot begins to lose its detail and light, above the picture's last row, and where the
+/// name over it can be read, just above that row. Both are parts of the picture's shorter side.
+const HELD: (f32, f32) = (-0.18, -0.01);
+
+/// The full player's cover, carried on past its foot the way a banner is, with its head and sides
+/// fading away. The second number is how many rows lie below the picture.
+fn continued(pixels: &[u8], width: u32, height: u32) -> Option<(image::RgbaImage, u32)> {
+    let picture = bounded(pixels, width, height, LONGEST)?;
     let (width, height) = picture.dimensions();
     let short = width.min(height) as f32;
+    let foot = (short * CONTINUED) as u32;
+    let around = Around {
+        foot,
+        ..Around::default()
+    };
+    let mut out = carried(&picture, around);
+    let copies = softened(&picture);
+    let soft = &copies[2.min(copies.len() - 1)];
+    let across = width as usize * 4;
+    for (y, row) in out.chunks_exact_mut(across).enumerate() {
+        let below = (y as f32 - height as f32) / short;
+        let holds = smooth((below - HELD.0) / (HELD.1 - HELD.0));
+        if holds <= 0. {
+            continue;
+        }
+        // Below the picture, the soft copy is walked back into as the carried edge is.
+        let past = (y as f32 + 0.5 - height as f32).max(0.);
+        let down = (y as f32 + 0.5).min(height as f32 - past / DRAWN_OUT as f32) / height as f32;
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let under = between(soft, ((x as f32 + 0.5) / width as f32, down));
+            for (channel, under) in pixel.iter_mut().zip(under).take(3) {
+                let own = f32::from(*channel);
+                *channel = (own + (under - own) * holds).round() as u8;
+            }
+            // Blue first, as GPUI holds it.
+            let light = f32::from(pixel[0]) * 0.0722
+                + f32::from(pixel[1]) * 0.7152
+                + f32::from(pixel[2]) * 0.2126;
+            let held = (MELTED_LIGHT / light.max(1.)).min(1.);
+            let scale = 1. + (held - 1.) * holds;
+            for channel in &mut pixel[..3] {
+                *channel = (f32::from(*channel) * scale).round() as u8;
+            }
+        }
+    }
+    feathered(&mut out, WIDE, true);
+    Some((out, foot))
+}
+
+/// Only soften the perimeter. Measure both axes in pixels so that a wide frame and a portrait
+/// fade equally on all sides. Start earlier in the corners to avoid a square outline.
+fn dissolved(pixels: &[u8], width: u32, height: u32, fade: Fade) -> Option<image::RgbaImage> {
+    let mut picture = bounded(pixels, width, height, LONGEST)?;
+    feathered(&mut picture, fade, false);
+    Some(picture)
+}
+
+/// Fades a picture's edges away. With `open_foot` the foot is left to what carries on there.
+fn feathered(picture: &mut image::RgbaImage, fade: Fade, open_foot: bool) {
+    let (width, height) = picture.dimensions();
+    // A carried foot makes the copy taller than the picture it is measured by.
+    let short = if open_foot {
+        width.min((height as f32 / (1. + CONTINUED)).round() as u32)
+    } else {
+        width.min(height)
+    } as f32;
     let radius = fade.radius * short;
     let edge = |i: u32, size: u32| (radius - i.min(size - 1 - i) as f32).max(0.);
     for (x, y, pixel) in picture.enumerate_pixels_mut() {
         let dx = edge(x, width);
-        let dy = edge(y, height);
+        let dy = if open_foot {
+            (radius - y as f32).max(0.)
+        } else {
+            edge(y, height)
+        };
         if dx == 0. && dy == 0. {
             continue;
         }
@@ -1006,7 +1077,6 @@ fn dissolved(pixels: &[u8], width: u32, height: u32, fade: Fade) -> Option<image
         let alpha = t * t * (3. - 2. * t);
         pixel[3] = (pixel[3] as f32 * alpha).round() as u8;
     }
-    Some(picture)
 }
 
 #[cfg(test)]
@@ -1332,6 +1402,26 @@ mod tests {
             assert_eq!(width.max(height), LONGEST);
             assert_eq!(width.min(height), 608);
             assert_eq!(out.len(), (width * height * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn the_full_players_cover_carries_on_past_its_foot_and_is_dark_enough_there() {
+        let white = [255, 255, 255, 255].repeat(200 * 200);
+        let (out, foot) = continued(&white, 200, 200).unwrap();
+        assert_eq!(foot, 72);
+        assert_eq!(out.dimensions(), (200, 272));
+        // The picture's head and both sides fade alike, and its foot does not break off.
+        for i in 0..60 {
+            assert_eq!(out.get_pixel(i, 100)[3], out.get_pixel(199 - i, 100)[3]);
+        }
+        assert_eq!(out.get_pixel(100, 0)[3], 0);
+        assert_eq!(out.get_pixel(100, 199)[3], 255);
+        assert!(out.get_pixel(100, 210)[3] > 200);
+        assert!(out.get_pixel(100, 271)[3] < 3);
+        assert_eq!(out.get_pixel(100, 100)[0], 255);
+        for y in 224..272 {
+            assert!(f32::from(out.get_pixel(100, y)[1]) <= MELTED_LIGHT + 1.);
         }
     }
 
