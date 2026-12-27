@@ -148,6 +148,20 @@ impl Load {
         self.moved_on && self.generation == generation
     }
 
+    /// Count only fresh, validated reports which `accept` classified as another video.
+    /// The second one ends this document's turn; later reports cannot end it twice.
+    fn noted_elsewhere(&mut self) -> bool {
+        if self.moved_on {
+            return false;
+        }
+        self.stray += 1;
+        if self.stray < page_swap::STRAY_REPORTS_TO_ACT {
+            return false;
+        }
+        self.moved_on = true;
+        true
+    }
+
     /// Play was pressed, or the shell asks a silent page. A song heard before needs only that. One
     /// that was not may have no media element yet, so the host goes on asking once it has.
     fn asked_to_play(&mut self) {
@@ -757,14 +771,9 @@ fn main() {
                         });
                     }
                     Err(Refusal::Elsewhere(page_video)) => {
-                        if current.moved_on {
+                        if !current.noted_elsewhere() {
                             return;
                         }
-                        current.stray += 1;
-                        if current.stray < page_swap::STRAY_REPORTS_TO_ACT {
-                            return;
-                        }
-                        current.moved_on = true;
                         let Some(view) = &web_view else { return };
                         // Rust granted one song. The page's own choice must not keep sounding.
                         let _ = view.evaluate_script(bridge::PAUSE_SCRIPT);
@@ -846,21 +855,25 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
         return Err(Refusal::Invalid);
     }
     let event = bridge::parse_event(body.as_bytes()).ok_or(Refusal::Invalid)?;
-    // This document, under this lease, showing some other video: the page has left the song.
-    if event.version == bridge::EVENT_VERSION
-        && event.token == load.token
-        && event.generation == load.generation
-        && event.video_id != load.video_id
-        && bridge::is_valid_video_id(&event.video_id)
-    {
-        return Err(Refusal::Elsewhere(event.video_id));
+    let elsewhere = event.video_id != load.video_id;
+    // An advertisement belongs to the granted recording in the protocol. A malformed
+    // different-video advertisement is not evidence that the page moved on.
+    if elsewhere && (event.is_advertisement || !bridge::is_valid_video_id(&event.video_id)) {
+        return Err(Refusal::Invalid);
     }
-    // Shared rejection details can contain page-supplied identifiers.
+    // Validate a potential new recording against its own identifier, but require the
+    // same document, lease and strictly increasing page sequence as an ordinary sample.
+    // Rejection details can contain page-supplied identifiers; do not retain them.
+    let expected_video = if elsewhere {
+        &event.video_id
+    } else {
+        &load.video_id
+    };
     if bridge::rejection_reason(
         &event,
         Some(&load.token),
         Some(load.generation),
-        Some(&load.video_id),
+        Some(expected_video),
         load.last_page_sequence,
     )
     .is_some()
@@ -869,6 +882,9 @@ fn accept(load: &mut Load, url: &str, body: &str) -> Result<bridge::BridgeEvent,
         return Err(Refusal::Invalid);
     }
     load.last_page_sequence = event.sequence;
+    if elsewhere {
+        return Err(Refusal::Elsewhere(event.video_id));
+    }
     load.stray = 0;
     load.heard_song |=
         page_swap::heard_playing(&event.state, event.duration, event.is_advertisement);
@@ -1191,6 +1207,84 @@ mod tests {
             accept(&mut load, URL, &sample("zyxwvutsrqp", 4, false)),
             Err(Refusal::Invalid)
         ));
+    }
+
+    #[test]
+    fn stale_or_duplicate_wrong_video_reports_cannot_end_the_current_recording() {
+        let mut load = loaded();
+        let observe = |load: &mut Load, body: &str| match accept(load, URL, body) {
+            Err(Refusal::Elsewhere(_)) => load.noted_elsewhere(),
+            _ => false,
+        };
+        assert!(!observe(&mut load, &sample("abcdefghijk", 10, false)));
+        assert!(load.heard_song);
+        assert!(!observe(&mut load, &sample("zyxwvutsrqp", 9, false)));
+        assert!(!observe(&mut load, &sample("zyxwvutsrqp", 10, false)));
+        assert_eq!(load.stray, 0);
+        assert_eq!(load.last_page_sequence, 10);
+
+        let one = sample("zyxwvutsrqp", 11, false);
+        assert!(!observe(&mut load, &one));
+        assert_eq!((load.stray, load.last_page_sequence), (1, 11));
+        for _ in 0..3 {
+            assert!(
+                !observe(&mut load, &one),
+                "a replay is not another observation"
+            );
+        }
+        assert_eq!((load.stray, load.last_page_sequence), (1, 11));
+        // A delayed report from the correct recording cannot reset the streak either.
+        assert!(!observe(&mut load, &sample("abcdefghijk", 10, false)));
+        assert_eq!(load.stray, 1);
+        assert!(!observe(&mut load, &sample("abcdefghijk", 12, false)));
+        assert_eq!(
+            load.stray, 0,
+            "a fresh report of the current recording ends the streak"
+        );
+        // Two genuinely new reports still have exactly the old behavior.
+        assert!(!observe(&mut load, &sample("zyxwvutsrqp", 13, false)));
+        assert!(observe(&mut load, &sample("zyxwvutsrqp", 14, false)));
+        assert!(load.moved_on);
+        assert!(!observe(&mut load, &sample("zyxwvutsrqp", 15, false)));
+    }
+
+    #[test]
+    fn invalid_wrong_video_samples_and_ads_never_enter_the_stray_counter() {
+        let mut load = loaded();
+        let good = sample("zyxwvutsrqp", 2, false);
+        for (field, value) in [
+            ("token", serde_json::json!("older")),
+            ("generation", serde_json::json!(2)),
+            ("version", serde_json::json!(999)),
+            ("videoId", serde_json::json!("invalid")),
+            ("duration", serde_json::json!(-5)),
+            ("volume", serde_json::json!(2)),
+            ("state", serde_json::json!("unknown")),
+            ("isAdvertisement", serde_json::json!(true)),
+        ] {
+            let mut bad: serde_json::Value = serde_json::from_str(&good).unwrap();
+            bad[field] = value;
+            assert!(
+                matches!(
+                    accept(&mut load, URL, &bad.to_string()),
+                    Err(Refusal::Invalid)
+                ),
+                "invalid {field}"
+            );
+            assert_eq!(load.last_page_sequence, 0);
+            assert!(!load.heard_song);
+            assert_eq!(load.stray, 0);
+        }
+        assert!(matches!(
+            accept(&mut load, "https://example.invalid", &good),
+            Err(Refusal::Invalid)
+        ));
+        // The actual advertisement sample of the granted recording remains accepted,
+        // without marking the song heard; the subsequent fresh audio remains normal.
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 1, true)).is_ok());
+        assert!(!load.heard_song);
+        assert!(accept(&mut load, URL, &sample("abcdefghijk", 2, false)).is_ok());
+        assert!(load.heard_song);
     }
 
     /// `play()` makes an element say it is playing before it has any data, and the page may still

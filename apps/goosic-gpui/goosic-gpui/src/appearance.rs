@@ -173,6 +173,38 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn native_low_power_auto_preserves_accessibility_and_manual_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::power::PowerSource;
+        use crate::preferences::PerformanceMode;
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            cx.set_global(System {
+                reduce_motion: true,
+                reduce_transparency: true,
+                increase_contrast: true,
+            });
+            cx.set_global(theme(true, None, cx));
+            for (mode, source, active) in [
+                (PerformanceMode::Auto, PowerSource::SystemLowPower, true),
+                (PerformanceMode::Auto, PowerSource::SystemNormal, false),
+                (PerformanceMode::On, PowerSource::SystemNormal, true),
+                (PerformanceMode::Off, PowerSource::SystemLowPower, false),
+            ] {
+                Preferences::change(cx, |p| p.performance_mode = mode);
+                cx.set_global(Power { source });
+                changed(cx);
+                let theme = cx.global::<Theme>();
+                assert_eq!(theme.performance, active);
+                assert!(
+                    theme.reduce_motion && theme.reduce_transparency && theme.increase_contrast
+                );
+            }
+        });
+    }
+
     #[test]
     fn a_chosen_appearance_wins_over_the_systems() {
         assert!(is_dark(None, "dark", false));
