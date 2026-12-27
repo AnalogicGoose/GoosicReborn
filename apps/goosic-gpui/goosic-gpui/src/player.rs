@@ -340,7 +340,13 @@ impl Player {
         self.watch.reset();
         self.recovery.reset();
         self.hold.release();
+        let previous = self.request;
         self.request += 1;
+        // Trying a stopped detour again is the same detour, under a new request.
+        let request = self.request;
+        self.state.update(cx, |state, _| {
+            state.retry_detour(previous, request, &song.video_id)
+        });
         self.song = Some(song);
         self.progress = None;
         self.problem = None;
