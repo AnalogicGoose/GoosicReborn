@@ -31,6 +31,7 @@
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
 //! | [`artwork_field`] | `NativeMacFullPlayer.swift` | the full player's moving colours, made from the cover |
 //! | [`immersive`] | `ImmersiveLayout.swift` | where the full player puts its cover, controls and side pane |
+//! | [`find`] | (new) | what Up Next's Find and Quick Actions match, and which result stays selected |
 //! | [`navigation`] | `Models.swift`, `Catalog.swift`, `ThemeHost.swift` | route, filter and mode identity |
 //! | [`update_feed`] | C# `AppUpdater` | the feed Windows and Linux read, and what it offers a copy |
 //! | [`updates`] | C# `UpdateRules`, `AppUpdater` | which release the updater offers on each channel |
@@ -48,6 +49,7 @@ pub mod catalog;
 pub mod christmas;
 pub mod client;
 pub mod discord;
+pub mod find;
 pub mod framing;
 pub mod hero;
 pub mod immersive;

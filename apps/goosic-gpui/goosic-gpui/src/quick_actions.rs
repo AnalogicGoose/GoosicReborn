@@ -148,10 +148,10 @@ impl Entry {
         }
     }
     fn matches(&self, query: &str) -> bool {
-        let words = format!("{} {}", self.label, self.aliases).to_lowercase();
-        query
-            .split_whitespace()
-            .all(|term| words.contains(&term.to_lowercase()))
+        goosic_shell_support::find::every_word(
+            query,
+            &[&format!("{} {}", self.label, self.aliases)],
+        )
     }
 }
 
