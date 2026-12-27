@@ -591,6 +591,12 @@ impl Shell {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).later_is_stale() {
+            self.state.update(cx, |state, cx| {
+                state.read_later();
+                cx.notify();
+            });
+        }
         if !crate::backgrounds::browsing_route(&self.at(cx)) {
             // The background can't be seen from here, so there is nothing to adjust.
             self.backgrounds
@@ -770,6 +776,7 @@ impl Shell {
                 }
             }
             Choice::Save(saved) => self.keep_page(saved, cx),
+            Choice::Later(item) => self.ask(cx, |state| state.toggle_later(*item)),
             Choice::Subscribe(on) => self.keep_page(on, cx),
             Choice::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
             Choice::UpNext => self.toggle_panel(Panel::UpNext, cx),
@@ -1579,6 +1586,14 @@ impl Shell {
             Some(Place::Search { .. } | Place::Route(Route::Search))
         );
         let on_home = place == Some(Place::Route(Route::Home));
+        let plays_later = place == Some(Place::ListenLater)
+            && self
+                .state
+                .read(cx)
+                .later()
+                .items()
+                .iter()
+                .any(|item| matches!(item, goosic_shell_support::listen_later::Item::Song(_)));
         let on_landing = place == Some(Place::Route(Route::Search));
         let on_settings = place == Some(Place::Route(Route::Settings));
         // What only an account has, with no account to ask or one whose session has ended.
@@ -1650,6 +1665,7 @@ impl Shell {
                 sight: &self.sight,
                 kept,
                 busy,
+                later: state.later(),
                 find,
                 library_tools,
                 pin_context: if settled {
@@ -1955,7 +1971,7 @@ impl Shell {
                                     div()
                                         .pl(insets.left)
                                         .pr(insets.right)
-                                        .when(on_home, |heading| {
+                                        .when(on_home || plays_later, |heading| {
                                             heading.flex().items_center().justify_between()
                                         })
                                         .child(Heading::new("page-title", title.clone(), 1))
@@ -1967,6 +1983,22 @@ impl Shell {
                                                     .on_click(cx.listener(
                                                         |shell, _, window, cx| {
                                                             shell.adjust_background(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                        .when(plays_later, |heading| {
+                                            heading.child(
+                                                Button::new("play-later", "Play all")
+                                                    .icon(Icon::Play)
+                                                    .style(ButtonStyle::Glass)
+                                                    .on_click(cx.listener(
+                                                        |shell, _, window, cx| {
+                                                            shell.choose(
+                                                                Choice::PlayPage,
+                                                                window,
+                                                                cx,
+                                                            )
                                                         },
                                                     )),
                                             )
@@ -2462,7 +2494,19 @@ impl Render for Shell {
         .children(self.quick.clone())
         .children(self.dialog.clone())
         .children(self.notice.clone().filter(|_| noticed > 0.).map(|text| {
+            let undo = self.state.read(cx).can_undo_later(&text);
             let toast = Toast::new("notice", text).shown(noticed);
+            let toast = if undo {
+                let state = self.state.clone();
+                toast.action("Undo", move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.undo_later();
+                        cx.notify();
+                    })
+                })
+            } else {
+                toast
+            };
             // The full player and a dialog take the whole window.
             if covered || full_shown > 0. {
                 toast

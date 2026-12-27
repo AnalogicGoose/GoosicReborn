@@ -231,7 +231,9 @@ const LIKED: &str = "liked";
 fn remembered(place: &Place) -> Option<String> {
     match place {
         Place::Route(Route::Search | Route::Settings) => None,
-        Place::Route(_) | Place::Library(_) | Place::History => Some(place.key()),
+        Place::Route(_) | Place::Library(_) | Place::History | Place::ListenLater => {
+            Some(place.key())
+        }
         _ if place.is_liked_music() => Some(LIKED.into()),
         _ => None,
     }
@@ -288,6 +290,7 @@ mod tests {
         .collect();
         pages.extend(Section::ALL.map(Place::Library));
         pages.push(Place::History);
+        pages.push(Place::ListenLater);
         pages.push(liked_music_place());
         for page in pages {
             let kept = remembered(&page).expect("a sidebar page is remembered");

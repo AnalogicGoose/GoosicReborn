@@ -33,6 +33,7 @@ pub struct TrackRow {
     last: bool,
     position: (usize, usize),
     on_play: OnClick,
+    later: Option<(bool, OnClick)>,
 }
 
 /// The mark of an explicit song, in the colour of the text beside it.
@@ -71,6 +72,7 @@ impl TrackRow {
             last: false,
             position: (1, 1),
             on_play: Rc::new(on_play),
+            later: None,
         }
     }
 
@@ -115,6 +117,17 @@ impl TrackRow {
         self
     }
 
+    /// Whether the song is kept in Listen Later, and what a press on its clock does. The clock shows
+    /// while the row is pointed at or chosen; the song's menu has the same action.
+    pub fn later(
+        mut self,
+        saved: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.later = Some((saved, Rc::new(on_click)));
+        self
+    }
+
     /// Its place, one-based, and how many rows there are. The last has no line under it.
     pub fn position(mut self, index: usize, of: usize) -> Self {
         self.position = (index, of);
@@ -132,6 +145,40 @@ fn padding(numbered: bool) -> Pixels {
 }
 
 const DURATION: Pixels = px(44.);
+
+/// The clock that keeps something in Listen Later, or a check when it is kept already. It is for the
+/// pointer: with the keyboard the same action is in the menu, so a list keeps one stop for each row.
+pub(crate) fn later_button(
+    id: impl Into<ElementId>,
+    saved: bool,
+    color: gpui::Hsla,
+    press: OnClick,
+) -> impl IntoElement {
+    let (icon, label) = if saved {
+        (Icon::Check, "Remove from Listen Later")
+    } else {
+        (Icon::Clock, "Listen Later")
+    };
+    div()
+        .id(id)
+        .debug_selector(|| "listen-later".into())
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .size(Size::MIN_HIT_TARGET)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|button| button.bg(color.opacity(0.14)))
+        .tooltip(crate::tooltip(label))
+        .child(draw_glyph(icon.into(), px(17.), color))
+        .on_click(move |event, window, cx| {
+            press(event, window, cx);
+            cx.stop_propagation();
+        })
+}
 
 impl RenderOnce for TrackRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -275,6 +322,20 @@ impl RenderOnce for TrackRow {
 
         let play = self.on_play;
         let id = self.id.clone();
+        let later = self.later.map(|(saved, press)| {
+            div()
+                .when(!chosen, |clock| {
+                    clock
+                        .opacity(0.)
+                        .group_hover(group.clone(), |clock| clock.opacity(1.))
+                })
+                .child(later_button(
+                    (id.clone(), "later"),
+                    saved,
+                    colors.text_primary,
+                    press,
+                ))
+        });
         let row = div()
             .id(self.id)
             .debug_selector(|| "track-row".into())
@@ -320,6 +381,7 @@ impl RenderOnce for TrackRow {
             .when_some(self.album, |row, album| {
                 row.child(quiet(album).flex_1().min_w_0())
             })
+            .children(later)
             .child(
                 quiet(self.duration)
                     .flex_none()

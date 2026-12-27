@@ -18,12 +18,13 @@ pub enum SidebarDestination {
     Artists,
     Albums,
     History,
+    ListenLater,
     AllPlaylists,
 }
 
 impl SidebarDestination {
     /// The edit controls follow the same order as the default sidebar.
-    pub const HIDEABLE: [Self; 9] = [
+    pub const HIDEABLE: [Self; 10] = [
         Self::Explore,
         Self::Charts,
         Self::MoodsAndGenres,
@@ -32,6 +33,7 @@ impl SidebarDestination {
         Self::Artists,
         Self::Albums,
         Self::History,
+        Self::ListenLater,
         Self::AllPlaylists,
     ];
 
@@ -49,6 +51,7 @@ impl SidebarDestination {
             Self::Artists => "library:FEmusic_library_corpus_track_artists",
             Self::Albums => "library:FEmusic_liked_albums",
             Self::History => "history",
+            Self::ListenLater => "listenLater",
             Self::AllPlaylists => "library:FEmusic_liked_playlists",
         }
     }

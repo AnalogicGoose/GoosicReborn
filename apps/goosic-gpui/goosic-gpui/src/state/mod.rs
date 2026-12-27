@@ -14,6 +14,7 @@ use std::num::NonZeroU64;
 
 mod accounts;
 mod library;
+mod listen_later;
 mod lyrics;
 mod navigation;
 mod operations;
@@ -23,6 +24,7 @@ mod playing;
 mod preferences;
 mod snapshots;
 mod way_back;
+pub use listen_later::later_item;
 
 pub use library::{
     Heard, Library, PlaylistIntent, Playlists, Portrait, PortraitScope, LIKED_MUSIC,
@@ -64,6 +66,7 @@ pub struct ShellState {
     search_filter: Option<SearchFilter>,
     queue: QueueEngine,
     way_back: Option<way_back::Waiting>,
+    later: listen_later::Later,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
     /// The albums looked up for songs that came without one, by video id: the album's id and

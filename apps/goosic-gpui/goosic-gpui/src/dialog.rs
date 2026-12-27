@@ -4,7 +4,6 @@ mod announcement;
 mod archive;
 mod changelog;
 mod christmas;
-mod inbox;
 mod stage;
 pub(crate) mod taste_card;
 
@@ -49,7 +48,6 @@ pub enum Ask {
     Christmas,
     /// Something the owner has to say (announcements.rs).
     Announcement(Box<goosic_shell_support::announcements::Announcement>),
-    Inbox(uuid::Uuid, Option<String>),
     TasteCard(uuid::Uuid),
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
@@ -153,7 +151,6 @@ pub struct Dialog {
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     archive: Option<archive::Archive>,
-    inbox: Option<Entity<inbox::Pane>>,
     taste_card: Option<Entity<taste_card::Pane>>,
     stage: crate::bleed::Bleed,
     greeting: Option<christmas::Greeting>,
@@ -353,11 +350,6 @@ impl Dialog {
             )
         });
         let greeting = matches!(ask, Ask::Christmas).then(Default::default);
-        let inbox = if let Ask::Inbox(scope, link) = &ask {
-            Some(cx.new(|cx| inbox::Pane::new(*scope, link.clone(), state.clone(), cx)))
-        } else {
-            None
-        };
         let taste_card = if let Ask::TasteCard(owner) = &ask {
             Some(cx.new(|cx| taste_card::Pane::new(*owner, state.clone(), window, cx)))
         } else {
@@ -375,7 +367,6 @@ impl Dialog {
             scroll: ScrollHandle::new(),
             nav_scroll,
             archive,
-            inbox,
             taste_card,
             stage: Default::default(),
             greeting,
@@ -493,7 +484,6 @@ impl Dialog {
             | Ask::Changelog
             | Ask::Christmas
             | Ask::Announcement(..)
-            | Ask::Inbox(..)
             | Ask::TasteCard(..) => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
@@ -518,7 +508,6 @@ impl Dialog {
                         | Ask::Changelog
                         | Ask::Christmas
                         | Ask::Announcement(..)
-                        | Ask::Inbox(..)
                         | Ask::TasteCard(..) => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
@@ -627,7 +616,6 @@ impl Render for Dialog {
             let focus = match &self.field {
                 Some(field) => field.read(cx).focus_handle(),
                 None if matches!(self.ask, Ask::Changelog) => self.archive_nav_focus.clone(),
-                None if self.inbox.is_some() => self.inbox.as_ref().unwrap().read(cx).focus(cx),
                 None if self.taste_card.is_some() => {
                     self.taste_card.as_ref().unwrap().read(cx).focus()
                 }
@@ -638,7 +626,6 @@ impl Render for Dialog {
         let theme = cx.global::<Theme>().clone();
         let shown = appear("dialog-shown", Motion::Popup, window, cx);
         let card = match &self.ask {
-            Ask::Inbox(..) => self.render_inbox(shown, &theme, cx).into_any_element(),
             Ask::TasteCard(..) => self
                 .render_taste_card(shown, &theme, window, cx)
                 .into_any_element(),
@@ -744,7 +731,6 @@ impl Dialog {
             Ask::Changelog => ("Changelog".into(), None, "Done"),
             Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
             Ask::Announcement(news) => (news.title.clone().into(), None, "Done"),
-            Ask::Inbox(..) => ("Listening Inbox".into(), None, "Done"),
             Ask::TasteCard(..) => ("Taste Card".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
@@ -822,33 +808,6 @@ impl Dialog {
                                 cx.listener(|dialog, _, window, cx| dialog.accept(window, cx)),
                             ),
                     ),
-            )
-    }
-
-    fn render_inbox(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("listening-inbox-dialog")
-            .role(gpui::Role::Dialog)
-            .aria_label("Listening Inbox")
-            .track_focus(&self.focus)
-            .relative()
-            .top(px(14.) * (1. - shown))
-            .occlude()
-            .w(px(540.))
-            .max_w_full()
-            .p(px(20.))
-            .flex()
-            .flex_col()
-            .gap(Space::M)
-            .rounded(Radius::POPOVER)
-            .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
-            .children(self.inbox.clone().map(|pane| div().relative().child(pane)))
-            .child(
-                div().relative().flex().justify_end().child(
-                    Button::new("inbox-done", "Done")
-                        .on_click(cx.listener(|dialog, _, window, cx| dialog.close(window, cx))),
-                ),
             )
     }
 

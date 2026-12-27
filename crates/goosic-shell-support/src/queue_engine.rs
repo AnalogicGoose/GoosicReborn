@@ -77,6 +77,8 @@ pub enum LaunchSurface {
     Album,
     Playlist,
     LikedMusic,
+    /// The listener's own Listen Later list.
+    ListenLater,
     /// An artist page's songs, or its Play button.
     Artist,
     Search,
@@ -95,6 +97,7 @@ pub fn launch_kind_for(surface: LaunchSurface) -> LaunchKind {
         LaunchSurface::Album
         | LaunchSurface::Playlist
         | LaunchSurface::LikedMusic
+        | LaunchSurface::ListenLater
         | LaunchSurface::Artist
         | LaunchSurface::Queue => LaunchKind::Ordered,
         LaunchSurface::Search | LaunchSurface::Shelf => LaunchKind::Station,
@@ -744,6 +747,11 @@ impl QueueEngine {
     /// Persist just this intent, never its temporary Undo rows or station.
     pub fn cleared_on_purpose(&self) -> bool {
         self.cleared_on_purpose
+    }
+
+    /// The official player would not play it this session.
+    pub fn is_refused(&self, video_id: &str) -> bool {
+        self.refused.contains(video_id)
     }
 
     /// The track behind an entry id.

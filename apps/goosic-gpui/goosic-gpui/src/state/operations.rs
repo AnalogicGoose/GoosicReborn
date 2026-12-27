@@ -105,6 +105,9 @@ impl ShellState {
         if !natural && !self.may_change_track() {
             return;
         }
+        if natural {
+            self.heard_through();
+        }
         let command = match (natural, forward) {
             (true, _) => Command::Ended,
             (_, true) => Command::Next,
