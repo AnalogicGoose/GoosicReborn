@@ -33,7 +33,6 @@ mod graphics;
 mod hero;
 mod library_order;
 mod library_return;
-mod listening_room;
 mod logging;
 mod lyric_text;
 mod lyric_text_size;

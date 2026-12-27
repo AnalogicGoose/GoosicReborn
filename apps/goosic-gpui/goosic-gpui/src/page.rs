@@ -65,7 +65,8 @@ pub enum Choice {
     UpNext,
     FullPlayer,
     MiniPlayer,
-    ListeningRoom,
+    /// The mini player as large as this form of it asks for.
+    MiniForm(crate::mini_player::Form),
     ShowMain,
     Settings,
     /// Home, with the bar that adjusts what is behind the pages.

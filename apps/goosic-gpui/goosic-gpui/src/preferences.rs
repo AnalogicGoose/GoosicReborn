@@ -117,7 +117,10 @@ pub struct Preferences {
     /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
-    /// The mini player is a large cover with its controls over it, and not the small card.
+    /// The mini player's width and height when it was last sized, which decide its form too.
+    /// Without a pane under it, which is not there when it opens.
+    pub mini_size: Option<(f32, f32)>,
+    /// Whether an earlier version showed the large cover, for a size nobody has chosen yet.
     #[serde(default = "default_mini_large_artwork")]
     pub mini_large_artwork: bool,
     /// The listener's photo is behind the pages, when there is one.
@@ -154,6 +157,7 @@ impl Default for Preferences {
             debug_mode: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
+            mini_size: None,
             mini_large_artwork: default_mini_large_artwork(),
             photo_background: default_photo_background(),
             photo_dim: None,
@@ -534,6 +538,7 @@ mod tests {
                 debug_mode: true,
                 discord_status: true,
                 close_to_tray: false,
+                mini_size: None,
                 mini_large_artwork: true,
                 photo_background: true,
                 photo_dim: None,

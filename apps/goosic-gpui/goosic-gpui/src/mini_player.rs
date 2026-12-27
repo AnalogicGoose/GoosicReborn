@@ -28,12 +28,13 @@ use gpui::{
 use crate::bleed::{over_colours, Bleed, Cut, Veil, FIELD_FRAME};
 use crate::covers::Covers;
 use crate::frame;
+use crate::full_player::{FullPlayer, SIDE_BY_SIDE};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
 use crate::page::{track_cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, volume_icon, Transport};
-use crate::preferences::{Kept, Preferences};
+use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
 use crate::shortcuts::shortcut;
@@ -60,6 +61,12 @@ const LARGE: Pixels = Size::MINI_PLAYER_WIDTH;
 const LARGE_PANE: Pixels = px(400.);
 /// Below this height there is no room for the controls on the cover, and it is drawn as the card.
 const LEAST_LARGE: Pixels = px(240.);
+/// With a pane open a card is taller, and the cover needs this much to be more than a strip.
+const LEAST_COVER_PANE: Pixels = px(700.);
+const LEAST_ROOM: Pixels = px(480.);
+pub const LEAST_WIDTH: Pixels = px(280.);
+/// How long the window rests before its size is written down.
+const SETTLE: Duration = Duration::from_millis(500);
 /// What the pane keeps, and the least the cover does, in a window that is short of both.
 const LEAST_PANE: Pixels = px(200.);
 const LEAST_COVER: Pixels = px(200.);
@@ -68,17 +75,63 @@ const INSET: Pixels = px(14.);
 /// How far the colours cover the cover's foot under the controls.
 const HOVERED: f32 = 0.55;
 
-/// How large the window opens.
-pub fn opening_size(large: bool) -> gpui::Size<Pixels> {
-    gpui::size(Size::MINI_PLAYER_WIDTH, resting_height(large, false))
+/// What the window shows, which is decided by its size alone: it changes as a corner is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// The cover, the name and the controls on a small card.
+    Card,
+    /// The cover from edge to edge, with the controls over it.
+    Cover,
+    /// The cover beside the lyrics, for a second screen.
+    Room,
 }
 
-fn resting_height(large: bool, pane: bool) -> Pixels {
-    match (large, pane) {
-        (true, false) => LARGE,
-        (true, true) => LARGE + LARGE_PANE,
-        (false, false) => Size::MINI_PLAYER_HEIGHT,
-        (false, true) => EXPANDED,
+impl Form {
+    pub fn of(window: gpui::Size<Pixels>, pane: bool) -> Self {
+        if window.width >= SIDE_BY_SIDE && window.height >= LEAST_ROOM {
+            Form::Room
+        } else if window.height >= if pane { LEAST_COVER_PANE } else { LEAST_LARGE } {
+            Form::Cover
+        } else {
+            Form::Card
+        }
+    }
+
+    pub fn size(self) -> gpui::Size<Pixels> {
+        match self {
+            Form::Card => gpui::size(Size::MINI_PLAYER_WIDTH, Size::MINI_PLAYER_HEIGHT),
+            Form::Cover => gpui::size(LARGE, LARGE),
+            Form::Room => gpui::size(px(1080.), px(680.)),
+        }
+    }
+}
+
+/// How large the window opens: as it was left, as far as the screen has room for it.
+pub fn opening_size(
+    kept: Option<(f32, f32)>,
+    large: bool,
+    screen: Option<gpui::Size<Pixels>>,
+) -> gpui::Size<Pixels> {
+    let form = if large { Form::Cover } else { Form::Card };
+    let size = kept
+        .filter(|(width, height)| width.is_finite() && height.is_finite())
+        .map_or(form.size(), |(width, height)| {
+            gpui::size(px(width), px(height))
+        });
+    let most = screen.map_or(size, |screen| {
+        gpui::size(screen.width * 0.95, screen.height * 0.9)
+    });
+    gpui::size(
+        size.width.min(most.width).max(LEAST_WIDTH),
+        size.height.min(most.height).max(Size::MINI_PLAYER_HEIGHT),
+    )
+}
+
+/// How tall the window is once a pane has opened under what it shows.
+fn with_pane(form: Form, height: Pixels) -> Pixels {
+    match form {
+        Form::Card => EXPANDED,
+        _ => (height + LARGE_PANE).max(LEAST_COVER_PANE),
     }
 }
 
@@ -95,19 +148,6 @@ fn cover_height(window: gpui::Size<Pixels>, pane: bool) -> Pixels {
     }
 }
 
-/// The pane changes independently of the window. Only opening or closing it
-/// asks the OS to resize it; swapping its content leaves a manually resized window alone.
-fn toggle_pane(
-    current: Option<Panel>,
-    pane: Panel,
-    large: bool,
-) -> (Option<Panel>, Option<Pixels>) {
-    let next = (current != Some(pane)).then_some(pane);
-    let height =
-        (current.is_some() != next.is_some()).then(|| resting_height(large, next.is_some()));
-    (next, height)
-}
-
 pub struct MiniPlayer {
     state: Entity<ShellState>,
     player: Entity<Player>,
@@ -121,8 +161,15 @@ pub struct MiniPlayer {
     leaving: Option<Task<()>>,
     /// What the window was last asked to show behind the card.
     appearance: Option<WindowBackgroundAppearance>,
-    /// Which form the window was last sized for.
-    large: bool,
+    form: Form,
+    /// The window's size when another was asked for. Until that arrives the form stays, or a frame
+    /// of the wrong one would be drawn in between.
+    asked: Option<gpui::Size<Pixels>>,
+    /// How tall the window was before a pane opened under it.
+    closed: Option<Pixels>,
+    /// The cover beside the lyrics, once the window has been large enough for it.
+    room: Option<Entity<FullPlayer>>,
+    settling: Option<Task<()>>,
     cover: Bleed,
     /// How long the cover's colours have moved, in seconds, and since when they last did.
     drift: f64,
@@ -164,14 +211,7 @@ impl MiniPlayer {
             cx.observe(&player, |_, _, cx| cx.notify()),
             // A song removed from Up Next, or a pane that closed, had the keyboard.
             cx.on_focus_lost(window, |mini, window, cx| window.focus(&mini.focus, cx)),
-            cx.observe_global_in::<Kept>(window, |mini, window, cx| {
-                let large = Preferences::get(cx).mini_large_artwork;
-                if std::mem::replace(&mut mini.large, large) != large {
-                    let height = resting_height(large, mini.pane.is_some());
-                    window.resize(gpui::size(window.viewport_size().width, height));
-                    cx.notify();
-                }
-            }),
+            cx.observe_window_bounds(window, |mini, window, cx| mini.settle(window, cx)),
             cx.observe_window_activation(window, |mini, window, cx| {
                 if !window.is_window_active() {
                     mini.menus
@@ -192,7 +232,11 @@ impl MiniPlayer {
             hovered: false,
             leaving: None,
             appearance: None,
-            large: Preferences::get(cx).mini_large_artwork,
+            form: Form::of(window.viewport_size(), false),
+            asked: None,
+            closed: None,
+            room: None,
+            settling: None,
             cover: Bleed::default(),
             drift: 0.,
             drifted: None,
@@ -204,8 +248,22 @@ impl MiniPlayer {
     }
 
     fn toggle(&mut self, pane: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let (next, height) = toggle_pane(self.pane, pane, self.large);
-        self.pane = next;
+        let was = self.pane.is_some();
+        self.pane = (self.pane != Some(pane)).then_some(pane);
+        if was != self.pane.is_some() {
+            self.asked = Some(window.viewport_size());
+        }
+        // Only opening or closing the pane asks for another height; swapping what it shows leaves
+        // a window the listener sized alone.
+        let now = window.viewport_size().height;
+        let height = match (was, self.pane.is_some()) {
+            (false, true) => {
+                self.closed = Some(now);
+                Some(with_pane(self.form, now))
+            }
+            (true, false) => Some(self.closed.take().unwrap_or(self.form.size().height)),
+            _ => None,
+        };
         match self.pane {
             Some(Panel::Lyrics) => {
                 self.lyrics.update(cx, |lyrics, cx| lyrics.follow(cx));
@@ -222,6 +280,50 @@ impl MiniPlayer {
             window.resize(gpui::size(width, height));
         }
         cx.notify();
+    }
+
+    /// Resizes the window to the usual size of `form`, with nothing open under it.
+    pub fn take_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        (self.pane, self.closed) = (None, None);
+        if window.is_maximized() {
+            window.zoom_window();
+        }
+        window.resize(form.size());
+        cx.notify();
+    }
+
+    /// Writes the window's size down once it has rested, for the next time it opens.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        self.settling = Some(cx.spawn_in(window, async move |mini, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = mini.update_in(cx, |mini, window, cx| {
+                if window.is_maximized() || window.is_fullscreen() {
+                    return;
+                }
+                let size = window.viewport_size();
+                let height = mini.closed.filter(|_| mini.form != Form::Room);
+                let size = (size.width.into(), height.unwrap_or(size.height).into());
+                if Preferences::get(cx).mini_size != Some(size) {
+                    Preferences::change(cx, |kept| kept.mini_size = Some(size));
+                }
+            });
+        }));
+    }
+
+    /// The cover beside the lyrics: the full player, in this window.
+    fn room(&mut self, entered: bool, cx: &mut Context<Self>) -> Entity<FullPlayer> {
+        let room = self.room.get_or_insert_with(|| {
+            let (state, player) = (self.state.clone(), self.player.clone());
+            let choose = self.choose.clone();
+            cx.new(|cx| FullPlayer::new(state, player, choose, cx).companion())
+        });
+        if entered {
+            // It has a column of its own for what a pane showed.
+            (self.pane, self.closed) = (None, None);
+            self.state.update(cx, |state, _| state.load_lyrics(false));
+        }
+        room.clone()
     }
 
     /// More in a glass circle, then the glass capsule.
@@ -278,18 +380,24 @@ impl MiniPlayer {
             let on = self.pane == Some(pane);
             let button = IconButton::new(id, icon, label)
                 .glyph_size(GLYPH)
-                .map(|button| if self.large { button } else { button.solid() })
+                .map(|button| {
+                    if self.form == Form::Cover {
+                        button
+                    } else {
+                        button.solid()
+                    }
+                })
                 .selected(on)
                 .fades(1. - opened)
                 .on_click(cx.listener(move |mini, _, window, cx| mini.toggle(pane, window, cx)));
             // On the cover the one showing has a white circle, which travels, as in the full
             // player.
-            let mut colors = if on && self.large {
+            let mut colors = if on && self.form == Form::Cover {
                 theme.with_appearance(false)
             } else {
                 theme.clone()
             };
-            if self.large {
+            if self.form == Form::Cover {
                 colors.colors.selection = colors.colors.selection.opacity(0.);
             }
             div()
@@ -330,7 +438,7 @@ impl MiniPlayer {
                     shadow: Vec::new(),
                 };
                 capsule
-                    .when(self.large, |capsule| {
+                    .when(self.form == Form::Cover, |capsule| {
                         capsule.child(marker.track("mini-switcher", circle))
                     })
                     .child(place(lyrics).child(pane(
@@ -913,7 +1021,22 @@ impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let plain = cx.global::<Theme>().clone();
         let backing = Backing::of(window, &plain);
-        let large = self.large && window.viewport_size().height >= LEAST_LARGE;
+        let size = window.viewport_size();
+        self.asked = self.asked.filter(|asked| *asked == size);
+        let form = match self.asked {
+            Some(_) => self.form,
+            None => Form::of(size, self.pane.is_some()),
+        };
+        let was = std::mem::replace(&mut self.form, form);
+        let room = (form == Form::Room).then(|| self.room(was != form || self.room.is_none(), cx));
+        if let Some(left) = self
+            .room
+            .as_ref()
+            .filter(|_| was == Form::Room && form != was)
+        {
+            left.update(cx, |room, cx| room.rest(window, cx));
+        }
+        let large = form == Form::Cover;
         let theme = if large {
             over_colours(&plain)
         } else {
@@ -922,7 +1045,7 @@ impl Render for MiniPlayer {
         let appearance = match backing {
             // The cover leaves nothing of the desktop to see but round its corners, which only
             // Linux leaves to the window.
-            Backing::Blurred | Backing::Clear if large => {
+            Backing::Blurred | Backing::Clear if form != Form::Card => {
                 if cfg!(target_os = "linux") {
                     WindowBackgroundAppearance::Transparent
                 } else {
@@ -934,7 +1057,7 @@ impl Render for MiniPlayer {
         if self.appearance.replace(appearance) != Some(appearance) {
             window.set_background_appearance(appearance);
         }
-        let clear = backing != Backing::Solid && !large;
+        let clear = backing != Backing::Solid && form == Form::Card;
         set_see_through(window, clear && !system_glass(), cx);
         let glass = if clear && system_glass() {
             (Glass::ClearCircle, Glass::ClearCapsule)
@@ -983,7 +1106,8 @@ impl Render for MiniPlayer {
         // The keyboard finds the controls without a pointer.
         let bare = large && (self.player.read(cx).song.is_none() || self.cover.failed());
         let menu = self.menus.read(cx).is_open();
-        let shows = self.hovered
+        let shows = room.is_some()
+            || self.hovered
             || self.volume_open
             || menu
             || bare
@@ -1069,7 +1193,7 @@ impl Render for MiniPlayer {
                     cx,
                 )))
             });
-        let pane = (!large)
+        let pane = (form == Form::Card)
             .then(|| self.pane(&theme, cx))
             .flatten()
             .map(|pane| {
@@ -1080,12 +1204,28 @@ impl Render for MiniPlayer {
                     .border_color(theme.colors.hairline)
                     .child(pane)
             });
-        let high = if large {
+        let high = if room.is_some() {
+            px(0.)
+        } else if large {
             cover_height(window.viewport_size(), self.pane.is_some())
         } else {
             Size::MINI_PLAYER_HEIGHT
         };
-        let body = if large {
+        let queue = match &room {
+            Some(room) => room.read(cx).open_queue(),
+            None => (self.pane == Some(Panel::UpNext)).then(|| self.queue.clone()),
+        };
+        let body = if let Some(room) = room {
+            vec![div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(corner)
+                .overflow_hidden()
+                .child(room)
+                .into_any_element()]
+        } else if large {
             self.large((revealed, volume_opened), &theme, corner, window, cx)
         } else {
             vec![
@@ -1139,12 +1279,9 @@ impl Render for MiniPlayer {
                         keys(Choice::Shortcut(pressed), window, cx)
                     });
                     cx.stop_propagation();
-                } else if mini.pane == Some(Panel::UpNext)
-                    && mini
-                        .queue
-                        .clone()
-                        .update(cx, |queue, cx| queue.typed(&event.keystroke, window, cx))
-                {
+                } else if queue.as_ref().is_some_and(|queue| {
+                    queue.update(cx, |queue, cx| queue.typed(&event.keystroke, window, cx))
+                }) {
                     cx.stop_propagation();
                 }
             }),
@@ -1169,7 +1306,7 @@ impl Render for MiniPlayer {
         }))
         .on_mouse_down(MouseButton::Right, opens_menu.clone())
         .map(|card| {
-            if large {
+            if form != Form::Card {
                 card.bg(linear_gradient(
                     180.,
                     linear_color_stop(gpui::rgb(0x2C2C30), 0.),
@@ -1242,6 +1379,16 @@ mod tests {
         open_with_queue(cx, true)
     }
 
+    /// Presses Up Next, and gives the window the size it asks for as a system would.
+    fn press_pane(mini: &Entity<MiniPlayer>, cx: &mut VisualTestContext) {
+        mini.update_in(cx, |mini, window, cx| {
+            mini.toggle(Panel::UpNext, window, cx)
+        });
+        let asked = cx.update(|window, _| window.bounds().size);
+        cx.simulate_resize(asked);
+        cx.run_until_parked();
+    }
+
     fn open_with_queue(
         cx: &mut TestAppContext,
         queued: bool,
@@ -1251,7 +1398,7 @@ mod tests {
             crate::artwork::install(cx);
             goosic_gpui_kit::init(cx);
             Preferences::hold(cx);
-            Preferences::change(cx, |kept| kept.mini_large_artwork = false);
+
             let mut theme = Theme::new(false);
             theme.reduce_motion = true;
             cx.set_global(theme);
@@ -1275,10 +1422,9 @@ mod tests {
         };
         let (mini, cx) =
             cx.add_window_view(|window, cx| MiniPlayer::new(state, player, choose, window, cx));
-        mini.update_in(cx, |mini, window, cx| {
-            mini.toggle(Panel::UpNext, window, cx)
-        });
+        cx.simulate_resize(Form::Card.size());
         cx.run_until_parked();
+        press_pane(&mini, cx);
         (mini, pressed, cx)
     }
 
@@ -1368,28 +1514,41 @@ mod tests {
     }
 
     #[test]
-    fn pane_swaps_do_not_request_a_resize() {
-        assert_eq!(
-            toggle_pane(Some(Panel::UpNext), Panel::Lyrics, false),
-            (Some(Panel::Lyrics), None)
-        );
-        assert_eq!(
-            toggle_pane(Some(Panel::Lyrics), Panel::UpNext, true),
-            (Some(Panel::UpNext), None)
-        );
+    fn the_size_alone_decides_the_form() {
+        let of = |width: f32, height: f32, pane| Form::of(gpui::size(px(width), px(height)), pane);
+        assert_eq!(of(320., 154., false), Form::Card);
+        assert_eq!(of(480., 239., false), Form::Card);
+        assert_eq!(of(320., 320., false), Form::Cover);
+        assert_eq!(of(700., 700., false), Form::Cover);
+        assert_eq!(of(900., 300., false), Form::Cover);
+        assert_eq!(of(860., 480., false), Form::Room);
+        // A pane under a card is not a cover with room to spare.
+        assert_eq!(of(320., f32::from(EXPANDED), true), Form::Card);
+        for (form, height) in [(Form::Card, 154.), (Form::Cover, 240.), (Form::Cover, 320.)] {
+            let tall = f32::from(with_pane(form, px(height)));
+            assert_eq!(of(320., tall, true), form);
+        }
     }
 
     #[test]
-    fn only_open_and_close_request_the_default_height() {
-        for pane in [Panel::Lyrics, Panel::UpNext] {
-            for (large, open, closed) in [
-                (false, EXPANDED, Size::MINI_PLAYER_HEIGHT),
-                (true, LARGE + LARGE_PANE, LARGE),
-            ] {
-                assert_eq!(toggle_pane(None, pane, large), (Some(pane), Some(open)));
-                assert_eq!(toggle_pane(Some(pane), pane, large), (None, Some(closed)));
-            }
-        }
+    fn it_opens_as_it_was_left_and_on_the_screen() {
+        let screen = Some(gpui::size(px(1000.), px(800.)));
+        let open = |kept, large| opening_size(kept, large, screen);
+        assert_eq!(open(None, true), Form::Cover.size());
+        assert_eq!(open(None, false), Form::Card.size());
+        assert_eq!(
+            open(Some((400., 420.)), false),
+            gpui::size(px(400.), px(420.))
+        );
+        assert_eq!(
+            open(Some((3000., 2000.)), true),
+            gpui::size(px(950.), px(720.))
+        );
+        assert_eq!(
+            open(Some((1., 1.)), true),
+            gpui::size(LEAST_WIDTH, Size::MINI_PLAYER_HEIGHT)
+        );
+        assert_eq!(open(Some((f32::NAN, 1.)), true), Form::Cover.size());
     }
 
     #[gpui::test]
@@ -1724,18 +1883,43 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_artwork_switch_resizes_the_window_and_keeps_its_width(cx: &mut TestAppContext) {
+    fn dragging_it_larger_brings_the_lyrics_and_its_size_is_kept(cx: &mut TestAppContext) {
         let (mini, _, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(400.), EXPANDED));
-        for (large, height) in [(true, LARGE + LARGE_PANE), (false, EXPANDED)] {
-            cx.update(|_, cx| Preferences::change(cx, |kept| kept.mini_large_artwork = large));
+        let form = |cx: &mut VisualTestContext| mini.read_with(cx, |mini, _| mini.form);
+        let kept = |cx: &mut VisualTestContext| cx.update(|_, cx| Preferences::get(cx).mini_size);
+        press_pane(&mini, cx);
+        for (width, height, wanted) in [
+            (320., 160., Form::Card),
+            (420., 420., Form::Cover),
+            (1000., 640., Form::Room),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
             cx.run_until_parked();
-            assert_eq!(
-                cx.update(|window, _| window.bounds().size),
-                gpui::size(px(400.), height)
-            );
-            assert_eq!(mini.read_with(cx, |mini, _| mini.pane), Some(Panel::UpNext));
+            cx.executor().advance_clock(SETTLE * 2);
+            cx.run_until_parked();
+            assert_eq!(form(cx), wanted);
+            assert_eq!(kept(cx), Some((width, height)));
+            let full = cx.debug_bounds("full-transport-column").is_some();
+            assert_eq!(full, wanted == Form::Room);
         }
+        // Up Next opened under the cover is not part of the size it opens with again.
+        cx.simulate_resize(gpui::size(px(420.), px(420.)));
+        cx.run_until_parked();
+        press_pane(&mini, cx);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|window, _| window.viewport_size().height),
+            px(820.)
+        );
+        assert_eq!(form(cx), Form::Cover);
+        assert_eq!(kept(cx), Some((420., 420.)));
+        press_pane(&mini, cx);
+        assert_eq!(
+            cx.update(|window, _| window.viewport_size().height),
+            px(420.)
+        );
     }
 
     #[test]

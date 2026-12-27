@@ -20,6 +20,7 @@ use crate::bleed::{over_colours, Bleed, Cut, FIELD_FRAME};
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::Kind;
+use crate::mini_player::Form;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, Transport};
@@ -30,7 +31,7 @@ use crate::workspace_layout::FullPlayerStart;
 mod geometry;
 
 /// Below this the lyrics take the cover's place instead of standing beside it.
-const SIDE_BY_SIDE: Pixels = px(860.);
+pub const SIDE_BY_SIDE: Pixels = px(860.);
 
 /// How tall the song's name, its timeline, the buttons and the volume are together.
 const CONTROLS: Pixels = px(222.);
@@ -50,6 +51,8 @@ pub struct FullPlayer {
     drifted: Option<Instant>,
     drifts: Option<Task<()>>,
     choose: OnChoose,
+    /// It fills the mini player's window, and closing it only makes that smaller.
+    companion: bool,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -79,9 +82,15 @@ impl FullPlayer {
             drifted: None,
             drifts: None,
             choose,
+            companion: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn companion(mut self) -> Self {
+        self.companion = true;
+        self
     }
 
     /// Lets the cover go once the player has left the window.
@@ -430,14 +439,17 @@ impl Render for FullPlayer {
             div()
                 .id("full-cover")
                 .debug_selector(|| "full-cover".into())
-                .role(gpui::Role::Button)
-                .aria_label("Close the full-screen player")
-                .cursor_pointer()
                 .absolute()
                 .top(place(cover.y))
                 .left(place(cover.x))
                 .opacity(cover_shown)
-                .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
+                .when(!self.companion, |cover| {
+                    cover
+                        .role(gpui::Role::Button)
+                        .aria_label("Close the full-screen player")
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
+                })
                 .child(self.cover.picture(size))
         });
         // What the controls stand on, whatever the cover's foot looks like.
@@ -495,6 +507,22 @@ impl Render for FullPlayer {
                     .child(controls),
             );
         let leave = self.choose.clone();
+        let companion = self.companion;
+        let (label, filled) = if companion {
+            ("Smaller player", window.is_maximized())
+        } else {
+            ("Close the full-screen player", false)
+        };
+        let fill = companion.then(|| {
+            let (icon, label) = if filled {
+                (Icon::WindowRestore, "Restore size")
+            } else {
+                (Icon::WindowMaximize, "Fill the screen")
+            };
+            IconButton::new("full-fill", icon, label)
+                .size(Size::TRANSPORT)
+                .on_click(|_, window, _| window.zoom_window())
+        });
         let scene = Scene {
             width: f32::from(width).into(),
             height: f32::from(height).into(),
@@ -540,18 +568,28 @@ impl Render for FullPlayer {
                             div()
                                 .relative()
                                 .occlude()
+                                .flex()
                                 .rounded_full()
-                                .child(glass_surface(Glass::ClearCircle, &theme))
+                                .child(glass_surface(
+                                    if companion {
+                                        Glass::ClearCapsule
+                                    } else {
+                                        Glass::ClearCircle
+                                    },
+                                    &theme,
+                                ))
+                                .children(fill)
                                 .child(
-                                    IconButton::new(
-                                        "full-close",
-                                        Icon::ChevronDown,
-                                        "Close the full-screen player",
-                                    )
-                                    .size(Size::TRANSPORT)
-                                    .on_click(
-                                        move |_, window, cx| leave(Choice::FullPlayer, window, cx),
-                                    ),
+                                    IconButton::new("full-close", Icon::ChevronDown, label)
+                                        .size(Size::TRANSPORT)
+                                        .on_click(move |_, window, cx| {
+                                            let choice = if companion {
+                                                Choice::MiniForm(Form::Cover)
+                                            } else {
+                                                Choice::FullPlayer
+                                            };
+                                            leave(choice, window, cx)
+                                        }),
                                 ),
                         ),
                 )
