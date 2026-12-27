@@ -1791,6 +1791,7 @@ pub struct AccountRow {
     id: ElementId,
     name: SharedString,
     detail: SharedString,
+    badged: bool,
     picture: Option<Artwork>,
     on_click: Option<OnClick>,
 }
@@ -1805,9 +1806,16 @@ impl AccountRow {
             id: id.into(),
             name: name.into(),
             detail: detail.into(),
+            badged: false,
             picture: None,
             on_click: None,
         }
+    }
+
+    /// Draws the detail as a badge, for something the account has rather than its state.
+    pub fn badged(mut self, badged: bool) -> Self {
+        self.badged = badged;
+        self
     }
 
     pub fn picture(mut self, picture: Artwork) -> Self {
@@ -1883,11 +1891,22 @@ impl RenderOnce for AccountRow {
                             .truncate()
                             .child(self.name),
                     )
-                    .child(
-                        text(TextRole::CardSubtitle, &theme)
-                            .truncate()
-                            .child(self.detail),
-                    ),
+                    .when(!self.detail.is_empty(), |lines| {
+                        let line = text(TextRole::CardSubtitle, &theme).truncate();
+                        lines.child(if self.badged {
+                            // As wide as its word, filled with the accent.
+                            div().flex().child(
+                                line.px(Space::S)
+                                    .rounded_full()
+                                    .bg(theme.colors.accent)
+                                    .text_color(theme.colors.on_accent)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(self.detail),
+                            )
+                        } else {
+                            div().child(line.child(self.detail))
+                        })
+                    }),
             )
             .child(draw_glyph(
                 Icon::ChevronUpDown.into(),

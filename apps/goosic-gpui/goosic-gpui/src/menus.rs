@@ -12,6 +12,7 @@ use goosic_gpui::web_host::protocol::{Privacy, Rating};
 use goosic_gpui_kit::{Icon, Menu, MenuItem, Theme};
 use goosic_shell_support::catalog::{CardAction, Track};
 use goosic_shell_support::navigation::EntityReference;
+use goosic_shell_support::queue::PlayNext;
 use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
@@ -281,13 +282,11 @@ struct Open {
     add_to_ids: Option<Vec<String>>,
 }
 
-/// One occurrence of a song in one listening context, captured when its menu opens.
+/// One offer to play an occurrence next, bound to the account it was made for. The queue
+/// rules are `goosic_shell_support::queue::PlayNext`.
 #[derive(Clone, PartialEq, Eq)]
 struct MoveNext {
-    entry: u64,
-    playing: u64,
-    next: usize,
-    revision: u64,
+    offer: PlayNext,
     epoch: u64,
     profile: Option<(String, String)>,
 }
@@ -297,55 +296,29 @@ impl MoveNext {
         if !state.account_metadata_available()
             || state.accounts_refreshing()
             || state.changing_account()
-            || state.detour_pending()
         {
             return None;
         }
-        let queue = state.queue();
-        // Don't promise the next play during repeat-one/sleep, or compete with a
-        // station's or ordinary shuffle's own ordering. No transport settings change.
-        if queue.shuffle
-            || queue.radio
-            || queue.radio_loading
-            || queue.sleep_at_end
-            || queue.repeat == goosic_shell_support::navigation::RepeatMode::One
-        {
-            return None;
-        }
-        let current = queue.current?;
-        let playing = *queue.entries.get(current)?;
-        let next = current + 1;
-        if !queue
-            .entries
-            .get(next..)?
-            .iter()
-            .skip(1)
-            .any(|id| *id == entry)
-        {
-            return None;
-        }
+        let offer = PlayNext::capture(&state.queue(), entry, state.detour_pending())?;
         let accounts = state.accounts.as_ref()?;
         let account = state.account();
         if accounts.active_account_id.as_deref() != account.map(|a| a.id.as_str()) {
             return None;
         }
         Some(Self {
-            entry,
-            playing,
-            next,
-            revision: queue.revision,
+            offer,
             epoch: accounts.epoch,
             profile: account.map(|a| (a.id.clone(), a.webkit_profile_id.clone())),
         })
     }
 
     fn available(&self, state: &ShellState) -> bool {
-        Self::capture(state, self.entry).as_ref() == Some(self)
+        Self::capture(state, self.offer.entry).as_ref() == Some(self)
     }
 
     fn apply(&self, state: &mut ShellState) -> bool {
         if self.available(state) {
-            state.move_in_queue(self.entry, self.next);
+            state.move_in_queue(self.offer.entry, self.offer.next);
             state.say("Moved to play next.");
             true
         } else {
@@ -873,7 +846,7 @@ impl Menus {
                                 if moved {
                                     if let Some(panel) = &panel {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.reveal_entry(target.entry, cx)
+                                            panel.reveal_entry(target.offer.entry, cx)
                                         });
                                     }
                                 }
@@ -957,12 +930,12 @@ impl Menus {
                         item(
                             "move-up",
                             "Move Up",
-                            Icon::ChevronUpDown,
+                            Icon::ChevronUp,
                             asks(&self.state, move |state| {
                                 state.move_in_queue(entry, place.saturating_sub(1))
                             }),
                         )
-                        .shortcut("Alt+Up")
+                        .shortcut(crate::shortcuts::alt_hint(true))
                         .disabled(place == 0),
                     )
                     .item(
@@ -974,7 +947,7 @@ impl Menus {
                                 state.move_in_queue(entry, place + 1)
                             }),
                         )
-                        .shortcut("Alt+Down")
+                        .shortcut(crate::shortcuts::alt_hint(false))
                         .disabled(last),
                     )
                     .item(
@@ -1057,10 +1030,11 @@ impl Menus {
                         };
                         menu = menu
                             .item(
-                                item("row-up", "Move Up", Icon::ChevronUpDown, shift(true))
-                                    .disabled(!place.is_some_and(|place| {
+                                item("row-up", "Move Up", Icon::ChevronUp, shift(true)).disabled(
+                                    !place.is_some_and(|place| {
                                         state.can_move_in_page_playlist(place, true)
-                                    })),
+                                    }),
+                                ),
                             )
                             .item(
                                 item("row-down", "Move Down", Icon::ChevronDown, shift(false))
@@ -1464,14 +1438,6 @@ impl Menus {
                 Rc::new(move |_, cx| mute.update(cx, |player, cx| player.toggle_mute(cx))),
             ))
             .item(MenuItem::separator());
-        if player.song.is_some() {
-            menu = menu.item(item(
-                "import-lyrics",
-                "Import Timed Lyrics…",
-                Icon::Lyrics,
-                panel(|| Choice::ImportLyrics),
-            ));
-        }
         if self.mini {
             let large = Preferences::get(cx).mini_large_artwork;
             menu = menu.item(item(

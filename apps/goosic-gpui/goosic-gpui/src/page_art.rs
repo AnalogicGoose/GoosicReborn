@@ -80,6 +80,7 @@ impl Stand {
             cover,
             continues,
             // Words can be anywhere, so nowhere keeps the picture's full brightness.
+            words_x: None,
             controls_y: f64::MIN,
             strength,
             seconds: 0.,

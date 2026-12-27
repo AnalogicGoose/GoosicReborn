@@ -108,6 +108,22 @@ impl ShellState {
         })
     }
 
+    /// Moves the detour to the request that is loading its temporary song again. Anything
+    /// else claimed leaves the mark where it was.
+    pub fn retry_detour(&mut self, previous: u64, request: u64, video: &str) {
+        let same = self.detour.as_ref().is_some_and(|d| {
+            d.request == previous
+                && self.queue.detour_unchanged(&d.mark)
+                && self
+                    .entries
+                    .get(&d.mark.temporary())
+                    .is_some_and(|t| t.video_id == video)
+        });
+        if let Some(detour) = self.detour.as_mut().filter(|_| same) {
+            detour.request = request;
+        }
+    }
+
     pub fn can_return_from_detour(&self, request: u64, generation: u64, video: &str) -> bool {
         self.detour_selection_matches(request, video)
             && self

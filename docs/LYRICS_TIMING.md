@@ -72,24 +72,15 @@ writes a position, makes a seek or changes Rust authority.
 Manual scrolling, hovered/focused text and increased contrast reveal readable text; reduced
 motion disables the sweeping and movement, retaining a static active-line emphasis.
 
-On macOS the player's More menu and the lyrics context menu offer Import Timed Lyrics; on
-Windows the lyrics context menu, in both the side panel and the full player, does. Choose a
-JSON file using the structure in [word-timed-lyrics.json](examples/word-timed-lyrics.json), with
-timestamps in milliseconds from the recording's beginning. Word text must concatenate exactly
-to the line text, including spaces, punctuation and Unicode text. Timing is absolute, not
-relative to the line. For local JSON import, lines must be strictly ordered and words cannot overlap or run into the
-next line. A missing word end is allowed and activates that word without estimating its duration. A file is limited to 2 MB, 900 lines, 512 Unicode scalars per line and 128 segments
-per line. Invalid imports leave the currently displayed lyrics untouched.
+The GPUI shell has no local timed-lyrics import. It was removed for 0.6 because the owner never
+used it, so its words come only from the service. The SwiftUI and WinUI apps, which receive fixes
+only, still offer Import Timed Lyrics: a JSON file shaped like
+[word-timed-lyrics.json](examples/word-timed-lyrics.json), checked strictly, applied to the
+current listening session and never saved.
 
-Imports apply to the current listening session and are not saved to the library. The song must
-remain the same while choosing a file. A late network lookup cannot replace a successful import
-for that song. Imports do not modify the chosen file or audio, and do not contact another lyrics
-provider. Precise timings must match this recording; files for a live version or alternate edit
-will not align just because the title matches.
-
-Swift and Rust shell-support validate the same local-import and word-progress cases. LRCLIB
-Lyricsfile conversion runs in the Rust service and is shared by every shell. Windows now draws word sweeps, supplied-end rests, interlude dots and per-row following.
-Linux retains whole-line presentation; local timed-lyrics import is on macOS and Windows.
+LRCLIB Lyricsfile conversion runs in the Rust service and is shared by every shell. Swift and
+Rust shell-support test the same word-progress cases. Windows draws word sweeps, supplied-end
+rests, interlude dots and per-row following. The GTK shell retains whole-line presentation.
 The macOS visual acceptance still needs a real timed song, a line-only song, pauses and seeks,
 manual scrolling, short/wrapped/Unicode lines, and the system accessibility settings. Unit tests
 and compilation do not establish a screenshot match or live singing alignment.
@@ -151,12 +142,11 @@ permits simultaneous vocals and overlapping words. Preserve the supplied data ev
 current macOS renderer emphasizes one line at a time. Multi-vocalist highlighting is future
 work and must be described separately from ordinary word support.
 
-The provider parser and local-import validator have different jobs. LRCLIB conversion accepts
-valid overlapping timing under the draft format and degrades invalid words to line-only text.
-`valid_timing` in shell-support, matching Swift `LyricsTiming.valid`, validates the stricter
-local JSON import contract. Do not run that local validator over provider responses and
-accidentally erase valid overlapping vocals. Preserve the service's malformed-YAML/version/
-offset fallback, source ranking, byte/line bounds and truncation marker.
+LRCLIB conversion accepts valid overlapping timing under the draft format and degrades invalid
+words to line-only text. The stricter check that the SwiftUI and WinUI apps run on an imported
+file (`LyricsTiming.valid`) must not run over provider responses, where it would erase valid
+overlapping vocals. Preserve the service's malformed-YAML/version/offset fallback, source
+ranking, byte/line bounds and truncation marker.
 
 ## Rendering and interaction reference
 
@@ -344,10 +334,7 @@ and no inferred duration. Check old responses with no `words` and new words with
 
 Service tests must cover Lyricsfile priority, word-rich search selection, invalid-word fallback,
 malformed/unknown/offset YAML fallback, duplicate keys/aliases/tags/nesting limits, byte/line
-truncation and wire roundtrips. Native import tests must keep the current lyrics unchanged
-on validation failure, reject a file selected for a track that changed, and protect a successful
-import from an outstanding provider response. Keep local-import strictness separate from
-valid provider overlaps.
+truncation and wire roundtrips.
 
 Inspect main/full/compact listening presentations, narrow/short windows, pause/resume, forward
 and backward seek, skipped tracks and delayed/disconnected service updates. Verify manual

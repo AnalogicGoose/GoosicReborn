@@ -506,6 +506,10 @@ pub enum Motion {
     /// The edge of a selection marker that moves first, and the one that catches up.
     MarkerLeads,
     MarkerFollows,
+    /// A picker's lift sliding to the segment chosen: SwiftUI's snappy spring.
+    Segment,
+    /// What a picker chose between coming in under it.
+    TabContent,
     /// The side panel, and the full player's own.
     PanelSwap,
     /// A lyric line lit or dimmed.
@@ -540,13 +544,15 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 18] = [
+    pub const ALL: [Motion; 20] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
         Self::Popup,
         Self::MarkerLeads,
         Self::MarkerFollows,
+        Self::Segment,
+        Self::TabContent,
         Self::PanelSwap,
         Self::LyricsLine,
         Self::Press,
@@ -569,6 +575,8 @@ impl Motion {
             Self::Popup => (160, Curve::EaseOut),
             Self::MarkerLeads => (80, Curve::EaseOut),
             Self::MarkerFollows => (280, Curve::EaseOut),
+            Self::Segment => (340, Curve::Spring(0.15)),
+            Self::TabContent => (280, Curve::EaseOut),
             Self::PanelSwap => (250, Curve::EaseInOut),
             Self::LyricsLine => (400, Curve::Spring(0.)),
             Self::Press => (220, Curve::Spring(0.25)),
@@ -622,6 +630,10 @@ impl Motion {
 /// How far page arrival moves headings and items (NavigationMotionRules.cs:6-8).
 pub const ARRIVAL_HEADING_RISE: Pixels = px(22.);
 pub const ARRIVAL_ITEM_RISE: Pixels = px(44.);
+/// A tab's content is already where the eye is, so it rises only a little.
+pub const TAB_RISE: Pixels = px(10.);
+/// How lit that content is as it starts.
+pub const TAB_OPACITY: f32 = 0.35;
 
 /// The volume slider's gain is the position cubed; the rule is `volume_gain` in
 /// goosic-shell-support, which the shell calls. Named here so no one reimplements it.

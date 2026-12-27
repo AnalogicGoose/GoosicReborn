@@ -304,6 +304,12 @@ Again state, keep guest and personal caches distinct, and preserve the playback 
 account-switch rules. Premium or advertisement behavior must reflect the active renderer
 session; do not imply entitlement from a saved avatar or account name.
 
+The account row at the foot of the sidebar names the account over what it has: a Premium badge
+when the account's own page confirms Premium, "Free account" when it confirms there is none, and
+nothing when neither can be told. The answer is asked each time an account becomes active, is never
+saved, and is not shown for a guest or an ended session. The GPUI shell has this; the SwiftUI and
+WinUI apps do not.
+
 Sign-in uses the platform's isolated account profile with visible loading, failure and retry
 states. An empty indefinite login window is not an acceptable state. Browser, passkey and
 session-transfer limitations must be stated accurately; opening a system browser does not
@@ -695,8 +701,8 @@ is suspended, without permanently displacing the lyric viewport. Keyboard-focuse
 lines stay readable, and increased contrast removes blur and edge fades. Unsynced lyrics stay
 sharp. Resume does not start another playback session. The active line can use a subtle glow and
 lift, while contextual blur increases with distance. Word highlighting requires real timestamps supplied by a source, including LRCLIB Lyricsfile.
-Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. Local timing
-import never changes audio or playback authority. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
+Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. The GPUI
+shell offers no local timing import. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
 the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
@@ -757,6 +763,10 @@ near those edges visible. A single dark side or a pair of letterbox bars keeps t
 On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
 continue for a full player column beyond the artwork, losing detail close to the edge so that
 stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
+In the GPUI shell the two sides of the cover look alike: the light beside its leading edge is kept
+as far beside its trailing one, and returns to the readable limit before the words. A colourful
+cover does not fade at its foot. It carries on under the name and timeline, out of focus and no
+lighter than white words can be read on, the way an artist's banner carries on down its page.
 The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
 30 frames per second during playback. The native SwiftUI player mirrors the edges once per
 cover and moves the colours beneath them.
@@ -936,7 +946,11 @@ and system/app reduced motion and Efficiency mode disable added transitions.
 
 The 03:15:05 recording is the corrected motion authority, inspected as 71 uncropped frames at
 30 fps. The selected sidebar indicator stretches toward the destination, then its trailing
-edge catches up and contracts; it is not a fixed-height line translating between tabs. The
+edge catches up and contracts; it is not a fixed-height line translating between tabs. A
+segmented picker is different: its lift slides to the chosen segment in one piece on a short,
+lightly sprung curve (340 ms), as the Mac's own picker does, and the words brighten with it. The
+library's lists change under that picker without a page entrance: the new list starts at 35%
+opacity, never from nothing, and settles over 280 ms with a 10-point rise. The
 observed transition occupies about 0.47–0.80 seconds. The page title remains stationary while
 section headings and individual content items rise and become visible, with smaller starting
 offsets for headings than for cards and rows. The content entrance occupies roughly
