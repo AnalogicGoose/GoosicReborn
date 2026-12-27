@@ -311,6 +311,7 @@ impl Render for ListeningRoom {
                     .child(
                         div()
                             .w_full()
+                            .font_family(heading.family)
                             .text_size(heading.size)
                             .line_height(heading.line_height)
                             .font_weight(heading.weight)
@@ -361,6 +362,7 @@ impl Render for ListeningRoom {
                 .debug_selector(|| "listening-room".into())
                 .track_focus(&self.focus)
                 .size_full()
+                .font_family(goosic_gpui_kit::UI_FONT)
                 .bg(theme.colors.background)
                 .text_color(theme.colors.text_primary)
                 .flex()

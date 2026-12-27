@@ -953,6 +953,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .role(gpui::Role::Heading)
                 .aria_level(1)
                 .aria_label(SharedString::from(name.clone()))
+                .font_family(title.family)
                 .text_size(title.size)
                 .line_height(title.line_height)
                 .font_weight(title.weight)
