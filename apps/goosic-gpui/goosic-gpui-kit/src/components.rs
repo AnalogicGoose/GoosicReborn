@@ -1658,6 +1658,7 @@ pub struct ListRow {
     song: bool,
     on_click: Option<OnClick>,
     later: Option<(bool, OnClick)>,
+    actions: Vec<(Icon, SharedString, OnClick)>,
 }
 
 impl ListRow {
@@ -1682,7 +1683,20 @@ impl ListRow {
             song: false,
             on_click: None,
             later: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// A button at the end of the row, for the pointer. The row's owner adds it while the pointer
+    /// is there; the keyboard finds the same action in the row's menu.
+    pub fn action(
+        mut self,
+        icon: Icon,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push((icon, label.into(), Rc::new(on_click)));
+        self
     }
 
     /// Whether the song is kept in Listen Later, and what a press on its clock does.
@@ -1818,6 +1832,14 @@ impl RenderOnce for ListRow {
             window,
             cx,
         );
+        let actions: Vec<_> = self
+            .actions
+            .into_iter()
+            .map(|(icon, label, press)| {
+                let color = theme.colors.text_primary;
+                crate::track_row::row_button((id.clone(), label.clone()), icon, label, color, press)
+            })
+            .collect();
         let group: SharedString = format!("list-row-{id:?}").into();
         let later = self.later.map(|(saved, press)| {
             let color = theme.colors.text_primary;
@@ -1926,6 +1948,7 @@ impl RenderOnce for ListRow {
                 )
             })
             .children(later)
+            .children((!actions.is_empty()).then(|| div().flex().flex_none().children(actions)))
             .when_some(self.trailing, |row, trailing| {
                 let role = if self.title_role == TextRole::Body {
                     TextRole::Secondary

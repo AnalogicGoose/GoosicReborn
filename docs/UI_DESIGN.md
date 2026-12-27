@@ -647,13 +647,16 @@ across restart, without changing the global Autoplay preference or restoring Und
 Explicitly enabling Autoplay again, undoing the clear, or starting/queuing something new
 lifts that suppression. Progress reports do not reorder visible rows.
 
-In GPUI, an ordered queue with at least two upcoming songs offers **Pin & Shuffle**. The
-editor lets listeners mark exact upcoming slots, previews the order of unlocked songs, and
-applies only that preview. Neither selecting a pin nor inspecting the preview plays a song.
-The current track and played history stay put. A changed queue or playing entry invalidates
-the draft; Cancel leaves it untouched. The editor is not offered during ordinary shuffle or
-radio, and the pins disappear when the one-shot edit ends. All three GPUI presentations use
-the same panel and rule.
+In GPUI the songs are the page. Up Next opens on the playing song, with what was already heard above
+it, and its heading holds only **Clear**, which becomes Undo for as long as that is possible.
+Pointing at an upcoming song shows **Play Next** and **Remove from Up Next** in place of its length;
+dragging still moves it, and the keyboard finds both in the row's menu. All three GPUI presentations
+use the same panel.
+
+Songs the listener moved to the top, or asked to hear next, stay there when shuffle is turned on or
+off: only what follows them changes order. A song moved somewhere further down is shuffled with the
+rest. The rule is the shared queue engine's, so every shell follows it. It is why there is no
+separate mode for keeping songs in place while shuffling.
 
 In the GPUI player presentations, an empty Up Next centers its icon and explanatory text
 within the available pane below its own heading. The enclosing inspector or mini/full player
@@ -662,19 +665,19 @@ inset and remains readable in the short expanded mini player. Lyrics loading, mi
 failure messages likewise center in their own pane, keeping the existing **Try Again** action
 visible and reachable when a lookup fails.
 
-In Up Next, **Find in queue** searches song titles and artists. **Previous match** and
-**Next match** scroll to matching entries without selecting a new song, playing it, or
-reordering the queue. Two copies of the same song remain separate matches. The query is
-local to the panel, is not saved, and clears when the account changes.
-When a listener is exploring a queue, **Show current song** returns the panel to the selected
-occurrence without starting music or changing its order. The action is unavailable during Find
-or the Pin & Shuffle editor; manual scrolling never enables automatic follow.
+Typing while Up Next is open finds a song in it by title and artist; there is no button for it, and
+Space still pauses. **Previous match** and **Next match** scroll to matching entries without
+selecting a new song, playing it, or reordering the queue. Two copies of the same song remain
+separate matches. The query is local to the panel, is not saved, and clears when the account changes.
+Once the playing song is scrolled out of view, a small arrow in the heading points towards it and
+returns the panel to that occurrence without starting music or changing the order. It is not shown
+while the song is in view or during a search; manual scrolling never enables automatic follow.
 
-On a later row of an ordered queue, **Move to Play Next** brings that exact occurrence
+On a later row of the queue, **Move to Play Next** brings that exact occurrence
 directly behind the playing song. Right-click the row (or press Shift+F10 on the focused
 row), then choose the command. It doesn't add a copy, start playback, or change history.
-It isn't offered on the current, played or already-next row, during shuffle, radio,
-repeat-one or end-of-song sleep. A changed queue, playing song or account makes
+It isn't offered on the current, played or already-next row, or during repeat-one or
+end-of-song sleep. A changed queue, playing song or account makes
 an open command stale; reopen the row's menu instead.
 The queue panel that opened the menu reveals the moved row so keyboard focus stays on
 that occurrence even when it moved beyond the visible part of the list.

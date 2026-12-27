@@ -64,24 +64,15 @@ fn upcoming(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
-fn visible_queue_rows_preserve_occurrences_and_never_fall_through_a_preview() {
+fn visible_queue_rows_preserve_occurrences() {
     let mut state = album(&["a", "a", "c"]);
     state.play_from_page(1);
     let order = state.queue().entries;
-    let preview = [order[2], order[0], u64::MAX];
-    for candidate in [
-        None,
-        Some(&preview[..]),
-        Some(&preview[..1]),
-        Some(&preview[..0]),
-    ] {
-        let order = candidate.unwrap_or(&order);
-        for index in (0..=order.len()).chain(std::iter::once(usize::MAX)) {
-            let old = order
-                .get(index)
-                .and_then(|&id| Some((id, state.queue_track(id)?, order.len())));
-            assert_eq!(state.queue_row(index, candidate), old);
-        }
+    for index in (0..=order.len()).chain(std::iter::once(usize::MAX)) {
+        let row = order
+            .get(index)
+            .and_then(|&id| Some((id, state.queue_track(id)?, order.len())));
+        assert_eq!(state.queue_row(index), row);
     }
 }
 
@@ -297,26 +288,6 @@ fn undo_does_not_resurrect_entries_whose_metadata_was_discarded() {
         .entries
         .iter()
         .all(|id| state.queue_track(*id).is_some()));
-    assert!(played(&mut state).is_empty());
-}
-
-#[test]
-fn a_pin_shuffle_preview_applies_once_without_a_play_order() {
-    use goosic_shell_support::queue_engine::PinnedShuffleDraft;
-    let mut state = album(&["a", "b", "c", "d"]);
-    state.play_from_page(0);
-    state.take_orders();
-    let before = state.queue();
-    let mut draft = PinnedShuffleDraft::new(&before, 19).unwrap();
-    draft.toggle_pin(before.entries[3]);
-    draft.make_preview();
-    let expected = draft.preview().unwrap().to_vec();
-    assert!(state.apply_pinned_shuffle(&draft));
-    assert_eq!(state.queue().entries, expected);
-    assert_eq!(state.current_track().unwrap().video_id, "a");
-    assert!(played(&mut state).is_empty());
-    assert!(!state.apply_pinned_shuffle(&draft));
-    assert_eq!(state.queue().entries, expected);
     assert!(played(&mut state).is_empty());
 }
 
