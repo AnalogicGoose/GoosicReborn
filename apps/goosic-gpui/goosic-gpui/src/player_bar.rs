@@ -381,6 +381,7 @@ impl RenderOnce for PlayerBar {
                             .aria_description(subtitle.clone())
                             .flex()
                             .flex_col()
+                            .justify_center()
                             .flex_1()
                             .min_w_0()
                             .relative()
@@ -395,7 +396,7 @@ impl RenderOnce for PlayerBar {
                                     .truncate()
                                     .child(title),
                             )
-                            .child(subtitle_line),
+                            .when(!subtitle.is_empty(), |words| words.child(subtitle_line)),
                     ),
             )
             .child(timeline);

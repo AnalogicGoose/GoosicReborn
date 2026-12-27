@@ -920,7 +920,7 @@ have short specific messages and an actionable recovery where one exists. Do not
 WebView errors, protocol codes, bridge tokens or stack traces in normal product flows; technical
 detail belongs in Debug Mode and safe logs.
 
-Notices float above the player without covering its controls. Important errors and expiring
+Notices float above the player, centred over it rather than over the window, without covering its controls. A song with no line under its title keeps the row's height and stands its title in the middle. Important errors and expiring
 sessions are perceivable without relying on a disappearing animation. Do not show success
 before a confirmed mutation, turn an advertisement into an unexplained playback failure, or
 use saved content to imply a successful refresh.

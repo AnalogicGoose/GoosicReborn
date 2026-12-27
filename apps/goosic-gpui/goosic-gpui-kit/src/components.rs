@@ -1561,8 +1561,9 @@ impl ListRow {
         self
     }
 
+    /// An empty line is no line, so the title stands in the middle of the row.
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
-        self.subtitle = Some(subtitle.into());
+        self.subtitle = Some(subtitle.into()).filter(|line: &SharedString| !line.is_empty());
         self
     }
 

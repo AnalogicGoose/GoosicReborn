@@ -226,14 +226,16 @@ impl FullPlayer {
                                         ))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .text_color(theme.colors.text_secondary)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                            .when(!subtitle.is_empty(), |words| {
+                                words.child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .line_height(px(20.))
+                                        .text_color(theme.colors.text_secondary)
+                                        .truncate()
+                                        .child(subtitle),
+                                )
+                            }),
                     )
                     .children(like)
                     .child(IconButton::new("full-more", Icon::More, "More").on_click(

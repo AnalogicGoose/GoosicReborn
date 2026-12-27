@@ -650,6 +650,7 @@ pub struct Toast {
     message: SharedString,
     action: Option<(SharedString, OnClick)>,
     shown: f32,
+    across: Option<(Pixels, Pixels)>,
 }
 
 impl Toast {
@@ -659,7 +660,14 @@ impl Toast {
             message: message.into(),
             action: None,
             shown: 1.,
+            across: None,
         }
+    }
+
+    /// Centres it over this span, as the player under it is, rather than over the window.
+    pub fn across(mut self, left: Pixels, width: Pixels) -> Self {
+        self.across = Some((left, width));
+        self
     }
 
     /// How far it has risen from the player, from 0 to 1.
@@ -706,8 +714,10 @@ impl RenderOnce for Toast {
             .absolute()
             .bottom(above_player - px(28.) * (1. - self.shown))
             .opacity(self.shown.clamp(0., 1.))
-            .left_0()
-            .right_0()
+            .map(|strip| match self.across {
+                Some((left, width)) => strip.left(left).w(width),
+                None => strip.left_0().right_0(),
+            })
             .flex()
             .justify_center()
             .child(bubble)
