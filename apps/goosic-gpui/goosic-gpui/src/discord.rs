@@ -27,7 +27,7 @@ impl Presence {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let activity = playing.map(|playing| Activity::new(&playing, now.unwrap_or_default()));
         let same = match (&activity, &self.last) {
-            (Some(now), Some(last)) => now.same_song(last),
+            (Some(now), Some(last)) => now.shows_the_same(last),
             (None, None) => true,
             _ => false,
         };
