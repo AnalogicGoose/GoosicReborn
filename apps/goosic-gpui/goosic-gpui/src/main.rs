@@ -19,6 +19,7 @@ mod backdrop;
 mod background_bar;
 mod backgrounds;
 mod bleed;
+mod carry;
 mod christmas;
 mod covers;
 mod dialog;
