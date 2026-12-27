@@ -13,6 +13,108 @@ use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
 
 use crate::page::cover;
+use goosic_shell_support::sidebar_pins::{playlist_key, Pin, PinKey, PinScope, SidebarPins};
+use goosic_shell_support::sidebar_visibility::{SidebarDestination as Key, SidebarVisibility};
+use gpui::Entity;
+
+#[derive(Clone)]
+pub enum PinEdit {
+    Insert(Pin),
+    Remove(PinKey),
+    Move(PinKey, PinKey),
+    Clear,
+}
+
+/// Public pins need a confirmed signed-in profile, not a loaded private library.
+pub fn pin_scope(state: &ShellState) -> Option<PinScope> {
+    state.sidebar_pin_scope()
+}
+
+pub fn own(state: &ShellState, id: &str) -> bool {
+    state.library.playlists_are == goosic_gpui::state::Playlists::Known
+        && PinKey::playlist(id).is_some()
+        && state.owns_playlist(id)
+}
+
+/// A pinned playlist's title is never persisted or synthesized. Albums and artists use
+/// only the bounded public title the listener chose to keep on this device.
+pub fn pin_title(state: &ShellState, pin: &Pin) -> Option<String> {
+    match &pin.key {
+        PinKey::Playlist(id) if own(state, id) => state.own_playlist(id).map(|p| p.title.clone()),
+        PinKey::Playlist(_) => None,
+        PinKey::Album(_) | PinKey::Artist(_) => pin.title.clone(),
+    }
+}
+
+pub fn edit_pins(state: &Entity<ShellState>, owner: &PinScope, action: &PinEdit, cx: &mut App) {
+    let live = state.read(cx);
+    if pin_scope(live).as_ref() != Some(owner) {
+        return;
+    }
+    // Only a current owned playlist can be added. Removal/reordering of existing
+    // unavailable pins is a local preference operation, not a library mutation.
+    if let PinEdit::Insert(Pin {
+        key: PinKey::Playlist(id),
+        ..
+    }) = action
+    {
+        if !own(live, id) {
+            return;
+        }
+    }
+    let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+    let exists = |key: &PinKey| pins.contains_key(owner.profile, key);
+    let edits = match action {
+        PinEdit::Insert(pin) => {
+            !exists(&pin.key)
+                && pins.list(owner.profile).len() < goosic_shell_support::sidebar_pins::LIMIT
+                && Pin::new(pin.key.clone(), pin.title.as_deref().unwrap_or_default()).is_some()
+        }
+        PinEdit::Remove(key) => exists(key),
+        PinEdit::Move(a, b) => a != b && exists(a) && exists(b),
+        PinEdit::Clear => !pins.list(owner.profile).is_empty(),
+    };
+    if !edits {
+        return;
+    }
+    crate::preferences::Preferences::change(cx, |p| match action {
+        PinEdit::Insert(pin) => {
+            p.sidebar_playlist_pins.insert(owner.profile, pin.clone());
+        }
+        PinEdit::Remove(key) => {
+            p.sidebar_playlist_pins.remove(owner.profile, key);
+        }
+        PinEdit::Move(a, b) => {
+            p.sidebar_playlist_pins.swap_keys(owner.profile, a, b);
+        }
+        PinEdit::Clear => {
+            p.sidebar_playlist_pins.clear(owner.profile);
+        }
+    });
+    cx.refresh_windows();
+}
+
+/// The row's captured account/key is an intent. The current preference and actual library
+/// (for playlists) must still admit it, and supply the current display title.
+pub fn resolve_pinned(
+    state: &ShellState,
+    pins: &SidebarPins,
+    owner: &PinScope,
+    key: &PinKey,
+) -> Option<Destination> {
+    if pin_scope(state).as_ref() != Some(owner) {
+        return None;
+    }
+    let pin = pins
+        .list(owner.profile)
+        .iter()
+        .find(|pin| &pin.key == key)?;
+    Some(Destination::Pinned(
+        owner.clone(),
+        key.clone(),
+        pin_title(state, pin)?,
+    ))
+}
 
 /// Where an entry leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +125,8 @@ pub enum Destination {
     History,
     /// One of the account's own playlists: its id and its title.
     Playlist(String, String),
+    /// Confirm the same profile at click time; the row's cached label is not permission.
+    Pinned(PinScope, PinKey, String),
 }
 
 impl Destination {
@@ -37,11 +141,35 @@ impl Destination {
             Destination::Library(section) => Place::Library(*section),
             Destination::History => Place::History,
             Destination::Playlist(id, title) => playlist(id, title),
+            Destination::Pinned(_, key, title) => Place::Entity {
+                entity: key.to_entity(),
+                title: title.clone(),
+            },
         }
     }
 
+    pub fn visibility_key(&self) -> Option<Key> {
+        Some(match self {
+            Self::Page(Route::Search) => Key::Search,
+            Self::Page(Route::Home) => Key::Home,
+            Self::Page(Route::Settings) => Key::Settings,
+            Self::Page(Route::Explore) => Key::Explore,
+            Self::Page(Route::Charts) => Key::Charts,
+            Self::Page(Route::MoodsAndGenres) => Key::MoodsAndGenres,
+            Self::Page(Route::NewReleases) => Key::NewReleases,
+            Self::LikedMusic => Key::LikedMusic,
+            Self::History => Key::History,
+            Self::Library(Section::Artists) => Key::Artists,
+            Self::Library(Section::Albums) => Key::Albums,
+            Self::Library(Section::Playlists) | Self::Page(Route::Library) => Key::AllPlaylists,
+            Self::Library(Section::Subscriptions) | Self::Playlist(..) | Self::Pinned(..) => {
+                return None
+            }
+        })
+    }
+
     /// Whether this is the entry of the page on screen.
-    fn leads_to(&self, place: &Place) -> bool {
+    pub(crate) fn leads_to(&self, place: &Place) -> bool {
         let playlist = |place: &Place| match place {
             Place::Entity {
                 entity: EntityReference::Playlist(id),
@@ -55,6 +183,12 @@ impl Destination {
             (Destination::Library(Section::Artists), Place::Library(Section::Subscriptions)) => {
                 true
             }
+            // Compare the typed identity, not the saved label (which may differ from
+            // the title of the current page). Album and artist IDs never alias playlists.
+            (Destination::Pinned(_, key, _), Place::Entity { entity, .. }) => {
+                PinKey::entity(entity).as_ref() == Some(key)
+            }
+            (Destination::Pinned(..), _) => false,
             (Destination::LikedMusic | Destination::Playlist(..), _) => {
                 playlist(place).is_some_and(|id| playlist(&self.place()) == Some(id))
             }
@@ -147,12 +281,70 @@ pub struct Who {
     detail: &'static str,
     picture: Option<String>,
     /// Id, title and cover.
-    playlists: Vec<(String, String, Option<String>)>,
+    playlists: Vec<PlaylistRow>,
+    pinned: Vec<PinnedRow>,
+    scope: Option<PinScope>,
+}
+
+type PlaylistRow = (String, String, Option<String>);
+type PinnedRow = (PinKey, String, Option<String>);
+
+/// A public-only pin list leaves the owned rows untouched. Match a visible playlist's
+/// canonical borrowed ID directly rather than allocating a new typed key for every row.
+fn remove_pinned_playlists(playlists: &mut Vec<PlaylistRow>, pinned: &[PinnedRow]) {
+    if !pinned
+        .iter()
+        .any(|(key, _, _)| matches!(key, PinKey::Playlist(_)))
+    {
+        return;
+    }
+    playlists.retain(|(id, _, _)| {
+        !playlist_key(id).is_some_and(|id| {
+            pinned
+                .iter()
+                .any(|(key, _, _)| matches!(key, PinKey::Playlist(pinned_id) if pinned_id == id))
+        })
+    });
 }
 
 impl Who {
+    pub fn with_pins(mut self, state: &ShellState, pins: &SidebarPins) -> Self {
+        if let Some(owner) = self
+            .scope
+            .as_ref()
+            .filter(|scope| pin_scope(state).as_ref() == Some(*scope))
+        {
+            // Preserve a single order across all three types. Missing owned playlists stay
+            // persisted for Settings, but cannot become active navigation rows.
+            self.pinned = pins
+                .list(owner.profile)
+                .iter()
+                .filter_map(|pin| {
+                    let title = pin_title(state, pin)?;
+                    // Keep the existing live owned-playlist thumbnail treatment,
+                    // but never ask for or keep artwork for a public pin.
+                    let picture = match &pin.key {
+                        PinKey::Playlist(id) => {
+                            state.own_playlist(id).and_then(|p| p.thumbnail.clone())
+                        }
+                        _ => None,
+                    };
+                    Some((pin.key.clone(), title, picture))
+                })
+                .collect();
+            // An available pinned playlist appears only once in the navigation list.
+            remove_pinned_playlists(&mut self.playlists, &self.pinned);
+        } else {
+            self.scope = None;
+            self.playlists.clear();
+            self.pinned.clear();
+        }
+        self
+    }
+
     pub fn of(state: &ShellState) -> Who {
         let account = state.account();
+        let scope = pin_scope(state);
         let detail = match account {
             _ if state.accounts_failed => "Account status unavailable",
             _ if !state.account_metadata_available() => "Checking account status…",
@@ -176,12 +368,22 @@ impl Who {
                 }),
             detail,
             picture: account.and_then(|account| account.avatar_url.clone()),
-            playlists: state
-                .library
-                .playlists
-                .iter()
-                .map(|one| (one.id.clone(), one.title.clone(), one.thumbnail.clone()))
-                .collect(),
+            scope: scope.clone(),
+            pinned: Vec::new(),
+            // Do not let private cached title/cover rows appear as ordinary shortcuts
+            // while the profile or its owned-playlist snapshot is uncertain.
+            playlists: if scope.is_some()
+                && state.library.playlists_are == goosic_gpui::state::Playlists::Known
+            {
+                state
+                    .library
+                    .playlists
+                    .iter()
+                    .map(|one| (one.id.clone(), one.title.clone(), one.thumbnail.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -226,6 +428,7 @@ pub struct Sidebar {
     pub shown: f32,
     pub width: gpui::Pixels,
     pub current: Option<Place>,
+    pub visibility: SidebarVisibility,
     pub who: Who,
     pub scale: f32,
     pub on_open: OnOpen,
@@ -254,19 +457,70 @@ impl Sidebar {
 
 impl Sidebar {
     /// The account's own playlists, with their covers, under All Playlists.
-    fn playlists<'a>(&'a self, mark: &'a Marker) -> impl Iterator<Item = AnyElement> + 'a {
-        self.who.playlists.iter().map(move |(id, title, picture)| {
+    fn playlists<'a>(
+        &'a self,
+        rows: &'a [PlaylistRow],
+        mark: &'a Marker,
+    ) -> impl Iterator<Item = AnyElement> + 'a {
+        rows.iter().map(move |(id, title, picture)| {
             let to = Destination::Playlist(id.clone(), title.clone());
             let here = self.current.as_ref();
             let open = self.on_open.clone();
             ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
                 .icon(Icon::Playlist)
+                .compact(self.form == Form::Rail)
                 .marked(mark)
                 .thumbnail(cover(picture.as_deref(), px(19.), self.scale))
                 .selected(here.is_some_and(|here| to.leads_to(here)))
                 .on_click(move |_, window, cx| open(to.clone(), window, cx))
                 .into_any_element()
         })
+    }
+
+    fn pins<'a>(&'a self, mark: &'a Marker) -> impl Iterator<Item = AnyElement> + 'a {
+        let scope = self.who.scope.as_ref();
+        self.who
+            .pinned
+            .iter()
+            .filter_map(move |(key, title, picture)| {
+                let owner = scope?.clone();
+                let to = Destination::Pinned(owner, key.clone(), title.clone());
+                let open = self.on_open.clone();
+                let rail = self.form == Form::Rail;
+                let kind = key.kind_label();
+                let icon = match key {
+                    PinKey::Playlist(_) => Icon::Playlist,
+                    PinKey::Album(_) => Icon::Albums,
+                    PinKey::Artist(_) => Icon::Artists,
+                };
+                let id = format!("pin-{}-{}", kind, key.id());
+                // The compact rail's tooltip uses the title; adding the kind there also
+                // distinguishes a same-titled album and artist under the pointer.
+                let label = if rail {
+                    format!("{title} · {kind}")
+                } else {
+                    title.clone()
+                };
+                let row = ListRow::new(SharedString::from(id.clone()), label)
+                    .icon(icon)
+                    .when(matches!(key, PinKey::Playlist(_)), |row| {
+                        row.thumbnail(cover(picture.as_deref(), px(19.), self.scale))
+                    });
+                let row = if rail { row } else { row.subtitle(kind) };
+                let row = row
+                    .compact(rail)
+                    .marked(mark)
+                    .selected(self.current.as_ref().is_some_and(|here| to.leads_to(here)))
+                    .on_click(move |_, window, cx| open(to.clone(), window, cx));
+                // Existing playlist artwork is live-only; new public rows use the familiar type glyph.
+                Some(
+                    div()
+                        .debug_selector(move || id)
+                        .flex_none()
+                        .child(row)
+                        .into_any_element(),
+                )
+            })
     }
 
     fn destinations(&self, theme: &Theme) -> impl IntoElement {
@@ -300,30 +554,48 @@ impl Sidebar {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .child(mark.track("marker", fill));
+        let group_heading = |label: &'static str| {
+            div()
+                .flex_none()
+                .h(Size::SIDEBAR_ROW)
+                .pt(Space::L)
+                .pl(Space::XS)
+                .text_size(header.size)
+                .line_height(header.line_height)
+                .font_weight(header.weight)
+                .text_color(header.color)
+                .child(label)
+        };
         for (heading, entries) in GROUPS {
-            if let (Some(heading), false) = (heading, rail) {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .h(Size::SIDEBAR_ROW)
-                        .pt(Space::L)
-                        .pl(Space::XS)
-                        .text_size(header.size)
-                        .line_height(header.line_height)
-                        .font_weight(header.weight)
-                        .text_color(header.color)
-                        .child(*heading),
-                );
+            let mut visible = self
+                .visibility
+                .visible_group(entries, |e| e.to.visibility_key())
+                .peekable();
+            let own_rows = *heading == Some("Playlists") && !rail && !self.who.playlists.is_empty();
+            if visible.peek().is_none() && !own_rows {
+                continue;
             }
-            list = list.children(
-                entries
-                    .iter()
-                    .map(|entry| div().flex_none().child(self.row(entry, &mark))),
-            );
+            if let (Some(heading), false) = (heading, rail) {
+                list = list.child(group_heading(heading));
+            }
+            list =
+                list.children(visible.map(|entry| div().flex_none().child(self.row(entry, &mark))));
+            if heading.is_none() && !self.who.pinned.is_empty() {
+                if !rail {
+                    list = list.child(
+                        group_heading("Pins")
+                            .id("pins-heading")
+                            .role(Role::Heading)
+                            .aria_label("Pins")
+                            .aria_level(2),
+                    );
+                }
+                list = list.children(self.pins(&mark));
+            }
         }
         list.when(!rail, |list| {
             list.children(
-                self.playlists(&mark)
+                self.playlists(&self.who.playlists, &mark)
                     .map(|row| div().flex_none().child(row)),
             )
         })
@@ -414,6 +686,7 @@ impl Sidebar {
     fn panel(&self, theme: &Theme, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (menu, account) = (self.on_menu.clone(), self.on_account.clone());
         let docked = self.form == Form::Docked;
+        let edit = self.on_open.clone();
         let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
         let mut who = AccountRow::new("account", name, self.who.detail);
         if let art @ Artwork::Image(_) = cover(self.who.picture.as_deref(), px(32.), self.scale) {
@@ -440,6 +713,14 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .justify_end()
+                    .child(crate::frame::on_band(
+                        IconButton::new("edit-sidebar", Icon::Edit, "Edit sidebar").on_click(
+                            move |_, window, cx| {
+                                crate::settings::open_sidebar_editor(cx);
+                                edit(Destination::Page(Route::Settings), window, cx);
+                            },
+                        ),
+                    ))
                     .child(crate::frame::on_band(
                         IconButton::new("menu", Icon::Sidebar, "Collapse sidebar")
                             .on_click(move |_, window, cx| menu(window, cx)),
@@ -576,6 +857,7 @@ mod tests {
                 width: px(220.),
                 current: None,
                 who: Who::default(),
+                visibility: SidebarVisibility::default(),
                 scale: 1.,
                 on_open: Rc::new(|_, _, _| {}),
                 on_menu: Rc::new(move |_, _| pressed.set(pressed.get() + 1)),
@@ -599,6 +881,355 @@ mod tests {
         cx.simulate_mouse_move(beside, None, Modifiers::default());
         let area = cx.update(|window, _| window.window_control_at_pointer());
         assert!(matches!(area, Some(WindowControlArea::Drag)));
+    }
+
+    #[test]
+    fn every_edit_control_has_one_matching_destination_and_fixed_routes_are_not_hideable() {
+        let keys: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(_, rows)| *rows)
+            .filter_map(|e| e.to.visibility_key())
+            .filter(|k| k.hideable())
+            .collect();
+        assert_eq!(keys, Key::HIDEABLE);
+        let mut hidden = SidebarVisibility::default();
+        for k in Key::HIDEABLE {
+            hidden.set_shown(k, false);
+        }
+        let visible: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(_, r)| hidden.visible_group(r, |e| e.to.visibility_key()))
+            .map(|e| e.label)
+            .collect();
+        assert_eq!(visible, ["Search", "Home"]);
+        assert_eq!(title(&Place::Route(Route::Charts)), "Charts");
+    }
+
+    const FIXTURE_ALBUM: &str = "MPREfixture";
+    const FIXTURE_ARTIST: &str = "UC0000000000000000000001";
+
+    fn signed_fixture() -> ShellState {
+        use goosic_gpui::state::Playlists;
+        use goosic_gpui::web_host::protocol::{Engine, Event, OwnPlaylist};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        let profile = uuid::Uuid::from_u128(7).to_string();
+        let mut state = ShellState::default();
+        state.accounts = Some(AccountsSnapshot {
+            epoch: 1,
+            active_account_id: Some(profile.clone()),
+            accounts: vec![AccountSummary {
+                id: profile.clone(),
+                webkit_profile_id: profile,
+                display_name: "Synthetic listener".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        });
+        state.accounts_failed = false;
+        state.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        state.library.playlists = [("PL_a", "Live playlist"), ("PL_b", "Other playlist")]
+            .into_iter()
+            .map(|(id, title)| OwnPlaylist {
+                id: id.into(),
+                title: title.into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            })
+            .collect();
+        state.library.playlists_are = Playlists::Known;
+        state
+    }
+
+    fn mixed_fixture(state: &ShellState) -> SidebarPins {
+        let owner = pin_scope(state).expect("confirmed synthetic profile");
+        let mut pins = SidebarPins::default();
+        for (key, title) in [
+            (PinKey::album(FIXTURE_ALBUM).unwrap(), "Same name"),
+            (
+                PinKey::playlist("VLPL_a").unwrap(),
+                "Never a stored playlist label",
+            ),
+            (PinKey::artist(FIXTURE_ARTIST).unwrap(), "Same name"),
+            (
+                PinKey::playlist("PL_missing").unwrap(),
+                "Never a stored missing label",
+            ),
+        ] {
+            pins.insert(owner.profile, Pin::new(key, title).unwrap());
+        }
+        pins.insert(
+            uuid::Uuid::from_u128(8),
+            Pin::new(PinKey::album("MPREother").unwrap(), "Other profile album").unwrap(),
+        );
+        pins
+    }
+
+    #[test]
+    fn only_a_visible_playlist_pin_removes_its_owned_row() {
+        let original = vec![
+            ("PL_a".into(), "First".into(), Some("cover-a".into())),
+            (
+                "VLMPREb_fixture".into(),
+                "Second".into(),
+                Some("cover-b".into()),
+            ),
+            ("PL_c".into(), "Third".into(), None),
+        ];
+        let public = (
+            PinKey::album("MPREb_fixture").unwrap(),
+            "Public album".into(),
+            None,
+        );
+        let mut rows = original.clone();
+        remove_pinned_playlists(&mut rows, &[]);
+        assert_eq!(rows, original);
+        remove_pinned_playlists(&mut rows, &[public.clone()]);
+        assert_eq!(rows, original, "same raw ID, different kind");
+        let playlist = (
+            PinKey::playlist("MPREb_fixture").unwrap(),
+            "Live playlist".into(),
+            Some("cover-b".into()),
+        );
+        remove_pinned_playlists(&mut rows, &[public, playlist]);
+        assert_eq!(rows, [original[0].clone(), original[2].clone()]);
+    }
+
+    #[test]
+    fn typed_pins_keep_order_live_playlist_titles_and_confirmed_profile() {
+        use goosic_gpui::state::Playlists;
+        let mut state = signed_fixture();
+        // Pure model check only: no network or artwork renderer sees this fixture URL.
+        let live_cover = "https://lh3.googleusercontent.com/synthetic=w64-h64";
+        state.library.playlists[0].thumbnail = Some(live_cover.into());
+        let owner = pin_scope(&state).unwrap();
+        let mut pins = mixed_fixture(&state);
+        let album = PinKey::album(FIXTURE_ALBUM).unwrap();
+        let artist = PinKey::artist(FIXTURE_ARTIST).unwrap();
+        let playlist = PinKey::playlist("PL_a").unwrap();
+        let missing = PinKey::playlist("PL_missing").unwrap();
+        let who = |state: &ShellState, pins: &SidebarPins| Who::of(state).with_pins(state, pins);
+        let w = who(&state, &pins);
+        assert_eq!(
+            w.pinned,
+            [
+                (album.clone(), "Same name".into(), None),
+                (
+                    playlist.clone(),
+                    "Live playlist".into(),
+                    Some(live_cover.into())
+                ),
+                (artist.clone(), "Same name".into(), None)
+            ]
+        );
+        assert_eq!(w.playlists.len(), 1);
+        assert_eq!(w.playlists[0].1, "Other playlist");
+        assert!(pins.contains_key(owner.profile, &missing));
+
+        // Playback and navigation identity is independent of a saved public title.
+        let destination = resolve_pinned(&state, &pins, &owner, &album).unwrap();
+        assert!(destination.leads_to(&Place::Entity {
+            entity: EntityReference::Album(FIXTURE_ALBUM.into()),
+            title: "Updated public label".into(),
+        }));
+        assert!(!destination.leads_to(&Place::Entity {
+            entity: artist.to_entity(),
+            title: "Same name".into(),
+        }));
+        assert!(resolve_pinned(&state, &pins, &owner, &missing).is_none());
+        state.library.playlists[0].title = "Renamed live".into();
+        assert_eq!(
+            resolve_pinned(&state, &pins, &owner, &playlist)
+                .unwrap()
+                .place(),
+            Place::Entity {
+                entity: EntityReference::Playlist("PL_a".into()),
+                title: "Renamed live".into(),
+            }
+        );
+
+        state.library.playlists_are = Playlists::Unknown;
+        let w = who(&state, &pins);
+        assert_eq!(
+            w.pinned,
+            [
+                (album.clone(), "Same name".into(), None),
+                (artist.clone(), "Same name".into(), None)
+            ]
+        );
+        assert!(w.playlists.is_empty());
+        assert!(resolve_pinned(&state, &pins, &owner, &playlist).is_none());
+        assert_eq!(
+            pins.list(owner.profile).len(),
+            4,
+            "unavailable pins are retained"
+        );
+
+        pins.remove(owner.profile, &album);
+        assert!(resolve_pinned(&state, &pins, &owner, &album).is_none());
+        state.accounts.as_mut().unwrap().epoch += 1;
+        assert!(resolve_pinned(&state, &pins, &owner, &artist).is_none());
+        state.accounts_failed = true;
+        let w = who(&state, &pins);
+        assert!(w.pinned.is_empty() && w.playlists.is_empty());
+
+        // Another confirmed owner gets only their own public pin, even while the
+        // previous playlist vector still exists in an unavailable library snapshot.
+        let another = uuid::Uuid::from_u128(8).to_string();
+        state.accounts = Some(goosic_protocol::AccountsSnapshot {
+            epoch: 3,
+            active_account_id: Some(another.clone()),
+            accounts: vec![goosic_protocol::AccountSummary {
+                id: another.clone(),
+                webkit_profile_id: another,
+                display_name: "Another fixture".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        });
+        state.accounts_failed = false;
+        state.hear(goosic_gpui::web_host::protocol::Event::Ready {
+            engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
+        });
+        let w = who(&state, &pins);
+        assert_eq!(
+            w.pinned,
+            [(
+                PinKey::album("MPREother").unwrap(),
+                "Other profile album".into(),
+                None
+            )]
+        );
+        assert!(w.playlists.is_empty());
+        assert!(resolve_pinned(&state, &pins, &owner, &artist).is_none());
+    }
+
+    struct MixedPins {
+        state: Entity<ShellState>,
+        pins: SidebarPins,
+        form: Form,
+        opened: Rc<std::cell::RefCell<Vec<Destination>>>,
+    }
+
+    impl Render for MixedPins {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let state = self.state.read(cx);
+            let mut visibility = SidebarVisibility::default();
+            // Keep the test's three actual user pins within the rail viewport; the
+            // optional static destinations are unrelated to the mixed group.
+            for key in Key::HIDEABLE {
+                visibility.set_shown(key, false);
+            }
+            let opened = self.opened.clone();
+            div().size_full().child(Sidebar {
+                form: self.form,
+                shown: 1.,
+                width: Size::SIDEBAR_WIDTH,
+                current: Some(Place::Entity {
+                    entity: EntityReference::Album(FIXTURE_ALBUM.into()),
+                    title: "A more recent name".into(),
+                }),
+                who: Who::of(state).with_pins(state, &self.pins),
+                visibility,
+                scale: 1.,
+                on_open: Rc::new(move |destination, _, _| opened.borrow_mut().push(destination)),
+                on_menu: Rc::new(|_, _| {}),
+                on_account: Rc::new(|_, _| {}),
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn mixed_sidebar_pins_render_and_activate_in_the_rail_and_expanded_sidebar(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            goosic_gpui_kit::init(cx);
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| signed_fixture());
+        let (pins, owner) = state.read_with(cx, |state, _| {
+            (mixed_fixture(state), pin_scope(state).unwrap())
+        });
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = opened.clone();
+        let (fixture, cx) = cx.add_window_view(|_, _| MixedPins {
+            state: state.clone(),
+            pins,
+            form: Form::Rail,
+            opened: record,
+        });
+        cx.simulate_accessibility_activation();
+        for (width, form) in [(552., Form::Rail), (1280., Form::Docked)] {
+            fixture.update(cx, |fixture, cx| {
+                fixture.form = form;
+                cx.notify();
+            });
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            let bounds = [
+                "pin-Album-MPREfixture",
+                "pin-Playlist-PL_a",
+                "pin-Artist-UC0000000000000000000001",
+            ]
+            .map(|id| cx.debug_bounds(id).expect(id));
+            assert!(bounds[0].bottom() <= bounds[1].top());
+            assert!(bounds[1].bottom() <= bounds[2].top());
+            assert!(bounds
+                .iter()
+                .all(|b| b.left() >= px(0.) && b.bottom() <= px(800.)));
+            let tree: serde_json::Value = serde_json::from_str(
+                &cx.update(|window, _| window.debug_a11y_tree_json().unwrap()),
+            )
+            .unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let album = nodes
+                .values()
+                .find(|node| {
+                    node["element_id"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("pin-Album-MPREfixture"))
+                        && node["aria"]["role"] == "ListItem"
+                })
+                .expect("actual album row");
+            let artist = nodes
+                .values()
+                .find(|node| {
+                    node["element_id"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("pin-Artist-UC0000000000000000000001"))
+                        && node["aria"]["role"] == "ListItem"
+                })
+                .expect("actual artist row");
+            assert_eq!(album["aria"]["selected"], true);
+            assert_eq!(artist["aria"]["selected"], false);
+            if form == Form::Rail {
+                assert_eq!(album["aria"]["label"], "Same name · Album");
+                assert_eq!(artist["aria"]["label"], "Same name · Artist");
+            } else {
+                assert_eq!(album["aria"]["label"], "Same name");
+                assert_eq!(album["aria"]["description"], "Album");
+                assert_eq!(artist["aria"]["description"], "Artist");
+            }
+            for (bounds, key) in bounds.into_iter().zip([
+                PinKey::album(FIXTURE_ALBUM).unwrap(),
+                PinKey::playlist("PL_a").unwrap(),
+                PinKey::artist(FIXTURE_ARTIST).unwrap(),
+            ]) {
+                cx.simulate_click(bounds.center(), Modifiers::none());
+                cx.run_until_parked();
+                let destination = opened.borrow_mut().pop().expect("actual navigation click");
+                assert!(
+                    matches!(destination, Destination::Pinned(got, chosen, _) if got == owner && chosen == key)
+                );
+            }
+        }
     }
 
     #[test]

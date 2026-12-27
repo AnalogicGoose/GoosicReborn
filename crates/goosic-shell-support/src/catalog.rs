@@ -130,7 +130,7 @@ impl Card {
         }
     }
 
-    fn track(&self) -> Option<&Track> {
+    pub fn track(&self) -> Option<&Track> {
         match &self.action {
             Some(CardAction::Play(track)) => Some(track.as_ref()),
             _ => None,
@@ -154,8 +154,52 @@ impl Shelf {
     /// Search returns songs and albums in the same page shape; songs read far better as rows than
     /// as artwork cards, so the shelf decides its own presentation.
     pub fn track_list(&self) -> Option<Vec<Track>> {
-        let tracks: Vec<Track> = self.cards.iter().filter_map(Card::track).cloned().collect();
-        (tracks.len() == self.cards.len() && !tracks.is_empty()).then_some(tracks)
+        // A mixed shelf is rendered as cards. Inspect it before cloning (possibly
+        // every song except the last), then reserve exactly once for an all-song shelf.
+        if self.cards.is_empty() || self.cards.iter().any(|card| card.track().is_none()) {
+            return None;
+        }
+        Some(
+            self.cards
+                .iter()
+                .map(|card| {
+                    card.track()
+                        .expect("an immutable, preflighted track shelf")
+                        .clone()
+                })
+                .collect(),
+        )
+    }
+
+    /// Original positions of loaded Library cards matching every word in the title or byline.
+    /// A blank query leaves the untouched, virtualized grid in use. No catalog request is made.
+    pub fn matching_library_cards(&self, query: &str) -> Option<Vec<usize>> {
+        let folded = query.to_lowercase();
+        let words: Vec<_> = folded.split_whitespace().collect();
+        if words.is_empty() {
+            return None;
+        }
+        Some(
+            self.cards
+                .iter()
+                .enumerate()
+                .filter_map(|(index, card)| {
+                    let title = card.title.to_lowercase();
+                    // Title-only hits never need to allocate a folded subtitle. If
+                    // more than one word needs it, fold precisely once for this card.
+                    let mut byline = None;
+                    words
+                        .iter()
+                        .all(|&word| {
+                            title.contains(word)
+                                || byline
+                                    .get_or_insert_with(|| card.subtitle.to_lowercase())
+                                    .contains(word)
+                        })
+                        .then_some(index)
+                })
+                .collect(),
+        )
     }
 
     /// Keeps the first card for each id. A search page can legitimately return the same album
@@ -467,6 +511,39 @@ pub fn failure_text(code: &str, message: &str, subject: &str) -> FailureText {
     }
 }
 
+/// A stable alphabetical view of loaded cards, expressed as original shelf positions.
+/// Blank titles go after named cards. Fold case and trim for comparison only: never
+/// change a card's text, identity or position in the canonical catalog.
+pub fn library_title_order(titles: &[impl AsRef<str>]) -> Vec<usize> {
+    let mut positions: Vec<_> = (0..titles.len()).collect();
+    positions.sort_by_cached_key(|&i| {
+        let name = titles[i].as_ref().trim();
+        (name.is_empty(), name.to_lowercase())
+    });
+    positions
+}
+
+/// Find produces increasing original positions. Intersect without re-sorting or changing
+/// card identities; an unfiltered title view borrows the cached positions directly.
+pub fn visible_library_cards(
+    sorted: Option<&[usize]>,
+    matches: Option<Vec<usize>>,
+) -> Option<Cow<'_, [usize]>> {
+    match (sorted, matches) {
+        (None, matches) => matches.map(Cow::Owned),
+        (Some(sorted), None) => Some(Cow::Borrowed(sorted)),
+        (Some(sorted), Some(matches)) => {
+            let mut keep = vec![false; sorted.len()];
+            for i in matches {
+                keep[i] = true;
+            }
+            Some(Cow::Owned(
+                sorted.iter().copied().filter(|&i| keep[i]).collect(),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +584,107 @@ mod tests {
         }
     }
 
+    #[test]
+    fn library_title_order_is_stable_case_folded_and_blanks_last() {
+        let titles = [
+            "Tide", "  dawn", "", "Dawn", "  ", "Álbum", "álbum", "a", "İ", "i",
+        ];
+        let order = library_title_order(&titles);
+        assert_eq!(order, [7, 1, 3, 9, 8, 0, 5, 6, 2, 4]);
+        // Original positions distinguish all entries, including equal names.
+        assert_eq!(
+            visible_library_cards(Some(&order), Some(vec![0, 3, 6])).as_deref(),
+            Some(&[3, 0, 6][..])
+        );
+        assert!(matches!(
+            visible_library_cards(Some(&order), None),
+            Some(Cow::Borrowed(_))
+        ));
+        assert_eq!(
+            visible_library_cards(Some(&order), Some(vec![])).as_deref(),
+            Some(&[][..])
+        );
+        assert!(visible_library_cards(None, None).is_none());
+        assert_eq!(
+            visible_library_cards(None, Some(vec![0, 2])).as_deref(),
+            Some(&[0, 2][..])
+        );
+        assert_eq!(library_title_order(&["West", "East"]), [1, 0]);
+        assert_eq!(library_title_order(&["West", "East", "Bay"]), [2, 1, 0]);
+        assert_eq!(library_title_order(&["A", "East", "Bay"]), [0, 2, 1]);
+        assert!(library_title_order(&[] as &[&str]).is_empty());
+    }
+
+    #[test]
+    fn mixed_and_playable_shelves_and_library_queries_match_the_reference() {
+        let mut corpus = vec![
+            item(CatalogItemKind::Song, "1", "Árbol blue", Some("a")),
+            item(CatalogItemKind::Album, "2", "ALBUM", None),
+            item(CatalogItemKind::Song, "3", "Σ 🌊", Some("b")),
+        ];
+        corpus[0].subtitle = "Red 月".into();
+        corpus[1].subtitle = "Blue red".into();
+        corpus[2].subtitle = "İstanbul".into();
+        let mut checked = 0;
+        for size in 0..=7 {
+            for mut pattern in 0..3usize.pow(size as u32) {
+                let cards = (0..size)
+                    .map(|_| {
+                        let card = Card::from_catalog(&corpus[pattern % 3]);
+                        pattern /= 3;
+                        card
+                    })
+                    .collect();
+                let shelf = Shelf {
+                    id: "test".into(),
+                    title: String::new(),
+                    is_list: true,
+                    cards,
+                };
+                let previous: Vec<_> = shelf
+                    .cards
+                    .iter()
+                    .filter_map(Card::track)
+                    .cloned()
+                    .collect();
+                let reference =
+                    (!previous.is_empty() && previous.len() == size).then_some(previous);
+                assert_eq!(shelf.track_list(), reference);
+                for query in [
+                    "",
+                    "  ",
+                    "BLUE",
+                    "red blue",
+                    "ÁrBol 月",
+                    "Σ",
+                    "🌊 ist",
+                    "İstanbul",
+                    "absent",
+                ] {
+                    let folded = query.to_lowercase();
+                    let words: Vec<_> = folded.split_whitespace().collect();
+                    let expected = (!words.is_empty()).then(|| {
+                        shelf
+                            .cards
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, c)| {
+                                let (t, b) = (c.title.to_lowercase(), c.subtitle.to_lowercase());
+                                words
+                                    .iter()
+                                    .all(|w| t.contains(w) || b.contains(w))
+                                    .then_some(i)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    assert_eq!(shelf.matching_library_cards(query), expected);
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 3280);
+    }
+
     fn page(id: &str, shelf_id: &str, title: &str, items: Vec<CatalogItem>) -> PageView {
         PageView::from_wire(&CatalogPage {
             id: id.into(),
@@ -519,6 +697,33 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn library_find_uses_only_visible_labels_and_preserves_original_card_targets() {
+        let mut first = item(
+            CatalogItemKind::Album,
+            "private-synthetic-id",
+            "Café North",
+            None,
+        );
+        first.subtitle = "Ashe".into();
+        let mut second = item(CatalogItemKind::Album, "different", "Blue North", None);
+        second.subtitle = "Ashe".into();
+        let source = page("library", "albums", "Albums", vec![first, second]);
+        let shelf = &source.shelves[0];
+        assert_eq!(shelf.matching_library_cards("   "), None);
+        assert_eq!(shelf.matching_library_cards("ASH NORTH"), Some(vec![0, 1]));
+        assert_eq!(shelf.matching_library_cards(" ashe   CAFÉ "), Some(vec![0]));
+        assert_eq!(
+            shelf.matching_library_cards("private-synthetic-id"),
+            Some(vec![])
+        );
+        let selected = shelf.matching_library_cards("blue").unwrap();
+        assert_eq!(
+            shelf.cards[selected[0]].action,
+            Some(CardAction::Show(EntityReference::Album("different".into())))
+        );
     }
 
     // The same cases as the macOS `ListRulesTests`.

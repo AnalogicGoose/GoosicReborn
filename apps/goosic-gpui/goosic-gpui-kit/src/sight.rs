@@ -51,6 +51,12 @@ impl Sight {
         seen.window = window_height;
     }
 
+    /// Density changed within the same page. Forget stale row heights but keep shelf
+    /// scroll handles (and the main scroll handle lives in the shell).
+    pub fn invalidate_measurements(&self) {
+        self.0.borrow_mut().places.clear();
+    }
+
     /// How far a shelf has scrolled, which outlives the shelf leaving the window.
     pub fn shelf(&self, key: &str) -> ScrollHandle {
         let mut seen = self.0.borrow_mut();

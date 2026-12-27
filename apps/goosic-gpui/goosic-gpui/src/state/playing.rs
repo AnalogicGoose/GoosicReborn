@@ -5,7 +5,7 @@
 use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{CatalogPage, PreferencesPatch, RequestPayload};
 use goosic_shell_support::catalog::{CardAction, PageView, Track};
-use goosic_shell_support::queue_engine::{Command, Effect, QueueTrack, Snapshot};
+use goosic_shell_support::queue_engine::{Command, Effect, QueueControls, QueueTrack, Snapshot};
 
 /// What the queue asks of the player and the screen, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,20 +35,31 @@ impl ShellState {
         self.queue.snapshot()
     }
 
+    pub fn queue_controls(&self) -> QueueControls {
+        self.queue.controls()
+    }
+
+    /// A virtualized row can borrow its track by occurrence without copying the play order.
+    pub fn queue_row(&self, index: usize, preview: Option<&[u64]>) -> Option<(u64, &Track, usize)> {
+        let (id, count) = match preview {
+            Some(ids) => (*ids.get(index)?, ids.len()),
+            None => (self.queue.entry_id_at(index)?, self.queue.controls().len),
+        };
+        Some((id, self.queue_track(id)?, count))
+    }
+
     pub fn queue_track(&self, entry: u64) -> Option<&Track> {
         self.entries.get(&entry)
     }
 
     /// The song the queue is on, whether or not it is sounding yet.
     pub fn current_track(&self) -> Option<&Track> {
-        let queue = self.queue.snapshot();
-        self.entries.get(queue.entries.get(queue.current?)?)
+        self.entries.get(&self.queue.current_entry_id()?)
     }
 
     /// Whether the page on screen is the list the queue plays, so its Play button pauses it.
     pub fn page_is_queued(&self) -> bool {
-        !self.route.is_empty()
-            && self.queue.snapshot().source_key.as_deref() == Some(self.route.as_str())
+        !self.route.is_empty() && self.queue.source_key() == Some(self.route.as_str())
     }
 
     /// Whether the listener may move to another song now, saying why not. An advertisement is
@@ -62,13 +73,29 @@ impl ShellState {
             self.orders.push(Order::Say(
                 "Track changes wait until the advertisement finishes.".into(),
             ));
+            return false;
         }
-        !self.advertisement
+        self.cancel_pending_transport();
+        true
+    }
+
+    /// Revoke only delayed playback, leaving navigation and recommendation data intact.
+    pub fn cancel_pending_transport(&mut self) {
+        self.cancel_deferred_play();
+        self.queue.cancel_waiting_move();
     }
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.
     pub(super) fn dispatch(&mut self, command: Command, carried: Vec<Track>) {
+        self.supersede_detour(&command);
         let outcome = self.queue.handle(command);
+        // While account metadata is unknown, a listener can still choose
+        // anonymous music. A new populated queue supersedes the pending
+        // checkpoint; it must not reappear after an eventual account Reset.
+        // An empty Clear is not a choice: nothing was queued or removed.
+        if !outcome.snapshot.entries.is_empty() {
+            self.saved_queue = None;
+        }
         for added in outcome.added {
             if let Some(track) = carried.get(added.input) {
                 self.entries.insert(added.entry, track.clone());
