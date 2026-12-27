@@ -21,6 +21,15 @@ impl LyricTextSize {
         }
     }
 
+    /// The one the button in the lyrics changes to, round again after the largest.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Standard => Self::Large,
+            Self::Large => Self::ExtraLarge,
+            Self::ExtraLarge => Self::Standard,
+        }
+    }
+
     /// Sidebar and mini-player share the compact column; the full player adapts to height.
     /// Standard is the original typography, down to the rounding on shorter windows.
     pub fn points(self, immersive: bool, height: f32) -> f32 {

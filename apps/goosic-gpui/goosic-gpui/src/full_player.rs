@@ -24,9 +24,11 @@ use crate::mini_player::Form;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, Transport};
+use serde::{Deserialize, Serialize};
+
+use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
-use crate::workspace_layout::FullPlayerStart;
 
 mod geometry;
 
@@ -57,6 +59,35 @@ pub struct FullPlayer {
     _subscriptions: [Subscription; 2],
 }
 
+/// What the full player shows beside the cover, as it is kept for the next time it opens.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FullPane {
+    /// The cover alone.
+    Artwork,
+    #[default]
+    Lyrics,
+    UpNext,
+}
+
+impl FullPane {
+    fn of(pane: Option<Panel>) -> Self {
+        match pane {
+            None => Self::Artwork,
+            Some(Panel::Lyrics) => Self::Lyrics,
+            Some(Panel::UpNext) => Self::UpNext,
+        }
+    }
+
+    fn panel(self) -> Option<Panel> {
+        match self {
+            Self::Artwork => None,
+            Self::Lyrics => Some(Panel::Lyrics),
+            Self::UpNext => Some(Panel::UpNext),
+        }
+    }
+}
+
 impl FullPlayer {
     pub fn new(
         state: Entity<ShellState>,
@@ -70,13 +101,14 @@ impl FullPlayer {
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
         ];
+        let pane = Preferences::get(cx).full_player_pane.panel();
         Self {
             state,
             player,
             lyrics,
             queue,
-            pane: Some(Panel::Lyrics),
-            last_pane: Panel::Lyrics,
+            pane,
+            last_pane: pane.unwrap_or(Panel::Lyrics),
             cover: Bleed::default(),
             drift: 0.,
             drifted: None,
@@ -88,8 +120,11 @@ impl FullPlayer {
         }
     }
 
+    /// The one in the window of its own, which opens for its lyrics.
     pub fn companion(mut self) -> Self {
         self.companion = true;
+        self.pane = Some(Panel::Lyrics);
+        self.last_pane = Panel::Lyrics;
         self
     }
 
@@ -120,24 +155,10 @@ impl FullPlayer {
             self.set_pane(None, cx);
         } else {
             self.set_pane((self.pane != Some(pane)).then_some(pane), cx);
-        }
-    }
-
-    /// Direct focus is a selection, not a toggle. Repeating it must not reset a manual lyric
-    /// scroll. An unavailable song shows artwork; keeping Lyrics selected lets the next song
-    /// display its words when available without another trip through the menu.
-    pub fn select_view(&mut self, start: FullPlayerStart, cx: &mut Context<Self>) {
-        match start {
-            FullPlayerStart::LastView => {}
-            FullPlayerStart::Artwork => self.set_pane(None, cx),
-            FullPlayerStart::Lyrics => {
-                if self.missing(cx) {
-                    self.state.update(cx, |state, cx| {
-                        state.say("No lyrics for this song. Showing artwork.");
-                        cx.notify();
-                    });
-                }
-                self.set_pane(Some(Panel::Lyrics), cx);
+            // The next time it opens, it opens as it was left. The other window has its own.
+            if !self.companion {
+                let left = FullPane::of(self.pane);
+                Preferences::change(cx, |kept| kept.full_player_pane = left);
             }
         }
     }

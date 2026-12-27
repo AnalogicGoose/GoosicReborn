@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
 use goosic_gpui_kit::motion::{arrive, follow, follow_after, touched};
-use goosic_gpui_kit::{icon, Button, Icon, Motion, Size, Space, TextRole, Theme};
+use goosic_gpui_kit::{icon, Button, Icon, IconButton, Motion, Size, Space, TextRole, Theme};
 use goosic_protocol::LyricsDocument;
 use goosic_shell_support::lyrics::active_line_index;
 use goosic_shell_support::lyrics_motion::{self as motion, Interlude};
@@ -725,7 +725,8 @@ impl Render for LyricsView {
             .overflow_hidden()
             .text_color(theme.colors.text_primary)
             .child(arrive(arrives, px(22.), body).fills())
-            .when(away, |view| {
+            .when(matches!(words, Words::Found(_)), |view| {
+                let size = Preferences::get(cx).lyric_text_size;
                 view.child(
                     div()
                         .absolute()
@@ -735,15 +736,37 @@ impl Render for LyricsView {
                         } else {
                             Size::PLAYER_BOTTOM_CLEARANCE
                         })
-                        .child(arrive(
-                            "resume",
-                            px(12.),
-                            Button::new("resume-lyrics", "Resume Lyrics").on_click(cx.listener(
-                                |view, _, _, cx| {
-                                    view.follow(cx);
-                                },
-                            )),
-                        )),
+                        .flex()
+                        .items_center()
+                        .gap(Space::S)
+                        .when(away, |buttons| {
+                            buttons.child(arrive(
+                                "resume",
+                                px(12.),
+                                Button::new("resume-lyrics", "Resume Lyrics").on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.follow(cx);
+                                    }),
+                                ),
+                            ))
+                        })
+                        .child(
+                            div().debug_selector(|| "lyrics-size".into()).child(
+                                IconButton::new(
+                                    "lyrics-size",
+                                    Icon::TextSize,
+                                    format!("Text size: {}", size.label()),
+                                )
+                                .glyph_size(px(20.))
+                                .on_click(|_, _, cx| {
+                                    Preferences::change(cx, |kept| {
+                                        kept.lyric_text_size = kept.lyric_text_size.next()
+                                    });
+                                    // The words can be open in more than one window.
+                                    cx.refresh_windows();
+                                }),
+                            ),
+                        ),
                 )
             })
     }
@@ -877,6 +900,16 @@ mod tests {
                 assert_eq!(v.follows, following);
                 assert_eq!(v.active, Some(0));
                 assert_eq!(v.state.read(cx).queue(), queue);
+            });
+        }
+        // The button in the lyrics goes round the sizes, from the largest back to the first.
+        for points in [25., 30.] {
+            let at = cx.debug_bounds("lyrics-size").expect("beside the words");
+            cx.simulate_click(at.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.measured.as_ref().unwrap().size, px(points));
+                assert!(!v.follows, "the size does not move what is being read");
             });
         }
     }

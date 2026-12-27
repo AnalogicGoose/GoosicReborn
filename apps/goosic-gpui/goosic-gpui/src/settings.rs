@@ -24,7 +24,6 @@ use crate::page::{cover, Choice, Insets, OnChoose};
 use crate::power::Power;
 use crate::preferences::{GpuChoice, PerformanceMode, Preferences};
 use crate::updater::Updates;
-use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
 
 const START_PAGES: [(&str, &str); 4] = [
     ("last", "Where I left off"),
@@ -329,54 +328,6 @@ pub(crate) fn page(
             theme,
         ),
     ];
-    general.push(row(
-        "Workspace layout",
-        Some("Compact fits more covers and opens navigation as a rail. Playback controls stay full size."),
-        Segmented::new("workspace-layout", "Workspace layout",
-            vec!["Standard".into(), "Compact".into()],
-            usize::from(preferences.workspace_layout == WorkspaceLayout::Compact))
-            .on_select(|index, _, cx| keep(cx, |kept| kept.workspace_layout = if index == 1 {
-                WorkspaceLayout::Compact
-            } else { WorkspaceLayout::Standard })),
-        theme,
-    ));
-    let full_start = FullPlayerStart::CHOICES;
-    general.push(row(
-        "Full Player opens to",
-        Some("Default keeps your last view until you quit. Artwork and Lyrics start in that view each time."),
-        Segmented::new(
-            "full-player-start",
-            "Full Player opens to",
-            full_start.iter().map(|choice| choice.label().into()).collect(),
-            full_start.iter().position(|choice| *choice == preferences.full_player_start).unwrap_or(0),
-        )
-        .on_select(move |index, _, cx| {
-            if let Some(start) = full_start.get(index).copied() {
-                keep(cx, |kept| kept.full_player_start = start);
-            }
-        }),
-        theme,
-    ));
-    let lyric_sizes = crate::lyric_text_size::LyricTextSize::CHOICES;
-    general.push(row(
-        "Lyrics text size",
-        Some("Changes only the words in Lyrics, including the mini player and Full Player."),
-        Segmented::new(
-            "lyric-text-size",
-            "Lyrics text size",
-            lyric_sizes.iter().map(|size| size.label().into()).collect(),
-            lyric_sizes
-                .iter()
-                .position(|size| *size == preferences.lyric_text_size)
-                .unwrap_or(0),
-        )
-        .on_select(move |index, _, cx| {
-            if let Some(size) = lyric_sizes.get(index).copied() {
-                keep(cx, |kept| kept.lyric_text_size = size);
-            }
-        }),
-        theme,
-    ));
     let performance_selected = PERFORMANCE_MODES
         .iter()
         .position(|mode| *mode == preferences.performance_mode)

@@ -150,26 +150,18 @@ If that view changes while the box is open, the previously highlighted Find cann
 through to another action: deliberately choose a new action or reopen the box.
 Invoking local Find returns the page to its search controls.
 
-## Curated workspaces (GPUI)
+## What the full player opens to (GPUI)
 
-Standard preserves the existing responsive composition. Compact starts with the same
-keyboard-accessible sidebar rail and fits 128-point square/circular covers instead of
-158-point covers on ordinary browsing shelves and grids. Video and mixed-media shelves,
-album/artist/playlist details, text roles, song rows, all player controls, and the sidebar's
-target sizes stay unchanged. The library can still expand the sidebar manually, and Lyrics
-or Up Next remain available. Both workspaces share the same window, route, queue, panel and
-playback authority. Changing the setting never resizes or replaces the OS window; the
-existing docking breakpoint still handles native resizing. The preference is stored locally
-and Standard is the migration default. Shelf arrows use three cards of their actual density.
+The full player opens the way it was left: the cover alone, the lyrics or Up Next. It is kept on
+this device, so it holds after a restart too, and there is no setting and no command for it because
+closing the player already says how the listener likes it. Until it has been changed once, it opens
+with the lyrics. A song with no published words shows its cover, without changing what is kept, and
+the next song that has words shows them again. The separate player window has a view of its own and
+does not change this one. An earlier version's **Full Player opens to** setting is read once, as the
+way it was left.
 
-Separately, **Full Player opens to** in Settings chooses how that listening surface opens.
-Default keeps its current pane for the session, just as before. Artwork opens with the whole
-cover and transport centered; Lyrics opens the existing responsive lyric pane. Either allows
-manual changes after opening. Quick Search offers **Focus on artwork** and **Focus on lyrics**
-when a song is present; they select rather than toggle, from the browser or the Full Player,
-without changing the saved opening choice. A song with no published words falls back to artwork;
-with Lyrics selected, the next song's available words return. These are views of the same
-player, not different queues, playback sessions or windows.
+How many covers fit across a page follows from the window's width alone. There is no layout to
+choose.
 
 ## Navigation and account placement
 
@@ -399,7 +391,7 @@ animation loop. Native platform visual, drop and picker acceptance is still requ
   introduce no animation loop. Check the screenshot's actual text contrast at the first dimming.
 - Try keyboard navigation, a screen reader and 100%/150%/200% display scale where supported. The
   background bar must wrap rather than clip at the narrowest window.
-- Resize across the sidebar breakpoint, change Standard/Compact with one page open, and
+- Resize across the sidebar breakpoint with one page open, and
   verify existing queue, route, panel and player identity. Video cards and detail heroes
   remain unchanged. Per-song tests use acknowledged synthetic samples; they don't imply
   a live service playback or native multi-monitor pass.
@@ -442,21 +434,16 @@ In a loaded, signed-in Library section, **Find in Library** (Command-Shift-F on 
 on Windows and Linux) filters the visible labels of items already loaded in that section.
 Each result opens the original item. If more items are available, **Load more items** fetches
 the next page at the listener's request while the filter is active. Switching sections or
-profiles clears the query. Beside Find, **Title A–Z** sorts those loaded cards without changing
-service order, playback or what each card opens. When more pages are available it reads
-**Loaded titles A–Z**. **Library order** restores the original sequence. Like Find, sorting
-resets on a section or profile change.
-Opening a filtered or sorted Library card and immediately choosing Back restores that section’s
-query and order. This temporary return point belongs to the same signed-in session. A new visit,
-a different navigation path or an account change starts clean; no list of results is saved.
-
-In GPUI, Album Spine is a quiet read-only strip just above an album’s track list. Segments follow
-the album’s own order and represent duration only when the full album and every length are known.
-A text label identifies the confirmed track; an approximate album-end time appears only while the
-queue exactly matches that complete ordered album, with repeat and shuffle off. Partial lists or
-unknown durations use equal-sized segments and a clear explanation. At narrow widths or for very
-long albums, retain text and the keyboard-accessible track rows instead of squeezing the strip.
-There is no extra playback action or scrubber in the strip.
+profiles clears the query. Beside
+Find, one **Sort** button names the order and changes it: **Library Order**, as the service has it, or
+**Title A–Z**. The choice is kept on this device for every section and profile. It sorts the whole
+section and not only what has loaded, because the first title can be on the last page: while the
+rest is read, the page shows what it has in order and says how many that is, and if some of it
+cannot be read it says that only the first of them are sorted. Sorting never changes the service's
+order, playback or what a card opens.
+Opening a card from a filtered Library section and immediately choosing Back restores the
+query. This temporary return point belongs to the same signed-in session. A new visit, a
+different navigation path or an account change starts clean; no list of results is saved.
 
 In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
 fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
@@ -708,10 +695,11 @@ engine restores through `Command::Restore`. Every shell does this: the GTK shell
 `$XDG_DATA_HOME/goosic/queue.json`, macOS in `Application Support/Goosic/queue.json` and Windows
 in `%LOCALAPPDATA%\Goosic\queue.json`. Play on a restored queue starts the song it is on.
 
-GPUI Settings → General → **Lyrics text size** offers Standard, Large and Extra Large.
-Standard keeps the existing lyric sizes. The other choices enlarge only the lyrics, including
-in the sidebar, mini player and full player. Lines rewrap to the column; changing size does
-not start playback, resume following after a manual scroll, or change source timing.
+In GPUI an **Aa** button in the corner of the lyrics changes their size, where the change can be
+seen: Standard, Large, Extra Large, and round to Standard again. It is there only when there are
+words. It enlarges only the lyrics, and the size is the same in the side panel, the player window and
+the full player. Lines rewrap to the column; changing size does not start playback, resume following
+after a manual scroll, or change source timing.
 
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
