@@ -192,10 +192,14 @@ The two halves are built by scripts that also work locally, which is how they ar
   `Contents/Resources`, then zips it. It compiles the app icon from `apps/goosic-swift/Goosic.icon`
   with `actool`, which comes with Xcode 26 or later and not with the Command Line Tools, so select
   that Xcode first. The bundle carries `Assets.car`, from which macOS 26 draws the Dark, Clear and
-  Tinted icons, and `Goosic.icns` for earlier releases. Not every Xcode 26 compiles that icon:
-  on GitHub's runners `actool` from 26.4 through 26.6 throws on it ("Could not open Goosic.icon")
-  while 26.0 to 26.3 and Xcode 27 succeed, so the release workflow pins Xcode 26.3 rather than
-  taking the latest stable one. Try a newer Xcode against the icon before moving the pin.
+  Tinted icons, and `Goosic.icns` for earlier releases. The release workflow and
+  the GPUI test build pin Xcode 27.2, on GitHub's `xcode-27` runner, because `macos-latest` has no
+  Xcode 27. The pin is a choice, not a default: AppKit picks some of its behavior from the SDK an
+  app is built with, and not every `actool` compiles this icon (26.4 through 26.6 throw "Could not
+  open Goosic.icon" on GitHub's runners). Before moving it, package the app with the new Xcode, see
+  that the icon compiles, that `vtool -show-build` still says `minos 14.0` for both architectures,
+  and that the app looks the same beside a build from the old one. CI still checks pull requests
+  with the newest Xcode 26, so only a release or a `test-build/` branch exercises Xcode 27.
   `GOOSIC_MAC_SHELL=swift` packages the SwiftUI shell it replaced, in a zip whose name says so.
   `GOOSIC_MAC_ARCHS=arm64` builds one half, for a Mac without the other Rust target.
 - `.\apps\goosic-windows\package.ps1 [-Version …]` — builds the GPUI shell, puts the
