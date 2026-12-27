@@ -7,6 +7,9 @@ pub fn retained_count(count: usize, current_index: usize) -> Option<usize> {
     (current_index < count).then(|| current_index + 1)
 }
 
+use crate::navigation::RepeatMode;
+use crate::queue_engine::Snapshot;
+
 pub fn can_undo(expected_revision: u64, revision: u64, deadline: f64, now: f64) -> bool {
     expected_revision == revision && now.is_finite() && deadline.is_finite() && now < deadline
 }
@@ -84,9 +87,115 @@ impl FindCursor {
     }
 }
 
+/// One upcoming occurrence that may be moved to play next, as the queue stood when the
+/// listener was offered the move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayNext {
+    pub entry: u64,
+    pub playing: u64,
+    /// The position it moves to.
+    pub next: usize,
+    revision: u64,
+}
+
+impl PlayNext {
+    /// Only a song after the next one can move. Repeat-one and sleep would not play it next,
+    /// a station or shuffle keeps its own order, and a detour owns the queue until it ends.
+    pub fn capture(queue: &Snapshot, entry: u64, detour_pending: bool) -> Option<Self> {
+        if detour_pending
+            || queue.shuffle
+            || queue.radio
+            || queue.radio_loading
+            || queue.sleep_at_end
+            || queue.repeat == RepeatMode::One
+        {
+            return None;
+        }
+        let current = queue.current?;
+        let playing = *queue.entries.get(current)?;
+        let next = current + 1;
+        queue
+            .entries
+            .get(next..)?
+            .iter()
+            .skip(1)
+            .any(|&id| id == entry)
+            .then_some(Self {
+                entry,
+                playing,
+                next,
+                revision: queue.revision,
+            })
+    }
+
+    /// Whether the move still means what it did when it was offered.
+    pub fn still_valid(&self, queue: &Snapshot, detour_pending: bool) -> bool {
+        Self::capture(queue, self.entry, detour_pending).as_ref() == Some(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queue() -> Snapshot {
+        Snapshot {
+            entries: vec![10, 11, 12, 13],
+            current: Some(1),
+            source_title: None,
+            source_key: None,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            autoplay: false,
+            sleep_at_end: false,
+            radio: false,
+            radio_loading: false,
+            up_next_count: 2,
+            up_next_text: String::new(),
+            can_clear: true,
+            undo_deadline: None,
+            revision: 4,
+        }
+    }
+
+    #[test]
+    fn only_a_song_after_the_next_one_can_move_to_play_next() {
+        let offered = PlayNext::capture(&queue(), 13, false).unwrap();
+        assert_eq!((offered.playing, offered.next), (11, 2));
+        for entry in [10, 11, 12, 99] {
+            assert!(
+                PlayNext::capture(&queue(), entry, false).is_none(),
+                "{entry}"
+            );
+        }
+        assert!(PlayNext::capture(&queue(), 13, true).is_none());
+        let blocked: [fn(&mut Snapshot); 6] = [
+            |q| q.shuffle = true,
+            |q| q.radio = true,
+            |q| q.radio_loading = true,
+            |q| q.sleep_at_end = true,
+            |q| q.repeat = RepeatMode::One,
+            |q| q.current = None,
+        ];
+        for change in blocked {
+            let mut changed = queue();
+            change(&mut changed);
+            assert!(PlayNext::capture(&changed, 13, false).is_none());
+        }
+    }
+
+    #[test]
+    fn a_changed_queue_withdraws_the_offered_move() {
+        let offered = PlayNext::capture(&queue(), 13, false).unwrap();
+        assert!(offered.still_valid(&queue(), false));
+        assert!(!offered.still_valid(&queue(), true));
+        let mut changed = queue();
+        changed.revision += 1;
+        assert!(!offered.still_valid(&changed, false));
+        let mut moved_on = queue();
+        moved_on.current = Some(0);
+        assert!(!offered.still_valid(&moved_on, false));
+    }
 
     #[test]
     fn find_cursor_matches_words_and_preserves_occurrences_without_ui_or_cache() {
