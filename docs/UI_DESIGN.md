@@ -701,8 +701,8 @@ is suspended, without permanently displacing the lyric viewport. Keyboard-focuse
 lines stay readable, and increased contrast removes blur and edge fades. Unsynced lyrics stay
 sharp. Resume does not start another playback session. The active line can use a subtle glow and
 lift, while contextual blur increases with distance. Word highlighting requires real timestamps supplied by a source, including LRCLIB Lyricsfile.
-Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. Local timing
-import never changes audio or playback authority. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
+Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. The GPUI
+shell offers no local timing import. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
 the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
