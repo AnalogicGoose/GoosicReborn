@@ -1,4 +1,4 @@
-//! The words of the song the queue is on, from the service or a file the listener chose.
+//! The words of the song the queue is on, from the service.
 use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{LyricsDocument, LyricsQuery, RequestPayload};
 use goosic_shell_support::catalog::Track;
@@ -37,8 +37,7 @@ pub struct Lyrics {
     /// it is for. YouTube Music may play another cut than the catalog row lists, such as a music
     /// video with an intro, and a length off by that intro matches the wrong lyrics.
     measured: Option<(String, u32)>,
-    /// The length the service was last asked with for `video_id`. Nothing when the words came
-    /// from a file, or no one was asked.
+    /// The length the service was last asked with for `video_id`. Nothing when no one was asked.
     asked: Option<Option<u32>>,
 }
 
@@ -166,22 +165,6 @@ impl ShellState {
                 };
                 let _ = replies.unbounded_send(Reply::Lyrics(ticket, answer));
             });
-    }
-
-    /// Uses a file the listener chose, for as long as this song's words are held. Only for the song
-    /// it was chosen for.
-    pub fn import_lyrics(&mut self, video_id: &str, document: LyricsDocument) -> bool {
-        let current = self.current_track().map(|track| track.video_id.as_str());
-        if current != Some(video_id) || document.lines.is_empty() {
-            return false;
-        }
-        // Whatever is still on its way is not wanted any more.
-        self.lyrics.ticket += 1;
-        self.lyrics.pending = false;
-        self.lyrics.video_id = Some(video_id.to_owned());
-        self.lyrics.words = Words::Found(document.into());
-        self.lyrics.asked = None;
-        true
     }
 
     /// The page reports how long the recording of `video_id` is. Words already asked for with a
@@ -328,18 +311,13 @@ mod tests {
     }
 
     #[test]
-    fn a_correction_cannot_replace_an_import_or_another_songs_words() {
+    fn a_correction_cannot_replace_another_songs_words() {
         let song = track("Fixture", "", "3:20");
         let mut state = ShellState::default();
         state.play_from_shelf(song.clone());
         let (initial, _) = state.lyrics.begin(&song);
         assert!(state.lyrics_answered(initial, LyricsAnswer::Found(document("Initial row"))));
         let (correction, _) = state.lyrics.begin(&song);
-        let imported = document("User fixture");
-        assert!(state.import_lyrics(&song.video_id, imported.clone()));
-        assert!(!state.lyrics_answered(correction, LyricsAnswer::Found(document("Late match"))));
-        assert!(!state.measured_length(&song.video_id, 212.0));
-        assert_eq!(state.lyrics.words, Words::Found(imported.into()));
 
         let other = Track {
             video_id: "other".into(),

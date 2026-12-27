@@ -1464,14 +1464,6 @@ impl Menus {
                 Rc::new(move |_, cx| mute.update(cx, |player, cx| player.toggle_mute(cx))),
             ))
             .item(MenuItem::separator());
-        if player.song.is_some() {
-            menu = menu.item(item(
-                "import-lyrics",
-                "Import Timed Lyrics…",
-                Icon::Lyrics,
-                panel(|| Choice::ImportLyrics),
-            ));
-        }
         if self.mini {
             let large = Preferences::get(cx).mini_large_artwork;
             menu = menu.item(item(

@@ -15,8 +15,8 @@ use goosic_gpui_kit::{
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, PathPromptOptions, Pixels,
-    ScrollHandle, SharedString, StyleRefinement, Subscription, WeakEntity, Window,
+    div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, Pixels, ScrollHandle,
+    SharedString, StyleRefinement, Subscription, WeakEntity, Window,
 };
 
 use crate::appearance;
@@ -48,8 +48,6 @@ const NOTICE: Duration = Duration::from_secs(4);
 const LOAD_AHEAD: Pixels = px(600.);
 /// How far one press of a key moves the song.
 const SKIP: f64 = 10.;
-/// The largest lyrics file that is read.
-const LYRICS_FILE_MAX: u64 = 2 * 1024 * 1024;
 
 /// What the panel beside the page shows, and the full and mini players' own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -799,7 +797,6 @@ impl Shell {
                 self.leave_full(window, cx);
                 self.go(Destination::Page(Route::Settings), window, cx)
             }
-            Choice::ImportLyrics => self.import_lyrics(cx),
             #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.session.update(cx, |session, cx| session.quit(cx)),
             Choice::Shortcut(pressed) => self.press(pressed, window, cx),
@@ -925,51 +922,6 @@ impl Shell {
             self.take_focus(window, cx);
             cx.notify();
         }
-    }
-
-    /// Lyrics with times from a file, for the song that is playing now.
-    fn import_lyrics(&mut self, cx: &mut Context<Self>) {
-        let Some(song) = self.state.read(cx).current_track().cloned() else {
-            return;
-        };
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = cx
-                .background_executor()
-                .spawn(async move {
-                    let size = std::fs::metadata(&path).ok()?.len();
-                    let bytes = (size <= LYRICS_FILE_MAX).then(|| std::fs::read(&path).ok())??;
-                    serde_json::from_slice(&bytes).ok()
-                })
-                .await;
-            let _ = this.update(cx, |shell, cx| {
-                let Some(document) = read else {
-                    let problem = "Goosic couldn't read that file. Choose a timed lyrics JSON \
-                                   file smaller than 2 MB.";
-                    return shell.say(problem.into(), cx);
-                };
-                let used = shell.state.update(cx, |state, cx| {
-                    cx.notify();
-                    state.import_lyrics(&song.video_id, document)
-                });
-                if !used {
-                    let problem = "The song changed. Import lyrics for the current song.";
-                    shell.say(problem.into(), cx);
-                }
-            });
-        })
-        .detach();
     }
 
     fn local_find_scope(&self, cx: &gpui::App) -> Option<quick_actions::FindScope> {
