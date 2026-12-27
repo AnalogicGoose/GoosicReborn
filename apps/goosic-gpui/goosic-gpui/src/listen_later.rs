@@ -1,6 +1,6 @@
-//! Small, metadata-free bookmark files, scoped to canonical WebView profile UUIDs.
-//! All inbox I/O runs serially on the app thread, never through the queued settings writer.
-use goosic_shell_support::listening_inbox::{Inbox, MAX_BYTES};
+//! The Listen Later lists on disk, one for each canonical WebView profile UUID. They keep the folder
+//! name of the Listening ListenLater they grew from. All of their I/O runs serially on the app thread, never through the queued settings writer.
+use goosic_shell_support::listen_later::{ListenLater, MAX_BYTES};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -32,38 +32,38 @@ impl Store {
         let folder = crate::paths::settings_folder()?.join("listening-inbox");
         folder.is_absolute().then(|| Self::at(&folder, id))
     }
-    fn at(folder: &Path, id: Uuid) -> Self {
+    pub(crate) fn at(folder: &Path, id: Uuid) -> Self {
         Self(folder.join(format!("{id}.json")))
     }
-    pub fn load(&self) -> io::Result<Inbox> {
+    pub fn load(&self) -> io::Result<ListenLater> {
         let _held = self.lock_folder()?;
         self.load_locked()
     }
-    fn load_locked(&self) -> io::Result<Inbox> {
+    fn load_locked(&self) -> io::Result<ListenLater> {
         self.remove_crash_fragments()?;
         let Some(file) = open_inbox(&self.0)? else {
-            return Ok(Inbox::default());
+            return Ok(ListenLater::default());
         };
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        Inbox::decode(&bytes)
+        ListenLater::decode(&bytes)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown or invalid inbox"))
     }
     /// Hold one lock for the entire read/modify/commit transaction. The dialog
     /// may not publish a pre-erase snapshot or overwrite another copy's edit.
     pub fn edit(
         &self,
-        edit: impl FnOnce(&mut Inbox) -> Result<(), &'static str>,
-    ) -> Result<Inbox, EditError> {
+        edit: impl FnOnce(&mut ListenLater) -> Result<(), &'static str>,
+    ) -> Result<ListenLater, EditError> {
         let _held = self.lock_folder().map_err(EditError::Read)?;
         let mut next = self.load_locked().map_err(EditError::Read)?;
         edit(&mut next).map_err(EditError::Rejected)?;
         self.save_locked(&next).map_err(EditError::Write)?;
         Ok(next)
     }
-    fn save_locked(&self, inbox: &Inbox) -> io::Result<()> {
+    fn save_locked(&self, inbox: &ListenLater) -> io::Result<()> {
         let bytes = inbox.encode();
-        if Inbox::decode(&bytes).is_none() {
+        if ListenLater::decode(&bytes).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "inbox exceeds bounds",
@@ -92,7 +92,7 @@ impl Store {
         }
         result
     }
-    /// One empty folder-wide lock for every local Inbox operation, not one per profile.
+    /// One empty folder-wide lock for every operation on the lists, not one per profile.
     /// Normal Goosic runs one copy, but a second Mac/development copy can share the same folder.
     /// Do not interpret its live temporary write as a crash fragment. Never unlink this lock,
     /// because another process could then acquire a lock on a new inode.
@@ -198,7 +198,7 @@ impl Store {
         let canonical = match fs::remove_file(&self.0) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => self.save_locked(&Inbox::default()),
+            Err(_) => self.save_locked(&ListenLater::default()),
         };
         let fragments = self.remove_crash_fragments();
         canonical.and(fragments)
@@ -273,7 +273,7 @@ fn open_inbox(path: &Path) -> io::Result<Option<fs::File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goosic_shell_support::listening_inbox::Bookmark;
+    use goosic_shell_support::listen_later::Item;
     fn crash_fragment(store: &Store) -> PathBuf {
         store
             .0
@@ -439,10 +439,10 @@ mod tests {
             std::env::temp_dir().join(format!("goosic-inbox-canonical-link-{}", Uuid::new_v4()));
         let a = Store::at(&dir, Uuid::new_v4());
         let b = Store::at(&dir, Uuid::new_v4());
-        let mut inbox = Inbox::default();
+        let mut inbox = ListenLater::default();
         inbox
             .save(
-                Bookmark::new(
+                Item::from_link(
                     "https://music.youtube.com/watch?v=0123abcd_-X",
                     "Synthetic profile B",
                     "Synthetic private note",
@@ -502,10 +502,10 @@ mod tests {
         let outside = root.join("unrelated");
         fs::create_dir_all(&outside).unwrap();
         let id = Uuid::new_v4();
-        let mut inbox = Inbox::default();
+        let mut inbox = ListenLater::default();
         inbox
             .save(
-                Bookmark::new(
+                Item::from_link(
                     "https://music.youtube.com/watch?v=0123abcd_-X",
                     "Synthetic unrelated document",
                     "Synthetic private note",
@@ -524,8 +524,8 @@ mod tests {
         assert!(untouched && no_lock);
     }
 
-    fn bookmark(link: &str, label: &str) -> Bookmark {
-        Bookmark::new(link, label, "Synthetic note").unwrap()
+    fn bookmark(link: &str, label: &str) -> Item {
+        Item::from_link(link, label, "Synthetic note").unwrap()
     }
 
     #[test]
@@ -639,7 +639,7 @@ mod tests {
         let inbox = a
             .edit(|inbox| {
                 inbox.save(
-                    Bookmark::new(
+                    Item::from_link(
                         "https://music.youtube.com/watch?v=0123abcd_-X",
                         "Only A",
                         "later",

@@ -7,10 +7,11 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use goosic_gpui::state::{PageRow, PlaylistIntent, Playlists, ShellState};
+use goosic_gpui::state::{PageRow, Place, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
 use goosic_gpui_kit::{Icon, Menu, MenuItem, Theme};
-use goosic_shell_support::catalog::{CardAction, Track};
+use goosic_shell_support::catalog::{Card, CardAction, Track};
+use goosic_shell_support::listen_later::Item;
 use goosic_shell_support::navigation::EntityReference;
 use goosic_shell_support::queue::PlayNext;
 use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
@@ -1019,25 +1020,61 @@ impl Menus {
         }
         menu = self.navigation(menu.item(MenuItem::separator()), track, cx);
         let link = ShellState::link_for(track);
-        if let (Some(scope), Some(kept)) = (
-            state.inbox_profile(),
-            goosic_shell_support::listening_inbox::link(&link),
-        ) {
-            menu = menu.item(item(
-                "save-to-inbox",
-                "Save to Listening Inbox…",
-                Icon::Library,
-                chooses(&self.choose, move || {
-                    Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
-                }),
-            ));
-        }
+        menu = menu.item(self.later_item(Item::Song(Box::new(track.clone())), state, cx));
         menu.item(item(
             "copy-link",
             "Copy Link",
             Icon::Link,
             copies(&self.state, link),
         ))
+    }
+
+    /// One press either way: what is kept needs no name and no window.
+    fn later_item(&self, kept: Item, state: &ShellState, cx: &Context<Self>) -> MenuItem {
+        let saved = state.later().has(&kept.key());
+        item(
+            "listen-later",
+            if saved {
+                "Remove from Listen Later"
+            } else {
+                "Listen Later"
+            },
+            Icon::Clock,
+            self.entity_action(
+                asks(&self.state, move |state| state.toggle_later(kept.clone())),
+                cx,
+            ),
+        )
+    }
+
+    /// An album or a playlist with the cover it is shown with, from the card or the page.
+    fn later_entity(
+        &self,
+        entity: &EntityReference,
+        title: &str,
+        state: &ShellState,
+    ) -> Option<Item> {
+        let page = state.page.as_ref()?;
+        let shows = CardAction::Show(entity.clone());
+        let card = page
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.cards)
+            .find(|card| card.action.as_ref() == Some(&shows))
+            .cloned()
+            .unwrap_or_else(|| {
+                let own = matches!(Place::parse(&state.route),
+                    Some(Place::Entity { entity: shown, .. }) if shown == *entity);
+                Card {
+                    id: String::new(),
+                    title: title.to_owned(),
+                    subtitle: String::new(),
+                    action: None,
+                    thumbnail: page.cover().filter(|_| own).map(str::to_owned),
+                    color: None,
+                }
+            });
+        goosic_gpui::state::later_item(&shows, &card)
     }
 
     /// Both actions are always present, in the same order and with the same icons. A missing
@@ -1250,21 +1287,8 @@ impl Menus {
         }
         match ShellState::link_for_entity(entity) {
             Some(link) => {
-                if let (Some(scope), Some(kept)) = (
-                    state.inbox_profile(),
-                    goosic_shell_support::listening_inbox::link(&link),
-                ) {
-                    menu = menu.item(item(
-                        "save-to-inbox",
-                        "Save to Listening Inbox…",
-                        Icon::Library,
-                        self.entity_action(
-                            chooses(&self.choose, move || {
-                                Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
-                            }),
-                            cx,
-                        ),
-                    ));
+                if let Some(kept) = self.later_entity(entity, title, state) {
+                    menu = menu.item(self.later_item(kept, state, cx));
                 }
                 menu.item(item(
                     "copy-link",
@@ -1554,14 +1578,6 @@ impl Menus {
                     .disabled(busy),
                 );
             }
-        }
-        if let Some(scope) = state.inbox_profile() {
-            menu = menu.item(item(
-                "listening-inbox",
-                "Listening Inbox…",
-                Icon::Library,
-                chooses(&self.choose, move || Choice::Ask(Ask::Inbox(scope, None))),
-            ));
         }
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut menu = menu.item(

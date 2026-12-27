@@ -15,6 +15,7 @@ use goosic_gpui_kit::{
     Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
+use goosic_shell_support::listen_later::{Item, ListenLater};
 use goosic_shell_support::navigation::{EntityReference, SearchFilter};
 use gpui::{
     div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, Point,
@@ -56,6 +57,8 @@ pub enum Choice {
     /// Sort only the loaded cards in this specific Library view.
     LibraryOrder(Section, uuid::Uuid, bool),
     Save(bool),
+    /// Keeps something in Listen Later, or takes it out.
+    Later(Box<Item>),
     Subscribe(bool),
     /// Shows or hides the panel beside the page.
     Lyrics,
@@ -104,6 +107,8 @@ pub struct Showing<'a> {
     pub kept: Option<bool>,
     /// That is being changed.
     pub busy: bool,
+    /// What is kept in Listen Later.
+    pub later: &'a ListenLater,
     /// This section’s local-only view; separate from both Search and playlist rows.
     pub library_tools: Option<LibraryTools<'a>>,
     pub pin_context: Option<Rc<crate::menus::PinContext>>,
@@ -282,6 +287,11 @@ fn rows(
                     .map(|(_, sounding)| sounding),
             )
             .position(i + 1, count);
+            let kept = Item::Song(Box::new(track.clone()));
+            let keep = opens.clone();
+            let row = row.later(showing.later.has(&kept.key()), move |_, window, cx| {
+                keep(Choice::Later(Box::new(kept.clone())), window, cx)
+            });
             let row = if albums {
                 row.album(track.album.clone())
             } else {
@@ -327,6 +337,7 @@ fn cards<'a>(
     scale: f32,
     choose: &'a OnChoose,
     pin_context: Option<&'a Rc<crate::menus::PinContext>>,
+    later: &'a ListenLater,
 ) -> impl Iterator<Item = AnyElement> + 'a {
     let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     built.map(move |i| {
@@ -368,6 +379,12 @@ fn cards<'a>(
             return view.into_any_element();
         };
         let menu = card_menu(&action, &card.title, pin_context);
+        if let Some(kept) = goosic_gpui::state::later_item(&action, card) {
+            let keep = choose.clone();
+            view = view.later(later.has(&kept.key()), move |_, window, cx| {
+                keep(Choice::Later(Box::new(kept.clone())), window, cx)
+            });
+        }
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
         with_menu(view, menu, choose).flex_none().into_any_element()
@@ -408,6 +425,7 @@ fn grid(
             showing.scale,
             choose,
             showing.pin_context.as_ref(),
+            showing.later,
         ));
     }
     let across = grid_columns(width, size);
@@ -436,6 +454,7 @@ fn grid(
                 showing.scale,
                 choose,
                 showing.pin_context.as_ref(),
+                showing.later,
             )
             .map(|card| div().h(height).child(card)),
         )
@@ -568,6 +587,7 @@ fn shelf(
         scale,
         choose,
         showing.pin_context.as_ref(),
+        showing.later,
     );
     place(
         section
@@ -598,9 +618,12 @@ fn pick(
     track: &Track,
     at: (usize, usize),
     scale: f32,
+    later: &ListenLater,
     choose: &OnChoose,
 ) -> impl IntoElement {
     let opens = choose.clone();
+    let kept = Item::Song(Box::new(track.clone()));
+    let keep = choose.clone();
     let (choose, song) = (choose.clone(), track.clone());
     let mut line = track.secondary_text();
     if track.explicit {
@@ -617,6 +640,9 @@ fn pick(
         .position(at.0, at.1)
         .song()
         .on_click(move |_, window, cx| choose(Choice::Station(Box::new(song.clone())), window, cx))
+        .later(later.has(&kept.key()), move |_, window, cx| {
+            keep(Choice::Later(Box::new(kept.clone())), window, cx)
+        })
         .pick();
     with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens)
 }
@@ -679,6 +705,7 @@ fn columns(
                                     track,
                                     (at + 1, count),
                                     scale,
+                                    showing.later,
                                     choose,
                                 ))
                         }))
@@ -831,7 +858,9 @@ fn collection_kind(place: &Place) -> Option<&'static str> {
 /// A successful empty collection still has an identity and management actions. The Library
 /// likewise owns its selector even when the current section has no cards.
 pub fn show_empty_or_populated(place: &Place, page: &PageView) -> bool {
-    matches!(place, Place::Library(_)) || collection_kind(place).is_some() || !page.is_empty()
+    matches!(place, Place::Library(_) | Place::ListenLater)
+        || collection_kind(place).is_some()
+        || !page.is_empty()
 }
 
 fn collection_title(place: &Place, page_title: &str, kind: &str) -> String {
@@ -1444,6 +1473,16 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             ));
         }
     }
+    if matches!(showing.place, Place::ListenLater) && page.is_empty() {
+        sections.push(message(
+            "Nothing saved yet".into(),
+            "Point at a song, an album or a playlist and press the clock. It waits here until you have heard it."
+                .into(),
+            None,
+            insets,
+            theme,
+        ));
+    }
     if !page.tracks.is_empty() {
         let secondary = theme.text(TextRole::Secondary);
         let count = showing.count.clone().filter(|_| kind.is_none());
@@ -1762,7 +1801,9 @@ mod tests {
                 title: page.title.clone(),
             };
             let sight = Sight::default();
+            let later = ListenLater::default();
             let showing = Showing {
+                later: &later,
                 place: &place,
                 page: &page,
                 tracks: &page.tracks,

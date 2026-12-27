@@ -54,7 +54,7 @@ pub mod discord;
 pub mod framing;
 pub mod hero;
 pub mod immersive;
-pub mod listening_inbox;
+pub mod listen_later;
 pub mod login;
 pub mod lyrics;
 pub mod lyrics_motion;

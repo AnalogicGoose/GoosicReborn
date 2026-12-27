@@ -1072,6 +1072,7 @@ pub struct Card {
     position: Option<(usize, usize)>,
     badge: Option<Icon>,
     on_click: Option<OnClick>,
+    later: Option<(bool, OnClick)>,
 }
 
 impl Card {
@@ -1088,7 +1089,18 @@ impl Card {
             position: None,
             badge: None,
             on_click: None,
+            later: None,
         }
+    }
+
+    /// Whether it is kept in Listen Later, and what a press on the clock over its cover does.
+    pub fn later(
+        mut self,
+        saved: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.later = Some((saved, Rc::new(on_click)));
+        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -1186,6 +1198,24 @@ impl RenderOnce for Card {
                         1.,
                     ))
             });
+        let later = self
+            .later
+            .filter(|_| touch.hover > 0.)
+            .map(|(saved, press)| {
+                div()
+                    .absolute()
+                    .right(Space::S)
+                    .top(Space::S)
+                    .rounded_full()
+                    .opacity(touch.hover)
+                    .bg(disc)
+                    .child(crate::track_row::later_button(
+                        (self.id.clone(), "later"),
+                        saved,
+                        gpui::white(),
+                        press,
+                    ))
+            });
         div()
             .id(self.id)
             .debug_selector(|| "catalog-card".to_owned())
@@ -1241,7 +1271,8 @@ impl RenderOnce for Card {
                         },
                         &theme,
                     ))
-                    .children(badge),
+                    .children(badge)
+                    .children(later),
             )
             .child(
                 text(TextRole::CardTitle, &theme)
@@ -1626,6 +1657,7 @@ pub struct ListRow {
     position: Option<(usize, usize)>,
     song: bool,
     on_click: Option<OnClick>,
+    later: Option<(bool, OnClick)>,
 }
 
 impl ListRow {
@@ -1649,7 +1681,18 @@ impl ListRow {
             position: None,
             song: false,
             on_click: None,
+            later: None,
         }
+    }
+
+    /// Whether the song is kept in Listen Later, and what a press on its clock does.
+    pub fn later(
+        mut self,
+        saved: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.later = Some((saved, Rc::new(on_click)));
+        self
     }
 
     /// Pressing the row plays a song: Return does it too, and Space is left to the window, which
@@ -1775,8 +1818,22 @@ impl RenderOnce for ListRow {
             window,
             cx,
         );
+        let group: SharedString = format!("list-row-{id:?}").into();
+        let later = self.later.map(|(saved, press)| {
+            let color = theme.colors.text_primary;
+            div()
+                .opacity(0.)
+                .group_hover(group.clone(), |clock| clock.opacity(1.))
+                .child(crate::track_row::later_button(
+                    (id.clone(), "later"),
+                    saved,
+                    color,
+                    press,
+                ))
+        });
         div()
             .id(self.id)
+            .when(later.is_some(), |row| row.group(group))
             .role(Role::ListItem)
             .relative()
             .aria_label(self.title.clone())
@@ -1868,6 +1925,7 @@ impl RenderOnce for ListRow {
                         }),
                 )
             })
+            .children(later)
             .when_some(self.trailing, |row, trailing| {
                 let role = if self.title_role == TextRole::Body {
                     TextRole::Secondary

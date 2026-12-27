@@ -123,6 +123,7 @@ pub enum Destination {
     LikedMusic,
     Library(Section),
     History,
+    ListenLater,
     /// One of the account's own playlists: its id and its title.
     Playlist(String, String),
     /// Confirm the same profile at click time; the row's cached label is not permission.
@@ -140,6 +141,7 @@ impl Destination {
             Destination::LikedMusic => playlist(LIKED_MUSIC, "Liked Music"),
             Destination::Library(section) => Place::Library(*section),
             Destination::History => Place::History,
+            Destination::ListenLater => Place::ListenLater,
             Destination::Playlist(id, title) => playlist(id, title),
             Destination::Pinned(_, key, title) => Place::Entity {
                 entity: key.to_entity(),
@@ -159,6 +161,7 @@ impl Destination {
             Self::Page(Route::NewReleases) => Key::NewReleases,
             Self::LikedMusic => Key::LikedMusic,
             Self::History => Key::History,
+            Self::ListenLater => Key::ListenLater,
             Self::Library(Section::Artists) => Key::Artists,
             Self::Library(Section::Albums) => Key::Albums,
             Self::Library(Section::Playlists) | Self::Page(Route::Library) => Key::AllPlaylists,
@@ -249,6 +252,7 @@ pub static GROUPS: &[(Option<&str>, &[Entry])] = &[
                 Destination::Library(Section::Albums),
             ),
             entry("History", Icon::History, Destination::History),
+            entry("Listen Later", Icon::Clock, Destination::ListenLater),
         ],
     ),
     (

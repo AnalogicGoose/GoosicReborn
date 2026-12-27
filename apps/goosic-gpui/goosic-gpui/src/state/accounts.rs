@@ -161,7 +161,7 @@ fn a_renewed_sign_in_does_not_overwrite_a_local_inbox_erase_warning() {
         },
         snapshot,
     ));
-    let warning = "The old local Listening Inbox could not be erased. Check storage access.";
+    let warning = "The old Listen Later list could not be erased. Check storage access.";
     state.kept_with(|state, profile| {
         assert_eq!(profile, old.webkit_profile_id);
         // A contended or unavailable synthetic store, without touching settings or real profiles.
@@ -458,7 +458,7 @@ impl ShellState {
         self.move_to(snapshot);
         self.say(format!("Signed in as {}.", signed_in.name));
         // The last notice is the one visible. Never replace a privacy-cleanup warning with
-        // the successful sign-in toast when a retained old Inbox could not be erased.
+        // the successful sign-in toast when a retained old list could not be erased.
         if let Some(old) = signed_in.previous {
             erase(self, old.webkit_profile_id);
         }
@@ -536,14 +536,14 @@ impl ShellState {
 
     fn erase(&mut self, webkit_profile_id: String) {
         // The service has confirmed removal or the host has kept the renewed profile. The old
-        // scope is no longer accessible; invalidate its local inbox before erasing web storage.
+        // scope is no longer accessible; invalidate its Listen Later list before erasing web storage.
         if let Ok(id) = uuid::Uuid::parse_str(&webkit_profile_id) {
             if id != GUEST_PROFILE_ID && id.to_string() == webkit_profile_id {
-                if crate::local_inbox::Store::profile(id)
+                if crate::listen_later::Store::profile(id)
                     .is_some_and(|store| store.erase().is_err())
                 {
                     self.say(
-                        "The old local Listening Inbox could not be erased. Check storage access.",
+                        "The old Listen Later list could not be erased. Check storage access.",
                     );
                 }
             }

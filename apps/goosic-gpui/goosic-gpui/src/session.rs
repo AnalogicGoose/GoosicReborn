@@ -552,6 +552,7 @@ impl Session {
                         | Choice::PlayPage
                         | Choice::ShufflePage
                         | Choice::Save(_)
+                        | Choice::Later(_)
                         | Choice::Subscribe(_)
                 );
                 let mut other = Some(other);
