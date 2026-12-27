@@ -118,10 +118,10 @@ enum Update {
     Quiet(Option<u64>),
 }
 
-mod detour;
+mod way_back;
 
 pub struct Player {
-    detour_landing: Option<detour::Landing>,
+    landing: Option<way_back::Landing>,
     client: Option<Arc<ServiceClient>>,
     host: Option<WebHost>,
     /// The host has been told which profile to open. A load sent before that is refused.
@@ -254,7 +254,7 @@ impl Player {
             updates,
             request: 0,
             generation: None,
-            detour_landing: None,
+            landing: None,
             leasing: false,
             quieting: false,
             heard,
@@ -311,6 +311,7 @@ impl Player {
         if self.account_transition_in_progress(cx) {
             return;
         }
+        self.note_leaving(cx);
         self.place.reset();
         self.claim(song, cx);
     }
@@ -320,7 +321,7 @@ impl Player {
         if self.account_transition_in_progress(cx) {
             return;
         }
-        self.detour_landing = None;
+        self.landing = None;
         let client = self.client.clone();
         let has_service = client.is_some();
         #[cfg(test)]
@@ -340,13 +341,7 @@ impl Player {
         self.watch.reset();
         self.recovery.reset();
         self.hold.release();
-        let previous = self.request;
         self.request += 1;
-        // Trying a stopped detour again is the same detour, under a new request.
-        let request = self.request;
-        self.state.update(cx, |state, _| {
-            state.retry_detour(previous, request, &song.video_id)
-        });
         self.song = Some(song);
         self.progress = None;
         self.problem = None;
@@ -439,13 +434,7 @@ impl Player {
             self.send(Command::Pause { generation });
         }
         self.request += 1;
-        self.detour_landing = None;
-        self.state.update(cx, |state, cx| {
-            if state.detour_pending() {
-                state.keep_detour();
-                cx.notify();
-            }
-        });
+        self.landing = None;
         self.song = None;
         self.place.reset();
         self.progress = None;
@@ -875,12 +864,6 @@ impl Player {
     /// Pauses the music after `minutes`, or not at all. It pauses rather than quits, so the queue
     /// is where it was.
     pub fn set_sleep_timer(&mut self, minutes: Option<u64>, cx: &mut Context<Self>) {
-        if minutes.is_some() && self.state.read(cx).detour_pending() {
-            self.state.update(cx, |s, cx| {
-                s.keep_detour();
-                cx.notify();
-            });
-        }
         self.sleep_timers += 1;
         let timer = self.sleep_timers;
         self.sleep_at = minutes.map(|minutes| Instant::now() + Duration::from_secs(minutes * 60));
@@ -1033,18 +1016,10 @@ impl Player {
             self.state
                 .update(cx, |state, _| state.report_refused(&song));
         }
-        if !self.refuse_detour(cx) {
-            self.ended(cx);
-        }
+        self.ended(cx);
     }
 
     fn ended(&mut self, cx: &mut Context<Self>) {
-        if self.state.read(cx).detour_pending() {
-            if !self.return_from_detour(true, cx) {
-                self.detour_notice("Detour ended. No other song was started.", cx);
-            }
-            return;
-        }
         self.awaiting_start = false;
         self.asked = false;
         self.place.reset();
@@ -1243,7 +1218,7 @@ impl Player {
             generation,
             position,
         });
-        self.detour_landing = None; // An explicit new seek supersedes a saved place.
+        self.landing = None; // An explicit new seek supersedes a saved place.
         self.seeking = Some(PendingSeek {
             position,
             requested_at: Instant::now(),
@@ -1434,9 +1409,7 @@ impl Player {
                 }
             }
             Update::Refused { request } if request == self.request && self.generation.is_none() => {
-                if !self.reject_pending_detour(request, cx) {
-                    self.stop("Goosic could not start playback", cx);
-                }
+                self.stop("Goosic could not start playback", cx);
             }
             Update::Acknowledged { state, progress } => {
                 if Some(state.generation) != self.generation {
@@ -1487,7 +1460,7 @@ impl Player {
                     self.seeking = None;
                 }
                 self.progress = Some(progress);
-                self.observe_detour_return(progress, cx);
+                self.observe_landing(progress, cx);
                 self.advertising(progress.advertisement, cx);
                 let verdict = observe_play_end(
                     &mut self.end,
@@ -1831,7 +1804,7 @@ mod tests {
         }
     }
 
-    include!("player/detour_tests.rs");
+    include!("player/way_back_tests.rs");
 
     /// A player with a song under generation 1, and a host that writes down what it is told.
     fn playing_one(cx: &mut gpui::TestAppContext) -> (Entity<ShellState>, Entity<Player>) {

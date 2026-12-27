@@ -6,7 +6,9 @@ use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{CatalogPage, PreferencesPatch, RequestPayload};
 use goosic_shell_support::announcements::SwitchedOff;
 use goosic_shell_support::catalog::{CardAction, PageView, Track};
-use goosic_shell_support::queue_engine::{Command, Effect, QueueControls, QueueTrack, Snapshot};
+use goosic_shell_support::queue_engine::{
+    Command, Effect, Outcome, QueueControls, QueueTrack, Snapshot,
+};
 
 /// What the queue asks of the player and the screen, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,8 +144,17 @@ impl ShellState {
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.
     pub(super) fn dispatch(&mut self, command: Command, carried: Vec<Track>) {
-        self.supersede_detour(&command);
+        self.leave_queue(&command);
+        if command == Command::Reset {
+            self.way_back = None;
+        }
         let outcome = self.queue.handle(command);
+        self.settle_way_back();
+        self.apply(outcome, carried);
+    }
+
+    /// Takes in what a change of the queue produced.
+    pub(super) fn apply(&mut self, outcome: Outcome, carried: Vec<Track>) {
         // While account metadata is unknown, a listener can still choose
         // anonymous music. A new populated queue supersedes the pending
         // checkpoint; it must not reappear after an eventual account Reset.
