@@ -65,7 +65,6 @@ pub enum Choice {
     ListeningRoom,
     ShowMain,
     Settings,
-    ImportLyrics,
     #[cfg(not(target_os = "macos"))]
     Quit,
     Shortcut(Shortcut),
