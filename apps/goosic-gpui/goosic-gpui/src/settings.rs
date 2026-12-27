@@ -910,9 +910,32 @@ pub(crate) fn page(
         theme,
     ));
 
+    groups.push(group(
+        "Announcements",
+        vec![row(
+            "Show announcements",
+            Some("News about Goosic, as a card you can close. Nothing about you is sent to fetch it."),
+            Switch::new(
+                "announcements",
+                "Show announcements",
+                preferences.announcements,
+            )
+            .bare()
+            .on_change(|on, _, cx| keep(cx, |kept| kept.announcements = on)),
+            theme,
+        )],
+        theme,
+    ));
+
     let mut sharing = vec![row(
         "Discord status",
-        Some("Show the song playing on your Discord profile while Discord is open."),
+        Some(
+            if crate::announcements::Notices::switched_off(cx).discord_status {
+                "Turned off for now."
+            } else {
+                "Show the song playing on your Discord profile while Discord is open."
+            },
+        ),
         Switch::new("discord", "Discord status", preferences.discord_status)
             .bare()
             .on_change(|on, _, cx| keep(cx, |kept| kept.discord_status = on)),

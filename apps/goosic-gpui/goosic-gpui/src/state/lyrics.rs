@@ -21,6 +21,8 @@ pub enum Words {
     /// The song has none that anyone published.
     Missing,
     Failed,
+    /// Switched off for now.
+    Off,
 }
 
 #[derive(Default)]
@@ -116,7 +118,20 @@ impl ShellState {
             self.lyrics.clear();
             return;
         };
-        if !again && self.lyrics.video_id.as_deref() == Some(track.video_id.as_str()) {
+        if self.switched_off().lyrics {
+            // Words already shown, or chosen from a file, stay.
+            if !matches!(self.lyrics.words, Words::Found(_))
+                || self.lyrics.video_id.as_deref() != Some(track.video_id.as_str())
+            {
+                self.lyrics.clear();
+                self.lyrics.words = Words::Off;
+            }
+            return;
+        }
+        if !again
+            && self.lyrics.words != Words::Off
+            && self.lyrics.video_id.as_deref() == Some(track.video_id.as_str())
+        {
             return;
         }
         let (ticket, lyrics) = self.lyrics.begin(&track);
@@ -249,6 +264,24 @@ mod tests {
             }],
             truncated: false,
         }
+    }
+
+    #[test]
+    fn switched_off_lyrics_are_not_asked_for_and_come_back_when_switched_on() {
+        let mut state = ShellState::default();
+        state.play_from_shelf(track("Fixture", "", "3:20"));
+        let off = goosic_shell_support::announcements::SwitchedOff {
+            lyrics: true,
+            ..Default::default()
+        };
+        assert!(state.switch_off(off));
+        assert_eq!(state.lyrics.words, Words::Off);
+        state.load_lyrics(true);
+        assert_eq!(state.lyrics.words, Words::Off);
+        assert!(!state.switch_off(off));
+        assert!(state.switch_off(Default::default()));
+        // With no service here, the lookup that follows fails; it is asked for again.
+        assert_eq!(state.lyrics.words, Words::Failed);
     }
 
     #[test]

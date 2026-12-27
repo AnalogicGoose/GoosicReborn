@@ -695,6 +695,12 @@ impl Render for LyricsView {
                 None,
                 &theme,
             ),
+            Words::Off => self.message(
+                "Lyrics are off",
+                "Lyrics are turned off for now.",
+                None,
+                &theme,
+            ),
             Words::Failed => self.message(
                 "Lyrics didn't load",
                 "Check your connection, then try again.",
@@ -708,6 +714,7 @@ impl Render for LyricsView {
             Words::Loading => "loading",
             Words::Missing => "missing",
             Words::Failed => "failed",
+            Words::Off => "off",
         };
         let song = self.song.as_deref().unwrap_or_default();
         let arrives = SharedString::from(format!("{which}-{song}"));

@@ -27,6 +27,7 @@
 //! | [`player_text`] | `ListRules.swift`, C# `ListRules` | Up Next, song-count and sleep-timer copy |
 //! | [`lyrics`] | `Models.swift` | which line is current |
 //! | [`lyrics_motion`] | `LyricsTiming.swift`, C# lyrics rules | drawing spans, rests, interludes and row motion |
+//! | [`announcements`] | (new) | which signed announcements and feature switches to believe and show |
 //! | [`artwork`] | `ArtworkCache.swift`, `CoverShape.swift`, C# `CoverShape` | which hosts artwork may come from, its cache key, the playing cover's shape |
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
 //! | [`artwork_field`] | `NativeMacFullPlayer.swift` | the full player's moving colours, made from the cover |
@@ -41,6 +42,7 @@
 use std::time::Duration;
 
 pub mod album_spine;
+pub mod announcements;
 pub mod artwork;
 pub mod artwork_field;
 pub mod bridge;

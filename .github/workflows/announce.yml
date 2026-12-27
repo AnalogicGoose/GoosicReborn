@@ -1,0 +1,99 @@
+name: Publish announcement
+
+# Puts an announcement or a feature switch in front of installed copies of Goosic, without a new
+# build. It edits announcements.json on the `updates` branch, beside the release feed, and signs it
+# with the ANNOUNCEMENTS_PRIVATE_KEY secret. Run it by hand only: it reaches every listener within
+# hours. See docs/ANNOUNCEMENTS.md.
+on:
+    workflow_dispatch:
+        inputs:
+            action:
+                description: What to do
+                type: choice
+                options: [announce, remove, switch-off, switch-on]
+                default: announce
+            title:
+                description: "announce: title (80 characters)"
+            message:
+                description: "announce: message (600 characters, \\n starts a new line)"
+            ends:
+                description: "Last day, YYYY-MM-DD (required for announce)"
+            link_url:
+                description: "announce: optional link to Goosic's GitHub pages"
+            link_label:
+                description: "announce: button text (default Learn More)"
+            id:
+                description: "remove: the announcement's id, from an earlier run's log"
+            feature:
+                description: "switch-off or switch-on: which feature"
+                type: choice
+                options: [lyrics, discordStatus, libraryEdits]
+                default: lyrics
+            platforms:
+                description: Which systems
+                type: choice
+                options: [all, macos, windows, linux]
+                default: all
+            preview:
+                description: Preview only (read by GOOSIC_ANNOUNCEMENTS_PREVIEW=1, not by listeners)
+                type: boolean
+                default: false
+
+permissions:
+    contents: write
+
+# One at a time: each edits the file the last one wrote.
+concurrency:
+    group: announce
+    cancel-in-progress: false
+
+jobs:
+    publish:
+        name: Sign and publish
+        runs-on: ubuntu-latest
+        steps:
+            # The trunk's tool, whichever branch the form was run from.
+            - uses: actions/checkout@v7
+              with:
+                  ref: development
+            - uses: dtolnay/rust-toolchain@stable
+            - name: Build the signing tool
+              # Built before the key is in the environment.
+              run: cargo build --locked --quiet -p goosic-shell-support --example announcements
+            - name: Write, sign and push
+              env:
+                  ANNOUNCEMENTS_PRIVATE_KEY: ${{ secrets.ANNOUNCEMENTS_PRIVATE_KEY }}
+                  ACTION: ${{ inputs.action }}
+                  TITLE: ${{ inputs.title }}
+                  MESSAGE: ${{ inputs.message }}
+                  ENDS: ${{ inputs.ends }}
+                  LINK_URL: ${{ inputs.link_url }}
+                  LINK_LABEL: ${{ inputs.link_label }}
+                  ID: ${{ inputs.id }}
+                  FEATURE: ${{ inputs.feature }}
+                  PLATFORMS: ${{ inputs.platforms }}
+                  FILE: ${{ inputs.preview && 'announcements-preview.json' || 'announcements.json' }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$ANNOUNCEMENTS_PRIVATE_KEY" ]; then
+                      echo "::error::The ANNOUNCEMENTS_PRIVATE_KEY secret is not set. docs/ANNOUNCEMENTS.md says how."
+                      exit 1
+                  fi
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  feed="$RUNNER_TEMP/feed"
+                  # The release feed's workflow pushes to the same branch, so a refused push starts over.
+                  for attempt in 1 2 3; do
+                      git fetch --quiet --depth=1 origin updates
+                      rm -rf "$feed"
+                      git worktree prune
+                      git worktree add --quiet --detach "$feed" FETCH_HEAD
+                      ./target/debug/examples/announcements publish "$feed/$FILE"
+                      git -C "$feed" add "$FILE"
+                      git -C "$feed" commit --quiet -m "Publish $FILE: $ACTION"
+                      if git -C "$feed" push --quiet origin HEAD:refs/heads/updates; then
+                          exit 0
+                      fi
+                  done
+                  echo "::error::The updates branch kept changing. Run this again."
+                  exit 1

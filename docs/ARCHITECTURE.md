@@ -309,3 +309,7 @@ context remain inside WebKit. Raw responses and credentials never cross the Rust
 protocol. Binding another account cancels in-flight reads and clears account-scoped page state,
 so a late response cannot paint one user's Library under another user's identity. Unsupported
 platform hosts fail explicitly until their native account integration implements the same seam.
+
+The GPUI shell also reads one signed file of announcements and feature switches while it runs. It is
+data only, believed only under the key built into the app, and it can leave a feature off but can
+neither add one nor touch playback. [ANNOUNCEMENTS.md](ANNOUNCEMENTS.md) records the rules.
