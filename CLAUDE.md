@@ -34,7 +34,7 @@ touch anything:
    theirs; section 9 of `AGENTS.md` says what stays shared.
 6. **Features and fixes have a lane each.** Features go into `development`, which is always open.
    Fixes to the version being released go into `release/<x.y>`, on a branch cut from it, and are
-   carried into `development` by a workflow. Scripts check both, and the waits before a release;
+   carried into `development` by a workflow. Scripts check both;
    only the user may approve an override. Section 10 of `AGENTS.md` has the rules.
 7. **Finish a fix before finding another bug, and close an issue only with its proof.** Section 11
    of `AGENTS.md` has the rules for bug hunts.

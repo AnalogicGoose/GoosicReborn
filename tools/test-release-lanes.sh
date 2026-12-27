@@ -94,17 +94,15 @@ git switch -q fix/good
 ok "the same fix after development has it" train pull-request fix/good release/0.5
 git push -q origin development~1:refs/heads/development --force
 
-echo "v0.5.0-beta.2 80" > "$RELEASES"
-ok "stable after three days, whatever development gained" train release 0.5.0
+echo "v0.5.0-beta.2" > "$RELEASES"
+ok "stable straight after its beta, whatever development gained" train release 0.5.0
 # A beta is tagged on its merge into main, and main may hold files its release branch does not.
 git switch -q --detach v0.5.0-beta.2; echo old > crates/main-only; save "deploy beta 2"
 git tag -f v0.5.0-beta.2 >/dev/null
 ok "stable although main keeps files of its own" train release 0.5.0
 git switch -q fix/good
-echo "v0.5.0-beta.2 40" > "$RELEASES"
-no "stable before three days" "Stable follows" train release 0.5.0
 git push -q origin fix/good:release/0.5
-echo "v0.5.0-beta.2 80" > "$RELEASES"
+echo "v0.5.0-beta.2" > "$RELEASES"
 no "stable with a fix no beta had" "release/0.5 changed since" train release 0.5.0
 ok "the next beta instead" train release 0.5.0-beta.3
 no "a new version during another's betas" "still in its betas" train release 0.6.0-beta.1
@@ -124,14 +122,14 @@ has "main is at the beta" main Cargo.toml beta.3
 has "main has the fix" main crates/app fixed
 lacks "main does not have the feature" main crates/feature
 has "development's version did not move" development Cargo.toml beta.2
-echo "v0.8.0-beta.1 48" > "$RELEASES"
+echo "v0.8.0-beta.1" > "$RELEASES"
 no "a version whose release branch was never started" "Start it: sh tools/release.sh cut 0.8" release 0.8.0-beta.2
-printf 'v0.6.0-beta.1 1\nv0.5.0 90\n' > "$RELEASES"
+printf 'v0.6.0-beta.1\nv0.5.0\n' > "$RELEASES"
 ok "a patch while the next version is in its betas" train release 0.5.1-beta.1
-printf 'v0.6.0-beta.2 1\nv0.5.1-beta.1 5\nv0.6.0-beta.1 90\n' > "$RELEASES"
-no "a second beta of a patch within a day" "at least 24h" train release 0.5.1-beta.2
-no "a stable patch within three days" "Stable follows" train release 0.5.1
-echo "v0.5.0-beta.3 80" > "$RELEASES"
+printf 'v0.6.0-beta.2\nv0.5.1-beta.1\nv0.6.0-beta.1\n' > "$RELEASES"
+ok "a second beta of a patch on the same day" train release 0.5.1-beta.2
+no "a beta whose predecessor is not out" "has not been published" train release 0.5.1-beta.3
+echo "v0.5.0-beta.3" > "$RELEASES"
 
 # The carry's own job is among the checks it waits for. It waits for every other one.
 export GOOSIC_OWN_CHECK="Merge it"
@@ -148,7 +146,7 @@ has "development has the fix" development crates/app fixed
 has "development still has the feature" development crates/feature feature
 git reset -q --hard origin/development
 ok "nothing left to carry" release carry 0.5
-echo "v0.5.0 1" > "$RELEASES"
+echo "v0.5.0" > "$RELEASES"
 printf '<!-- channel: experimental -->\n' > docs/RELEASE_0.6.0-beta.1.md
 ok "the next version's first beta starts its own branch" release 0.6.0-beta.1
 rm docs/RELEASE_0.6.0-beta.1.md

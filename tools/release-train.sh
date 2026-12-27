@@ -6,9 +6,9 @@
 #       May this version be released now? tools/release.sh asks before it freezes anything.
 #       - The first beta of a new x.y.0 waits until the version before it has shipped as stable.
 #         A patch answers only to its own x.y, so 0.5.1 can ship while 0.6.0 is in its betas.
-#       - Beta N+1 waits at least a day after beta N was published.
-#       - A stable version follows its own last beta, at least three days after that beta was
-#         published, and only when nothing but documentation has changed on its release branch since.
+#       - Beta N+1 follows beta N, once that is published.
+#       - A stable version follows its own last beta, and only when nothing but documentation has
+#         changed on its release branch since.
 #   sh tools/release-train.sh pull-request <head-branch> <base-branch>
 #       May this pull request merge now? The Release train workflow asks for every pull
 #       request, from a checkout of its merge result. development is always open. A release
@@ -20,9 +20,6 @@
 # for an emergency the owner has approved, never as a way past a refusal. The workflow sets it
 # when a pull request carries the train-override label.
 set -eu
-
-beta_gap_hours=24
-quiet_hours=72
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -41,13 +38,13 @@ workspace_version() {
     git show "$1:Cargo.toml" | sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p'
 }
 
-# Published releases and betas, newest first, one per line: "<tag> <hours since publication>".
+# Published releases and betas, newest first, one tag per line.
 # Platform test builds such as -linux-alpha.N are not part of the train.
 published() {
     gh release list --exclude-drafts --limit 100 --json tagName,publishedAt --jq '
         map(select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-beta\\.[0-9]+)?$")))
         | sort_by(.publishedAt) | reverse
-        | .[] | "\(.tagName) \(((now - (.publishedAt | fromdateiso8601)) / 3600) | floor)"'
+        | .[].tagName'
 }
 
 check_release() {
@@ -59,8 +56,7 @@ check_release() {
         *.0-beta.1) ;;
         *) list=$(printf '%s\n' "$list" | grep -F "v${base%.*}." || true) ;;
     esac
-    newest=$(printf '%s\n' "$list" | head -n 1 | cut -d' ' -f1)
-    newest_age=$(printf '%s\n' "$list" | head -n 1 | cut -d' ' -f2)
+    newest=$(printf '%s\n' "$list" | head -n 1)
     newest_version=${newest#v}
     newest_base=${newest_version%-beta.*}
 
@@ -72,10 +68,8 @@ check_release() {
             fi
             if [ "$n" -gt 1 ]; then
                 previous="v$base-beta.$((n - 1))"
-                age=$(printf '%s\n' "$list" | awk -v t="$previous" '$1 == t { print $2 }')
-                [ -n "$age" ] || refuse "$previous has not been published, so $version cannot follow it."
-                [ "$age" -ge "$beta_gap_hours" ] \
-                    || refuse "$previous was published ${age}h ago. A beta gets at least ${beta_gap_hours}h of use before the next one replaces it."
+                printf '%s\n' "$list" | grep -Fqx "$previous" \
+                    || refuse "$previous has not been published, so $version cannot follow it."
             fi
             ;;
         *)
@@ -83,8 +77,6 @@ check_release() {
                 "$base"-beta.*) ;;
                 *) refuse "A stable version ships as its own last beta, and the newest release of ${base%.*} is ${newest:-none}, not a beta of $base." ;;
             esac
-            [ "$newest_age" -ge "$quiet_hours" ] \
-                || refuse "$newest was published ${newest_age}h ago. Stable follows ${quiet_hours}h of daily use with no new bug."
             git rev-parse --quiet --verify "refs/tags/$newest" >/dev/null \
                 || git fetch --quiet origin "refs/tags/$newest:refs/tags/$newest"
             git fetch --quiet origin "+refs/heads/$lane:refs/remotes/origin/$lane" \
@@ -96,7 +88,7 @@ check_release() {
                 ':(exclude)docs' ':(exclude)updates' ':(exclude,glob)**/*.md')
             [ -z "$changed" ] || refuse "$lane changed since $newest, so stable would ship code nobody has used:
 $changed
-Release the next beta and give it its ${quiet_hours}h."
+Release the next beta first."
             ;;
     esac
     echo "Release train: $version may be released."
