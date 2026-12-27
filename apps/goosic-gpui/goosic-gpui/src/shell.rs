@@ -2310,12 +2310,18 @@ impl Render for Shell {
         .child(self.menus.clone())
         .children(self.quick.clone())
         .children(self.dialog.clone())
-        .children(
-            self.notice
-                .clone()
-                .filter(|_| noticed > 0.)
-                .map(|text| Toast::new("notice", text).shown(noticed)),
-        )
+        .children(self.notice.clone().filter(|_| noticed > 0.).map(|text| {
+            let toast = Toast::new("notice", text).shown(noticed);
+            // The full player and a dialog take the whole window.
+            if covered || full_shown > 0. {
+                toast
+            } else {
+                toast.across(
+                    self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE,
+                    self.placement.available(),
+                )
+            }
+        }))
         .children(frame::caption(window, &theme))
         .children(frame::edges(window, &theme, px(0.)))
     }

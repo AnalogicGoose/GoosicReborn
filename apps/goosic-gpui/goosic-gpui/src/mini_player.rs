@@ -428,14 +428,16 @@ impl MiniPlayer {
                     .truncate()
                     .child(title),
             )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(17.))
-                    .text_color(theme.colors.text_secondary)
-                    .truncate()
-                    .child(subtitle),
-            );
+            .when(!subtitle.is_empty(), |words| {
+                words.child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .text_color(theme.colors.text_secondary)
+                        .truncate()
+                        .child(subtitle),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -1024,14 +1026,16 @@ impl Render for MiniPlayer {
                     .truncate()
                     .child(title),
             )
-            .child(
-                div()
-                    .text_size(small.size)
-                    .line_height(px(16.))
-                    .text_color(small.color)
-                    .truncate()
-                    .child(subtitle),
-            );
+            .when(!subtitle.is_empty(), |words| {
+                words.child(
+                    div()
+                        .text_size(small.size)
+                        .line_height(px(16.))
+                        .text_color(small.color)
+                        .truncate()
+                        .child(subtitle),
+                )
+            });
         let header = div()
             .relative()
             .flex_none()

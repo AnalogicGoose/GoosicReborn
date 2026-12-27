@@ -217,14 +217,19 @@ impl RenderOnce for TrackRow {
             });
 
         let title = theme.text(TextRole::Body);
+        // A song with no line under it keeps the row's height, with its title in the middle.
+        let two_lines = title.line_height + Space::XXS + small.line_height;
         let words = div()
             .flex()
             .flex_col()
+            .justify_center()
             .flex_1()
             .min_w_0()
+            .min_h(two_lines)
             .gap(Space::XXS)
             .child(
                 div()
+                    .debug_selector(|| "track-title".into())
                     .flex()
                     .items_center()
                     .gap(px(5.))
@@ -242,7 +247,9 @@ impl RenderOnce for TrackRow {
                         line.child(explicit_badge(colors.text_secondary, colors.background))
                     }),
             )
-            .child(quiet(self.detail.clone()));
+            .when(!self.detail.is_empty(), |words| {
+                words.child(quiet(self.detail.clone()))
+            });
 
         let mut announced = self.detail.to_string();
         for part in [
@@ -270,6 +277,7 @@ impl RenderOnce for TrackRow {
         let id = self.id.clone();
         let row = div()
             .id(self.id)
+            .debug_selector(|| "track-row".into())
             .group(group)
             .role(Role::ListItem)
             .aria_label(self.title)
