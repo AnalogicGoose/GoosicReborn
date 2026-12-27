@@ -57,6 +57,60 @@ impl ShellState {
         self.entries.get(&self.queue.current_entry_id()?)
     }
 
+    /// Looks up the album of a song that came without one, for Go to Album. Cards and music
+    /// videos often do not say. The lookup is anonymous, whoever is signed in.
+    pub fn ask_album(&mut self, track: &Track) {
+        let video_id = &track.video_id;
+        if track.album_id.is_some() || video_id.is_empty() || self.albums.contains_key(video_id) {
+            return;
+        }
+        let Some(connection) = self.connection.as_ref() else {
+            return;
+        };
+        let replies = connection.replies.clone();
+        let payload = RequestPayload {
+            catalog_id: Some(video_id.clone()),
+            ..Default::default()
+        };
+        let asked = video_id.clone();
+        self.albums.insert(asked.clone(), None);
+        connection
+            .client
+            .send("catalog.trackAlbum", payload, move |result| {
+                let page = result
+                    .ok()
+                    .filter(|r| r.ok)
+                    .and_then(|r| r.payload)
+                    .and_then(|p| p.catalog);
+                let _ = replies.unbounded_send(Reply::Album(asked, page));
+            });
+    }
+
+    pub(super) fn album_answered(&mut self, video_id: String, page: Option<CatalogPage>) {
+        // A lookup that failed is forgotten, so that opening the menu again retries it.
+        let Some(page) = page else {
+            self.albums.remove(&video_id);
+            return;
+        };
+        let found = page.tracks.into_iter().next().and_then(|track| {
+            let id = track.album_id.filter(|id| !id.is_empty())?;
+            Some((id, track.album.unwrap_or_default()))
+        });
+        self.albums.insert(video_id, found);
+    }
+
+    /// `track` with the album that was looked up for it, when it came without one.
+    pub fn with_album(&self, track: &Track) -> Track {
+        let mut track = track.clone();
+        if track.album_id.is_none() {
+            if let Some(Some((id, name))) = self.albums.get(&track.video_id) {
+                track.album_id = Some(id.clone());
+                track.album.clone_from(name);
+            }
+        }
+        track
+    }
+
     /// Whether the page on screen is the list the queue plays, so its Play button pauses it.
     pub fn page_is_queued(&self) -> bool {
         !self.route.is_empty() && self.queue.source_key() == Some(self.route.as_str())

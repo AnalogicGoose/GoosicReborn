@@ -417,7 +417,14 @@ fn track_navigation(track: &Track) -> [Option<(EntityReference, String)>; 2] {
             .cloned()
     };
     [
-        usable(&track.album_id).map(|id| (EntityReference::Album(id), track.album.clone())),
+        usable(&track.album_id).map(|id| {
+            // An album read from a menu comes without its name.
+            let name = match track.album.as_str() {
+                "" => "Album",
+                name => name,
+            };
+            (EntityReference::Album(id), name.to_owned())
+        }),
         usable(&track.artist_id).map(|id| (EntityReference::Artist(id), track.artist.clone())),
     ]
 }
@@ -545,6 +552,13 @@ impl Menus {
             None
         };
         let pin_target = PlaylistPinTarget::capture(self.state.read(cx), &kind);
+        let song = match &kind {
+            Kind::Song(track, _) | Kind::TrackNavigation(track) => Some(track.as_ref()),
+            _ => player_song.as_deref(),
+        };
+        if let Some(song) = song {
+            self.state.update(cx, |state, _| state.ask_album(song));
+        }
         let move_next = match &kind {
             Kind::Song(_, From::Queue(entry, _)) => MoveNext::capture(self.state.read(cx), *entry),
             _ => None,
@@ -1069,7 +1083,7 @@ impl Menus {
                 }
             }
         }
-        menu = self.navigation(menu.item(MenuItem::separator()), track);
+        menu = self.navigation(menu.item(MenuItem::separator()), track, cx);
         let link = ShellState::link_for(track);
         if let (Some(scope), Some(kept)) = (
             state.inbox_profile(),
@@ -1094,7 +1108,9 @@ impl Menus {
 
     /// Both actions are always present, in the same order and with the same icons. A missing
     /// browse ID is not a route: announce the item as disabled instead of guessing from text.
-    fn navigation(&self, mut menu: Menu, track: &Track) -> Menu {
+    fn navigation(&self, mut menu: Menu, track: &Track, cx: &Context<Self>) -> Menu {
+        // Filled in when the lookup asked for as the menu opened answers.
+        let track = &self.state.read(cx).with_album(track);
         let items = [
             ("go-to-album", "Go to Album", Icon::Albums),
             ("go-to-artist", "Go to Artist", Icon::Artists),
@@ -1893,7 +1909,7 @@ impl Menus {
                 self.player(menu("player-menu", "More"), open.player_song.as_deref(), cx)
             }
             Kind::TrackNavigation(track) => {
-                self.navigation(menu("track-navigation-menu", &track.title), track)
+                self.navigation(menu("track-navigation-menu", &track.title), track, cx)
             }
             Kind::Account => self.account(menu("account-menu", "Account"), cx),
             Kind::Manage(id) => self.manage(menu("manage-menu", "Account"), id, cx)?,

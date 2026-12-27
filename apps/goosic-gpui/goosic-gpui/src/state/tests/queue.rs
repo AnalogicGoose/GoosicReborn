@@ -319,3 +319,28 @@ fn a_pin_shuffle_preview_applies_once_without_a_play_order() {
     assert_eq!(state.queue().entries, expected);
     assert!(played(&mut state).is_empty());
 }
+
+#[test]
+fn a_looked_up_album_fills_the_song_that_came_without_one() {
+    let mut state = ShellState::default();
+    let track = Track::from_catalog(&song("a")).unwrap();
+    let mut found = song("a");
+    found.album = Some("First Light".into());
+    found.album_id = Some("MPREb_first".into());
+    assert!(state.with_album(&track).album_id.is_none());
+
+    let page = CatalogPage {
+        tracks: vec![found],
+        ..Default::default()
+    };
+    state.apply_reply(Reply::Album("a".into(), Some(page)));
+    let filled = state.with_album(&track);
+    assert_eq!(filled.album_id.as_deref(), Some("MPREb_first"));
+    assert_eq!(filled.album, "First Light");
+
+    // A song on no album stays without one, and a failed lookup changes nothing.
+    state.apply_reply(Reply::Album("a".into(), Some(CatalogPage::default())));
+    assert!(state.with_album(&track).album_id.is_none());
+    state.apply_reply(Reply::Album("a".into(), None));
+    assert!(state.with_album(&track).album_id.is_none());
+}
