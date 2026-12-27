@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-FLAGS = ("RUST", "SWIFT", "LINUX", "WINDOWS", "GPUI")
+FLAGS = ("RUST", "SWIFT", "LINUX", "WINDOWS", "GPUI", "GPUI_DEVELOPMENT")
 ADVISORY = "Rust (windows-latest)"
 WINDOWS_TEST = "Run cargo test --workspace"
 OS_NAMES = ("ubuntu-latest", "macos-latest", "windows-latest")
@@ -21,8 +21,11 @@ class EvidenceError(ValueError):
 def expected_jobs(flags):
     if set(flags) != set(FLAGS) or any(value not in ("true", "false") for value in flags.values()):
         raise EvidenceError("Missing or invalid CI guard selection.")
-    # The existing seal policy requires a fresh Rust, Swift and Windows build.
-    if any(flags[name] != "true" for name in ("RUST", "SWIFT", "WINDOWS")):
+    # GPUI development leaves the two retired native shells out; every other target needs them.
+    development = flags["GPUI_DEVELOPMENT"] == "true"
+    native = ("false", "false") if development else ("true", "true")
+    required = ("RUST", "GPUI") if development else ("RUST",)
+    if (flags["SWIFT"], flags["WINDOWS"]) != native or any(flags[n] != "true" for n in required):
         raise EvidenceError("The existing passing-tree seal conditions were not met.")
     names = {
         "Decide what to build",
@@ -32,9 +35,9 @@ def expected_jobs(flags):
         "Rust performance",
         "Rust coverage",
         "Shell JavaScript (offline)",
-        "Shell (macOS, AppKit)",
-        "Shell (Windows, WinUI)",
     }
+    if not development:
+        names.update(("Shell (macOS, AppKit)", "Shell (Windows, WinUI)"))
     if flags["GPUI"] == "true":
         names.update(f"Shell (GPUI, {os_name})" for os_name in OS_NAMES)
     if flags["LINUX"] == "true":

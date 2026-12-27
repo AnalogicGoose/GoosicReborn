@@ -40,12 +40,12 @@ fn queue_path() -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn windows_folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Goosic"))
+    Some(crate::paths::folder_from("LOCALAPPDATA")?.join("Goosic"))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn flatpak() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(FLATPAK))
+    Some(crate::paths::folder_from("HOME")?.join(FLATPAK))
 }
 
 /// The Flatpak's accounts and settings, put where the service looks for them before it starts.
