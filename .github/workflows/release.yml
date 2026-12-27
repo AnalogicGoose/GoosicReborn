@@ -151,9 +151,12 @@ jobs:
                   echo "CFBundleVersion $build; newest in the feed ${newest:-none}"
                   test "$build" -gt "${newest:-0}"
                   codesign --verify --deep --strict "$app"
-                  lipo "$app/Contents/MacOS/Goosic" -verify_arch arm64 x86_64
-                  lipo "$app/Contents/MacOS/goosic-service" -verify_arch arm64 x86_64
-                  lipo "$app/Contents/MacOS/goosic-web-host" -verify_arch arm64 x86_64
+                  # One architecture a call: Xcode 27's lipo takes a second one for an input file.
+                  for program in Goosic goosic-service goosic-web-host; do
+                      for arch in arm64 x86_64; do
+                          lipo "$app/Contents/MacOS/$program" -verify_arch "$arch"
+                      done
+                  done
                   test -d "$app/Contents/Frameworks/Sparkle.framework"
                   test -f "$app/Contents/Resources/LICENSE-GPL-3.0"
                   cd dist
