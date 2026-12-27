@@ -8,6 +8,7 @@
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
 
@@ -15,6 +16,10 @@ use futures::channel::mpsc::UnboundedSender;
 pub mod protocol;
 
 use protocol::{Command, Event};
+
+/// How long a host told to quit has to close its web engine before it is ended. A host that hangs
+/// on the way out must not hold the shell open with it.
+const QUIT_GRACE: Duration = Duration::from_secs(3);
 
 pub enum Heard {
     Event(Event),
@@ -72,9 +77,54 @@ impl WebHost {
 impl Drop for WebHost {
     fn drop(&mut self) {
         // A host that cannot be told to quit must not outlive the shell and keep playing.
-        if !self.send(&Command::Quit {}) {
-            let _ = self.child.kill();
+        let told = self.send(&Command::Quit {});
+        finish(&mut self.child, told, QUIT_GRACE);
+    }
+}
+
+/// Waits up to `grace` for a host that was told to quit, and ends it if it has not. True when it
+/// left by itself.
+fn finish(child: &mut Child, told: bool, grace: Duration) -> bool {
+    let until = Instant::now() + grace;
+    while told {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => break,
         }
-        let _ = self.child.wait();
+    }
+    if told {
+        log::warn!("the web host did not quit in time, and was ended");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn child(program: &str, argument: &str) -> Child {
+        Process::new(program)
+            .arg(argument)
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("a child")
+    }
+
+    #[test]
+    fn a_host_that_quits_is_waited_for() {
+        let mut quick = child("true", "quit");
+        assert!(finish(&mut quick, true, Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_host_that_hangs_on_quit_is_ended() {
+        let mut stuck = child("sleep", "30");
+        let started = Instant::now();
+        assert!(!finish(&mut stuck, true, Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(stuck.try_wait().unwrap().is_some(), "it is gone");
     }
 }
