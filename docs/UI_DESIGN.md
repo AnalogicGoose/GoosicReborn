@@ -166,16 +166,9 @@ player, not different queues, playback sessions or windows.
 
 The leading navigation presents Search and Home first, followed by Discover, Library and
 Playlists groups. Discover contains Explore, Charts, Moods & genres and New releases.
-Library exposes Liked Music, Artists, Albums and History. Playlists contains All
+Library exposes Liked Music, Artists, Albums and History, and in GPUI Listen Later. Playlists contains All
 Playlists and account playlist entries with their artwork. Account identity and account actions
-anchor the bottom of navigation. The GPUI account menu also exposes Listening Inbox, a small
-local dialog for explicitly kept YouTube Music song, album and playlist links and the listener's
-own labels and notes. The song and collection context menus can prefill only an eligible link;
-they do not keep catalog titles, artwork or any other catalog data. Manual paste is also available.
-Saving or removing a link changes neither the playback queue nor the online library. Opening a
-saved link explicitly hands it to the default browser, whose sign-in is independent. The inbox is
-separate per confirmed WebView profile; when the account is uncertain or changes, the dialog hides
-its data and must be reopened. Renewing or removing a profile erases its old local inbox. Where Settings opens differs by platform: Windows keeps it as
+anchor the bottom of navigation. Where Settings opens differs by platform: Windows keeps it as
 the last navigation destination, while on macOS it is not a navigation row and opens from the
 account menu and the app menu's Settings command.
 
@@ -414,6 +407,20 @@ the list already playing replaces nothing. Going back waits for an advertisement
 change of song, and the way back is forgotten when the account changes or Goosic quits. The rule is
 `WayBack` in `goosic-shell-support`.
 
+**Listen Later** (GPUI) keeps something for another time in one press. Pointing at a song, an album
+or a playlist shows a clock, on its row or over its cover; pressing it saves, and a check in its
+place takes it out again. The same action is in the menu of each, which is how the keyboard reaches
+it. Nothing is asked: the title, artist and cover are already known. The list is a page in the
+sidebar under Library, for a guest as well, with the newest first and Play all, and everything on it
+plays or opens in Goosic. Songs play in the list's order, because the listener made it.
+
+A song leaves the list when it has played to its end, and an album or playlist when its last song
+has. Skipping a song, or one the player refuses, is not hearing it. The notice that says something
+left offers **Undo**, which puts it back where it was. The list stays on this device, one for each
+profile, at most 500 long, and signing an account out erases that account's. Lists from the
+Listening Inbox it replaced are read once, with the listener's labels and notes as titles and
+artists. The rules are `goosic_shell_support::listen_later`.
+
 In a loaded, signed-in Library section, **Find in Library** (Command-Shift-F on macOS or Control-Alt-F
 on Windows and Linux) filters the visible labels of items already loaded in that section.
 Each result opens the original item. If more items are available, **Load more items** fetches
@@ -478,8 +485,8 @@ upstream's audience line under it when there is one. Under those sit three round
 in the middle that plays the top songs in order and pauses them when they are already playing,
 and Subscribe to the right, filled when the account follows the artist and shown only with an
 account; without one its place stays empty so Play remains centred. The artist toolbar has
-More for both guests and confirmed signed-in listeners. Its existing actions include Copy Link,
-Save to Listening Inbox when that scope is available, and Start Radio from the first loaded
+More for both guests and confirmed signed-in listeners. Its existing actions include Copy Link
+and Start Radio from the first loaded
 song when there is one. It never duplicates the hero's Subscribe button or implies a separate
 artist-specific Mix endpoint. A "Top Songs" heading and the shelves follow.
 
