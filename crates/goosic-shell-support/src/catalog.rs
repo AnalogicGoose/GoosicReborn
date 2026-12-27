@@ -511,6 +511,39 @@ pub fn failure_text(code: &str, message: &str, subject: &str) -> FailureText {
     }
 }
 
+/// A stable alphabetical view of loaded cards, expressed as original shelf positions.
+/// Blank titles go after named cards. Fold case and trim for comparison only: never
+/// change a card's text, identity or position in the canonical catalog.
+pub fn library_title_order(titles: &[impl AsRef<str>]) -> Vec<usize> {
+    let mut positions: Vec<_> = (0..titles.len()).collect();
+    positions.sort_by_cached_key(|&i| {
+        let name = titles[i].as_ref().trim();
+        (name.is_empty(), name.to_lowercase())
+    });
+    positions
+}
+
+/// Find produces increasing original positions. Intersect without re-sorting or changing
+/// card identities; an unfiltered title view borrows the cached positions directly.
+pub fn visible_library_cards(
+    sorted: Option<&[usize]>,
+    matches: Option<Vec<usize>>,
+) -> Option<Cow<'_, [usize]>> {
+    match (sorted, matches) {
+        (None, matches) => matches.map(Cow::Owned),
+        (Some(sorted), None) => Some(Cow::Borrowed(sorted)),
+        (Some(sorted), Some(matches)) => {
+            let mut keep = vec![false; sorted.len()];
+            for i in matches {
+                keep[i] = true;
+            }
+            Some(Cow::Owned(
+                sorted.iter().copied().filter(|&i| keep[i]).collect(),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +582,37 @@ mod tests {
             is_video: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn library_title_order_is_stable_case_folded_and_blanks_last() {
+        let titles = [
+            "Tide", "  dawn", "", "Dawn", "  ", "Álbum", "álbum", "a", "İ", "i",
+        ];
+        let order = library_title_order(&titles);
+        assert_eq!(order, [7, 1, 3, 9, 8, 0, 5, 6, 2, 4]);
+        // Original positions distinguish all entries, including equal names.
+        assert_eq!(
+            visible_library_cards(Some(&order), Some(vec![0, 3, 6])).as_deref(),
+            Some(&[3, 0, 6][..])
+        );
+        assert!(matches!(
+            visible_library_cards(Some(&order), None),
+            Some(Cow::Borrowed(_))
+        ));
+        assert_eq!(
+            visible_library_cards(Some(&order), Some(vec![])).as_deref(),
+            Some(&[][..])
+        );
+        assert!(visible_library_cards(None, None).is_none());
+        assert_eq!(
+            visible_library_cards(None, Some(vec![0, 2])).as_deref(),
+            Some(&[0, 2][..])
+        );
+        assert_eq!(library_title_order(&["West", "East"]), [1, 0]);
+        assert_eq!(library_title_order(&["West", "East", "Bay"]), [2, 1, 0]);
+        assert_eq!(library_title_order(&["A", "East", "Bay"]), [0, 2, 1]);
+        assert!(library_title_order(&[] as &[&str]).is_empty());
     }
 
     #[test]
