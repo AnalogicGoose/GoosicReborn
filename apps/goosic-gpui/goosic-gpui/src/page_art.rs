@@ -22,8 +22,6 @@ const SIDE: Pixels = px(280.);
 const STACKED_SIDE: Pixels = px(210.);
 /// Between the cover and the words beside it, which clear most of what the cover carries on as.
 pub const GAP: Pixels = px(56.);
-/// The same before the cover, and between it and what is below.
-const LEAD: Pixels = px(18.);
 const BELOW: Pixels = px(28.);
 /// The least room the words need to stand beside the cover.
 const WORDS: Pixels = px(280.);
@@ -124,7 +122,7 @@ pub fn default_tint() -> Hsla {
 
 /// The cover's side, and whether the words go under it.
 pub fn cover_side(insets: Insets, width: Pixels) -> (Pixels, bool) {
-    let room = width - insets.left - insets.right - Space::S - Space::XL - LEAD;
+    let room = width - insets.left - insets.right - Space::XL;
     if room < SIDE + GAP + WORDS {
         (STACKED_SIDE, true)
     } else {
@@ -137,7 +135,6 @@ pub fn slot(side: Pixels, stacked: bool) -> gpui::Div {
     div()
         .size(side)
         .flex_none()
-        .ml(LEAD)
         .when(stacked, |slot| slot.mb(BELOW))
 }
 
@@ -256,7 +253,7 @@ pub fn collection(
     cx: &mut App,
 ) -> (AnyElement, Stand) {
     let (side, _) = cover_side(insets, page_width);
-    let x = insets.left + Space::S + LEAD;
+    let x = insets.left;
     let y = Size::TITLE_BAR + Space::XL + Space::S;
     let cover = fitted((x, y), side, bleed.aspect());
     let stand = Stand::scrolled(behind.scrolled, y + side, window.viewport_size().height);

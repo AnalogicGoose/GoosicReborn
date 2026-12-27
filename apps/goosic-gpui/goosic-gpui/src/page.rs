@@ -644,8 +644,8 @@ fn columns(
         .aria_label(SharedString::from(title.to_owned()))
         .flex()
         .gap(Space::GRID_COLUMN_GAP)
-        // A row's fill reaches 8 past its artwork, which is what lines up with the title.
-        .pl(insets.left - Space::S)
+        // A row's fill lines up with the title; its artwork sits inside (UI_DESIGN.md).
+        .pl(insets.left)
         .pr(insets.right)
         .py(Space::XS)
         .track_scroll(handle)
@@ -847,10 +847,7 @@ fn collection_title(place: &Place, page_title: &str, kind: &str) -> String {
 fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -> AnyElement {
     let page = showing.page;
     let frameless = showing.art.is_some();
-    let (left, right) = (
-        showing.insets.left + Space::S,
-        showing.insets.right + Space::XL,
-    );
+    let (left, right) = (showing.insets.left, showing.insets.right + Space::XL);
     // The side by side form needs its cover, the gap and room for a title.
     let (size, stacked) = if frameless {
         page_art::cover_side(showing.insets, showing.width)
@@ -952,6 +949,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .role(gpui::Role::Heading)
                 .aria_level(1)
                 .aria_label(SharedString::from(name.clone()))
+                .font_family(title.family)
                 .text_size(title.size)
                 .line_height(title.line_height)
                 .font_weight(title.weight)
@@ -1582,7 +1580,7 @@ pub fn loading(
             let (side, stacked) = page_art::cover_side(insets, width);
             vec![
                 div()
-                    .pl(insets.left + Space::S)
+                    .pl(insets.left)
                     .pr(insets.right + Space::XL)
                     .pt(Space::S)
                     .pb(page_art::below(stacked))

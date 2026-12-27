@@ -324,7 +324,7 @@ impl Menu {
     pub fn size(&self, window: &Window, theme: &Theme) -> GpuiSize<Pixels> {
         let measure = |words: &SharedString, role: TextRole| {
             let style = theme.text(role);
-            let mut font = gpui::font(".SystemUIFont");
+            let mut font = gpui::font(crate::tokens::UI_FONT);
             font.weight = style.weight;
             let run = gpui::TextRun {
                 len: words.len(),

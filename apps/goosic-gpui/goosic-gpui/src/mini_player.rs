@@ -1168,7 +1168,7 @@ impl Render for MiniPlayer {
             }
         })
         .text_color(theme.colors.text_primary)
-        .font_family(".SystemUIFont")
+        .font_family(goosic_gpui_kit::UI_FONT)
         .flex()
         .flex_col()
         .children(body)
