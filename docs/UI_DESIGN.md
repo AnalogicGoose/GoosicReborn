@@ -122,23 +122,32 @@ Use platform accessibility sizing when it requires more space. Do not shrink tex
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
 compact arrangement; opening a temporary control must not select a different arrangement.
 
-## Quick Actions
+## Quick Search
 
-In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens a small, centered
-command palette. The player's More menu also offers Quick Actions. Type a command name or its
-platform shortcut to find it. When a command has a shortcut, the palette displays the key
-combination and gives screen readers its spoken name. It does not search the catalog or capture
-keys outside the app. The current page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
-move the highlighted available command, Return runs it, and Escape closes the palette and restores
-the original focus. A single visible polite live status names the actual highlighted command
-or explains why nothing can run; the text field keeps its keyboard focus for typing.
-Mouse clicks choose the same command. The palette uses the shared card
-material and neutral selection, with no new playback or account permissions. Timer choices use
-the same mutually exclusive timed/end-of-song/cancel behavior as the player menu.
+In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens one box that finds
+songs, what is in the library, pages and commands. The player's More menu offers it too. Return, or
+a press, plays a song, opens a page or runs a command, and closes the box. While it is open the
+page, queue and audio stay as they are.
+
+Empty, it leads with the songs played last, then the commands. With something typed, what the words
+name comes first: a typed sleep timer, the library's playlists, albums and artists, pages, and
+commands. These are known at once, so songs arriving a moment later never take the place of a row
+the listener is about to choose. Songs follow, then **Search for** the words on the Search page, then
+commands the words only touch on. Songs come from the public catalog, anonymously, once the typing
+rests for a quarter of a second. "sleep 25", "sleep in 25 minutes" and "sleep 2 hours" set a timer
+of any length up to twelve hours. The rules are `goosic_shell_support::quick_search`.
+
+A command shows its key combination, gives screen readers its spoken name, and is also found by
+typing that combination. Up and Down (or Tab and Shift-Tab) move the choice and Escape closes the box
+and restores the original focus. The line under the results says what Return does; it is a polite
+live status, and the field keeps its keyboard focus for typing. The box hangs from a fixed height, so
+the field does not move as results come and go. It uses the shared card material and neutral
+selection, with no new playback or account permissions. Timers keep the same mutually exclusive
+timed/end-of-song/cancel behavior as the player menu.
 **Find on this page** goes to the local Library or playlist filter only when that field exists
 in the current view; it is distinct from **Search music** and is unavailable in Full Player.
-If that view changes while the palette is open, the previously highlighted Find cannot fall
-through to another action: deliberately choose a new action or reopen the palette.
+If that view changes while the box is open, the previously highlighted Find cannot fall
+through to another action: deliberately choose a new action or reopen the box.
 Invoking local Find returns the page to its search controls.
 
 ## Curated workspaces (GPUI)
@@ -156,7 +165,7 @@ and Standard is the migration default. Shelf arrows use three cards of their act
 Separately, **Full Player opens to** in Settings chooses how that listening surface opens.
 Default keeps its current pane for the session, just as before. Artwork opens with the whole
 cover and transport centered; Lyrics opens the existing responsive lyric pane. Either allows
-manual changes after opening. Quick Actions offers **Focus on artwork** and **Focus on lyrics**
+manual changes after opening. Quick Search offers **Focus on artwork** and **Focus on lyrics**
 when a song is present; they select rather than toggle, from the browser or the Full Player,
 without changing the saved opening choice. A song with no published words falls back to artwork;
 with Lyrics selected, the next song's available words return. These are views of the same

@@ -7,7 +7,7 @@ use goosic_shell_support::queue_engine::LaunchSurface;
 const SEPARATOR: char = '\u{1f}';
 
 /// One of the library's lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Playlists,
     Albums,

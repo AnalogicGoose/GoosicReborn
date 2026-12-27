@@ -939,15 +939,16 @@ impl Shell {
         let expected = local_find.clone();
         let shell = cx.entity().downgrade();
         let finish = Rc::new(
-            move |action: Option<quick_actions::Action>,
+            move |chosen: Option<quick_actions::Chosen>,
                   window: &mut Window,
                   cx: &mut gpui::App| {
                 let _ = shell.update(cx, |shell, cx| {
-                    let action = action.filter(|action| {
-                        *action != quick_actions::Action::Key(Shortcut::Find)
+                    let find = quick_actions::Action::Key(Shortcut::Find);
+                    let chosen = chosen.filter(|chosen| {
+                        *chosen != quick_actions::Chosen::Run(find)
                             || expected.is_some() && shell.local_find_scope(cx) == expected
                     });
-                    shell.finish_quick(action, window, cx);
+                    shell.finish_quick(chosen, window, cx);
                 });
             },
         );
@@ -960,7 +961,7 @@ impl Shell {
 
     fn finish_quick(
         &mut self,
-        action: Option<quick_actions::Action>,
+        chosen: Option<quick_actions::Chosen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -973,10 +974,29 @@ impl Shell {
             self.take_focus(window, cx);
         }
         cx.notify();
+        let action = match chosen {
+            None => return,
+            Some(quick_actions::Chosen::Run(action)) => action,
+            Some(quick_actions::Chosen::Go(to)) => {
+                self.leave_full(window, cx);
+                return self.go(to, window, cx);
+            }
+            Some(quick_actions::Chosen::Open(entity, title)) => {
+                return self.choose(Choice::Open(entity, title), window, cx);
+            }
+            Some(quick_actions::Chosen::Play(song)) => {
+                return self.choose(Choice::Station(song), window, cx);
+            }
+            Some(quick_actions::Chosen::Search(query)) => {
+                self.leave_full(window, cx);
+                self.open_search(window, cx);
+                return self
+                    .search
+                    .update(cx, |search, cx| search.again(&query, cx));
+            }
+        };
         // Recheck the live model, then take the same path as the player's own menu and keys.
-        if let Some(action) =
-            action.filter(|a| a.available(&self.state.read(cx), &self.player.read(cx), cx))
-        {
+        if action.available(self.state.read(cx), self.player.read(cx), cx) {
             match action {
                 quick_actions::Action::Key(key) => self.press(key, window, cx),
                 quick_actions::Action::Focus(start) => self.enter_focused_full(start, window, cx),
@@ -4722,8 +4742,7 @@ mod tests {
         assert_ne!(focused(cx), before);
         cx.simulate_accessibility_activation();
         let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(json.contains("Quick Actions"));
-        assert!(json.contains("Find an action"));
+        assert!(json.contains("Quick Search"));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
@@ -4756,7 +4775,7 @@ mod tests {
             let focus = tree["gpui_focus"]
                 .as_str()
                 .expect("the palette field has focus");
-            assert_eq!(tree["nodes"][focus]["aria"]["label"], "Find an action");
+            assert_eq!(tree["nodes"][focus]["aria"]["label"], "Quick Search");
             assert!(
                 tree["active_descendant_focus"].is_null(),
                 "do not report a sibling as focused"
@@ -4910,10 +4929,7 @@ mod tests {
         assert_eq!(quick_action_status(cx), "Selected: Toggle Up Next");
         cx.simulate_keystrokes("z");
         cx.run_until_parked();
-        assert_eq!(quick_action_status(cx), "No available actions match.");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(quick_action_status(cx), "No available actions match.");
+        assert_eq!(quick_action_status(cx), "Selected: Search for “up nextz”");
         assert_eq!(
             state.read_with(cx, |s, _| (s.route.clone(), s.queue())),
             original
@@ -4951,12 +4967,64 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("n o n s e n s e enter");
         cx.run_until_parked();
-        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        // What names no command is searched for.
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.quick.is_none());
+            assert_eq!(shell.panel, Some(Panel::UpNext));
+            assert_eq!(shell.state.read(cx).search_query(), "nonsense");
+        });
+    }
+
+    #[gpui::test]
+    fn quick_search_finds_songs_the_library_and_any_sleep_timer(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::OwnPlaylist;
+        let (shell, cx) = open(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let track = |id: &str| {
+            let page = CatalogPage {
+                tracks: vec![song(id)],
+                ..Default::default()
+            };
+            PageView::from_wire(&page).tracks.remove(0)
+        };
+        state.update(cx, |state, _| {
+            state.play_from_shelf(track("Older"));
+            state.play_from_shelf(track("Newer"));
+            state.take_orders();
+            state.library.playlists = vec![OwnPlaylist {
+                id: "PLslow".into(),
+                title: "Slow Harbour".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            }];
+        });
+        let type_in = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.simulate_accessibility_activation();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        // Empty, it leads with what was played last.
+        type_in("", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Newer");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "Selected: Older");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.current_track().unwrap().title, "Older");
+        });
+        type_in("s l", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Slow Harbour");
         cx.simulate_keystrokes("escape");
-        assert_eq!(
-            shell.read_with(cx, |shell, _| shell.panel),
-            Some(Panel::UpNext)
-        );
+        type_in("s l e e p space 2 5", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Sleep in 25 minutes");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, cx| {
+            shell.quick.is_none() && shell.player.read(cx).sleep_timer(cx).1
+        }));
     }
 
     #[gpui::test]
@@ -5030,7 +5098,8 @@ mod tests {
         assert!(action("Search music", true, cx));
         cx.simulate_keystrokes("f i n d");
         cx.run_until_parked();
-        assert!(action("Search music", true, cx));
+        assert!(action("Search for “find”", true, cx));
+        assert!(action("Search music", false, cx));
         assert!(!action("Find on this page", false, cx));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -5038,9 +5107,6 @@ mod tests {
         // A collection without a local field must not offer a shortcut that will do nothing.
         open_find(cx);
         assert!(!action("Find on this page", false, cx));
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(shell.read_with(cx, |s, _| s.quick.is_some()));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
