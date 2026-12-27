@@ -1,4 +1,6 @@
 //! A local cursor over queue entries, not a new queue and never a playback command.
+use goosic_shell_support::find;
+
 #[derive(Default)]
 pub(super) struct Matches {
     query: String,
@@ -25,29 +27,8 @@ impl Matches {
         };
         self.query = query.to_owned();
         self.revision = Some(revision);
-        self.rows.clear();
-        let lower = query.to_lowercase();
-        let words: Vec<_> = lower.split_whitespace().collect();
-        if !words.is_empty() {
-            self.rows
-                .extend(rows.filter_map(|(index, entry, title, artist)| {
-                    let (title, artist) = (title.to_lowercase(), artist.to_lowercase());
-                    words
-                        .iter()
-                        .all(|word| title.contains(word) || artist.contains(word))
-                        .then_some((index, entry))
-                }));
-        }
-        // A move keeps the same occurrence of a repeated song selected. A removal
-        // picks the next surviving result from its old position, wrapping to the start.
-        self.selected = previous
-            .and_then(|(index, entry)| {
-                self.rows
-                    .iter()
-                    .position(|&(_, candidate)| candidate == entry)
-                    .or_else(|| self.rows.iter().position(|&(later, _)| later >= index))
-            })
-            .unwrap_or(0);
+        self.rows = find::queue_matches(query, rows);
+        self.selected = find::reselect(&self.rows, previous);
         true
     }
 
@@ -60,27 +41,11 @@ impl Matches {
     }
 
     pub(super) fn step(&mut self, forward: bool) {
-        if !self.rows.is_empty() {
-            self.selected = if forward {
-                (self.selected + 1) % self.rows.len()
-            } else if self.selected == 0 {
-                self.rows.len() - 1
-            } else {
-                self.selected - 1
-            };
-        }
+        self.selected = find::step(self.selected, self.rows.len(), forward);
     }
 
     pub(super) fn status(&self) -> String {
-        if self.query.trim().is_empty() {
-            "Find a song by title or artist".to_string()
-        } else if self.rows.is_empty() {
-            "No matches".to_string()
-        } else if self.rows.len() == 1 {
-            "1 match".to_string()
-        } else {
-            format!("{} of {} matches", self.selected + 1, self.rows.len())
-        }
+        find::queue_status(&self.query, self.selected, self.rows.len())
     }
 }
 
