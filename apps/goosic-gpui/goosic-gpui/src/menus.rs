@@ -299,7 +299,7 @@ impl MoveNext {
         {
             return None;
         }
-        let offer = PlayNext::capture(&state.queue(), entry, state.detour_pending())?;
+        let offer = PlayNext::capture(&state.queue(), entry)?;
         let accounts = state.accounts.as_ref()?;
         let account = state.account();
         if accounts.active_account_id.as_deref() != account.map(|a| a.id.as_str()) {
@@ -872,46 +872,6 @@ impl Menus {
                     "Add to Queue",
                     Icon::Queue,
                     asks(&self.state, move |state| state.enqueue(last.clone(), false)),
-                ));
-        }
-        if matches!(from, From::List | From::Row(_) | From::Queue(..)) && !state.detour_pending() {
-            let available = self.player.read(cx).offers_detour(track, cx);
-            let (player, track) = (self.player.clone(), track.clone());
-            menu = menu.item(
-                item(
-                    "take-detour",
-                    "Play as Detour",
-                    Icon::Forward,
-                    Rc::new(move |_, cx| player.update(cx, |p, cx| p.start_detour(&track, cx))),
-                )
-                .disabled(!available),
-            );
-        }
-        if matches!(from, From::Player) && state.detour_pending() {
-            let player = self.player.clone();
-            let available = player.read(cx).offers_detour_return(cx);
-            menu = menu
-                .item(
-                    item(
-                        "return-detour",
-                        "Return to My Queue",
-                        Icon::Back,
-                        Rc::new(move |_, cx| {
-                            player.update(cx, |p, cx| {
-                                p.return_from_detour(false, cx);
-                            })
-                        }),
-                    )
-                    .disabled(!available),
-                )
-                .item(item(
-                    "keep-detour",
-                    "Keep This Song in Queue",
-                    Icon::Queue,
-                    asks(&self.state, |s| {
-                        s.keep_detour();
-                        s.say("Return cancelled. Your current queue is kept.");
-                    }),
                 ));
         }
         let seed = track.clone();

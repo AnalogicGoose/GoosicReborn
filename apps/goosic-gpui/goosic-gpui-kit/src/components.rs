@@ -874,6 +874,104 @@ impl Artwork {
     }
 }
 
+/// A small glass card that leads back to something: a picture, two lines, and a cross to put it
+/// away. The card and the cross are two controls, each with its own tab stop.
+#[derive(IntoElement)]
+pub struct ReturnChip {
+    id: ElementId,
+    title: SharedString,
+    detail: SharedString,
+    art: Artwork,
+    on_click: OnClick,
+    on_dismiss: OnClick,
+}
+
+impl ReturnChip {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        art: Artwork,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            detail: detail.into(),
+            art,
+            on_click: std::rc::Rc::new(on_click),
+            on_dismiss: std::rc::Rc::new(on_dismiss),
+        }
+    }
+}
+
+impl RenderOnce for ReturnChip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        let (touch, watch) = touched(&self.id, window, cx);
+        let label = match self.detail.is_empty() {
+            true => self.title.clone(),
+            false => format!("{}. {}", self.title, self.detail).into(),
+        };
+        let line = |role: TextRole, words: SharedString| {
+            text(role, &theme)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(words)
+        };
+        let dismiss = (self.id.clone(), "dismiss");
+        let on_dismiss = self.on_dismiss;
+        let on_click = self.on_click;
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(Space::XS)
+            .pr(Space::S)
+            .max_w_full()
+            .rounded(Radius::POPOVER)
+            .occlude()
+            .child(glass_surface(Glass::Card, &theme))
+            .child(
+                div()
+                    .id(self.id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(Space::M)
+                    .min_w_0()
+                    .p(Space::S)
+                    .rounded(Radius::POPOVER)
+                    .cursor_pointer()
+                    .track_focus(&focus)
+                    .children(light(theme.colors.fill_hover, Radius::POPOVER, touch))
+                    .child(watch)
+                    .on_click(move |event, window, cx| on_click(event, window, cx))
+                    .child(artwork(self.art, Size::ROW_ARTWORK, false, &theme))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(line(TextRole::Body, self.title))
+                            .when(!self.detail.is_empty(), |words| {
+                                words.child(line(TextRole::Secondary, self.detail))
+                            }),
+                    )
+                    .when(ring, |chip| chip.child(focus_ring(&theme, Radius::POPOVER))),
+            )
+            .child(
+                IconButton::new(dismiss, Icon::Close, "Stay with this queue")
+                    .on_click(move |event, window, cx| on_dismiss(event, window, cx)),
+            )
+    }
+}
+
 /// The picture itself, `size` square, for screens that place one outside a card or a row.
 pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::AnyElement {
     let radius = if round { size / 2. } else { Radius::ARTWORK };

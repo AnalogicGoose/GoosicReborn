@@ -19,8 +19,8 @@
 //! hold the same song twice, and the one asked for is the one with that id. A shell keeps its own
 //! rich track objects keyed by those ids; the engine needs only each song's video id and title.
 
-mod detour;
-pub use detour::DetourMark;
+mod way_back;
+pub use way_back::{WayBack, WAY_BACK_SONGS};
 
 use std::collections::{HashSet, VecDeque};
 

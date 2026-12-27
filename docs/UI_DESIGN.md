@@ -402,6 +402,18 @@ belong to collection browsing and must not silently change the playback queue. S
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
 
+Playing something new never costs the listener the queue they had. In GPUI, when a choice replaces
+a queue, the old one waits as a small glass chip over the player's left end: **Back to** and where
+the queue came from, then the song and how far into it they were. One press brings the whole queue
+back, in its order, with its radio, at that moment in the song. It works whatever was playing,
+because the listener should not have to know the difference between a radio and an album, and
+nobody has to announce beforehand that they are only trying a song. Songs tried one after another
+all lead back to the same first queue. The chip leaves when it is dismissed or when a fourth song of
+the new queue starts, since by then that is what they are listening to. Choosing another row of
+the list already playing replaces nothing. Going back waits for an advertisement like any other
+change of song, and the way back is forgotten when the account changes or Goosic quits. The rule is
+`WayBack` in `goosic-shell-support`.
+
 In a loaded, signed-in Library section, **Find in Library** (Command-Shift-F on macOS or Control-Alt-F
 on Windows and Linux) filters the visible labels of items already loaded in that section.
 Each result opens the original item. If more items are available, **Load more items** fetches
@@ -654,8 +666,8 @@ or the Pin & Shuffle editor; manual scrolling never enables automatic follow.
 On a later row of an ordered queue, **Move to Play Next** brings that exact occurrence
 directly behind the playing song. Right-click the row (or press Shift+F10 on the focused
 row), then choose the command. It doesn't add a copy, start playback, or change history.
-It isn't offered on the current, played or already-next row, during shuffle, radio, a
-detour, repeat-one or end-of-song sleep. A changed queue, playing song or account makes
+It isn't offered on the current, played or already-next row, during shuffle, radio,
+repeat-one or end-of-song sleep. A changed queue, playing song or account makes
 an open command stale; reopen the row's menu instead.
 The queue panel that opened the menu reveals the moved row so keyboard focus stays on
 that occurrence even when it moved beyond the visible part of the list.
