@@ -42,8 +42,8 @@ async function browse(id, response, legacy = false, continuation = null, optIn =
   vm.runInContext(source + '\nthis.catalog = GoosicPersonalCatalog;', ctx);
   // Preserve the old public API, including the exact source-level Swift contract check.
   assert.ok(source.includes('async function mutate(operation, args)'));
-  assert.ok(source.includes('return { browse, mutate, radio, parseRadio };'));
-  assert.deepEqual(Object.keys(ctx.catalog), ['browse', 'mutate', 'radio', 'parseRadio']);
+  assert.ok(source.includes('return { browse, mutate, radio, parseRadio, membership };'));
+  assert.deepEqual(Object.keys(ctx.catalog), ['browse', 'mutate', 'radio', 'parseRadio', 'membership']);
   assert.equal(ctx.catalog.browse.length, 4);
   const args = [id, '', continuation, 'tracks'];
   if (!legacy) args.push(optIn);
@@ -53,6 +53,23 @@ async function browse(id, response, legacy = false, continuation = null, optIn =
   return result;
 }
 (async () => {
+  // An album's rows name neither their artist nor their album; its header speaks for them.
+  const byArtist = page(albumCover, [row()]);
+  Object.assign(byArtist.header.musicResponsiveHeaderRenderer, {
+    subtitle: {runs: [{text: 'Album'}, {text: ' • '}, {text: '1997'}]},
+    straplineTextOne: {runs: [{text: 'Synthetic artist', navigationEndpoint: {browseEndpoint: {
+      browseId: 'UCsynthetic', browseEndpointContextSupportedConfigs: {browseEndpointContextMusicConfig: {pageType: 'MUSIC_PAGE_TYPE_ARTIST'}}
+    }}}]}
+  });
+  const album = await browse('MPREalbum', byArtist);
+  assert.equal(album.subtitle, 'Album • 1997 • Synthetic artist');
+  assert.deepEqual(
+    ['artist', 'artistId', 'album', 'albumId'].map(key => album.tracks[0][key]),
+    ['Synthetic artist', 'UCsynthetic', 'Synthetic collection', 'MPREalbum']);
+  const playlist = await browse('VLsynthetic', byArtist);
+  assert.equal(playlist.tracks[0].artist, null, 'a playlist owner is not the artist of its songs');
+  assert.equal(playlist.tracks[0].albumId, null);
+
   let result = await browse('MPREalbum', page(albumCover, [row()]));
   assert.equal(result.tracks[0].thumbnail, albumCover, 'album header supplies authoritative missing track artwork');
   assert.equal(result.tracks[0].videoId, 'abcdefghijk');

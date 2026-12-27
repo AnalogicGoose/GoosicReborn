@@ -740,6 +740,25 @@ const GoosicPersonalCatalog = (() => {
         header.thumbnail,
     );
 
+    // An album's rows leave out what its header already says: the album itself always, and the
+    // artist whenever every song is by the album's artist. A playlist's byline is its owner, so
+    // only an album's header speaks for its rows.
+    const isAlbum = browseId.startsWith("MPRE") && !isContinuation;
+    const albumArtists = isAlbum
+      ? bylineLinks([...(header.straplineTextOne?.runs ?? []), ...(header.subtitle?.runs ?? [])]).artists
+      : [];
+    const inherit = (wire) => {
+      if (!isAlbum) return;
+      if (!wire.artistId && albumArtists.length > 0) {
+        wire.artist ??= artistLine(albumArtists);
+        wire.artistId = artistChannel(albumArtists[0].id);
+      }
+      if (!wire.albumId && headerTitle) {
+        wire.album ??= headerTitle;
+        wire.albumId = browseId;
+      }
+    };
+
     const seen = new Set();
     const tracks = [];
     for (const row of rows) {
@@ -751,13 +770,19 @@ const GoosicPersonalCatalog = (() => {
       if (seen.has(key)) continue;
       seen.add(key);
       if (gpuiArtwork) wire.thumbnail = gpuiTrackArtwork(row, mapped, browseId, thumbnails, isContinuation);
+      inherit(wire);
       tracks.push({ ...wire, entryId });
     }
+
+    // The artist sits apart from the other facts, above the title; keep both.
+    const subtitle = isAlbum
+      ? [readRuns(header.subtitle), readRuns(header.straplineTextOne)].filter(Boolean).join(" • ")
+      : readRuns(header.subtitle) || readRuns(header.straplineTextOne) || "";
 
     return {
       id: `personal:${browseId}`,
       title: headerTitle || title,
-      subtitle: readRuns(header.subtitle) || readRuns(header.straplineTextOne) || "",
+      subtitle,
       shelves: [],
       tracks,
       thumbnail: largestUrl(thumbnails),
