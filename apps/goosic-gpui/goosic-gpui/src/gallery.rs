@@ -433,7 +433,7 @@ impl Render for Gallery {
             .relative()
             .bg(theme.colors.background)
             .text_color(theme.colors.text_primary)
-            .font_family(".SystemUIFont")
+            .font_family(goosic_gpui_kit::UI_FONT)
             .child(
                 ScrollView::new("gallery-scroll", "Gallery")
                     .child(div().flex().child(left).child(right)),

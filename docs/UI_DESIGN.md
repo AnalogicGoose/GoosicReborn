@@ -81,12 +81,14 @@ translucent or solid fills; compositor blur is not assumed. Reduced transparency
 themes use readable solid surfaces. Equal composition and interaction are required even when
 the exact optical effect cannot be shared.
 
-Use the platform's UI font and native text scaling. The hierarchy is a large bold page title,
-a smaller semibold shelf title, a readable music title, and quieter secondary metadata. Avoid
-all-caps paragraphs, decorative typefaces, heavy weights everywhere, or technical subtitles
-under every page title. Titles truncate before controls lose space; durations and elapsed times
-use aligned or monospaced digits. Full metadata remains available through an accessible name,
-detail page or tooltip where appropriate.
+Use the platform's UI font and native text scaling. The one exception is the owner's choice for
+the GPUI shell on Windows and Linux (2026-12-26): it is set in AG Pro, a modified Inter kept
+under `apps/goosic-gpui/goosic-gpui/assets/fonts/ag-pro`; the Mac keeps San Francisco. The
+hierarchy is a large bold page title, a smaller semibold shelf title, a readable music title,
+and quieter secondary metadata. Avoid all-caps paragraphs, decorative typefaces, heavy weights
+everywhere, or technical subtitles under every page title. Titles truncate before controls lose
+space; durations and elapsed times use aligned or monospaced digits. Full metadata remains
+available through an accessible name, detail page or tooltip where appropriate.
 
 Search fields, the transport surface and grouped full-player controls use capsule shapes.
 Music artwork and recent-query cards use modest rounded corners; artist portraits and small

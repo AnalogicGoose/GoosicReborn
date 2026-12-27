@@ -2192,7 +2192,7 @@ impl Render for MenuWindow {
         div()
             .size_full()
             .p(margin)
-            .font_family(".SystemUIFont")
+            .font_family(goosic_gpui_kit::UI_FONT)
             .text_color(theme.colors.text_primary)
             .when(margin == px(0.), |all| all.bg(theme.colors.background))
             .children(menu.map(|menu| {

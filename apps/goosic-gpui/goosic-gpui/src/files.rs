@@ -67,13 +67,20 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let partial = path.with_extension("partial");
-    let mut file = File::create(&partial)?;
-    file.write_all(bytes)?;
+    // Other GPUI processes may save here too. Never open or remove their temporary files.
+    let partial = path.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)?;
     // A rename can reach the disk before what the file holds, which would leave it empty.
-    sync(&file)?;
+    let written = file.write_all(bytes).and_then(|()| sync(&file));
     drop(file);
-    std::fs::rename(partial, path)
+    let result = written.and_then(|()| std::fs::rename(&partial, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result
 }
 
 /// Waits until the disk has the file. A file system that has no such thing still keeps files, as
@@ -97,6 +104,63 @@ fn cannot_sync(error: &std::io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_does_not_take_another_writers_stage() {
+        let folder = std::env::temp_dir().join(format!("goosic-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("gpui-queue.json");
+        let theirs = path.with_extension("partial");
+        std::fs::write(&theirs, b"another writer").unwrap();
+        replace(&path, b"our queue").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"our queue");
+        let staged = std::fs::read(&theirs);
+        let count = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(staged.unwrap(), b"another writer");
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn failed_replace_cleans_only_our_stage() {
+        let folder = std::env::temp_dir().join(format!("goosic-files-{}", uuid::Uuid::new_v4()));
+        let path = folder.join("gpui-queue.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let theirs = path.with_extension("partial");
+        std::fs::write(&theirs, b"another writer").unwrap();
+        assert!(replace(&path, b"our queue").is_err());
+        let staged = std::fs::read(&theirs);
+        let count = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(staged.unwrap(), b"another writer");
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn concurrent_writes_leave_a_complete_snapshot() {
+        let folder = std::env::temp_dir().join(format!("goosic-files-{}", uuid::Uuid::new_v4()));
+        let path = folder.join("gpui-queue.json");
+        let barrier = std::sync::Barrier::new(2);
+        let one = vec![b'a'; 8192];
+        let two = vec![b'b'; 8192];
+        std::thread::scope(|scope| {
+            for bytes in [&one, &two] {
+                let path = &path;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..20 {
+                        replace(path, bytes).unwrap();
+                        let saved = std::fs::read(path).unwrap();
+                        assert!(saved == vec![b'a'; 8192] || saved == vec![b'b'; 8192]);
+                    }
+                });
+            }
+        });
+        let count = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn the_last_of_many_changes_is_on_the_disk_once_finished() {
