@@ -2002,6 +2002,10 @@ impl Shell {
                 .child(themed(theme.clone(), bar))
         });
 
+        let way_back = self
+            .way_back(&theme, window, cx)
+            .filter(|_| adjusting.is_none());
+
         // Back stands after the button that expands the rail.
         let beside_menu =
             (sidebar::rail_button(window) + Size::MIN_HIT_TARGET + Space::S) * (1. - docked);
@@ -2065,8 +2069,62 @@ impl Shell {
                 )
             })
             .children(about)
+            .children(way_back)
             .children(adjusting)
             .into_any_element()
+    }
+
+    /// The queue the last choice replaced, waiting over the player's left end. A notice takes the
+    /// middle, so the two only meet in a narrow window.
+    fn way_back(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let text = self.state.read(cx).way_back()?;
+        let available = self.placement.available();
+        // The player is centered in what is available, and the chip starts where it does.
+        let player = available.min(Size::PLAYER_MAX_WIDTH);
+        let beside = (available - player) / 2.;
+        let art = crate::page::track_cover_source(
+            text.thumbnail.as_deref(),
+            false,
+            Size::ROW_ARTWORK,
+            window.scale_factor(),
+        );
+        let chip = goosic_gpui_kit::components::ReturnChip::new(
+            "way-back",
+            text.title,
+            text.detail,
+            art,
+            cx.listener(|shell, _, _, cx| {
+                shell
+                    .player
+                    .update(cx, |player, cx| player.go_back_to_queue(cx));
+            }),
+            cx.listener(|shell, _, _, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.forget_way_back();
+                    cx.notify();
+                });
+            }),
+        );
+        let above = Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::M;
+        Some(
+            div()
+                .absolute()
+                .bottom(above)
+                .left(self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE + beside)
+                .w(player)
+                .flex()
+                .child(
+                    div()
+                        .debug_selector(|| "way-back".into())
+                        .max_w(player.min(px(380.)))
+                        .child(themed(theme.clone(), chip)),
+                ),
+        )
     }
 
     /// The player, over the page.

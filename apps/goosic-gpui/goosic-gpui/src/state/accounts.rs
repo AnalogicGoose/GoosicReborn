@@ -677,7 +677,6 @@ impl ShellState {
 
     /// The host exited. What it was asked will not be answered.
     pub fn host_gone(&mut self) {
-        self.unwind_detour();
         self.host = Host::Gone;
         self.open_profile = None;
         // Their cursors were this host's, and another host counts its own from one again.
