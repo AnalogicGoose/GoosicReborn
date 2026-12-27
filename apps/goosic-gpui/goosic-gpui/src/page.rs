@@ -9,7 +9,7 @@ use goosic_gpui::state::{Place, Section};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
 use goosic_gpui_kit::motion::arrive;
 use goosic_gpui_kit::sight::{span, Built};
-use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE};
+use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE, TAB_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
     Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
@@ -804,13 +804,12 @@ fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
             ),
         )
         .when(section == Section::Playlists, |bar| {
-            bar.child(
-                Button::new("new-playlist", "New Playlist…")
-                    .icon(Icon::Plus)
-                    .on_click(move |_, window, cx| {
-                        new(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
-                    }),
-            )
+            let button = Button::new("new-playlist", "New Playlist…")
+                .icon(Icon::Plus)
+                .on_click(move |_, window, cx| {
+                    new(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
+                });
+            bar.child(arrive("new-playlist-arrives", px(0.), button).as_tab())
         })
 }
 
@@ -1401,11 +1400,9 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .children(shelf.filter(|_| count > 0).map(|shelf| {
                 let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
                 // The four lists share the page, so what their cards keep is told apart here.
-                div().id(("library-list", *section as u64)).child(arrive(
-                    "library-grid",
-                    ARRIVAL_ITEM_RISE,
-                    grid,
-                ))
+                div()
+                    .id(("library-list", *section as u64))
+                    .child(arrive("library-grid", TAB_RISE, grid).as_tab())
             }))
             .when(!filtering && !showing.has_more && count == 0, |body| {
                 body.child(message(
