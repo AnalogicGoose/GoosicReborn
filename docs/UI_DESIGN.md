@@ -281,6 +281,12 @@ navigation from hover and keyboard focus. The navigation list may scroll while i
 footer remains available; their materials form one continuous region. Avoid an unrelated opaque
 footer patch, an unlabeled duplicate navigation control, or accidental toolbar overflow.
 
+A row's fill, whether it marks the playing song, the pointer, a drop or a Find match, keeps to the
+edges of the heading and controls above it, and the row's artwork and text sit inset inside the
+fill. Apple asks for aligned elements because people read what is aligned as related and what is
+indented as subordinate, so a highlight that reaches past its heading looks misplaced. The sidebar
+is the exception: its selection extends past the group headings, as Apple's own sidebars do.
+
 Detail navigation has Back at the content's leading edge and relevant Share and More actions
 at its trailing edge. A route and an opened album, playlist or artist remain distinct states.
 Returning to a route must not unexpectedly reset its search query or create a new queue.
