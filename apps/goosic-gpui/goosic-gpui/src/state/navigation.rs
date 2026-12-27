@@ -1,5 +1,5 @@
 //! Service callbacks run off the UI thread. Only the current request may commit.
-use super::library::{one_grid, Asked};
+use super::library::{is_playlist, one_grid, Asked};
 use super::place::bare_playlist;
 use super::{snapshots::Reply, Place, ShellState, Unavailable};
 use futures::{channel::mpsc, StreamExt};
@@ -25,6 +25,16 @@ pub(super) struct Pending {
     route: String,
     direction: Direction,
     epoch: Option<u64>,
+    /// Only a request from the card's explicit Play/Shuffle action may launch its result.
+    play: Option<bool>,
+}
+
+/// A retry can repeat exactly the action that failed, rather than inheriting an unrelated
+/// navigation's playback intent.
+pub(super) struct Failed {
+    route: String,
+    direction: Direction,
+    play: Option<bool>,
 }
 
 pub(super) struct Connection {
@@ -49,7 +59,7 @@ pub(super) struct Copy {
 
 /// The page in an answer. The catalog reports one it found nothing for as a refusal; that is an
 /// empty page, not one to try again.
-fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
+pub(super) fn answered(answer: ResponseEnvelope) -> Option<CatalogPage> {
     if answer
         .error
         .is_some_and(|error| error.code == "catalogEmpty")
@@ -89,13 +99,31 @@ impl ShellState {
         route: String,
         direction: Direction,
     ) -> Result<(), Unavailable> {
+        // Ordinary Open never inherits a previous Play/Shuffle, even for the identical route.
+        self.browse_with_play(route, direction, None)
+    }
+
+    pub(super) fn browse_to_play(
+        &mut self,
+        route: String,
+        shuffle: bool,
+    ) -> Result<(), Unavailable> {
+        self.browse_with_play(route, Direction::Push, Some(shuffle))
+    }
+
+    fn browse_with_play(
+        &mut self,
+        route: String,
+        direction: Direction,
+        play: Option<bool>,
+    ) -> Result<(), Unavailable> {
         let place = Place::parse(&route).ok_or(Unavailable("catalog route"))?;
         if matches!(place, Place::Route(Route::Search | Route::Settings))
             || place.needs_account() && !self.personal()
         {
             // Settings and the Search page before a search are the shell's own, and what only an
             // account has is asked for by signing in. There is nothing to read.
-            let ticket = self.begin_page(route, direction);
+            let ticket = self.begin_page_with_play(route, direction, play);
             self.finish_page(ticket, Some(CatalogPage::default()));
             return Ok(());
         }
@@ -104,8 +132,12 @@ impl ShellState {
         }
         let reader = place.personal_reader().filter(|_| self.personal());
         if let Some(reader) = reader {
-            let quick = direction != Direction::Refresh && self.show_copy(&route, direction);
-            let ticket = self.begin_page(route, if quick { Direction::Refresh } else { direction });
+            let quick = direction != Direction::Refresh && self.show_copy(&route, direction, play);
+            let ticket = self.begin_page_with_play(
+                route,
+                if quick { Direction::Refresh } else { direction },
+                if quick { None } else { play },
+            );
             let asked = Asked::Page {
                 ticket,
                 place: place.clone(),
@@ -116,7 +148,7 @@ impl ShellState {
             }
             return Ok(());
         }
-        let ticket = self.begin_page(route, direction);
+        let ticket = self.begin_page_with_play(route, direction, play);
         if !self.read_catalog(ticket, &place) {
             self.finish_page(ticket, None);
             return Err(Unavailable("service"));
@@ -189,6 +221,44 @@ impl ShellState {
         true
     }
 
+    /// A playlist edit has been acknowledged. Reads begun before that acknowledgement may
+    /// still return an older list: the host runs independent jobs concurrently. Preserve the
+    /// acknowledged local edit, supersede only reads of that playlist and replace their old
+    /// cursor with a fresh read from its beginning. A different pending destination stays intact.
+    /// An add has no complete new row to show locally, so it also reloads a visible, whole list.
+    pub(super) fn after_playlist_edit(&mut self, playlist_id: &str, reload_visible: bool) {
+        let on_page = is_playlist(&self.route, playlist_id);
+        let lost_cursor = on_page && self.next_cursor.take().is_some();
+        if lost_cursor {
+            if let Some(page) = &mut self.page {
+                page.truncated = true;
+            }
+        }
+        let outdated = self
+            .pending
+            .as_ref()
+            .filter(|request| is_playlist(&request.route, playlist_id))
+            .map(|request| (request.route.clone(), request.direction, request.play));
+        if outdated.is_some() {
+            // The earlier ticket can no longer commit, regardless of when it answers.
+            self.pending = None;
+        }
+        if self.changing_account() || !self.personal() || !self.host_is_ready() {
+            return;
+        }
+        if let Some((route, direction, play)) = outdated {
+            let direction = if direction == Direction::Continue {
+                Direction::Refresh
+            } else {
+                direction
+            };
+            // Preserve Push/Back/Replace intent, and never append a continuation for an older list.
+            let _ = self.browse_with_play(route, direction, play);
+        } else if on_page && (lost_cursor || reload_visible) && self.pending.is_none() {
+            self.refresh_page();
+        }
+    }
+
     /// Reads the page on screen again without taking it away.
     pub(super) fn refresh_page(&mut self) {
         if self.pending.is_none() && !self.route.is_empty() {
@@ -197,7 +267,7 @@ impl ShellState {
     }
 
     /// Opens a page as it was at the last visit, while it is read again.
-    fn show_copy(&mut self, route: &str, direction: Direction) -> bool {
+    fn show_copy(&mut self, route: &str, direction: Direction, play: Option<bool>) -> bool {
         let Some(copy) = self.copies.get(route) else {
             return false;
         };
@@ -210,7 +280,7 @@ impl ShellState {
         self.page_epoch = self.account_scope();
         self.page_is_personal = true;
         self.next_cursor = cursor;
-        self.put_page(page, entries);
+        self.put_page(page, entries, play);
         true
     }
 
@@ -240,15 +310,39 @@ impl ShellState {
         self.remember_route();
     }
 
-    fn put_page(&mut self, page: PageView, entries: Vec<Option<String>>) {
+    fn put_page(&mut self, page: PageView, entries: Vec<Option<String>>, play: Option<bool>) {
         self.page = Some(page);
         self.page_cut_short = false;
         self.row_entries = entries;
-        if let Some((key, shuffle)) = self.play_when_shown.take() {
-            if key == self.route {
-                self.play_page(shuffle);
-            }
+        if let Some(shuffle) = play {
+            self.play_page(shuffle);
         }
+    }
+
+    /// A different explicit playback choice or cancellation revokes any delayed playback, while
+    /// retaining the page's own navigation/retry status when appropriate.
+    pub(super) fn cancel_deferred_play(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.play = None;
+        }
+        if let Some(failed) = &mut self.failed {
+            failed.play = None;
+        }
+    }
+
+    /// A replacement query can supersede the ticket for a Search that has not arrived yet,
+    /// but it must still take the original step into (or back to) Search.
+    pub(super) fn pending_search_direction(&self) -> Option<Direction> {
+        self.pending
+            .as_ref()
+            .filter(|request| {
+                matches!(request.direction, Direction::Push | Direction::Back)
+                    && matches!(
+                        Place::parse(&request.route),
+                        Some(Place::Search { .. } | Place::Route(Route::Search))
+                    )
+            })
+            .map(|request| request.direction)
     }
 
     pub(super) fn current_page_request(&self, ticket: u64) -> bool {
@@ -267,8 +361,8 @@ impl ShellState {
 
     /// The page asked for last, when it did not load.
     pub fn failed(&self) -> Option<&str> {
-        let (route, direction) = self.failed.as_ref()?;
-        (*direction != Direction::Continue).then_some(route)
+        let failed = self.failed.as_ref()?;
+        (failed.direction != Direction::Continue).then_some(failed.route.as_str())
     }
 
     pub fn loading_more(&self) -> bool {
@@ -286,7 +380,9 @@ impl ShellState {
 
     /// The next part of the page on screen did not load.
     pub fn more_failed(&self) -> bool {
-        matches!(self.failed, Some((_, Direction::Continue)))
+        self.failed
+            .as_ref()
+            .is_some_and(|failed| failed.direction == Direction::Continue)
     }
 
     /// Forgets a page that is on its way or did not load, when another is still on screen to
@@ -304,11 +400,12 @@ impl ShellState {
     /// Asks again for what failed, the way it was asked for: a page that never arrived is still a
     /// step forward, and one Back was going to is still a step back.
     pub(super) fn retry(&mut self) -> Result<(), Unavailable> {
-        let (route, direction) = self
+        let (route, direction, play) = self
             .failed
-            .clone()
-            .unwrap_or_else(|| (self.route.clone(), Direction::Replace));
-        self.browse(route, direction)
+            .as_ref()
+            .map(|failed| (failed.route.clone(), failed.direction, failed.play))
+            .unwrap_or_else(|| (self.route.clone(), Direction::Replace, None));
+        self.browse_with_play(route, direction, play)
     }
 
     /// The same account under a new epoch, as when its picture is saved: the page shown and the one
@@ -324,6 +421,15 @@ impl ShellState {
     }
 
     pub(super) fn begin_page(&mut self, route: String, direction: Direction) -> u64 {
+        self.begin_page_with_play(route, direction, None)
+    }
+
+    fn begin_page_with_play(
+        &mut self,
+        route: String,
+        direction: Direction,
+        play: Option<bool>,
+    ) -> u64 {
         self.revision = self
             .revision
             .checked_add(1)
@@ -336,6 +442,7 @@ impl ShellState {
             route,
             direction,
             epoch: self.account_scope(),
+            play,
         });
         self.page_failed = false;
         self.failed = None;
@@ -374,7 +481,11 @@ impl ShellState {
             // The copy on screen stands.
             if !refresh {
                 self.page_failed = true;
-                self.failed = Some((request.route, request.direction));
+                self.failed = Some(Failed {
+                    route: request.route,
+                    direction: request.direction,
+                    play: request.play,
+                });
             }
             return false;
         };
@@ -423,7 +534,7 @@ impl ShellState {
         self.page_epoch = request.epoch;
         self.page_is_personal = origin.personal;
         self.next_cursor = cursor;
-        self.put_page(view, entries);
+        self.put_page(view, entries, request.play);
         true
     }
 }

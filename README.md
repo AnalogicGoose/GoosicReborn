@@ -70,19 +70,19 @@
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
 - **Latest stable:** **0.4.9** (macOS and Windows) &#x2014; the Christmas Update: a greeting once a year, on top of the mini player, the recovery for songs that stall and the steadier lyrics of 0.4.8.
-- **Latest experimental:** **0.5.0 beta 4** (macOS, Windows, and Linux) &#x2014; one new app on all three, with pages in the colors of their covers, a new Changelog, music that keeps playing with the window closed on Windows and Linux, a way from any song to its album or artist, and a Christmas greeting.
+- **Latest experimental:** **[0.5.0 beta 5](docs/RELEASE_0.5.0-beta.5.md)** (macOS, Windows, and Linux) &#x2014; play a one-song Detour and return to your queue, pin albums and artists, and switch between large artwork and a compact mini player.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 4](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.4) (not in stable releases yet) |
+| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 5](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.5) (not in stable releases yet) |
 
 To run the experimental Linux AppImage:
 
 ```sh
-chmod +x Goosic-0.5.0-beta.4-linux-x86_64.AppImage
-./Goosic-0.5.0-beta.4-linux-x86_64.AppImage
+chmod +x Goosic-0.5.0-beta.5-linux-x86_64.AppImage
+./Goosic-0.5.0-beta.5-linux-x86_64.AppImage
 ```
 
 <details>

@@ -31,19 +31,21 @@ pub const MAX_CONCURRENT_FETCHES: usize = 6;
 /// Whether a shell is willing to fetch `url` at all. The suffix is matched on a label boundary,
 /// so `evilgoogleusercontent.com` is not `googleusercontent.com`.
 pub fn is_allowed(url: &str) -> bool {
-    let Ok(url) = Url::parse(url) else {
-        return false;
-    };
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
-    ALLOWED_HOST_SUFFIXES
-        .iter()
-        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+    Url::parse(url).is_ok_and(|url| is_allowed_parsed(&url))
+}
+
+/// The same allow-list for a caller that already parsed the input. For HTTPS URLs the URL
+/// parser canonicalizes domain labels, including ASCII case, before returning the host.
+pub fn is_allowed_parsed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some_and(|host| {
+            ALLOWED_HOST_SUFFIXES.iter().any(|suffix| {
+                host == *suffix
+                    || host
+                        .strip_suffix(*suffix)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+        })
 }
 
 /// A stable, collision-resistant file name for a remote URL.
