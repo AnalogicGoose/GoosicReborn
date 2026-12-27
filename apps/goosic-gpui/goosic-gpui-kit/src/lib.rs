@@ -48,7 +48,7 @@ pub use components::{
     artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Glyph, Heading, IconButton,
     ListRow, OnChange, OnClick, Shelf, Slider, Switch, TextLink, Tile,
 };
-pub use glass::glass_surface;
+pub use glass::{glass_surface, set_see_through};
 pub use icons::{icon, Assets, Icon};
 pub use keys::{focus_navigation, focus_region, init, song_has_focus};
 pub use overlay::{tooltip, Menu, MenuItem, Popover, Toast};
@@ -59,5 +59,7 @@ pub use spark_glass::GlassPreset;
 pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;
 pub use timeline::Timeline;
-pub use tokens::{Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme};
+pub use tokens::{
+    Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme, DISPLAY_FONT, UI_FONT,
+};
 pub use track_row::{explicit_badge, Lead, TrackRow};

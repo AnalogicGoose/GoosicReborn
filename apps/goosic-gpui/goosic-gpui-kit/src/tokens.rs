@@ -54,6 +54,18 @@ impl Theme {
         }
     }
 
+    /// Use a different local palette without losing the listener's accessibility or power choices.
+    pub fn with_appearance(&self, dark: bool) -> Self {
+        let mut themed = self.clone();
+        themed.dark = dark;
+        themed.colors = if dark {
+            Colors::dark()
+        } else {
+            Colors::light()
+        };
+        themed
+    }
+
     /// How tinted glass is: clear shows the most of what is behind it, tinted frosts and fills it.
     /// The middle, SparkGlass's regular glass, until the listener moves the slider; a value outside
     /// the range is brought into it.
@@ -70,6 +82,7 @@ impl Theme {
     pub fn text(&self, role: TextRole) -> TextStyle {
         let (size, weight, secondary) = role.spec();
         TextStyle {
+            family: if size >= 24. { DISPLAY_FONT } else { UI_FONT },
             size: px(size),
             // Apple's own: 13 on 16, 11 on 14, 15 on 18, 30 on 36.
             line_height: px((size * 1.2).ceil()),
@@ -170,7 +183,22 @@ pub mod category {
 
 // ── Type ────────────────────────────────────────────────────────────────────────────────────
 
-/// The platform's UI font (Segoe UI Variable, or the desktop's on Linux) at the shell's sizes.
+/// The family the interface is set in: the system's own on the Mac, Goosic's AG Pro elsewhere.
+pub const UI_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "AG Pro"
+};
+
+/// The family for bold text of 24 points and up. AG Pro has a tighter cut for it; the Mac's
+/// system font changes its own shapes with size. Only semibold and bold exist.
+pub const DISPLAY_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "AG Pro Display"
+};
+
+/// The shell's text roles: San Francisco on the Mac, AG Pro on Windows and Linux ([`UI_FONT`]).
 /// Times and durations use tabular digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
@@ -238,6 +266,7 @@ impl TextRole {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TextStyle {
+    pub family: &'static str,
     pub size: Pixels,
     pub line_height: Pixels,
     pub weight: FontWeight,
@@ -301,6 +330,8 @@ impl Size {
     /// A card's square artwork: 158 (UI_DESIGN.md: align density to the Mac; WinUI's 196 is
     /// the recorded gap). Video cards are 280 by 158.
     pub const CARD: Pixels = px(158.);
+    /// The opt-in Compact workspace keeps readable text and controls but fits more covers.
+    pub const COMPACT_CARD: Pixels = px(128.);
     pub const VIDEO_CARD_WIDTH: Pixels = px(280.);
     /// The player pill: 64 high, at most 740 wide, 20 from the sides and 12 from the bottom.
     pub const PLAYER_HEIGHT: Pixels = px(64.);
@@ -315,6 +346,19 @@ impl Size {
     /// the stacked height (WindowLayout.cs, MainWindow.Layout.cs:109).
     pub const PLAYER_SINGLE_ROW_MINIMUM: Pixels = px(540.);
     pub const PLAYER_STACKED_HEIGHT: Pixels = px(102.);
+    /// The player, the page's scroll clearance and a floating inspector use the same breakpoint.
+    pub fn player_stacks(available: Pixels) -> bool {
+        available < Self::PLAYER_SINGLE_ROW_MINIMUM
+    }
+
+    pub fn player_height(available: Pixels) -> Pixels {
+        if Self::player_stacks(available) {
+            Self::PLAYER_STACKED_HEIGHT
+        } else {
+            Self::PLAYER_HEIGHT
+        }
+    }
+
     /// The sidebar: 212 expanded, as on the Mac, with entries 32 high. Below the docking width it
     /// is a rail: a capsule 52 wide holding round 36 entries, so that their curves share a centre.
     pub const SIDEBAR_RAIL: Pixels = px(52.);
@@ -482,6 +526,10 @@ pub enum Motion {
     Backdrop,
     /// A shelf's arrow.
     Shelf,
+    /// The Taste Card's colours open over its empty sheet.
+    Bloom,
+    /// A pick rises into its place, on the card and in the list beside it, or moves to another.
+    Settle,
 }
 
 enum Curve {
@@ -492,7 +540,7 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 16] = [
+    pub const ALL: [Motion; 18] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -509,6 +557,8 @@ impl Motion {
         Self::Lift,
         Self::Backdrop,
         Self::Shelf,
+        Self::Bloom,
+        Self::Settle,
     ];
 
     fn shape(self) -> (u64, Curve) {
@@ -529,6 +579,8 @@ impl Motion {
             Self::Lift => (240, Curve::Spring(0.3)),
             Self::Backdrop => (600, Curve::EaseInOut),
             Self::Shelf => (380, Curve::Spring(0.)),
+            Self::Bloom => (1100, Curve::EaseInOut),
+            Self::Settle => (520, Curve::Spring(0.)),
         }
     }
 
@@ -578,6 +630,25 @@ pub const VOLUME_STEP: f32 = 0.05;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_light_control_keeps_global_accessibility_options() {
+        let mut dark = Theme::new(true).with_glass_tint(0.25);
+        dark.reduce_motion = true;
+        dark.reduce_transparency = true;
+        dark.increase_contrast = true;
+        dark.performance = true;
+        let light = dark.with_appearance(false);
+        assert!(!light.dark);
+        assert_eq!(light.colors.text_primary, Colors::light().text_primary);
+        assert!(
+            light.reduce_motion
+                && light.reduce_transparency
+                && light.increase_contrast
+                && light.performance
+        );
+        assert_eq!(light.glass_tint, 0.25);
+    }
 
     #[test]
     fn there_is_no_colour_accent() {
