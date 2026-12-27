@@ -6,49 +6,8 @@ permissions:
     contents: read
     actions: read
 jobs:
-    build:
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - { runner: xcode-27, xcode: '27.2' }
-        name: Build with ${{ matrix.xcode }}
-        runs-on: ${{ matrix.runner }}
-        steps:
-            - uses: actions/checkout@v7
-            - uses: maxim-lobanov/setup-xcode@v1
-              with:
-                  xcode-version: ${{ matrix.xcode }}
-            - uses: dtolnay/rust-toolchain@stable
-              with:
-                  targets: aarch64-apple-darwin,x86_64-apple-darwin
-            - run: sh tools/package-macos.sh 0.6.0-beta.1
-            - name: Inspect
-              run: |
-                  set -eu
-                  sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version
-                  unzip -q dist/*.zip -d dist/verify
-                  app=dist/verify/Goosic.app
-                  codesign --verify --deep --strict "$app"
-                  plutil -p "$app/Contents/Info.plist"
-                  for b in Goosic goosic-service goosic-web-host; do
-                      for arch in arm64 x86_64; do lipo "$app/Contents/MacOS/$b" -verify_arch "$arch"; done
-                      lipo -archs "$app/Contents/MacOS/$b"
-                      echo "== $b"; vtool -show-build "$app/Contents/MacOS/$b"
-                  done
-                  ls -l "$app/Contents/Resources" "$app/Contents/MacOS"
-                  assetutil --info "$app/Contents/Resources/Assets.car" | grep -E '"(Appearance|AssetType|Name|SizeOnDisk)"' | sort | uniq -c
-                  iconutil -c iconset "$app/Contents/Resources/Goosic.icns" -o dist/icon.iconset && ls -l dist/icon.iconset
-            - uses: actions/upload-artifact@v7
-              if: always()
-              with:
-                  name: app-${{ matrix.xcode }}
-                  path: |
-                      dist/*.zip
-                      dist/icon.iconset
     shots:
         name: Look on ${{ matrix.runner }}
-        needs: build
         strategy:
             fail-fast: false
             matrix:
@@ -56,11 +15,12 @@ jobs:
         runs-on: ${{ matrix.runner }}
         steps:
             - uses: actions/download-artifact@v5
-              with: { path: apps }
+              with: { name: app-27.2, path: apps/app-27.2, run-id: 52050646144, github-token: '${{ github.token }}' }
             - uses: actions/download-artifact@v5
               with: { name: app-26.3, path: apps/app-26.3, run-id: 52045699483, github-token: '${{ github.token }}' }
             - name: Photograph both builds
               run: |
+                  find apps -maxdepth 4
                   mkdir shots
                   shot() { # name, xcode, env...
                       out=$1; x=$2; shift 2
@@ -74,7 +34,8 @@ jobs:
                       pkill -f goosic- || true
                       sleep 2
                   }
-                  for x in 26.3 27.2; do mkdir "run-$x"; ditto -x -k apps/app-$x/*.zip "run-$x"; done
+                  for x in 26.3 27.2; do mkdir "run-$x"; ditto -x -k "$(find apps/app-$x -name '*.zip' | head -1)" "run-$x"
+                      cp "$(find apps/app-$x -name 'icon_128x128@2x.png')" "shots/icon-$x.png"; done
                   shot warmup 27.2
                   for x in 26.3 27.2; do
                       shot gallery-light $x GOOSIC_KIT_GALLERY=1 GOOSIC_KIT_DARK=0
@@ -85,8 +46,12 @@ jobs:
                       shot account $x GOOSIC_KIT_DARK=0 GOOSIC_SHOW=account
                       shot about $x GOOSIC_KIT_DARK=0 GOOSIC_SHOW=about
                   done
-            - uses: actions/upload-artifact@v7
+            - name: Print the pictures
               if: always()
-              with:
-                  name: shots-${{ matrix.runner }}
-                  path: shots
+              run: |
+                  cd shots
+                  tail -n 5 *.log
+                  for f in *.png; do
+                      sips -s format jpeg -s formatOptions 80 -Z 1400 "$f" --out "${f%.png}.jpg" >/dev/null
+                      echo "@@BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | fold -w 3000; echo; echo "@@END"
+                  done
