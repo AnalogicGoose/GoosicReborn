@@ -65,6 +65,9 @@ pub struct ShellState {
     detour: Option<detour::Detour>,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
+    /// The albums looked up for songs that came without one, by video id: the album's id and
+    /// name, or `None` while it is being asked for and for a song that is on no album.
+    albums: HashMap<String, Option<(String, String)>>,
     orders: Vec<Order>,
     /// The page is playing an advertisement, by the player's last acknowledged sample.
     pub advertisement: bool,

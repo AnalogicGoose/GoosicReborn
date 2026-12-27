@@ -36,6 +36,7 @@ pub type OnChange<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 pub(crate) fn text(role: TextRole, theme: &Theme) -> gpui::Div {
     let style = theme.text(role);
     div()
+        .font_family(style.family)
         .text_size(style.size)
         .line_height(style.line_height)
         .font_weight(style.weight)

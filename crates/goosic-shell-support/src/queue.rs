@@ -11,9 +11,120 @@ pub fn can_undo(expected_revision: u64, revision: u64, deadline: f64, now: f64) 
     expected_revision == revision && now.is_finite() && deadline.is_finite() && now < deadline
 }
 
+/// A cursor over matching queue occurrences, without any playback or UI state.
+#[derive(Default)]
+pub struct FindCursor {
+    rows: Vec<(usize, u64)>,
+    selected: usize,
+}
+
+impl FindCursor {
+    /// Match all query words across title and artist without creating a synthetic boundary
+    /// match. When rebuilding the same search after a queue edit, retain the occurrence
+    /// (if still present), otherwise select the next surviving position and wrap as needed.
+    pub fn rebuild<'a>(
+        &mut self,
+        query: &str,
+        keep_occurrence: bool,
+        rows: impl Iterator<Item = (usize, u64, &'a str, &'a str)>,
+    ) {
+        let previous = if keep_occurrence {
+            self.current()
+        } else {
+            None
+        };
+        self.rows.clear();
+        let lower = query.to_lowercase();
+        let words: Vec<_> = lower.split_whitespace().collect();
+        if !words.is_empty() {
+            self.rows
+                .extend(rows.filter_map(|(index, entry, title, artist)| {
+                    let (title, artist) = (title.to_lowercase(), artist.to_lowercase());
+                    words
+                        .iter()
+                        .all(|word| title.contains(word) || artist.contains(word))
+                        .then_some((index, entry))
+                }));
+        }
+        // A move keeps the same occurrence of a repeated song selected. A removal
+        // picks the next surviving result from its old position, wrapping to the start.
+        self.selected = previous
+            .and_then(|(index, entry)| {
+                self.rows
+                    .iter()
+                    .position(|&(_, candidate)| candidate == entry)
+                    .or_else(|| self.rows.iter().position(|&(later, _)| later >= index))
+            })
+            .unwrap_or(0);
+    }
+
+    pub fn current(&self) -> Option<(usize, u64)> {
+        self.rows.get(self.selected).copied()
+    }
+
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// One-based selected result, or none when no result exists.
+    pub fn ordinal(&self) -> Option<usize> {
+        self.current().map(|_| self.selected + 1)
+    }
+
+    pub fn step(&mut self, forward: bool) {
+        if !self.rows.is_empty() {
+            self.selected = if forward {
+                (self.selected + 1) % self.rows.len()
+            } else if self.selected == 0 {
+                self.rows.len() - 1
+            } else {
+                self.selected - 1
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_cursor_matches_words_and_preserves_occurrences_without_ui_or_cache() {
+        let mut found = FindCursor::default();
+        let rows = [
+            (2, 41, "Ámbar", "Cloud Archive"),
+            (5, 17, "Cloud Visit", "Ámbar"),
+            (6, 81, "Ámbar", "Stone"),
+        ];
+        found.rebuild(" clOuD   ÁMB ", false, rows.into_iter());
+        assert_eq!(
+            (found.count(), found.current(), found.ordinal()),
+            (2, Some((2, 41)), Some(1))
+        );
+        found.step(false);
+        assert_eq!((found.current(), found.ordinal()), (Some((5, 17)), Some(2)));
+        found.step(true);
+        assert_eq!(found.current(), Some((2, 41)));
+        found.rebuild("rcloud", false, rows.into_iter());
+        assert_eq!(found.count(), 0);
+        found.rebuild("  ", false, rows.into_iter());
+        assert_eq!((found.current(), found.ordinal()), (None, None));
+
+        found.rebuild("a", false, [(1, 55, "A", ""), (3, 17, "A", "")].into_iter());
+        found.step(true);
+        found.rebuild("a", true, [(0, 17, "A", ""), (4, 55, "A", "")].into_iter());
+        assert_eq!(found.current(), Some((0, 17)));
+        found.rebuild("a", true, [(4, 55, "A", "")].into_iter());
+        assert_eq!(found.current(), Some((4, 55)));
+        found.rebuild("a", true, [(1, 99, "A", ""), (3, 42, "A", "")].into_iter());
+        assert_eq!(found.current(), Some((1, 99)), "wrap after removal");
+        found.step(true);
+        found.rebuild("A", false, [(0, 42, "A", ""), (1, 99, "A", "")].into_iter());
+        assert_eq!(found.current(), Some((0, 42)), "new search resets");
+        found.rebuild("z", false, [(4, 55, "A", "")].into_iter());
+        found.step(false);
+        assert_eq!(found.current(), None);
+    }
 
     #[test]
     fn clearing_keeps_history_and_the_current_entry() {

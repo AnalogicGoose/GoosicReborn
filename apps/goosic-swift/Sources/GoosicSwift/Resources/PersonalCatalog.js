@@ -212,6 +212,17 @@ const GoosicPersonalCatalog = (() => {
     return { artists, album, albumId };
   }
 
+  // The album in a row's or card's own menu, which "Go to album" opens. Cards and many rows
+  // link it there and nowhere in the byline.
+  function menuAlbum(raw) {
+    for (const item of raw?.menu?.menuRenderer?.items ?? []) {
+      const endpoint = item?.menuNavigationItemRenderer?.navigationEndpoint;
+      const browseId = browseOf(endpoint)?.browseId;
+      if (browseId && pageTypeOf(endpoint).includes("ALBUM")) return browseId;
+    }
+    return undefined;
+  }
+
   function mapTwoRowItem(raw) {
     const endpoint = raw.navigationEndpoint ?? {};
     const browseEndpoint = endpoint.browseEndpoint;
@@ -250,7 +261,9 @@ const GoosicPersonalCatalog = (() => {
       playableVideoId = raw.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
         ?.playNavigationEndpoint?.watchEndpoint?.videoId;
     }
-    return { kind, id, title, subtitle, thumbnails, artists, album, albumId, explicit: readExplicit(raw), playableVideoId };
+    return { kind, id, title, subtitle, thumbnails, artists, album,
+      albumId: albumId ?? (kind === "song" || kind === "video" ? menuAlbum(raw) : undefined),
+      explicit: readExplicit(raw), playableVideoId };
   }
 
   function mapResponsiveListItem(raw) {
@@ -300,7 +313,10 @@ const GoosicPersonalCatalog = (() => {
       artists.map((a) => a.name).join(", ") || readRuns(flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text);
     const explicit = readExplicit(raw);
 
-    if (videoId) return { kind: "song", id: videoId, title, subtitle, thumbnails, artists, album, albumId, duration, explicit };
+    if (videoId) {
+      return { kind: "song", id: videoId, title, subtitle, thumbnails, artists, album,
+        albumId: albumId ?? menuAlbum(raw), duration, explicit };
+    }
     if (navBrowseId) {
       const kind = pageTypeToKind(navPageType);
       if (!kind) return null;
