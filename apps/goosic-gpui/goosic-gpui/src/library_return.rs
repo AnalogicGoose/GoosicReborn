@@ -22,7 +22,6 @@ pub(crate) struct LibraryReturn<Owner> {
     depth: usize,
     returning: bool,
     pub query: String,
-    pub by_title: bool,
 }
 
 impl<Owner: Eq> LibraryReturn<Owner> {
@@ -32,7 +31,6 @@ impl<Owner: Eq> LibraryReturn<Owner> {
         destination: String,
         depth: usize,
         query: String,
-        by_title: bool,
     ) -> Self {
         Self {
             owner,
@@ -41,7 +39,6 @@ impl<Owner: Eq> LibraryReturn<Owner> {
             depth,
             returning: false,
             query,
-            by_title,
         }
     }
 
@@ -102,14 +99,7 @@ mod tests {
     const SOURCE: &str = "albums";
     const DESTINATION: &str = "album:fixture";
     fn bookmark() -> LibraryReturn<(u8, u64)> {
-        LibraryReturn::new(
-            (1, 4),
-            SOURCE.into(),
-            DESTINATION.into(),
-            1,
-            "water".into(),
-            true,
-        )
+        LibraryReturn::new((1, 4), SOURCE.into(), DESTINATION.into(), 1, "water".into())
     }
 
     #[test]

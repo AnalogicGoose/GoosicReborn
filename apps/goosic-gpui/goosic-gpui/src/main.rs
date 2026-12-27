@@ -70,7 +70,6 @@ mod tray;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
 mod whats_new;
-mod workspace_layout;
 
 use goosic_gpui_kit::Theme;
 use gpui::App;

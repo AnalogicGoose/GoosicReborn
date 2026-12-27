@@ -29,7 +29,6 @@ use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
 use crate::page_art;
 use crate::shortcuts::Shortcut;
-use crate::workspace_layout::WorkspaceLayout;
 
 #[derive(Clone, Copy)]
 pub struct Insets {
@@ -56,7 +55,8 @@ pub enum Choice {
     Section(Section),
     ClearLibraryFind,
     /// Sort only the loaded cards in this specific Library view.
-    LibraryOrder(Section, uuid::Uuid, bool),
+    /// Whether the Library is by title, rather than as the service has it.
+    LibraryByTitle(bool),
     Save(bool),
     /// Keeps something in Listen Later, or takes it out.
     Later(Box<Item>),
@@ -89,8 +89,9 @@ fn chosen(action: &CardAction, title: &str) -> Choice {
 pub struct LibraryTools<'a> {
     pub field: &'a Entity<TextField>,
     pub query: &'a str,
-    pub owner: uuid::Uuid,
     pub sorted: Option<Rc<[usize]>>,
+    /// The rest of the section is being read, so that all of it is sorted.
+    pub sorting: bool,
 }
 
 /// A page and what the player is doing with it.
@@ -101,8 +102,6 @@ pub struct Showing<'a> {
     pub tracks: &'a [Track],
     pub rows: &'a [usize],
     /// Read-only map of the complete (or explicitly partial) album.
-    pub album_spine: Option<&'a goosic_shell_support::album_spine::AlbumSpine>,
-    pub workspace_layout: WorkspaceLayout,
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
     /// Whose taste this page can be shared as, on Liked Music.
@@ -135,20 +134,6 @@ pub struct Showing<'a> {
 impl Showing<'_> {
     fn sounding(&self) -> bool {
         self.queued && self.current.is_some_and(|(_, sounding)| sounding)
-    }
-
-    fn card_size(&self, shelf: &catalog::Shelf) -> Pixels {
-        let detail = matches!(
-            self.place,
-            Place::Entity {
-                entity: EntityReference::Album(_)
-                    | EntityReference::Artist(_)
-                    | EntityReference::Playlist(_),
-                ..
-            }
-        );
-        self.workspace_layout
-            .card_size(detail, shelf.cards.iter().any(is_wide))
     }
 }
 
@@ -433,7 +418,7 @@ fn grid(
 ) -> impl IntoElement {
     let count = order.map_or(shelf.cards.len(), <[usize]>::len);
     let width = showing.width - showing.insets.left - showing.insets.right;
-    let size = showing.card_size(shelf);
+    let size = Size::CARD;
     let step = card_height(shelf, size, theme) + Space::GRID_ROW_GAP;
     let wraps = div()
         .relative()
@@ -579,7 +564,7 @@ fn shelf(
         return place(section);
     }
     let count = shelf.cards.len();
-    let size = showing.card_size(shelf);
+    let size = Size::CARD;
     let card = card_height(shelf, size, theme);
     let section = Shelf::new(SharedString::from(key.clone()), shelf.title.clone())
         .insets(insets.left, insets.right)
@@ -1282,96 +1267,6 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
         .children(header.description)
 }
 
-/// A compact album map, not a seek control. The keyboard-accessible track list below
-/// remains the one and only way to choose a song. Never create tiny hit targets.
-fn album_spine(showing: &Showing, theme: &Theme) -> Option<AnyElement> {
-    let spine = showing.album_spine?;
-    let count = spine.weights.len();
-    if count == 0 {
-        return None;
-    }
-    let partial = showing.has_more || showing.page.all_tracks_id.is_some();
-    let count_label = if partial {
-        format!("{count} loaded")
-    } else {
-        count.to_string()
-    };
-    let detail = match spine.current {
-        Some(index) => format!("Track {} of {count_label}", index + 1),
-        None => format!("{count_label} tracks"),
-    };
-    let detail = match spine.remaining_seconds {
-        Some(seconds) => format!(
-            "{detail} · About {} min left in album",
-            seconds.div_ceil(60)
-        ),
-        None => detail,
-    };
-    let secondary = theme.text(TextRole::Secondary);
-    let title = theme.text(TextRole::ShelfTitle);
-    // Bound the number of decorative segments; an unusually long collection remains
-    // readable as text, with the same ordinary track list available.
-    let available = showing.width - showing.insets.left - showing.insets.right;
-    let strip = (count <= 64 && available >= px((count * 6) as f32)).then(|| {
-        div()
-            .flex()
-            .w_full()
-            .h(Space::S)
-            .gap(px(2.))
-            .overflow_hidden()
-            .children(spine.weights.iter().enumerate().map(|(index, weight)| {
-                let color = if spine.current == Some(index) {
-                    theme.colors.accent
-                } else if theme.increase_contrast {
-                    theme.colors.text_secondary
-                } else {
-                    theme.colors.text_primary.opacity(0.28)
-                };
-                div()
-                    .min_w_0()
-                    .h_full()
-                    .flex_basis(px(0.))
-                    .flex_grow(*weight as f32)
-                    .rounded(Space::XS)
-                    .bg(color)
-            }))
-    });
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(Space::XS)
-            .py(Space::M)
-            .child(
-                div()
-                    .text_size(title.size)
-                    .font_weight(title.weight)
-                    .text_color(title.color)
-                    .child("Album spine"),
-            )
-            .children(strip)
-            .child(
-                div()
-                    .text_size(secondary.size)
-                    .text_color(secondary.color)
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .text_size(secondary.size)
-                    .text_color(secondary.color)
-                    .child(if spine.duration_weighted {
-                        "Lengths reflect track durations."
-                    } else if partial {
-                        "Partial track list; lengths unavailable."
-                    } else {
-                        "Track order; lengths unavailable."
-                    }),
-            )
-            .into_any_element(),
-    )
-}
-
 pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyElement> {
     let (page, insets, width) = (showing.page, showing.insets, showing.width);
     let mut sections = Vec::new();
@@ -1401,6 +1296,19 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
         } else {
             matches_label
         };
+        // Until every page is here the order is only that of what is, and it says so.
+        let sorted_so_far: Option<SharedString> = tools
+            .filter(|tools| tools.sorted.is_some() && !filtering && showing.has_more)
+            .zip(shelf)
+            .map(|(tools, shelf)| {
+                let (loaded, what) = (shelf.cards.len(), section.label().to_lowercase());
+                if tools.sorting {
+                    format!("Sorting your {what}… {loaded} so far")
+                } else {
+                    format!("The first {loaded} {what}, by title")
+                }
+                .into()
+            });
         // Only the matching positions change. Card actions still use the original item.
         return vec![div()
             .pl(insets.left)
@@ -1412,7 +1320,6 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .when_some(tools, |body, tools| {
                 let clear = choose.clone();
                 let sort = choose.clone();
-                let expected = (*section, tools.owner);
                 body.child(
                     div()
                         .flex()
@@ -1423,34 +1330,18 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                         .when(
                             shelf.is_some_and(|s| s.cards.len() > 1) || tools.sorted.is_some(),
                             |bar| {
-                                let name = if showing.has_more {
-                                    "Loaded titles A–Z"
-                                } else {
-                                    "Title A–Z"
-                                };
-                                let picker = Segmented::new(
-                                    "library-order",
-                                    "Library sort order",
-                                    vec!["Library order".into(), name.into()],
-                                    usize::from(tools.sorted.is_some()),
-                                )
-                                .on_select(
-                                    move |index, window, cx| {
-                                        sort(
-                                            Choice::LibraryOrder(
-                                                expected.0,
-                                                expected.1,
-                                                index == 1,
-                                            ),
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                );
+                                let order = crate::library_order::label(tools.sorted.is_some());
                                 bar.child(
-                                    div()
-                                        .debug_selector(|| "library-order-picker".into())
-                                        .child(picker),
+                                    Button::new("library-sort", format!("Sort: {order}"))
+                                        .icon(Icon::Sort)
+                                        .on_click(move |event, window, cx| {
+                                            let at = event.position();
+                                            sort(
+                                                Choice::Menu(Kind::LibraryOrder, at, false),
+                                                window,
+                                                cx,
+                                            )
+                                        }),
                                 )
                             },
                         )
@@ -1472,6 +1363,14 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                         .child(label),
                 )
             })
+            .children(sorted_so_far.map(|label| {
+                div()
+                    .id("library-sort-progress")
+                    .role(gpui::Role::Status)
+                    .aria_label(label.clone())
+                    .text_color(theme.colors.text_secondary)
+                    .child(label)
+            }))
             .children(shelf.filter(|_| count > 0).map(|shelf| {
                 let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
                 // The four lists share the page, so what their cards keep is told apart here.
@@ -1553,7 +1452,6 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     })
                 }
             })
-            .children(album_spine(showing, theme))
             .children(
                 showing
                     .find
@@ -1635,7 +1533,6 @@ pub fn loading(
     place: Option<&Place>,
     insets: Insets,
     width: Pixels,
-    workspace_layout: WorkspaceLayout,
     choose: &OnChoose,
 ) -> Vec<AnyElement> {
     let entity = match place {
@@ -1652,10 +1549,10 @@ pub fn loading(
             .children((0..count).map(|i| Skeleton::row().id(("loading-row", i as u64))))
             .into_any_element()
     };
-    // The filtered browse routes and Library use the current workspace card density and the
-    // same gaps as their loaded grids. Keep the existing frameless collection reservation.
+    // The filtered browse routes and Library use the same cards and gaps as
+    // their loaded grids. Keep the existing frameless collection reservation.
     let grid_placeholder = || {
-        let size = workspace_layout.card_size(false, false);
+        let size = Size::CARD;
         div()
             .flex()
             .flex_wrap()
@@ -1855,8 +1752,6 @@ mod tests {
                 page: &page,
                 tracks: &page.tracks,
                 rows: &[],
-                album_spine: None,
-                workspace_layout: WorkspaceLayout::Standard,
                 sight: &sight,
                 taste: None,
                 kept: Some(false),
@@ -1986,19 +1881,12 @@ mod tests {
     }
 
     #[test]
-    fn grid_columns_use_the_same_gap_for_standard_and_compact_cards() {
-        for (layout, card) in [
-            (WorkspaceLayout::Standard, Size::CARD),
-            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
-        ] {
-            let size = layout.card_size(false, false);
-            assert_eq!(size, card);
-            let two = size * 2. + Space::GRID_COLUMN_GAP;
-            let three = size * 3. + Space::GRID_COLUMN_GAP * 2.;
-            assert_eq!(grid_columns(two - px(1.), size), 1);
-            assert_eq!(grid_columns(two, size), 2);
-            assert_eq!(grid_columns(three, size), 3);
-        }
+    fn grid_columns_leave_the_gap_between_cards() {
+        let two = Size::CARD * 2. + Space::GRID_COLUMN_GAP;
+        let three = Size::CARD * 3. + Space::GRID_COLUMN_GAP * 2.;
+        assert_eq!(grid_columns(two - px(1.), Size::CARD), 1);
+        assert_eq!(grid_columns(two, Size::CARD), 2);
+        assert_eq!(grid_columns(three, Size::CARD), 3);
     }
 
     #[test]

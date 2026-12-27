@@ -28,6 +28,7 @@ use crate::dialog::Ask;
 use crate::mini_player::Form;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
+use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 
 /// Where a song was pressed, for what only makes sense there.
@@ -63,6 +64,8 @@ pub enum Kind {
     Privacy(String),
     Sleep,
     Order,
+    /// How the Library is sorted.
+    LibraryOrder,
 }
 
 /// One confirmed Library/account context shared by the cards drawn on a settled page.
@@ -1911,6 +1914,24 @@ impl Menus {
                             Icon::Sort
                         },
                         asks(&self.state, move |state| state.track_order = order),
+                    ));
+                }
+                built
+            }
+            Kind::LibraryOrder => {
+                let chosen = Preferences::get(cx).library_by_title;
+                let mut built = menu("library-order-menu", "Sort by");
+                for by_title in [false, true] {
+                    let label = crate::library_order::label(by_title);
+                    built = built.item(item(
+                        label,
+                        label,
+                        if by_title == chosen {
+                            Icon::Check
+                        } else {
+                            Icon::Sort
+                        },
+                        chooses(&self.choose, move || Choice::LibraryByTitle(by_title)),
                     ));
                 }
                 built

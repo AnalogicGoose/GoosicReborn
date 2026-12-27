@@ -41,7 +41,6 @@ use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
 use crate::sidebar::{self, edit_pins, Destination, Form, PinEdit, Sidebar, Who};
-use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
 use goosic_shell_support::sidebar_pins::{PinKey, PinScope, LIMIT};
 
 /// How long a notice stays.
@@ -86,7 +85,6 @@ pub struct Shell {
     /// What the page was last built from.
     playing: Playing,
     /// Album pages only rebuild when their visible ordinal or minutes change.
-    album_spine_stamp: Option<(Option<usize>, Option<u64>)>,
     /// The page the scroll position belongs to.
     shown: String,
     /// The picture of the album, playlist or artist on screen.
@@ -94,7 +92,6 @@ pub struct Shell {
     about_open: bool,
     docked: bool,
     expanded: bool,
-    workspace_layout: WorkspaceLayout,
     volume_open: Entity<bool>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
@@ -213,19 +210,14 @@ impl Render for Layer {
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
 /// docking width, which restores that side's default.
 /// TODO(contract C2): the shared window layout rule, with the side panel, replaces this.
-fn after_resize(
-    width: Pixels,
-    was_docked: bool,
-    expanded: bool,
-    layout: WorkspaceLayout,
-) -> (bool, bool) {
+fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool) {
     let docked = width >= Size::SIDEBAR_DOCKS_FROM;
     (
         docked,
         if docked == was_docked {
             expanded
         } else {
-            layout.sidebar_default(docked)
+            docked
         },
     )
 }
@@ -267,21 +259,15 @@ impl Shell {
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&backgrounds, |_, _, cx| cx.notify()),
             cx.observe_global::<crate::preferences::Kept>(|shell, cx| {
-                if shell.workspace_layout
-                    != crate::preferences::Preferences::get(cx).workspace_layout
-                {
-                    cx.notify();
-                }
+                let by_title = crate::preferences::Preferences::get(cx).library_by_title;
+                shell.sort_library(by_title, cx);
             }),
             cx.observe(&player, |shell, player, cx| {
                 let playing = Playing::of(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
                     && shell.at(cx) == Route::Settings.raw_value();
-                let stamp = shell.album_spine(cx).map(|spine| spine.display_stamp());
-                let changed_spine = shell.album_spine_stamp != stamp;
-                shell.album_spine_stamp = stamp;
-                if shell.playing != playing || counted || changed_spine {
+                if shell.playing != playing || counted {
                     shell.playing = playing;
                     cx.notify();
                 }
@@ -359,7 +345,6 @@ impl Shell {
             cx.on_focus_lost(window, Self::focus_lost),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
-        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bar_layer = Layer::new(Self::player_bar, Some(&player), cx);
@@ -369,13 +354,11 @@ impl Shell {
             state,
             player,
             playing,
-            album_spine_stamp: None,
             shown,
             art: Bleed::default(),
             about_open: false,
             docked,
-            expanded: workspace_layout.sidebar_default(docked),
-            workspace_layout,
+            expanded: docked,
             volume_open,
             panel: None,
             queue,
@@ -395,7 +378,9 @@ impl Shell {
             find,
             library_find,
             library_find_scope,
-            library_order: Default::default(),
+            library_order: crate::library_order::LibraryOrder::new(
+                crate::preferences::Preferences::get(cx).library_by_title,
+            ),
             library_return: None,
             system_dark,
             themed_by,
@@ -558,7 +543,7 @@ impl Shell {
     fn open(&mut self, place: Place, remember: bool, keep_library: bool, cx: &mut Context<Self>) {
         let key = place.key();
         self.library_return = None;
-        if remember && keep_library && self.local_library_view(cx) {
+        if remember && keep_library && self.filters_library(cx) {
             let state = self.state.read(cx);
             if let Some(owner) = Self::library_visit(state).owner {
                 self.library_return = Some(crate::library_return::LibraryReturn::new(
@@ -567,7 +552,6 @@ impl Shell {
                     key.clone(),
                     state.history.len(),
                     self.library_find.read(cx).text().to_owned(),
-                    self.library_order.by_title(),
                 ));
             }
         }
@@ -615,7 +599,6 @@ impl Shell {
             .map(|bookmark| bookmark.observe(&Self::library_visit(state)));
         if self.library_find_scope != library_scope {
             self.library_find_scope = library_scope;
-            self.library_order.set_by_title(false);
             self.library_find
                 .update(cx, |field, cx| field.set_text("", cx));
         }
@@ -626,7 +609,6 @@ impl Shell {
                     .take()
                     .filter(|_| library_scope.is_some())
                 {
-                    self.library_order.set_by_title(bookmark.by_title);
                     self.library_find
                         .update(cx, |field, cx| field.set_text(bookmark.query, cx));
                     self.sight.invalidate_measurements();
@@ -670,8 +652,10 @@ impl Shell {
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            let _ = state.load_more();
-            cx.notify();
+            // A page that cannot ask must not draw itself again to ask again.
+            if state.load_more().is_ok() || state.more_failed() {
+                cx.notify();
+            }
         });
     }
 
@@ -758,16 +742,8 @@ impl Shell {
                     let _ = state.show_library_section(section);
                 });
             }
-            Choice::LibraryOrder(section, owner, by_title) => {
-                if self.library_find_scope == Some((section, owner))
-                    && self.can_find_library(cx)
-                    && self.library_order.by_title() != by_title
-                {
-                    self.library_order.set_by_title(by_title);
-                    self.sight.invalidate_measurements();
-                    self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    cx.notify();
-                }
+            Choice::LibraryByTitle(by_title) => {
+                crate::preferences::Preferences::change(cx, |kept| kept.library_by_title = by_title)
             }
             Choice::ClearLibraryFind => {
                 if self.can_find_library(cx) {
@@ -900,20 +876,9 @@ impl Shell {
     }
 
     fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = crate::preferences::Preferences::get(cx).full_player_start;
-        self.enter_focused_full(start, window, cx);
-    }
-
-    fn enter_focused_full(
-        &mut self,
-        start: FullPlayerStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         if self.player.read(cx).song.is_none() {
             return self.say("Choose a song to start listening.".into(), cx);
         }
-        self.full.update(cx, |full, cx| full.select_view(start, cx));
         self.full_open = true;
         self.volume_open.update(cx, |open, _| *open = false);
         self.take_focus(window, cx);
@@ -1003,7 +968,6 @@ impl Shell {
         if action.available(self.state.read(cx), self.player.read(cx), cx) {
             match action {
                 quick_actions::Action::Key(key) => self.press(key, window, cx),
-                quick_actions::Action::Focus(start) => self.enter_focused_full(start, window, cx),
                 quick_actions::Action::Sleep(sleep) => {
                     quick_actions::set_sleep(sleep, &self.state, &self.player, cx)
                 }
@@ -1133,10 +1097,24 @@ impl Shell {
             && self.library_find_scope == Self::library_scope(self.state.read(cx))
     }
 
-    fn local_library_view(&self, cx: &gpui::App) -> bool {
-        self.can_find_library(cx)
-            && (self.library_order.by_title()
-                || !self.library_find.read(cx).text().trim().is_empty())
+    /// Only some of the Library section on screen is shown.
+    fn filters_library(&self, cx: &gpui::App) -> bool {
+        self.can_find_library(cx) && !self.library_find.read(cx).text().trim().is_empty()
+    }
+
+    /// The Library section on screen is by title, which takes all of it.
+    fn sorts_library(&self, cx: &gpui::App) -> bool {
+        self.can_find_library(cx) && crate::preferences::Preferences::get(cx).library_by_title
+    }
+
+    fn sort_library(&mut self, by_title: bool, cx: &mut Context<Self>) {
+        if self.library_order.set_by_title(by_title) {
+            self.sight.invalidate_measurements();
+            if self.can_find_library(cx) {
+                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            cx.notify();
+        }
     }
 
     /// The page on screen is a playlist, whose songs can be found and sorted.
@@ -1476,53 +1454,6 @@ impl Shell {
         .collect()
     }
 
-    /// A read-only map from canonical album rows and the last accepted progress.
-    /// This is also called on player samples, but only on an album page and it only
-    /// invalidates the page when the displayed ordinal or minute actually changes.
-    fn album_spine(&self, cx: &gpui::App) -> Option<goosic_shell_support::album_spine::AlbumSpine> {
-        let state = self.state.read(cx);
-        let place = Place::parse(&state.route)?;
-        if !matches!(
-            place,
-            Place::Entity {
-                entity: EntityReference::Album(_),
-                ..
-            }
-        ) {
-            return None;
-        }
-        let page = state.page.as_ref()?;
-        let player = self.player.read(cx);
-        let queue = state.queue();
-        let ids: Vec<_> = queue
-            .entries
-            .iter()
-            .map(|entry| {
-                state
-                    .queue_track(*entry)
-                    .map(|track| track.video_id.as_str())
-            })
-            .collect();
-        let album_queue = goosic_shell_support::album_spine::AlbumQueue {
-            snapshot: &queue,
-            video_ids: &ids,
-            route: &state.route,
-        };
-        let mut media = player.snapshot(cx);
-        // The normal seek thumb is optimistic. Only use accepted sample position here.
-        if let Some(progress) = player.progress.as_ref() {
-            media.current_time = progress.position;
-        }
-        let confirmed =
-            !(player.problem.is_some() || state.account_busy() || state.session_expired);
-        Some(goosic_shell_support::album_spine::project(
-            &page.tracks,
-            !page.truncated && state.next_cursor.is_none() && page.all_tracks_id.is_none(),
-            Some(&album_queue),
-            confirmed.then_some(&media),
-        ))
-    }
-
     /// The page, with what floats over its top.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
@@ -1766,12 +1697,10 @@ impl Shell {
             .song
             .as_ref()
             .map(|song| (song.video_id.as_str(), player.is_playing()));
-        let album_spine = self.album_spine(cx);
-        self.album_spine_stamp = album_spine.as_ref().map(|spine| spine.display_stamp());
         let library_tools = self
             .library_find_scope
             .filter(|_| self.can_find_library(cx))
-            .map(|(_, owner)| {
+            .map(|_| {
                 let cards = state
                     .page
                     .as_ref()
@@ -1780,7 +1709,7 @@ impl Shell {
                 page::LibraryTools {
                     field: &self.library_find,
                     query: self.library_find.read(cx).text(),
-                    owner,
+                    sorting: state.next_cursor.is_some() && !state.more_failed(),
                     sorted: self.library_order.positions(cards, |c| c.title.as_str()),
                 }
             });
@@ -1792,8 +1721,6 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: &rows,
-                album_spine: album_spine.as_ref(),
-                workspace_layout: self.workspace_layout,
                 sight: &self.sight,
                 taste: crate::dialog::taste_card::scope(state)
                     .filter(|_| state.signed_in() && place.is_liked_music() && !page.is_empty()),
@@ -1911,17 +1838,17 @@ impl Shell {
                 place.as_ref(),
                 insets,
                 width,
-                self.workspace_layout,
                 &choose,
             ),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
-                wants_more = !self.local_library_view(cx)
+                // By title, the first of them can be on the last page.
+                wants_more = (self.sorts_library(cx)
+                    || (!self.filters_library(cx) && left < LOAD_AHEAD))
                     && state.next_cursor.is_some()
                     && !state.loading_more()
                     && !state.refreshing()
-                    && !state.more_failed()
-                    && left < LOAD_AHEAD;
+                    && !state.more_failed();
                 page::loaded(showing, &choose, &page_theme)
             }
             None if failed => {
@@ -1964,7 +1891,11 @@ impl Shell {
                 &page_theme,
             )],
         });
-        if self.local_library_view(cx) && state.next_cursor.is_some() && !state.more_failed() {
+        if self.filters_library(cx)
+            && !self.sorts_library(cx)
+            && state.next_cursor.is_some()
+            && !state.more_failed()
+        {
             let busy = state.loading_more() || state.refreshing();
             let expected = self.library_find_scope;
             let cursor = state.next_cursor.clone();
@@ -1984,7 +1915,7 @@ impl Shell {
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             let state = shell.state.read(cx);
                             if shell.library_find_scope == expected
-                                && shell.local_library_view(cx)
+                                && shell.filters_library(cx)
                                 && !state.loading_more()
                                 && !state.refreshing()
                                 && state.next_cursor == cursor
@@ -2036,7 +1967,7 @@ impl Shell {
         if wants_more {
             cx.defer_in(window, |shell, _, cx| {
                 let state = shell.state.read(cx);
-                if !shell.local_library_view(cx)
+                if (shell.sorts_library(cx) || !shell.filters_library(cx))
                     && !state.loading_more()
                     && state.loading().is_none()
                 {
@@ -2444,18 +2375,7 @@ impl Render for Shell {
         }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
-        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
-        if workspace_layout != self.workspace_layout {
-            self.workspace_layout = workspace_layout;
-            self.docked = width >= Size::SIDEBAR_DOCKS_FROM;
-            self.expanded = workspace_layout.sidebar_default(self.docked);
-            // Preserve route, queue, panel and scroll handles. Only old measured
-            // card positions are stale when the density changes.
-            self.sight.invalidate_measurements();
-        } else {
-            (self.docked, self.expanded) =
-                after_resize(width, self.docked, self.expanded, workspace_layout);
-        }
+        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
         let form = match (self.docked, self.expanded) {
             (true, true) => Form::Docked,
             (false, true) => Form::Overlay,
@@ -2714,39 +2634,11 @@ mod tests {
     #[test]
     fn the_sidebar_choice_holds_until_the_window_crosses_the_docking_width() {
         // Widening past the breakpoint expands; narrowing past it returns to the rail.
-        assert_eq!(
-            after_resize(px(1008.), false, false, WorkspaceLayout::Standard),
-            (true, true)
-        );
-        assert_eq!(
-            after_resize(px(1007.), true, true, WorkspaceLayout::Standard),
-            (false, false)
-        );
+        assert_eq!(after_resize(px(1008.), false, false), (true, true));
+        assert_eq!(after_resize(px(1007.), true, true), (false, false));
         // On one side of it, a collapse and an open overlay are both kept.
-        assert_eq!(
-            after_resize(px(1300.), true, false, WorkspaceLayout::Standard),
-            (true, false)
-        );
-        assert_eq!(
-            after_resize(px(700.), false, true, WorkspaceLayout::Standard),
-            (false, true)
-        );
-    }
-
-    #[test]
-    fn compact_workspace_layout_defaults_to_the_rail_at_width_crossings() {
-        assert_eq!(
-            after_resize(px(1200.), false, true, WorkspaceLayout::Compact),
-            (true, false)
-        );
-        assert_eq!(
-            after_resize(px(800.), true, true, WorkspaceLayout::Compact),
-            (false, false)
-        );
-        assert_eq!(
-            after_resize(px(1300.), true, true, WorkspaceLayout::Compact),
-            (true, true)
-        );
+        assert_eq!(after_resize(px(1300.), true, false), (true, false));
+        assert_eq!(after_resize(px(700.), false, true), (false, true));
     }
 
     fn song(name: &str) -> CatalogItem {
@@ -2927,60 +2819,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn lyric_text_size_can_be_changed_from_settings_without_changing_playback(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::lyric_text_size::LyricTextSize;
-        use crate::preferences::Preferences;
-
-        let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
-        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        state.update(cx, |s, cx| {
-            s.play_page(false);
-            s.take_orders(); // Synthetic queue, no host playback.
-            cx.notify();
-        });
-        shell.update_in(cx, |s, window, cx| s.press(Shortcut::Settings, window, cx));
-        cx.simulate_accessibility_activation();
-        cx.run_until_parked();
-        let before = state.read_with(cx, |s, _| s.queue());
-        assert!(!before.entries.is_empty());
-        let focused_size = |cx: &mut VisualTestContext| {
-            cx.update(|win, _| {
-                let tree: serde_json::Value =
-                    serde_json::from_str(&win.debug_a11y_tree_json().unwrap()).unwrap();
-                tree["gpui_focus"]
-                    .as_str()
-                    .is_some_and(|key| tree["nodes"][key]["aria"]["label"] == "Lyrics text size")
-            })
-        };
-        for _ in 0..100 {
-            if focused_size(cx) {
-                break;
-            }
-            cx.simulate_keystrokes("tab");
-            cx.run_until_parked();
-        }
-        assert!(
-            focused_size(cx),
-            "the size control must be keyboard reachable"
-        );
-        for (key, size) in [
-            ("right", LyricTextSize::Large),
-            ("right", LyricTextSize::ExtraLarge),
-            ("left", LyricTextSize::Large),
-            ("left", LyricTextSize::Standard),
-        ] {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
-            cx.update(|_, cx| assert_eq!(Preferences::get(cx).lyric_text_size, size));
-            shell.read_with(cx, |s, _| assert_eq!(s.player, player));
-            state.read_with(cx, |s, _| assert_eq!(s.queue(), before));
-        }
-    }
-
-    #[gpui::test]
     fn empty_up_next_centers_in_both_the_floating_and_docked_inspector(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
         if shell.read_with(cx, |shell, cx| {
@@ -3012,100 +2850,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_layout_switch_preserves_route_queue_and_existing_player(cx: &mut TestAppContext) {
-        let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1300.), px(800.)));
-        cx.run_until_parked();
-        let (state, player) =
-            shell.read_with(cx, |shell, _| (shell.state.clone(), shell.player.clone()));
-        state.update(cx, |state, cx| {
-            state.play_page(false);
-            // Synthetic queue fixture: discard the play order rather than involving a web host.
-            state.take_orders();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let (route, queue) = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
-        assert!(!queue.entries.is_empty());
-        for preset in [WorkspaceLayout::Compact, WorkspaceLayout::Standard] {
-            cx.update(|_, cx| {
-                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
-            });
-            cx.run_until_parked();
-            shell.read_with(cx, |s, _| {
-                assert_eq!(s.workspace_layout, preset);
-                assert_eq!(s.expanded, preset == WorkspaceLayout::Standard);
-                assert_eq!(s.player, player);
-                assert_eq!(s.state, state);
-            });
-            state.read_with(cx, |s, _| {
-                assert_eq!(s.route, route);
-                assert_eq!(s.queue(), queue);
-            });
-        }
-        cx.simulate_resize(gpui::size(px(700.), px(680.)));
-        cx.run_until_parked();
-        shell.read_with(cx, |s, _| assert!(!s.docked && !s.expanded));
-    }
-
-    #[gpui::test]
-    fn workspace_layout_renders_distinct_density_and_keeps_the_card_accessible(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-        cx.simulate_accessibility_activation();
-        let state = shell.read_with(cx, |shell, _| shell.state.clone());
-        let title = "A long synthetic album title remains readable to a screen reader";
-        let mut album = song(title);
-        album.kind = CatalogItemKind::Album;
-        album.id = "MPREb_synthetic".into();
-        album.video_id = None;
-        let page = CatalogPage {
-            id: "home".into(),
-            title: "Home".into(),
-            shelves: vec![CatalogShelf {
-                id: "fixture".into(),
-                title: "Albums".into(),
-                items: vec![album],
-                layout: ShelfLayout::Cards,
-            }],
-            ..Default::default()
-        };
-        state.update(cx, |state, cx| {
-            state.route = Route::Home.raw_value().into();
-            state.page = Some(PageView::from_wire(&page));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        for (preset, expected) in [
-            (WorkspaceLayout::Standard, Size::CARD),
-            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
-        ] {
-            cx.update(|_, cx| {
-                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
-            });
-            cx.run_until_parked();
-            let bounds = cx
-                .debug_bounds("catalog-card")
-                .expect("the album card is rendered");
-            assert_eq!(bounds.size.width, expected);
-            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
-            assert!(
-                tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["aria"]["role"] == "ListItem" && node["aria"]["label"] == title
-                }),
-                "full title accessible in {preset:?}"
-            );
-        }
-        state.read_with(cx, |state, _| {
-            assert_eq!(state.route, Route::Home.raw_value())
-        });
-    }
-
-    #[gpui::test]
-    fn library_find_and_title_order_remap_cards_and_reset_on_scope_change(cx: &mut TestAppContext) {
+    fn library_find_resets_on_scope_change_and_the_order_is_kept(cx: &mut TestAppContext) {
         use goosic_gpui::state::Section;
         use goosic_gpui::web_host::protocol::{Engine, Event};
         use goosic_protocol::{AccountSummary, AccountsSnapshot};
@@ -3184,33 +2929,26 @@ mod tests {
             })
         };
         let set_title_order = |by_title: bool, cx: &mut VisualTestContext| {
-            let bounds = cx
-                .debug_bounds("library-order-picker")
-                .expect("Library sort control");
-            let fraction = if by_title { 0.75 } else { 0.25 };
-            cx.simulate_click(
-                gpui::point(
-                    bounds.origin.x + bounds.size.width * fraction,
-                    bounds.center().y,
-                ),
-                gpui::Modifiers::none(),
-            );
+            shell.update_in(cx, |shell, window, cx| {
+                shell.choose(Choice::LibraryByTitle(by_title), window, cx)
+            });
             cx.run_until_parked();
         };
         profile(111, cx);
         assert!(has("TextInput", "Find in Library", cx));
-        assert!(has("RadioButton", "Loaded titles A–Z", cx));
+        assert!(has("Button", "Sort: Library Order", cx));
         assert_eq!(position("Evening Water", cx), Some(2));
         set_title_order(true, cx);
         assert_eq!(position("Evening Water", cx), Some(1));
-        // A partial title view must not silently fetch more cards and move the item being read.
+        assert!(has("Button", "Sort: Title A–Z", cx));
+        // By title the first can be on the last page, so the rest is read without being asked for.
         state.update(cx, |s, cx| {
             s.next_cursor = Some("sort-only".into());
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(has("Button", "Load more items", cx));
-        assert!(!state.read_with(cx, |s, _| s.loading_more()));
+        assert!(has("Status", "Sorting your albums… 2 so far", cx));
+        assert!(!has("Button", "Load more items", cx));
         state.update(cx, |s, cx| {
             s.next_cursor = None;
             cx.notify();
@@ -3218,7 +2956,6 @@ mod tests {
         cx.run_until_parked();
         set_title_order(false, cx);
         assert_eq!(position("Evening Water", cx), Some(2));
-        set_title_order(true, cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.press(Shortcut::Find, window, cx)
         });
@@ -3251,26 +2988,18 @@ mod tests {
         cx.simulate_keystrokes("q u i e t");
         cx.run_until_parked();
         assert!(!has("ListItem", "Evening Water", cx));
-        profile(222, cx); // same route, different owner
-        assert_eq!(position("Evening Water", cx), Some(2));
-        // A queued click from the previous owner's picker cannot sort the new owner's Library.
-        shell.update_in(cx, |shell, window, cx| {
-            shell.choose(
-                Choice::LibraryOrder(Section::Albums, uuid::Uuid::from_u128(111), true),
-                window,
-                cx,
-            )
-        });
-        assert!(!shell.read_with(cx, |shell, _| shell.library_order.by_title()));
+        // The order is kept, for every section and every account on this device.
         set_title_order(true, cx);
+        profile(222, cx); // same route, different owner
+        assert_eq!(position("Evening Water", cx), Some(1));
         state.update(cx, |s, cx| {
             s.route = Place::Library(Section::Artists).key();
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!shell.read_with(cx, |shell, _| shell.library_order.by_title()));
         profile(222, cx);
-        set_title_order(true, cx);
+        assert_eq!(position("Evening Water", cx), Some(1));
+        cx.update(|_, cx| assert!(crate::preferences::Preferences::get(cx).library_by_title));
         assert!(has("ListItem", "Evening Water", cx));
         shell.read_with(cx, |shell, cx| {
             assert!(shell.library_find.read(cx).text().is_empty())
@@ -3358,23 +3087,17 @@ mod tests {
             shell.read_with(cx, |shell, cx| {
                 (
                     shell.library_find.read(cx).text().to_owned(),
-                    shell.library_order.by_title(),
                     shell.library_return.is_some(),
                 )
             })
         };
         let filter = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |shell, window, cx| {
-                shell.choose(
-                    Choice::LibraryOrder(Section::Albums, owner, true),
-                    window,
-                    cx,
-                );
                 shell.press(Shortcut::Find, window, cx);
             });
             cx.simulate_keystrokes("w a t e r");
             cx.run_until_parked();
-            assert_eq!(view(cx), ("water".into(), true, false));
+            assert_eq!(view(cx), ("water".into(), false));
         };
         let click_card = |cx: &mut VisualTestContext| {
             let at = cx
@@ -3384,7 +3107,7 @@ mod tests {
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
             assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), destination);
-            assert_eq!(view(cx), ("".into(), false, true));
+            assert_eq!(view(cx), ("".into(), true));
         };
         let back = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |shell, window, cx| {
@@ -3397,7 +3120,7 @@ mod tests {
         click_card(cx);
         assert_eq!(state.read_with(cx, |s, _| s.route.clone()), section);
         back(cx);
-        assert_eq!(view(cx), ("water".into(), true, false));
+        assert_eq!(view(cx), ("water".into(), false));
 
         let arrived_at_album = |cx: &mut VisualTestContext| {
             // Simulate exactly the state navigation would produce on a successful card
@@ -3433,9 +3156,9 @@ mod tests {
         click_card(cx);
         arrived_at_album(cx);
         back(cx);
-        assert!(view(cx).2, "await matching Back completion");
+        assert!(view(cx).1, "await matching Back completion");
         arrived_at_library(true, cx);
-        assert_eq!(view(cx), ("water".into(), true, false));
+        assert_eq!(view(cx), ("water".into(), false));
         let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
         assert!(tree.contains("1 match") && tree.contains("Evening Water"));
         assert!(!tree.contains("Quiet Morning"));
@@ -3448,7 +3171,7 @@ mod tests {
         });
         cx.run_until_parked();
         arrived_at_library(false, cx);
-        assert_eq!(view(cx), ("".into(), false, false));
+        assert_eq!(view(cx), ("".into(), false));
 
         filter(cx);
         click_card(cx);
@@ -3459,10 +3182,10 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!view(cx).2);
+        assert!(!view(cx).1);
         back(cx);
         arrived_at_library(true, cx);
-        assert_eq!(view(cx), ("".into(), false, false));
+        assert_eq!(view(cx), ("".into(), false));
     }
 
     #[gpui::test]
@@ -4182,18 +3905,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focused_full_player_is_idempotent_and_keeps_the_browsing_session(cx: &mut TestAppContext) {
+    fn the_full_player_opens_as_it_was_left_and_keeps_the_browsing_session(
+        cx: &mut TestAppContext,
+    ) {
         let (shell, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1280.), px(800.)));
         cx.simulate_accessibility_activation();
         let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        assert!(!shell.read_with(cx, |s, cx| {
-            quick_actions::Action::Focus(FullPlayerStart::Artwork).available(
-                s.state.read(cx),
-                s.player.read(cx),
-                cx,
-            )
-        }));
         state.update(cx, |s, cx| {
             s.enqueue(Track::from_catalog(&song("layout-fixture")).unwrap(), false);
             cx.notify();
@@ -4219,22 +3937,19 @@ mod tests {
             })
         };
 
-        // The general opening preference applies on entry, without touching the browsing pane.
-        cx.update(|_, cx| {
-            crate::preferences::Preferences::change(cx, |p| {
-                p.full_player_start = FullPlayerStart::Artwork
-            })
-        });
+        let toggle = |pane: Panel, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, _, cx| s.toggle_panel(pane, cx));
+            cx.run_until_parked();
+        };
+        // It opens with the words until it is left another way.
         shell.update_in(cx, |s, w, cx| s.enter_full(w, cx));
         assert!(shell.read_with(cx, |s, _| s.full_open));
+        assert!(pressed(cx, "full-lyrics"));
+        toggle(Panel::Lyrics, cx);
         assert!(!pressed(cx, "full-lyrics") && !pressed(cx, "full-queue"));
 
-        // Use the real Focus Artwork action and inspect the painted layout, not a
-        // model of its coordinates. The synthetic cover has the default square aspect.
-        cx.simulate_keystrokes("secondary-k");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("f o c u s space a r t w o r k enter");
-        cx.run_until_parked();
+        // The painted layout, not a model of its coordinates. The synthetic cover has the
+        // default square aspect.
         let mut pre_breakpoint = None;
         for (w, h) in [(552., 560.), (859., 1200.), (860., 1200.), (1280., 800.)] {
             cx.simulate_resize(gpui::size(px(w), px(h)));
@@ -4256,17 +3971,11 @@ mod tests {
             }
         }
 
-        // Both explicit activations select Lyrics. They do not close Full Player, toggle the
-        // pane back off, or overwrite the Artwork opening preference.
-        for _ in 0..2 {
-            cx.simulate_keystrokes("secondary-k");
-            cx.run_until_parked();
-            cx.simulate_keystrokes("f o c u s space l y r i c s enter");
-            assert!(pressed(cx, "full-lyrics"));
-            let cover = cx.debug_bounds("full-cover").expect("side-by-side cover");
-            let pane = cx.debug_bounds("full-listening-pane").expect("lyrics pane");
-            assert!(cover.right() < pane.left());
-        }
+        toggle(Panel::Lyrics, cx);
+        assert!(pressed(cx, "full-lyrics"));
+        let cover = cx.debug_bounds("full-cover").expect("side-by-side cover");
+        let pane = cx.debug_bounds("full-listening-pane").expect("lyrics pane");
+        assert!(cover.right() < pane.left());
         state.update(cx, |s, cx| {
             s.lyrics.words = goosic_gpui::state::Words::Missing;
             cx.notify();
@@ -4293,20 +4002,21 @@ mod tests {
             assert_eq!(s.panel, Some(Panel::UpNext));
             s.enter_full(w, cx);
         });
-        assert!(!pressed(cx, "full-lyrics"));
+        assert!(pressed(cx, "full-lyrics"));
 
-        // Default preserves a manually chosen pane on reopen (and never touches system fullscreen).
-        cx.update(|_, cx| {
-            crate::preferences::Preferences::change(cx, |p| {
-                p.full_player_start = FullPlayerStart::LastView
-            })
-        });
+        // A pane chosen by hand is there on reopening, and in the next session.
         shell.update_in(cx, |s, w, cx| {
             s.toggle_panel(Panel::UpNext, cx);
             s.leave_full(w, cx);
             s.enter_full(w, cx);
         });
         assert!(pressed(cx, "full-queue"));
+        cx.update(|_, cx| {
+            assert_eq!(
+                crate::preferences::Preferences::get(cx).full_player_pane,
+                crate::full_player::FullPane::UpNext
+            )
+        });
         shell.read_with(cx, |s, cx| {
             assert_eq!(s.state, state);
             assert_eq!(s.player, player);

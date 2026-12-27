@@ -7,7 +7,7 @@ use gpui::{Keystroke, OperatingSystem};
 pub(super) fn direct(action: Action, mac: bool) -> Option<&'static Keystroke> {
     match action {
         Action::Key(key) => direct_key(key, mac),
-        Action::Focus(_) | Action::Sleep(_) => None,
+        Action::Sleep(_) => None,
     }
 }
 
