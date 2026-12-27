@@ -48,6 +48,8 @@ pub(super) enum Asked {
     Membership,
     /// One of the two lists a Taste Card is filled from.
     Taste(Source),
+    /// One of the lists Quick Search looks through.
+    Shelf(Section),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,8 @@ pub struct Library {
     subscriptions: HashMap<String, bool>,
     /// Liked Music and what was played lately, only while a Taste Card is open.
     taste: [Heard; 2],
+    /// The library's albums and artists, once Quick Search has asked for them.
+    pub(super) shelves: HashMap<Section, Vec<Card>>,
     /// By the artist's id, for as long.
     pub(super) portraits: HashMap<String, Portrait>,
     pub(super) portrait_session: Option<uuid::Uuid>,
@@ -217,6 +221,9 @@ impl ShellState {
                 }
             }
             Asked::Taste(source) => self.library.taste[source as usize] = Heard::Failed,
+            Asked::Shelf(section) => {
+                self.library.shelves.remove(&section);
+            }
             Asked::Likes | Asked::Picture | Asked::Membership => {}
         }
     }
@@ -254,6 +261,11 @@ impl ShellState {
                 self.radio_answered(request, Some(page));
             }
             Some(Asked::Likes) => self.learn_likes(&page),
+            Some(Asked::Shelf(section)) => {
+                let page = one_grid(PageView::from_wire(&page));
+                let cards = page.shelves.into_iter().flat_map(|shelf| shelf.cards);
+                self.library.shelves.insert(section, cards.collect());
+            }
             Some(Asked::Taste(source)) => {
                 self.library.taste[source as usize] = Heard::Known(songs(&page));
             }

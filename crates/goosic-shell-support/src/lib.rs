@@ -24,6 +24,7 @@
 //! | [`queue`] | `QueueEditing.swift` | clear boundaries and revision-bound undo |
 //! | [`queue_engine`] | `Models.swift`, C# `ShellViewModel.Queue` and `PlaybackOrder` | the whole listening queue: launch, Next/Previous, natural ends, shuffle, repeat, radio, editing, Clear and Undo |
 //! | [`saved_queue`] | (new; the GTK shell's `playback.rs`) | the queue kept between launches: its format, which saved rows are trusted, how much is kept, whose it is |
+//! | [`quick_search`] | (new) | what Quick Search's words fit, and the sleep timer they ask for |
 //! | [`recent_searches`] | `ListRules.swift`, C# `ListRules` | which searches are kept and offered again |
 //! | [`player_text`] | `ListRules.swift`, C# `ListRules` | Up Next, song-count and sleep-timer copy |
 //! | [`lyrics`] | `Models.swift` | which line is current |
@@ -69,6 +70,7 @@ pub mod player_text;
 pub mod playlist_move;
 pub mod queue;
 pub mod queue_engine;
+pub mod quick_search;
 pub mod recent_searches;
 pub mod response;
 pub mod saved_queue;

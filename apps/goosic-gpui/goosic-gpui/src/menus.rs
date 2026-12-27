@@ -1440,7 +1440,7 @@ impl Menus {
         menu.item(
             item(
                 "quick-actions",
-                "Quick Actions…",
+                "Quick Search…",
                 Icon::Search,
                 panel(|| Choice::Shortcut(crate::shortcuts::Shortcut::QuickActions)),
             )
