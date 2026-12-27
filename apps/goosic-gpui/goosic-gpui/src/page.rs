@@ -105,6 +105,8 @@ pub struct Showing<'a> {
     pub workspace_layout: WorkspaceLayout,
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
+    /// Whose taste this page can be shared as, on Liked Music.
+    pub taste: Option<uuid::Uuid>,
     /// Whether the playlist is saved, or the artist subscribed to; nothing when neither can be.
     pub kept: Option<bool>,
     /// That is being changed.
@@ -790,6 +792,22 @@ fn categories(
         .into_any_element()
 }
 
+/// Opens the card made from the listener's likes and recent songs, already filled.
+pub fn share_taste(owner: uuid::Uuid, choose: &OnChoose) -> impl IntoElement {
+    let choose = choose.clone();
+    let share = Button::new("share-taste", "Share my taste")
+        .icon(Icon::Picture)
+        .style(ButtonStyle::Glass)
+        .on_click(move |_, window, cx| {
+            let ask = crate::dialog::Ask::TasteCard(owner);
+            choose(Choice::Ask(ask), window, cx)
+        });
+    div()
+        .flex_none()
+        .debug_selector(|| "share-taste".into())
+        .child(share)
+}
+
 fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
     let choose = choose.clone();
     let menu = match showing.place {
@@ -993,6 +1011,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
                 .disabled(showing.busy)
                 .on_click(move |_, window, cx| save(Choice::Save(!saved), window, cx))
         }))
+        .children(showing.taste.map(|owner| share_taste(owner, choose)))
         .child(page_more(showing, choose));
 
     let words = div()
@@ -1839,6 +1858,7 @@ mod tests {
                 album_spine: None,
                 workspace_layout: WorkspaceLayout::Standard,
                 sight: &sight,
+                taste: None,
                 kept: Some(false),
                 busy: false,
                 library_tools: None,

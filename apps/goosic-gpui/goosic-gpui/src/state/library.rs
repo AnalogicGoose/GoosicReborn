@@ -119,7 +119,7 @@ pub struct Library {
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,
     /// Liked Music and what was played lately, only while a Taste Card is open.
-    taste: [Heard; 2],
+    pub taste: [Heard; 2],
     /// The library's albums and artists, once Quick Search has asked for them.
     pub(super) shelves: HashMap<Section, Vec<Card>>,
     /// By the artist's id, for as long.
