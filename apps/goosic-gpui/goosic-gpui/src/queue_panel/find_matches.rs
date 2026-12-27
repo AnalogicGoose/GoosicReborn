@@ -1,10 +1,12 @@
-//! A local cursor over queue entries, not a new queue and never a playback command.
+//! A local query/revision cache and the view's status text. Matching and cursor rules
+//! belong to the shared queue contract; only interaction scheduling stays here.
+use goosic_shell_support::queue::FindCursor;
+
 #[derive(Default)]
 pub(super) struct Matches {
     query: String,
     revision: Option<u64>,
-    rows: Vec<(usize, u64)>,
-    selected: usize,
+    cursor: FindCursor,
 }
 
 impl Matches {
@@ -18,68 +20,37 @@ impl Matches {
         if self.query == query && self.revision == Some(revision) {
             return false;
         }
-        let previous = if self.query == query {
-            self.current()
-        } else {
-            None
-        };
+        self.cursor.rebuild(query, self.query == query, rows);
         self.query = query.to_owned();
         self.revision = Some(revision);
-        self.rows.clear();
-        let lower = query.to_lowercase();
-        let words: Vec<_> = lower.split_whitespace().collect();
-        if !words.is_empty() {
-            self.rows
-                .extend(rows.filter_map(|(index, entry, title, artist)| {
-                    let (title, artist) = (title.to_lowercase(), artist.to_lowercase());
-                    words
-                        .iter()
-                        .all(|word| title.contains(word) || artist.contains(word))
-                        .then_some((index, entry))
-                }));
-        }
-        // A move keeps the same occurrence of a repeated song selected. A removal
-        // picks the next surviving result from its old position, wrapping to the start.
-        self.selected = previous
-            .and_then(|(index, entry)| {
-                self.rows
-                    .iter()
-                    .position(|&(_, candidate)| candidate == entry)
-                    .or_else(|| self.rows.iter().position(|&(later, _)| later >= index))
-            })
-            .unwrap_or(0);
         true
     }
 
     pub(super) fn current(&self) -> Option<(usize, u64)> {
-        self.rows.get(self.selected).copied()
+        self.cursor.current()
     }
 
     pub(super) fn count(&self) -> usize {
-        self.rows.len()
+        self.cursor.count()
     }
 
     pub(super) fn step(&mut self, forward: bool) {
-        if !self.rows.is_empty() {
-            self.selected = if forward {
-                (self.selected + 1) % self.rows.len()
-            } else if self.selected == 0 {
-                self.rows.len() - 1
-            } else {
-                self.selected - 1
-            };
-        }
+        self.cursor.step(forward);
     }
 
     pub(super) fn status(&self) -> String {
         if self.query.trim().is_empty() {
             "Find a song by title or artist".to_string()
-        } else if self.rows.is_empty() {
+        } else if self.count() == 0 {
             "No matches".to_string()
-        } else if self.rows.len() == 1 {
+        } else if self.count() == 1 {
             "1 match".to_string()
         } else {
-            format!("{} of {} matches", self.selected + 1, self.rows.len())
+            format!(
+                "{} of {} matches",
+                self.cursor.ordinal().unwrap_or(1),
+                self.count()
+            )
         }
     }
 }
