@@ -788,9 +788,8 @@ impl Shell {
                 self.session
                     .update(cx, |session, cx| session.open_mini(Some(anchor), cx));
             }
-            Choice::ListeningRoom => self
-                .session
-                .update(cx, |session, cx| session.open_listening_room(cx)),
+            // Asked only in the mini player's window, which answers it.
+            Choice::MiniForm(_) => {}
             Choice::ShowMain => {}
             Choice::Settings => {
                 self.leave_full(window, cx);

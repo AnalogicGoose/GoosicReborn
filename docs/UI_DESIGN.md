@@ -116,7 +116,7 @@ Existing platform deviations belong in the audit rather than becoming silent new
 | Main player art / glyph hit canvas | 34 art; 30–34 control canvas | Compact visuals with usable native hit targets |
 | Search field maximum width | 620 | Centered pill with adequate space for a query |
 | Default macOS window minimum | 920 by 680 | A platform baseline, not a cross-platform minimum |
-| Mini player | 320 by 154 at rest; 280 to 480 wide on macOS; at least 360 tall with Lyrics or Up Next | Music's mini player: a card that grows downward for a pane |
+| Mini player | 320 by 154 at rest; 280 to 480 wide on macOS; at least 360 tall with Lyrics or Up Next. In GPUI its shape follows its size | Music's mini player: a card that grows downward for a pane |
 
 Use platform accessibility sizing when it requires more space. Do not shrink text, hit targets
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
@@ -621,22 +621,20 @@ platform. A drag stays smooth under the pointer: the knob follows the hand, the 
 at a bounded rate, and the player's own report of its volume never pulls the knob back while it
 is held.
 
-## Listening Room (GPUI)
+## One player outside the main window (GPUI)
 
-Open **Player → More → Listening Room** to put the current artwork and track on another
-display while keeping the main window for browsing. Move or maximize the regular window;
-opening it again focuses the same one. Previous, Play/Pause and Next request actions from the
-existing player and queue. Closing the room never stops playback. Native close, fullscreen
-and keyboard-focusable controls remain available; the main window keeps its usual quit/tray rules. A short,
-wide room puts the artwork beside the title and transport instead of shrinking it above the buttons.
-Narrower and taller rooms keep the centered stack.
+The mini player is one window whose shape follows its size, so nobody has to know the name of a
+mode or look for its switch. Drag a corner: under 240 tall it is the small card, above that it is
+the cover, and from 860 by 480 it is the cover beside the lyrics, which is the full player in this
+window and what to put on a second screen. The changes happen while the corner moves and never
+touch playback. A pane opened under the card or the cover does not change which of them it is.
 
-Show a recording only after a sample is accepted for the current account and playback lease.
-Hide artwork, artist and controls during ads, rejected or unconfirmed playback, or an unknown
-profile. A different profile never takes over an open room automatically: open it again from
-More to show that profile. A click rendered for an earlier recording or profile does nothing.
-There is no clock, animation, polling loop, private library browser, wake lock, cast session,
-or extra playback owner. Use the system accessibility settings and preserve rectangular artwork.
+It opens at the size it was left, without the pane, and never larger than the screen has room
+for. Until someone sizes it, it opens as the 320-point cover. More offers **Small Card**, **Large
+Cover** and **Cover and Lyrics** for the keyboard and for anyone who would rather not drag; the
+last opens the window again in the middle of the screen, because grown from a corner part of it
+would be off. The large shape has two buttons in its corner, one that fills the screen and one
+that goes back to the cover. There is no separate Listening Room.
 
 ## Lyrics, queue, full player and mini player
 
@@ -1138,9 +1136,9 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
   and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
   desktop that frames the window itself keeps its own buttons.
-- **Mini player, large artwork:** how the mini player opens, until Hide Large Artwork in its menu
-  brings back the 320 by 154 card. The choice is kept, and Show Large Artwork undoes it. At rest the
-  window is the cover alone, 320 by 320. Pointing at it melts the cover's foot out of focus under
+- **Mini player, large artwork:** how the mini player first opens, and what it is between the
+  card and the full player's shape; see "One player outside the main window". At rest the
+  window is the cover alone, 320 by 320 until it is sized. Pointing at it melts the cover's foot out of focus under
   the title, timeline and transport, and Goosic's moving artwork colours come up over it, as in the
   full player. The melted parts are held to a light of 112 of 255, whatever the cover, so white
   words and buttons can be read on them. Lyrics and Up Next open under the cover, on the same

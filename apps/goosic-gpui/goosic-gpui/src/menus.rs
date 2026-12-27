@@ -25,9 +25,9 @@ use gpui::{
 };
 
 use crate::dialog::Ask;
+use crate::mini_player::Form;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
-use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 
 /// Where a song was pressed, for what only makes sense there.
@@ -1423,19 +1423,20 @@ impl Menus {
             ))
             .item(MenuItem::separator());
         if self.mini {
-            let large = Preferences::get(cx).mini_large_artwork;
-            menu = menu.item(item(
-                "large-artwork",
-                if large {
-                    "Hide Large Artwork"
-                } else {
-                    "Show Large Artwork"
-                },
-                Icon::Albums,
-                Rc::new(move |_, cx| {
-                    Preferences::change(cx, |kept| kept.mini_large_artwork = !large)
-                }),
-            ));
+            // Dragging a corner does the same; these are for the keyboard.
+            for (id, label, icon, form) in [
+                ("mini-card", "Small Card", Icon::MiniPlayer, Form::Card),
+                ("mini-cover", "Large Cover", Icon::Albums, Form::Cover),
+                ("mini-room", "Cover and Lyrics", Icon::Lyrics, Form::Room),
+            ] {
+                menu = menu.item(item(
+                    id,
+                    label,
+                    icon,
+                    chooses(&self.choose, move || Choice::MiniForm(form)),
+                ));
+            }
+            menu = menu.item(MenuItem::separator());
         }
         menu.item(
             item(
@@ -1458,18 +1459,14 @@ impl Menus {
             Icon::Queue,
             panel(|| Choice::UpNext),
         ))
-        .item(item(
-            "mini-player",
-            "Mini Player",
-            Icon::MiniPlayer,
-            panel(|| Choice::MiniPlayer),
-        ))
-        .item(item(
-            "listening-room",
-            "Listening Room",
-            Icon::FullPlayer,
-            panel(|| Choice::ListeningRoom),
-        ))
+        .when(!self.mini, |menu| {
+            menu.item(item(
+                "mini-player",
+                "Mini Player",
+                Icon::MiniPlayer,
+                panel(|| Choice::MiniPlayer),
+            ))
+        })
         .item(item(
             "full-player",
             "Full-Screen Player",

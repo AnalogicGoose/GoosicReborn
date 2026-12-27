@@ -23,8 +23,7 @@ use gpui::{
 use goosic_gpui_kit::{tokens, Size, Space};
 
 use crate::discord::Presence;
-use crate::listening_room::ListeningRoom;
-use crate::mini_player::MiniPlayer;
+use crate::mini_player::{Form, MiniPlayer};
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 use crate::preferences::Preferences;
@@ -72,8 +71,6 @@ pub struct Session {
     asked_of_main: Option<Asked>,
     mini: Option<WindowHandle<MiniPlayer>>,
     mini_opening: bool,
-    listening_room: Option<WindowHandle<ListeningRoom>>,
-    listening_room_opening: bool,
     last_bounds: Option<WindowBounds>,
     quitting: bool,
     demo_started: bool,
@@ -215,8 +212,6 @@ impl Session {
                 asked_of_main: None,
                 mini: None,
                 mini_opening: false,
-                listening_room: None,
-                listening_room_opening: false,
                 last_bounds: None,
                 quitting: false,
                 demo_started: false,
@@ -270,12 +265,6 @@ impl Session {
     }
 
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
-        if self
-            .listening_room
-            .is_some_and(|room| room.window_id() == closed)
-        {
-            self.listening_room = None;
-        }
         if self.mini.is_some_and(|mini| mini.window_id() == closed) {
             self.mini = None;
         }
@@ -428,8 +417,13 @@ impl Session {
             let _ = session.update(cx, |session, cx| session.choose_from_mini(choice, cx));
         });
 
-        let mini_size = crate::mini_player::opening_size(Preferences::get(cx).mini_large_artwork);
-        let bounds = if let Some(area) = anchor {
+        let kept = Preferences::get(cx);
+        let screen = cx.primary_display().map(|display| display.bounds().size);
+        let mini_size =
+            crate::mini_player::opening_size(kept.mini_size, kept.mini_large_artwork, screen);
+        // A large one beside the main window's corner would hang over the edge of the screen.
+        let small = Form::of(mini_size, false) != Form::Room;
+        let bounds = if let Some(area) = anchor.filter(|_| small) {
             let at = gpui::point(
                 area.right() - mini_size.width - Space::XL,
                 area.top() + Space::XL * 2.,
@@ -460,61 +454,37 @@ impl Session {
         .detach();
     }
 
-    /// A normal movable window, never an independent player. No monitor selection or
-    /// forced fullscreen until the native multi-monitor behaviour has been verified.
-    pub fn open_listening_room(&mut self, cx: &mut Context<Self>) {
-        let scope = self.state.read(cx).inbox_profile();
-        if let Some(room) = self.listening_room {
-            if room
-                .update(cx, |room, window, cx| {
-                    // Opening again is an explicit choice to show this confirmed profile.
-                    room.present(scope, cx);
-                    window.activate_window();
-                })
-                .is_ok()
-            {
-                return;
-            }
-            self.listening_room = None;
-        }
-        if std::mem::replace(&mut self.listening_room_opening, true) {
+    /// Gives the mini player the usual size of `form`. Not a method, because a window that closes
+    /// tells the session at once, and it could not listen while it was being updated.
+    fn shape_mini(session: &Entity<Self>, form: Form, cx: &mut App) {
+        let Some(mini) = session.read(cx).mini else {
+            return;
+        };
+        if form != Form::Room {
+            let _ = mini.update(cx, |mini, window, cx| mini.take_form(form, window, cx));
             return;
         }
-        let (state, player) = (self.state.clone(), self.player.clone());
-        let bounds = Bounds::centered(None, size(px(720.), px(560.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Goosic Listening Room".into()),
-                ..Default::default()
-            }),
-            app_id: Some(APP_ID.into()),
-            window_min_size: Some(size(px(360.), px(360.))),
-            ..Default::default()
-        };
-        let opening = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| ListeningRoom::new(state, player, scope, window, cx))
+        // Opened again in the middle of the screen: grown from a corner, part of it would be off.
+        let size = form.size();
+        Preferences::change(cx, |kept| {
+            kept.mini_size = Some((size.width.into(), size.height.into()))
         });
-        cx.spawn(async move |this, cx| {
-            let opened = opening.await;
-            let _ = this.update(cx, |session, cx| {
-                session.listening_room_opening = false;
-                match opened {
-                    Ok(room) => session.listening_room = Some(room),
-                    Err(error) => {
-                        log::warn!("the listening room did not open: {error}");
-                        cx.emit(Notice("The listening room didn't open.".into()));
-                    }
-                }
-            });
-        })
-        .detach();
+        if mini
+            .update(cx, |_, window, _| window.remove_window())
+            .is_ok()
+        {
+            session.update(cx, |session, cx| session.open_mini(None, cx));
+        }
     }
 
     fn choose_from_mini(&mut self, choice: Choice, cx: &mut Context<Self>) {
         match choice {
             Choice::ShowMain => self.open_or_focus_main(cx),
-            Choice::ListeningRoom => self.open_listening_room(cx),
+            // Later, because the window that asked is busy with the press that asked.
+            Choice::MiniForm(form) => {
+                let session = cx.entity();
+                cx.defer(move |cx| Self::shape_mini(&session, form, cx));
+            }
             #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.quit(cx),
             Choice::Shortcut(pressed) => {
@@ -913,7 +883,10 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
         // and on Wayland pressing the mini player's button again cannot bring it to the front.
         app_id: Some(APP_ID.into()),
         window_decorations: Some(gpui::WindowDecorations::Client),
-        window_min_size: Some(gpui::size(px(280.), Size::MINI_PLAYER_HEIGHT)),
+        window_min_size: Some(gpui::size(
+            crate::mini_player::LEAST_WIDTH,
+            Size::MINI_PLAYER_HEIGHT,
+        )),
         kind: WindowKind::Floating,
         // Its band moves it (`frame::drag_band`). AppKit would hold back every press on the controls
         // beside the window buttons, and take one that slipped, or the volume's slider, for a drag
@@ -1159,115 +1132,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn player_more_opens_the_room_as_a_separate_window(cx: &mut TestAppContext) {
-        use goosic_gpui::web_host::protocol::{Engine, Event};
-        use goosic_protocol::AccountsSnapshot;
+    fn asked_for_the_lyrics_the_mini_player_opens_again_larger(cx: &mut TestAppContext) {
         let session = start(cx);
-        let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        state.update(cx, |s, cx| {
-            s.accounts = Some(AccountsSnapshot::default());
-            s.accounts_failed = false;
-            s.hear(Event::Ready {
-                engine: Engine::WKWebView,
-            });
-            cx.notify();
-        });
-        let mut track = song("listening-room-layout-fixture");
-        track.title = "A Long Title for a Short Window".into();
-        track.artist = "Synthetic Artist".into();
-        player.update(cx, |p, cx| {
-            p.problem = None;
-            p.show(Some(&track), cx);
-            p.accept(1, Progress::at("playing", 1.), cx);
-        });
-        let held = session.clone();
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(held, window, cx));
-        shell.update_in(cx, |shell, window, cx| {
-            shell.choose(
-                Choice::Menu(
-                    crate::menus::Kind::Player,
-                    gpui::point(px(20.), px(20.)),
-                    false,
-                ),
-                window,
-                cx,
-            );
+        session.update(cx, |session, cx| session.open_mini(None, cx));
+        cx.run_until_parked();
+        let mini = |cx: &mut TestAppContext| session.read_with(cx, |s, _| s.mini).unwrap();
+        let before = mini(cx);
+        // Closing the first window tells the session, which must not be busy asking for it.
+        session.update(cx, |session, cx| {
+            session.choose_from_mini(Choice::MiniForm(Form::Room), cx)
         });
         cx.run_until_parked();
-        // Keep the familiar Full-Screen Player at the end of the menu. The
-        // new companion is its neighbor, reachable entirely from the keyboard.
-        cx.simulate_keystrokes("up up");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        let room = session.read_with(cx, |s, cx| {
-            assert_eq!(cx.windows().len(), 2, "browsing window remains open");
-            s.listening_room.expect("the menu opened the companion")
-        });
-        let mut display = VisualTestContext::from_window(room.into(), cx);
-        // Read the rendered view's actual layout boxes, not a parallel geometry model.
-        for (width, height, beside) in
-            [(360., 360., false), (720., 560., false), (900., 360., true)]
-        {
-            display.simulate_resize(gpui::size(px(width), px(height)));
-            display.run_until_parked();
-            let art = display.debug_bounds("room-artwork").expect("visible cover");
-            let words = display.debug_bounds("room-recording").expect("recording");
-            let buttons = display.debug_bounds("room-transport").expect("transport");
-            assert_eq!(art.size.width, art.size.height);
-            assert!(art.left() >= px(0.) && art.top() >= px(0.));
-            assert!(buttons.bottom() <= px(height) && buttons.right() <= px(width));
-            assert!(buttons.size.height >= px(44.) && buttons.size.width >= px(132.));
-            assert!(buttons.top() >= words.bottom());
-            if beside {
-                assert!(
-                    art.size.width >= px(240.),
-                    "use the space beside the recording"
-                );
-                assert!(words.left() >= art.right());
-            } else {
-                assert!(words.top() >= art.bottom(), "keep the centered stack");
-            }
-        }
-        // No stale cover or transport should remain in the split layout during an ad.
-        let mut ad = Progress::at("playing", 2.);
-        ad.advertisement = true;
-        player.update(cx, |p, cx| p.accept(2, ad, cx));
-        display.run_until_parked();
-        assert!(display.debug_bounds("room-artwork").is_none());
-        assert!(display.debug_bounds("room-transport").is_none());
-    }
-
-    #[gpui::test]
-    fn listening_room_reuses_session_and_only_opens_one_window(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
-        let session = start(cx);
-        let (state, player) = session.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        session.update(cx, |s, cx| {
-            s.open_listening_room(cx);
-            s.open_listening_room(cx);
-        });
-        cx.run_until_parked();
-        let room = session.read_with(cx, |s, cx| {
-            assert_eq!(cx.windows().len(), 1);
-            assert_eq!(s.state, state);
-            assert_eq!(s.player, player);
-            s.listening_room.expect("the room")
-        });
-        session.update(cx, |s, cx| s.open_listening_room(cx));
-        cx.run_until_parked();
-        session.read_with(cx, |s, cx| {
-            assert_eq!(s.listening_room, Some(room));
-            assert_eq!(cx.windows().len(), 1);
-        });
-        room.update(cx, |_, window, _| window.remove_window())
+        let after = mini(cx);
+        assert_ne!(before.window_id(), after.window_id());
+        let size = after
+            .update(cx, |_, window, _| window.viewport_size())
             .unwrap();
-        cx.run_until_parked();
-        session.read_with(cx, |s, cx| {
-            assert!(s.listening_room.is_none());
-            assert!(cx.windows().is_empty());
-            assert_eq!(s.player, player);
-            assert_eq!(s.state, state);
-        });
+        assert_eq!(Form::of(size, false), Form::Room);
     }
 
     #[gpui::test]
