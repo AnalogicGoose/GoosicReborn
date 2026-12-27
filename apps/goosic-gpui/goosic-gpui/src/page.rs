@@ -9,7 +9,7 @@ use goosic_gpui::state::{Place, Section};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
 use goosic_gpui_kit::motion::arrive;
 use goosic_gpui_kit::sight::{span, Built};
-use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE};
+use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE, TAB_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
     Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
@@ -779,7 +779,8 @@ fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> i
         )
 }
 
-/// The library's four lists, and a new playlist in the first of them.
+/// The library's four lists, and a new playlist in the first of them. It is drawn while a list is
+/// on its way as well as once it has come, so the picker stays put and its lift can slide.
 fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
     let (pick, new) = (choose.clone(), choose.clone());
     let selected = Section::ALL.iter().position(|one| *one == section);
@@ -803,13 +804,12 @@ fn sections_bar(section: Section, choose: &OnChoose) -> impl IntoElement {
             ),
         )
         .when(section == Section::Playlists, |bar| {
-            bar.child(
-                Button::new("new-playlist", "New Playlist…")
-                    .icon(Icon::Plus)
-                    .on_click(move |_, window, cx| {
-                        new(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
-                    }),
-            )
+            let button = Button::new("new-playlist", "New Playlist…")
+                .icon(Icon::Plus)
+                .on_click(move |_, window, cx| {
+                    new(Choice::Ask(Ask::NewPlaylist(None, None)), window, cx)
+                });
+            bar.child(arrive("new-playlist-arrives", px(0.), button).as_tab())
         })
 }
 
@@ -1397,7 +1397,10 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             })
             .children(shelf.filter(|_| count > 0).map(|shelf| {
                 let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
-                arrive("library-grid", ARRIVAL_ITEM_RISE, grid)
+                // The four lists share the page, so what their cards keep is told apart here.
+                div()
+                    .id(("library-list", *section as u64))
+                    .child(arrive("library-grid", TAB_RISE, grid).as_tab())
             }))
             .when(!filtering && !showing.has_more && count == 0, |body| {
                 body.child(message(
@@ -1546,6 +1549,7 @@ pub fn loading(
     insets: Insets,
     width: Pixels,
     workspace_layout: WorkspaceLayout,
+    choose: &OnChoose,
 ) -> Vec<AnyElement> {
     let entity = match place {
         Some(Place::Entity { entity, .. }) => Some(entity),
@@ -1614,37 +1618,26 @@ pub fn loading(
                 .into_any_element()]
         }
         None if matches!(place, Some(Place::Search { .. })) => vec![list(9)],
-        None if matches!(place, Some(Place::Library(_))) => vec![div()
-            .pl(insets.left)
-            .pr(insets.right)
-            .flex()
-            .flex_col()
-            .gap(Space::XL)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(Space::M)
-                    .min_h(Size::CONTROL_HEIGHT)
-                    .child(Skeleton::text(px(260.)).id("loading-library-selector"))
-                    .when(
-                        matches!(place, Some(Place::Library(Section::Playlists))),
-                        |bar| bar.child(Skeleton::text(px(90.)).id("loading-new-playlist")),
-                    ),
-            )
-            .child(grid_placeholder())
-            .into_any_element()],
-        _ => (0..3)
-            .map(|i| {
-                div()
-                    .pl(insets.left)
-                    .overflow_hidden()
-                    .child(Skeleton::shelf(8).id(("loading", i as u64)))
-                    .into_any_element()
-            })
-            .collect(),
+        _ => match place {
+            Some(Place::Library(section)) => vec![div()
+                .pl(insets.left)
+                .pr(insets.right)
+                .flex()
+                .flex_col()
+                .gap(Space::XL)
+                .child(sections_bar(*section, choose))
+                .child(grid_placeholder())
+                .into_any_element()],
+            _ => (0..3)
+                .map(|i| {
+                    div()
+                        .pl(insets.left)
+                        .overflow_hidden()
+                        .child(Skeleton::shelf(8).id(("loading", i as u64)))
+                        .into_any_element()
+                })
+                .collect(),
+        },
     }
 }
 

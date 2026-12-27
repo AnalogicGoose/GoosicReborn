@@ -942,7 +942,11 @@ and system/app reduced motion and Efficiency mode disable added transitions.
 
 The 03:15:05 recording is the corrected motion authority, inspected as 71 uncropped frames at
 30 fps. The selected sidebar indicator stretches toward the destination, then its trailing
-edge catches up and contracts; it is not a fixed-height line translating between tabs. The
+edge catches up and contracts; it is not a fixed-height line translating between tabs. A
+segmented picker is different: its lift slides to the chosen segment in one piece on a short,
+lightly sprung curve (340 ms), as the Mac's own picker does, and the words brighten with it. The
+library's lists change under that picker without a page entrance: the new list starts at 35%
+opacity, never from nothing, and settles over 280 ms with a 10-point rise. The
 observed transition occupies about 0.47–0.80 seconds. The page title remains stationary while
 section headings and individual content items rise and become visible, with smaller starting
 offsets for headings than for cards and rows. The content entrance occupies roughly
