@@ -44,6 +44,8 @@ pub(super) enum Asked {
     Change(Change, String),
     /// The account's own picture.
     Picture,
+    /// Whether the account has Premium.
+    Membership,
     /// One of the two lists a Taste Card is filled from.
     Taste(Source),
 }
@@ -109,6 +111,8 @@ pub enum Playlists {
 pub struct Library {
     pub playlists: Vec<OwnPlaylist>,
     pub playlists_are: Playlists,
+    /// Whether the account has Premium; nothing until its page has said so clearly.
+    pub premium: Option<bool>,
     ratings: HashMap<String, Rating>,
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,
@@ -135,6 +139,9 @@ impl ShellState {
             self.load_user_playlists();
             self.read(liked_music(), None, Asked::Likes);
             self.ask_host(Asked::Picture, |request_id| Command::Picture { request_id });
+            self.ask_host(Asked::Membership, |request_id| Command::Membership {
+                request_id,
+            });
         }
     }
 
@@ -210,7 +217,7 @@ impl ShellState {
                 }
             }
             Asked::Taste(source) => self.library.taste[source as usize] = Heard::Failed,
-            Asked::Likes | Asked::Picture => {}
+            Asked::Likes | Asked::Picture | Asked::Membership => {}
         }
     }
 
@@ -259,6 +266,12 @@ impl ShellState {
         let asked = self.asked.remove(&request);
         if let (Some(Asked::Picture), Some(picture)) = (asked, picture) {
             self.keep_picture(picture);
+        }
+    }
+
+    pub(super) fn personal_membership(&mut self, request: NonZeroU64, premium: Option<bool>) {
+        if let Some(Asked::Membership) = self.asked.remove(&request) {
+            self.library.premium = premium;
         }
     }
 

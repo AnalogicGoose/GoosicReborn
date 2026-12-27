@@ -996,5 +996,15 @@ const GoosicPersonalCatalog = (() => {
     return JSON.stringify(parseRadio(await innertubePost("next", body), seedVideoId));
   }
 
-  return { browse, mutate, radio, parseRadio };
+  // What the page and its guide say about Premium, unjudged: the host's rule decides. `null`
+  // is "did not say". The upgrade entry counts as absent only in a guide that loaded.
+  async function membership() {
+    const flag = cfg("IS_SUBSCRIBER");
+    const guide = JSON.stringify(await innertubePost("guide", {}));
+    const upsell = guide.includes('"browseId":"SPunlimited"') ? true
+      : guide.includes('"browseId":"FEmusic_library_landing"') ? false : null;
+    return JSON.stringify({ subscriber: typeof flag === "boolean" ? flag : null, upsell });
+  }
+
+  return { browse, mutate, radio, parseRadio, membership };
 })();
