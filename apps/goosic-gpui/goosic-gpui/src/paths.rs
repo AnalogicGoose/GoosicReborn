@@ -48,23 +48,46 @@ pub fn web_host() -> OsString {
 
 /// The folder the service keeps its settings in, by the same rule (`SettingsStore::default_path`).
 pub fn settings_folder() -> Option<PathBuf> {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let home = || folder_from("HOME");
     let base = if cfg!(target_os = "macos") {
         home()?.join("Library/Application Support")
     } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(PathBuf::from)?
+        folder_from("APPDATA")?
     } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| Some(home()?.join(".config")))?
+        folder_from("XDG_CONFIG_HOME").or_else(|| Some(home()?.join(".config")))?
     };
     Some(base.join("goosic"))
+}
+
+/// A folder the environment names, or `None` when the variable is unset, empty or relative. The XDG
+/// base directory rules say to ignore such a value, and a relative one would put files in whatever
+/// folder the program was started from. `goosic-service` reads its folders the same way.
+pub fn folder_from(variable: &str) -> Option<PathBuf> {
+    absolute(std::env::var_os(variable))
+}
+
+fn absolute(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 /// Where the log is written: the system's own place for one, or beside the settings.
 pub fn log_folder() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Goosic"));
+        return Some(folder_from("HOME")?.join("Library/Logs/Goosic"));
     }
     Some(settings_folder()?.join("logs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_or_relative_folder_in_the_environment_is_ignored() {
+        assert_eq!(absolute(None), None);
+        assert_eq!(absolute(Some("".into())), None);
+        assert_eq!(absolute(Some("config".into())), None);
+        let folder = std::env::temp_dir();
+        assert_eq!(absolute(Some(folder.clone().into())), Some(folder));
+    }
 }

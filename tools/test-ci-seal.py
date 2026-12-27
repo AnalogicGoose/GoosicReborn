@@ -16,7 +16,9 @@ SPEC.loader.exec_module(seal)
 
 RUN = 123
 ATTEMPT = 2
-BASE = dict(RUST="true", SWIFT="true", LINUX="false", WINDOWS="true", GPUI="true")
+BASE = dict(RUST="true", SWIFT="true", LINUX="false", WINDOWS="true", GPUI="true",
+            GPUI_DEVELOPMENT="false")
+DEVELOPMENT = dict(BASE, SWIFT="false", WINDOWS="false", GPUI_DEVELOPMENT="true")
 
 
 def fixture(flags=BASE):
@@ -59,6 +61,21 @@ class SealTests(unittest.TestCase):
         self.assertFalse(seal.verify(fixture(linux), linux, RUN, ATTEMPT))
         with self.assertRaises(seal.EvidenceError):
             seal.verify(fixture(), linux, RUN, ATTEMPT)
+
+    def test_gpui_development_leaves_out_only_the_retired_shells(self):
+        retired = {"Shell (macOS, AppKit)", "Shell (Windows, WinUI)"}
+        self.assertEqual(seal.expected_jobs(DEVELOPMENT), seal.expected_jobs(BASE) - retired)
+        self.assertFalse(seal.verify(fixture(DEVELOPMENT), DEVELOPMENT, RUN, ATTEMPT))
+        data = fixture(DEVELOPMENT)
+        job(data, "Shell (GPUI, macos-latest)")["conclusion"] = "cancelled"
+        with self.assertRaises(seal.EvidenceError):
+            seal.verify(data, DEVELOPMENT, RUN, ATTEMPT)
+        # Its evidence never counts for a target that still needs the native shells.
+        with self.assertRaises(seal.EvidenceError):
+            seal.verify(fixture(DEVELOPMENT), BASE, RUN, ATTEMPT)
+        for flags in (dict(DEVELOPMENT, GPUI="false"), dict(DEVELOPMENT, SWIFT="true")):
+            with self.assertRaises(seal.EvidenceError):
+                seal.expected_jobs(flags)
 
     def test_cancelled_rust_mac_and_gpui_legs_never_pass(self):
         for name in ("Rust (macos-latest)", "Shell (GPUI, macos-latest)", "Shell (GPUI, windows-latest)"):
