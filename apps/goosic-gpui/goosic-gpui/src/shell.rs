@@ -22,6 +22,7 @@ use gpui::{
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
 use crate::bleed::{Bleed, Cut};
+use crate::carry::{Carried, Landing};
 use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
@@ -39,8 +40,9 @@ use crate::search::{self, Search};
 use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
-use crate::sidebar::{self, Destination, Form, Sidebar, Who};
+use crate::sidebar::{self, edit_pins, Destination, Form, PinEdit, Sidebar, Who};
 use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
+use goosic_shell_support::sidebar_pins::{PinKey, PinScope, LIMIT};
 
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -110,6 +112,8 @@ pub struct Shell {
     backgrounds: Entity<crate::backgrounds::Backgrounds>,
     /// The file being dragged over the window, from outside Goosic.
     dropping: Option<std::path::PathBuf>,
+    /// The pin being dragged over a page, which letting go of it there takes out of the sidebar.
+    unpinning: Option<(PinScope, PinKey, SharedString)>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// Memory only, scoped to one verified account and Library tab.
@@ -387,6 +391,7 @@ impl Shell {
             backdrop: Backdrop::default(),
             backgrounds,
             dropping: None,
+            unpinning: None,
             find,
             library_find,
             library_find_scope,
@@ -1243,6 +1248,99 @@ impl Shell {
         }
         self.backgrounds
             .update(cx, |view, cx| view.adjust(true, cx));
+    }
+
+    /// What letting go of a song, an album, an artist or a playlist on the sidebar does.
+    fn land(&mut self, carried: Carried, landing: Landing, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let said = match landing {
+            Landing::ListenLater => match carried.later {
+                Some(item) if !state.later().has(&item.key()) => {
+                    return self.ask(cx, |state| state.toggle_later(item));
+                }
+                Some(_) => "That’s already in Listen Later.",
+                None if carried.pinned => return,
+                None => "Listen Later keeps songs, albums and playlists.",
+            },
+            Landing::Pins(_) if carried.entity.is_none() => return,
+            Landing::Pins(at) => {
+                let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+                let owner = state.sidebar_pin_scope();
+                match carried
+                    .pin
+                    .filter(|(scope, _)| Some(scope) == owner.as_ref())
+                {
+                    None if owner.is_none() => "Sign in to pin things to the sidebar.",
+                    None => "That can’t be pinned to the sidebar.",
+                    Some((owner, pin)) => {
+                        let there = pins.contains_key(owner.profile, &pin.key);
+                        let foreign = matches!(&pin.key, PinKey::Playlist(id)
+                            if !crate::sidebar::own(state, id));
+                        if there && at.is_none() && !carried.pinned {
+                            "That’s already pinned."
+                        } else if !there && foreign {
+                            "Only your own playlists can be pinned."
+                        } else if !there && pins.list(owner.profile).len() >= LIMIT {
+                            "The sidebar is full. Drag a pin out to make room."
+                        } else {
+                            let edit = PinEdit::Place(pin, at);
+                            return edit_pins(&self.state, &owner, &edit, cx);
+                        }
+                    }
+                }
+            }
+        };
+        self.ask(cx, |state| state.say(said));
+    }
+
+    /// Follows a pin dragged out of the sidebar, and unpins it when it is let go.
+    fn pin_leaves(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // A drag given up with Escape has nothing to say here any more.
+        if !cx.has_active_drag() {
+            self.unpinning = None;
+        }
+        let edge = match self.placement.form {
+            Form::Rail => self.placement.reserved,
+            _ => Size::SIDEBAR_WIDTH + Size::SIDEBAR_INSET,
+        };
+        let shell = cx.entity().downgrade();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(
+                cx.listener(move |shell, drag: &gpui::DragMoveEvent<Carried>, _, cx| {
+                    let away = drag.event.position.x > edge;
+                    let carried = drag.drag(cx);
+                    let leaving = carried.pin.as_ref().filter(|_| carried.pinned && away).map(
+                        |(owner, pin)| (owner.clone(), pin.key.clone(), carried.title.clone()),
+                    );
+                    if leaving != shell.unpinning {
+                        shell.unpinning = leaving;
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(self.unpinning.is_some(), |over| {
+                over.child(gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Capture || !cx.has_active_drag() {
+                                return;
+                            }
+                            let _ = shell.update(cx, |shell, cx| {
+                                if let Some((owner, key, title)) = shell.unpinning.take() {
+                                    edit_pins(&shell.state, &owner, &PinEdit::Remove(key), cx);
+                                    let said = format!("{title} is no longer pinned.");
+                                    shell.ask(cx, |state| state.say(said));
+                                }
+                            });
+                        });
+                    },
+                ))
+            })
     }
 
     /// Lets a picture be dropped anywhere on the window. GPUI's own `on_drop` asks whether the
@@ -2226,6 +2324,14 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
             })
         };
+        let on_land = {
+            let shell = shell.clone();
+            Rc::new(
+                move |carried, landing, _: &mut Window, cx: &mut gpui::App| {
+                    let _ = shell.update(cx, |shell, cx| shell.land(carried, landing, cx));
+                },
+            )
+        };
         let on_account = {
             let choose = choose.clone();
             // Clear of the row it belongs to, and opening upwards.
@@ -2278,6 +2384,7 @@ impl Shell {
                         ),
                         scale: window.scale_factor(),
                         on_open: on_open.clone(),
+                        on_land: on_land.clone(),
                         on_menu: on_menu.clone(),
                         on_account: on_account.clone(),
                     },
@@ -2547,6 +2654,7 @@ impl Render for Shell {
             }
         }))
         .child(self.picture_drop(cx))
+        .child(self.pin_leaves(cx))
         .children(frame::caption(window, &theme))
         .children(frame::edges(window, &theme, px(0.)))
     }
@@ -3791,6 +3899,36 @@ mod tests {
             state.read_with(cx, |s, _| s.sidebar_pin_scope().unwrap().profile),
             owner
         );
+
+        // Dragged from the page to the sidebar and out again. These are the first card, a row that
+        // is not a pin, the first pin, and the middle of the page.
+        let drag = |from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext| {
+            let at = |(x, y): (f32, f32)| gpui::point(px(x), px(y));
+            let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_down(at(from), left, none);
+            cx.simulate_mouse_move(at((from.0 - 8., from.1)), left, none);
+            cx.simulate_mouse_move(at(to), left, none);
+            cx.run_until_parked();
+            cx.simulate_mouse_up(at(to), left, none);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+                let keys = pins.list(owner).iter().map(|pin| pin.key.clone());
+                keys.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(drag((320., 260.), (100., 300.), cx), [album.clone()]);
+        let first = format!("pin-Album-{album_id}");
+        let first: &'static str = Box::leak(first.into_boxed_str());
+        let pin = cx.debug_bounds(first).expect("it is pinned").center();
+        let pin = (pin.x.into(), pin.y.into());
+        assert_eq!(
+            drag((500., 260.), pin, cx),
+            [artist.clone(), album.clone()],
+            "a new one takes the place it is dropped on"
+        );
+        assert_eq!(drag(pin, (700., 700.), cx), [album.clone()]);
+        assert!(drag(pin, (700., 700.), cx).is_empty());
 
         let ax = |cx: &mut VisualTestContext| {
             cx.update(|window, _| {

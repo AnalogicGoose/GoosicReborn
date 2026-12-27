@@ -24,6 +24,7 @@ use gpui::{
 
 use crate::artwork::{pixels_for, sized_artwork_url, track_picture};
 use crate::bleed::Bleed;
+use crate::carry::{carries, Carried};
 use crate::dialog::Ask;
 use crate::menus::{with_menu, From, Kind};
 use crate::page_art;
@@ -162,6 +163,7 @@ fn play_or_pause(queued: bool) -> Choice {
 fn card_menu(
     action: &CardAction,
     title: &str,
+    picture: Option<&str>,
     pin_context: Option<&Rc<crate::menus::PinContext>>,
 ) -> Kind {
     match action {
@@ -170,7 +172,9 @@ fn card_menu(
             match pin_context
                 .and_then(|context| crate::menus::PublicPinTarget::card(context, entity, title))
             {
-                Some(pin) => Kind::PublicCard(entity.clone(), title.to_owned(), pin),
+                Some(pin) => {
+                    Kind::PublicCard(entity.clone(), title.to_owned(), pin.pictured(picture))
+                }
                 None => Kind::Card(entity.clone(), title.to_owned()),
             }
         }
@@ -290,6 +294,7 @@ fn rows(
             .position(i + 1, count);
             let kept = Item::Song(Box::new(track.clone()));
             let keep = opens.clone();
+            let carried = Carried::song(kept.clone(), &track.title);
             let row = row.later(showing.later.has(&kept.key()), move |_, window, cx| {
                 keep(Choice::Later(Box::new(kept.clone())), window, cx)
             });
@@ -298,7 +303,8 @@ fn rows(
             } else {
                 row
             };
-            with_menu(row, menu, &opens)
+            let id = ElementId::NamedInteger(format!("{key}-carry").into(), i as u64);
+            carries(with_menu(row, menu, &opens), id, carried)
         }))
         .children(room(below))
 }
@@ -379,8 +385,19 @@ fn cards<'a>(
         let Some(action) = card.action.clone() else {
             return view.into_any_element();
         };
-        let menu = card_menu(&action, &card.title, pin_context);
-        if let Some(kept) = goosic_gpui::state::later_item(&action, card) {
+        let menu = card_menu(&action, &card.title, card.thumbnail.as_deref(), pin_context);
+        let kept = goosic_gpui::state::later_item(&action, card);
+        let carried = match &action {
+            CardAction::Show(entity) => Some(Carried::entity(
+                entity,
+                &card.title,
+                card.thumbnail.as_deref(),
+                pin_context.map(|context| context.scope()),
+                kept.clone(),
+            )),
+            CardAction::Play(_) => kept.clone().map(|song| Carried::song(song, &card.title)),
+        };
+        if let Some(kept) = kept {
             let keep = choose.clone();
             view = view.later(later.has(&kept.key()), move |_, window, cx| {
                 keep(Choice::Later(Box::new(kept.clone())), window, cx)
@@ -388,7 +405,14 @@ fn cards<'a>(
         }
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
-        with_menu(view, menu, choose).flex_none().into_any_element()
+        let view = with_menu(view, menu, choose).flex_none();
+        match carried {
+            Some(carried) => {
+                let id = ElementId::NamedInteger(format!("{key}-carry").into(), original as u64);
+                carries(view, id, carried).into_any_element()
+            }
+            None => view.into_any_element(),
+        }
     })
 }
 
@@ -625,6 +649,8 @@ fn pick(
     let opens = choose.clone();
     let kept = Item::Song(Box::new(track.clone()));
     let keep = choose.clone();
+    let carried = Carried::song(kept.clone(), &track.title);
+    let carry = ElementId::from((id.clone(), "carry"));
     let (choose, song) = (choose.clone(), track.clone());
     let mut line = track.secondary_text();
     if track.explicit {
@@ -645,7 +671,8 @@ fn pick(
             keep(Choice::Later(Box::new(kept.clone())), window, cx)
         })
         .pick();
-    with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens)
+    let row = with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens);
+    carries(row, carry, carried)
 }
 
 /// Quick picks and the like: songs in columns of four that scroll sideways.
