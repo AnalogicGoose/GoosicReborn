@@ -354,6 +354,10 @@ pub fn handle(
             },
             Err(response) => *response,
         },
+        "catalog.trackAlbum" => match catalog_id(payload, request_id) {
+            Ok(video_id) => respond(id, catalog.track_album(&video_id)),
+            Err(response) => *response,
+        },
         "catalog.artist" => match catalog_id(payload, request_id) {
             Ok(browse_id) => respond(id, catalog.artist(&browse_id)),
             Err(response) => *response,
