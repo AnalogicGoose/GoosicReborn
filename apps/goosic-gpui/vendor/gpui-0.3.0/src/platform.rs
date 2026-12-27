@@ -2962,6 +2962,10 @@ pub struct WindowParams {
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     pub show: bool,
 
+    /// GOOSIC-SPIKE: whether the window opens see-through. On Windows it has to be made for it.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub transparent: bool,
+
     /// An image to set as the window icon (x11 only)
     #[cfg_attr(feature = "wayland", allow(dead_code))]
     pub icon: Option<Arc<image::RgbaImage>>,

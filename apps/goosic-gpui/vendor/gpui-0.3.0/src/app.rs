@@ -997,6 +997,8 @@ pub struct App {
     pub(crate) text_scale_factor_observers: SingleSubscriberSet<Handler>,
     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
     pub(crate) thermal_state_observers: SingleSubscriberSet<Handler>,
+    // GOOSIC-SPIKE: reuse the platform low-power notification for the shell theme.
+    power_mode_observers: SingleSubscriberSet<Handler>,
     pub(crate) display_observers: SingleSubscriberSet<DisplayHandler>,
     /// The connected displays, as of the platform's last display change
     /// notification.
@@ -1154,6 +1156,7 @@ impl App {
                 text_scale_factor_observers: SingleSubscriberSet::new(),
                 missing_glyph_callback: Rc::default(),
                 thermal_state_observers: SingleSubscriberSet::new(),
+                power_mode_observers: SingleSubscriberSet::new(),
                 display_observers: SingleSubscriberSet::new(),
                 displays: read_displays(platform.as_ref()),
                 system_sleep_observers: SingleSubscriberSet::new(),
@@ -1298,7 +1301,7 @@ impl App {
             move || {
                 if let Some(app) = app.upgrade() {
                     let power_mode = app.borrow().platform.power_mode();
-                    app.borrow_mut().power_mode = power_mode;
+                    app.borrow_mut().update(|cx| cx.set_power_mode(power_mode));
                 }
             }
         }));
@@ -2116,6 +2119,34 @@ impl App {
     /// when the platform cannot determine it.
     pub fn power_mode(&self) -> PowerMode {
         self.power_mode
+    }
+
+    // GOOSIC-SPIKE: only changed values notify; update() flushes theme effects.
+    fn set_power_mode(&mut self, mode: PowerMode) {
+        if self.power_mode != mode {
+            self.power_mode = mode;
+            self.power_mode_observers
+                .clone()
+                .retain(|callback| (callback)(self));
+        }
+    }
+
+    /// Refresh the cached OS power-saving mode, for example on system wake.
+    pub fn refresh_power_mode(&mut self) {
+        let mode = self.platform.power_mode();
+        self.update(|cx| cx.set_power_mode(mode));
+    }
+
+    /// Observe changes to the operating system's power-saving mode.
+    /// Dropping the returned subscription unsubscribes.
+    pub fn on_power_mode_change<F>(&self, mut callback: F) -> Subscription
+    where
+        F: 'static + FnMut(&mut App),
+    {
+        self.power_mode_observers.insert(Box::new(move |cx| {
+            callback(cx);
+            true
+        }))
     }
 
     /// Writes data to the platform clipboard.
@@ -3980,6 +4011,29 @@ mod test {
         SystemWindowTab, SystemWindowTabController, TestAppContext, Window, WindowId,
         WindowOptions,
     };
+
+    #[gpui::test]
+    fn power_mode_observers_notify_only_on_change_and_unsubscribe(cx: &mut TestAppContext) {
+        use crate::PowerMode;
+        cx.update(|cx| {
+            cx.set_power_mode(PowerMode::Unknown);
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let received = seen.clone();
+            let observe = cx.on_power_mode_change(move |cx| {
+                received.borrow_mut().push(cx.power_mode());
+            });
+            cx.set_power_mode(PowerMode::LowPower);
+            cx.set_power_mode(PowerMode::LowPower);
+            cx.set_power_mode(PowerMode::Unknown);
+            assert_eq!(
+                *seen.borrow(),
+                vec![PowerMode::LowPower, PowerMode::Unknown]
+            );
+            drop(observe);
+            cx.set_power_mode(PowerMode::LowPower);
+            assert_eq!(seen.borrow().len(), 2);
+        });
+    }
 
     #[gpui::test]
     fn test_sync_tab_group_follows_platform_grouping(cx: &mut TestAppContext) {

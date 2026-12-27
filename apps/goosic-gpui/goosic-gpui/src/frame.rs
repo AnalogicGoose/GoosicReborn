@@ -14,6 +14,19 @@ const EDGE: gpui::Pixels = px(5.);
 /// The band that moves the window: drag it, or double-click it for what the system does with a
 /// title bar. It takes the clicks meant for whatever has scrolled beneath it.
 pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    drags(id, window, cx).on_click(|event, window, _| {
+        if event.click_count() == 2 {
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else if !cfg!(target_os = "windows") {
+                window.zoom_window();
+            }
+        }
+    })
+}
+
+/// The same with nothing for a double click, for a place that does not look like a title bar.
+pub fn drags(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id = id.into();
     let pressed = window.use_keyed_state((id.clone(), "pressed"), cx, |_, _| false);
     let (down, up, moved) = (pressed.clone(), pressed.clone(), pressed);
@@ -39,15 +52,6 @@ pub fn drag_band(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) ->
                 moved.update(cx, |pressed, _| *pressed = false);
                 if event.dragging() {
                     window.start_window_move();
-                }
-            }
-        })
-        .on_click(|event, window, _| {
-            if event.click_count() == 2 {
-                if cfg!(target_os = "macos") {
-                    window.titlebar_double_click();
-                } else if !cfg!(target_os = "windows") {
-                    window.zoom_window();
                 }
             }
         })
@@ -82,41 +86,7 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
         return None;
     }
     let can = window.window_controls();
-    let button = |name: &'static str, glyph: Icon, area: WindowControlArea| {
-        let close = area == WindowControlArea::Close;
-        let hover = if close {
-            gpui::rgb(0xC42B1C).into()
-        } else {
-            theme.colors.fill_strong
-        };
-        div()
-            .id(name)
-            .role(Role::Button)
-            .aria_label(name)
-            .tooltip(tooltip(name))
-            .window_control_area(area)
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(Size::CAPTION_WIDTH)
-            .h(Size::CAPTION_HEIGHT)
-            .hover(move |style| style.bg(hover))
-            .child(
-                icon(glyph)
-                    .size(px(18.))
-                    .text_color(theme.colors.text_primary),
-            )
-            // Windows acts on the area itself, and would then act twice.
-            .when(!cfg!(target_os = "windows"), |button| {
-                button.on_click(move |_, window, _| match area {
-                    WindowControlArea::Min => window.minimize_window(),
-                    WindowControlArea::Max => window.zoom_window(),
-                    WindowControlArea::Close => window.remove_window(),
-                    WindowControlArea::Drag => {}
-                })
-            })
-    };
+    let button = |name, glyph, area| caption_button(name, glyph, area, theme);
     let (zoom, glyph) = if window.is_maximized() {
         ("Restore", Icon::WindowRestore)
     } else {
@@ -144,9 +114,79 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
     )
 }
 
+/// Minimise and Close alone, for a window too small to have use for Maximise, whose corners are
+/// `corner` round.
+pub fn small_caption(window: &Window, theme: &Theme, corner: gpui::Pixels) -> Option<Div> {
+    if !draws_caption(window) {
+        return None;
+    }
+    let button = |name, glyph, area| {
+        caption_button(name, glyph, area, theme)
+            // On Windows a press is the system's, and the keyboard has the system's own keys.
+            .when(!cfg!(target_os = "windows"), |button| button.tab_index(0))
+            .focus_visible(|style| style.bg(theme.colors.fill_strong))
+    };
+    let close = button("Close", Icon::Close, WindowControlArea::Close).rounded_tr(corner);
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .when(window.window_controls().minimize, |row| {
+                row.child(button(
+                    "Minimize",
+                    Icon::WindowMinimize,
+                    WindowControlArea::Min,
+                ))
+            })
+            .child(close),
+    )
+}
+
+fn caption_button(
+    name: &'static str,
+    glyph: Icon,
+    area: WindowControlArea,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let hover = if area == WindowControlArea::Close {
+        gpui::rgb(0xC42B1C).into()
+    } else {
+        theme.colors.fill_strong
+    };
+    div()
+        .id(name)
+        .role(Role::Button)
+        .aria_label(name)
+        .tooltip(tooltip(name))
+        .window_control_area(area)
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(Size::CAPTION_WIDTH)
+        .h(Size::CAPTION_HEIGHT)
+        .hover(move |style| style.bg(hover))
+        .child(
+            icon(glyph)
+                .size(px(18.))
+                .text_color(theme.colors.text_primary),
+        )
+        // Windows acts on the area itself, and would then act twice.
+        .when(!cfg!(target_os = "windows"), |button| {
+            button.on_click(move |_, window, _| match area {
+                WindowControlArea::Min => window.minimize_window(),
+                WindowControlArea::Max => window.zoom_window(),
+                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Drag => {}
+            })
+        })
+}
+
 /// The edges to resize by and a hairline round the window, where a Linux desktop leaves both to
-/// the application. Everywhere else the system has them.
-pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
+/// the application, whose corners are `radius` round. Everywhere else the system has them.
+pub fn edges(window: &Window, theme: &Theme, radius: gpui::Pixels) -> Vec<AnyElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return Vec::new();
     };
@@ -169,6 +209,7 @@ pub fn edges(window: &Window, theme: &Theme) -> Vec<AnyElement> {
         .left_0()
         .size_full()
         .border_1()
+        .rounded(radius)
         .border_color(theme.colors.hairline)
         .into_any_element()];
     let sides = [

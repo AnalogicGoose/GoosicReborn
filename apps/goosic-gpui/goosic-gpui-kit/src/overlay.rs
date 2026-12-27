@@ -9,9 +9,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, App, Context, ElementId,
-    Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
-    Size as GpuiSize, Window,
+    anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, AnyWindowHandle, App, Context,
+    ElementId, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role,
+    SharedString, Size as GpuiSize, Window,
 };
 
 use crate::components::{draw_glyph, focus_ring, text, Glyph};
@@ -279,6 +279,24 @@ pub struct Menu {
     entries: Vec<MenuEntry>,
     focus: Option<FocusHandle>,
     on_dismiss: Option<Callback>,
+    /// The window it belongs to, when it has one of its own, and the room it leaves round itself.
+    apart: Option<(AnyWindowHandle, Pixels)>,
+}
+
+/// How high a row of a menu is, and a line between two groups with the space round it.
+const MENU_ROW: Pixels = px(32.);
+const MENU_LINE: Pixels = px(1.);
+const MENU_NARROWEST: Pixels = px(200.);
+const MENU_ROW_WIDEST: Pixels = px(320.);
+
+/// Has `act` done in `owner`, once the window that asks has been put back.
+fn elsewhere(act: Callback, owner: AnyWindowHandle) -> Callback {
+    Rc::new(move |_, cx| {
+        let act = act.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, cx| act(window, cx));
+        })
+    })
 }
 
 impl Menu {
@@ -291,7 +309,53 @@ impl Menu {
             entries: Vec::new(),
             focus: None,
             on_dismiss: None,
+            apart: None,
         }
+    }
+
+    /// Draws it over all of a window made for it, except for a `margin` round it where its shadow
+    /// falls. What it does is still done in `owner`, the window it was opened from.
+    pub fn apart(mut self, owner: AnyWindowHandle, margin: Pixels) -> Self {
+        self.apart = Some((owner, margin));
+        self
+    }
+
+    /// How large it is where nothing holds it back.
+    pub fn size(&self, window: &Window, theme: &Theme) -> GpuiSize<Pixels> {
+        let measure = |words: &SharedString, role: TextRole| {
+            let style = theme.text(role);
+            let mut font = gpui::font(crate::tokens::UI_FONT);
+            font.weight = style.weight;
+            let run = gpui::TextRun {
+                len: words.len(),
+                font,
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window
+                .text_system()
+                .shape_line(words.clone(), style.size, &[run], None);
+            line.width().ceil()
+        };
+        let (mut width, mut height) = (px(0.), Space::XS * 2.);
+        for entry in &self.entries {
+            match entry {
+                MenuEntry::Separator => height += MENU_LINE + Space::XS * 2.,
+                MenuEntry::Item(item) => {
+                    height += MENU_ROW;
+                    let shortcut = item.shortcut.as_ref().map_or(px(0.), |shortcut| {
+                        Space::S + measure(shortcut, TextRole::Secondary)
+                    });
+                    let words = measure(&item.label, TextRole::Body);
+                    // The last point keeps rounding from cutting a name short.
+                    width = width.max(px(20.) + Space::S * 3. + words + shortcut + px(1.));
+                }
+            }
+        }
+        let width = width.min(MENU_ROW_WIDEST) + Space::XS * 2.;
+        gpui::size(width.max(MENU_NARROWEST), height)
     }
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
@@ -328,15 +392,26 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let state = overlay_state(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
         let shown = appear((self.id.clone(), "shown"), Motion::Popup, window, cx);
+        if let Some((owner, _)) = self.apart {
+            for entry in &mut self.entries {
+                if let MenuEntry::Item(item) = entry {
+                    item.on_click = item.on_click.take().map(|act| elsewhere(act, owner));
+                }
+            }
+            self.on_dismiss = self.on_dismiss.map(|act| elsewhere(act, owner));
+        }
         let dismiss = self.on_dismiss;
         // It comes out of whatever opened it.
         let from = if self.above { OPENS_FROM } else { -OPENS_FROM };
+        let room = self
+            .apart
+            .map_or(WINDOW_MARGIN + Space::XS, |(_, margin)| margin);
 
         // What each enabled-or-not row does, by row index among items, for the keyboard.
         let mut enabled = Vec::new();
@@ -349,7 +424,13 @@ impl RenderOnce for Menu {
         for entry in &self.entries {
             if let MenuEntry::Item(item) = entry {
                 enabled.push(!item.disabled);
-                actions.push(item.on_click.clone());
+                // The retained keyboard index can refer to a row that became disabled
+                // between frames. Such rows must never carry an executable key action.
+                actions.push(if item.disabled {
+                    None
+                } else {
+                    item.on_click.clone()
+                });
             }
         }
 
@@ -360,7 +441,7 @@ impl RenderOnce for Menu {
                 MenuEntry::Separator => {
                     rows.push(
                         div()
-                            .h(px(1.))
+                            .h(MENU_LINE)
                             .my(Space::XS)
                             .mx(Space::S)
                             .bg(theme.colors.hairline)
@@ -375,7 +456,9 @@ impl RenderOnce for Menu {
             // No control turns red (Palette.xaml): a destructive item is marked by its wording and its
             // place at the end of the menu, and keeps the neutral primary colour.
             let fg = theme.colors.text_primary;
-            let highlighted = highlight == Some(position);
+            // Preserve the old index for stepping past a newly unavailable row,
+            // but don't depict or report that disabled row as the active action.
+            let highlighted = !item.disabled && highlight == Some(position);
             let row_id = item.id.clone();
             let mut row = div()
                 .id(item.id)
@@ -387,7 +470,7 @@ impl RenderOnce for Menu {
                 .flex()
                 .items_center()
                 .gap(Space::S)
-                .h(px(32.))
+                .h(MENU_ROW)
                 .px(Space::S)
                 .rounded(Radius::ROW)
                 .when(highlighted, |row| row.bg(theme.colors.fill_hover));
@@ -425,7 +508,9 @@ impl RenderOnce for Menu {
                         .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
                 );
             row = if item.disabled {
-                row.aria_description("Unavailable").opacity(0.4)
+                row.aria_disabled(true)
+                    .aria_description("Unavailable")
+                    .opacity(0.4)
             } else {
                 let action = item.on_click;
                 let dismiss = dismiss.clone();
@@ -450,7 +535,8 @@ impl RenderOnce for Menu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(px(200.))
+            .min_w(MENU_NARROWEST)
+            .when(self.apart.is_some(), |list| list.w_full())
             .p(Space::XS)
             .rounded(Radius::POPOVER)
             .top(from * (1. - shown))
@@ -463,8 +549,8 @@ impl RenderOnce for Menu {
                     .id("menu-rows")
                     .flex()
                     .flex_col()
-                    .max_w(px(320.))
-                    .max_h(window.viewport_size().height - WINDOW_MARGIN * 2. - Space::S * 2.)
+                    .when(self.apart.is_none(), |rows| rows.max_w(MENU_ROW_WIDEST))
+                    .max_h(window.viewport_size().height - room * 2. - Space::XS * 2.)
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .children(rows.into_iter().map(|row| div().flex_none().child(row))),
@@ -490,21 +576,27 @@ impl RenderOnce for Menu {
                         });
                     }
                     "enter" => {
-                        let Some(position) = state.read(cx).highlight else {
-                            return;
-                        };
-                        if let Some(Some(action)) = actions.get(position) {
+                        if let Some(Some(action)) = state
+                            .read(cx)
+                            .highlight
+                            .and_then(|position| actions.get(position))
+                        {
                             action(window, cx);
                             if let Some(dismiss) = &dismiss {
                                 dismiss(window, cx);
                             }
                         }
+                        // Even with no available action, Return belongs to this menu,
+                        // not an underlying control.
                     }
                     _ => return,
                 }
                 // It was the menu's: what is under it, such as the full player, hears it no more.
                 cx.stop_propagation();
             });
+        if self.apart.is_some() {
+            return list.into_any_element();
+        }
         deferred(
             anchored()
                 .anchor(if self.above {
@@ -517,6 +609,7 @@ impl RenderOnce for Menu {
                 .child(list),
         )
         .priority(1)
+        .into_any_element()
     }
 }
 
@@ -679,6 +772,122 @@ mod tests {
         assert_eq!(step_highlight(&enabled, Some(2), 1), Some(0));
         assert_eq!(step_highlight(&enabled, None, -1), Some(2));
         assert_eq!(step_highlight(&enabled, Some(0), -1), Some(2));
+    }
+
+    // Use the actual rendered Menu, keyboard highlight, and event callback. A row
+    // can become unavailable without the pointer or keyboard moving to another row.
+    #[gpui::test]
+    fn dynamically_disabled_highlight_never_runs_its_callback_on_enter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+        struct Fixture {
+            disabled: bool,
+            open: bool,
+            dismissed: u32,
+            first: Rc<Cell<u32>>,
+            second: Rc<Cell<u32>>,
+        }
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let first = self.first.clone();
+                let second = self.second.clone();
+                let fixture = cx.entity().downgrade();
+                div().size_full().children(self.open.then(|| {
+                    Menu::new("dynamic-menu-fixture", "Two actions")
+                        .anchor(point(px(20.), px(20.)))
+                        .item(
+                            MenuItem::new("first", "First action")
+                                .disabled(self.disabled)
+                                .on_click(move |_, _| first.set(first.get() + 1)),
+                        )
+                        .item(
+                            MenuItem::new("second", "Second action")
+                                .on_click(move |_, _| second.set(second.get() + 1)),
+                        )
+                        .on_dismiss(move |_, cx| {
+                            let _ = fixture.update(cx, |fixture, cx| {
+                                fixture.open = false;
+                                fixture.dismissed += 1;
+                                cx.notify();
+                            });
+                        })
+                }))
+            }
+        }
+
+        let first = Rc::new(Cell::new(0));
+        let second = Rc::new(Cell::new(0));
+        let (fixture, cx) = cx.add_window_view(|_, cx| {
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            Fixture {
+                disabled: false,
+                open: true,
+                dismissed: 0,
+                first: first.clone(),
+                second: second.clone(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let highlight = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["active_descendant_focus"].as_str().and_then(|id| {
+                    tree["nodes"][id]["aria"]["label"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+            })
+        };
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("First action"));
+
+        fixture.update(cx, |fixture, cx| {
+            fixture.disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // No new highlight movement before Return: the first item lost availability.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(first.get(), 0, "the disabled callback must never execute");
+        assert_eq!(
+            second.get(),
+            0,
+            "do not silently retarget to a different action"
+        );
+        assert!(fixture.read_with(cx, |fixture, _| fixture.open && fixture.dismissed == 0));
+        assert!(
+            highlight(cx).is_none(),
+            "do not report a disabled row as the active action"
+        );
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("Second action"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!((first.get(), second.get()), (0, 1));
+        assert!(fixture.read_with(cx, |fixture, _| !fixture.open && fixture.dismissed == 1));
+
+        fixture.update(cx, |fixture, cx| {
+            fixture.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(highlight(cx).as_deref(), Some("Second action"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!((first.get(), second.get()), (0, 1));
+        assert!(fixture.read_with(cx, |fixture, _| !fixture.open && fixture.dismissed == 2));
     }
 
     #[test]
