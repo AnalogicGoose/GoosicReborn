@@ -62,6 +62,17 @@ fn destination(endpoint: &Value) -> Option<Destination> {
     })
 }
 
+/// The album in a row's or card's own menu, which "Go to album" opens. Cards, search rows and
+/// the watch queue often link the album there and nowhere in the byline.
+fn menu_album(node: &Value) -> Option<String> {
+    let menu = node.get("menu")?;
+    json::collect(menu, "menuNavigationItemRenderer")
+        .into_iter()
+        .filter_map(|entry| entry.get("navigationEndpoint").and_then(destination))
+        .find(|destination| destination.kind == Some(CatalogItemKind::Album))
+        .map(|destination| destination.browse_id)
+}
+
 fn watch_video_id(node: &Value) -> Option<String> {
     if let Some(id) = json::path(node, &["playlistItemData", "videoId"]).and_then(Value::as_str) {
         return Some(id.to_owned());
@@ -260,7 +271,11 @@ pub fn responsive_item(node: &Value) -> Option<CatalogItem> {
         artist: refs.artist.as_ref().map(|(name, _)| name.clone()),
         artist_id: refs.artist.as_ref().map(|(_, id)| id.clone()),
         album: refs.album.as_ref().map(|(name, _)| name.clone()),
-        album_id: refs.album.as_ref().map(|(_, id)| id.clone()),
+        album_id: refs
+            .album
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| video_id.as_ref().and_then(|_| menu_album(node))),
         duration: duration_from(&duration_nodes),
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id,
@@ -314,7 +329,11 @@ pub fn two_row_item(node: &Value) -> Option<CatalogItem> {
         artist: refs.artist.as_ref().map(|(name, _)| name.clone()),
         artist_id: refs.artist.as_ref().map(|(_, id)| id.clone()),
         album: refs.album.as_ref().map(|(name, _)| name.clone()),
-        album_id: refs.album.as_ref().map(|(_, id)| id.clone()),
+        album_id: refs
+            .album
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| video_id.as_ref().and_then(|_| menu_album(node))),
         duration: None,
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id,
@@ -356,7 +375,11 @@ pub fn queue_item(node: &Value) -> Option<CatalogItem> {
         artist: refs.artist.as_ref().map(|(name, _)| name.clone()),
         artist_id: refs.artist.as_ref().map(|(_, id)| id.clone()),
         album: refs.album.as_ref().map(|(name, _)| name.clone()),
-        album_id: refs.album.as_ref().map(|(_, id)| id.clone()),
+        album_id: refs
+            .album
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| menu_album(node)),
         duration,
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id: Some(video_id),
@@ -2057,5 +2080,26 @@ mod tests {
             "contents": [{"musicResponsiveListItemRenderer": song_row()}]
         }});
         assert_eq!(artist_page("UCartist", &response).all_tracks_id, None);
+    }
+
+    #[test]
+    fn a_songs_album_is_read_from_its_menu_when_the_byline_does_not_link_it() {
+        let card = json!({
+            "title": {"runs": [{"text": "Signal Fires"}]},
+            "subtitle": {"runs": [{"text": "Song • Night Windows"}]},
+            "navigationEndpoint": {"watchEndpoint": {"videoId": "videoid"}},
+            "menu": {"menuRenderer": {"items": [{"menuNavigationItemRenderer": {
+                "navigationEndpoint": {"browseEndpoint": {
+                    "browseId": "MPREb_first",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {
+                            "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                        }
+                    }
+                }}
+            }}]}}
+        });
+        let item = two_row_item(&card).unwrap();
+        assert_eq!(item.album_id.as_deref(), Some("MPREb_first"));
     }
 }
