@@ -304,6 +304,12 @@ Again state, keep guest and personal caches distinct, and preserve the playback 
 account-switch rules. Premium or advertisement behavior must reflect the active renderer
 session; do not imply entitlement from a saved avatar or account name.
 
+The account row at the foot of the sidebar names the account over what it has: a Premium badge
+when the account's own page confirms Premium, "Free account" when it confirms there is none, and
+nothing when neither can be told. The answer is asked each time an account becomes active, is never
+saved, and is not shown for a guest or an ended session. The GPUI shell has this; the SwiftUI and
+WinUI apps do not.
+
 Sign-in uses the platform's isolated account profile with visible loading, failure and retry
 states. An empty indefinite login window is not an acceptable state. Browser, passkey and
 session-transfer limitations must be stated accurately; opening a system browser does not

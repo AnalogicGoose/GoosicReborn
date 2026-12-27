@@ -279,6 +279,8 @@ pub fn title(place: &Place) -> &'static str {
 pub struct Who {
     name: Option<String>,
     detail: &'static str,
+    /// Whether the account has Premium, drawn as a badge in the detail's place.
+    premium: bool,
     picture: Option<String>,
     /// Id, title and cover.
     playlists: Vec<PlaylistRow>,
@@ -345,12 +347,25 @@ impl Who {
     pub fn of(state: &ShellState) -> Who {
         let account = state.account();
         let scope = pin_scope(state);
+        // Only an account that is signed in, now, has a membership to speak of.
+        let settled = !state.accounts_failed
+            && state.account_metadata_available()
+            && !state.account_busy()
+            && !state.session_expired;
+        let premium = state
+            .library
+            .premium
+            .filter(|_| settled && account.is_some());
         let detail = match account {
             _ if state.accounts_failed => "Account status unavailable",
             _ if !state.account_metadata_available() => "Checking account status…",
             _ if state.account_busy() => "Changing account…",
             Some(_) if state.session_expired => "Session ended",
-            Some(_) => "YouTube Music",
+            Some(_) => match premium {
+                Some(true) => "Premium",
+                Some(false) => "Free account",
+                None => "",
+            },
             None => "Browsing as a guest",
         };
         Who {
@@ -367,6 +382,7 @@ impl Who {
                     })
                 }),
             detail,
+            premium: premium == Some(true),
             picture: account.and_then(|account| account.avatar_url.clone()),
             scope: scope.clone(),
             pinned: Vec::new(),
@@ -658,7 +674,11 @@ impl Sidebar {
                         IconButton::new(
                             "account",
                             Icon::Account,
-                            format!("Account: {name}, {}", self.who.detail),
+                            if self.who.detail.is_empty() {
+                                format!("Account: {name}")
+                            } else {
+                                format!("Account: {name}, {}", self.who.detail)
+                            },
                         )
                         .size(ACCOUNT)
                         .style(ButtonStyle::Glass)
@@ -688,7 +708,7 @@ impl Sidebar {
         let docked = self.form == Form::Docked;
         let edit = self.on_open.clone();
         let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
-        let mut who = AccountRow::new("account", name, self.who.detail);
+        let mut who = AccountRow::new("account", name, self.who.detail).badged(self.who.premium);
         if let art @ Artwork::Image(_) = cover(self.who.picture.as_deref(), px(32.), self.scale) {
             who = who.picture(art);
         }
@@ -838,7 +858,19 @@ mod tests {
         });
         let account = Who::of(&state);
         assert_eq!(account.name.as_deref(), Some("Example"));
-        assert_eq!(account.detail, "YouTube Music");
+        // Nothing is claimed until the account's page has said.
+        assert_eq!((account.detail, account.premium), ("", false));
+        state.library.premium = Some(true);
+        let premium = Who::of(&state);
+        assert_eq!((premium.detail, premium.premium), ("Premium", true));
+        state.library.premium = Some(false);
+        let free = Who::of(&state);
+        assert_eq!((free.detail, free.premium), ("Free account", false));
+        state.library.premium = Some(true);
+        state.session_expired = true;
+        let ended = Who::of(&state);
+        assert_eq!((ended.detail, ended.premium), ("Session ended", false));
+        state.session_expired = false;
 
         state.accounts_failed = true;
         let cached = Who::of(&state);
