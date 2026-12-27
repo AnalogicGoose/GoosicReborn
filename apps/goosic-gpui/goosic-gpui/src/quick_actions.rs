@@ -25,7 +25,6 @@ use crate::page::{cover, track_cover};
 use crate::player::Player;
 use crate::shortcuts::{shortcut, Shortcut};
 use crate::sidebar::{Destination, GROUPS};
-use crate::workspace_layout::FullPlayerStart;
 
 const CONTEXT: &str = "GoosicQuickActions";
 /// How long the typing rests before songs are looked for.
@@ -75,7 +74,6 @@ pub fn set_sleep(sleep: Sleep, state: &Entity<ShellState>, player: &Entity<Playe
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Key(Shortcut),
-    Focus(FullPlayerStart),
     Sleep(Sleep),
 }
 
@@ -87,9 +85,7 @@ impl Action {
             Self::Key(Next | Previous) => {
                 state.queue_controls().len != 0 && state.can_change_track()
             }
-            Self::Key(FullPlayer) | Self::Focus(_) | Self::Sleep(Sleep::End) => {
-                player.song.is_some()
-            }
+            Self::Key(FullPlayer) | Self::Sleep(Sleep::End) => player.song.is_some(),
             Self::Sleep(Sleep::Off) => player.sleep_timer(cx).1,
             _ => true,
         }
@@ -317,18 +313,6 @@ const ENTRIES: &[Entry] = &[
         "fullscreen now playing",
         Icon::FullPlayer,
     ),
-    Entry {
-        action: Action::Focus(FullPlayerStart::Artwork),
-        label: "Focus on artwork",
-        aliases: "album cover full player",
-        icon: Icon::Albums,
-    },
-    Entry {
-        action: Action::Focus(FullPlayerStart::Lyrics),
-        label: "Focus on lyrics",
-        aliases: "words full player",
-        icon: Icon::Lyrics,
-    },
     Entry::key(Shortcut::Toggle, "Play / Pause", "resume stop", Icon::Pause),
     Entry::key(Shortcut::Next, "Next song", "skip track", Icon::Next),
     Entry::key(
@@ -838,14 +822,6 @@ mod tests {
         assert_eq!(matches("SLEEP 30"), [Action::Sleep(Sleep::Minutes(30))]);
         assert_eq!(matches("SHOW UP NEXT"), [Action::Key(Shortcut::UpNext)]);
         assert_eq!(matches("mini"), [Action::Key(Shortcut::MiniPlayer)]);
-        assert_eq!(
-            matches("album cover"),
-            [Action::Focus(FullPlayerStart::Artwork)]
-        );
-        assert_eq!(
-            matches("focus words"),
-            [Action::Focus(FullPlayerStart::Lyrics)]
-        );
         assert!(matches("sleep 99999999999999999").is_empty());
         assert!(matches("rm -rf").is_empty());
     }

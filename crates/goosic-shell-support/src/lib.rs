@@ -43,7 +43,6 @@
 
 use std::time::Duration;
 
-pub mod album_spine;
 pub mod announcements;
 pub mod artwork;
 pub mod artwork_field;

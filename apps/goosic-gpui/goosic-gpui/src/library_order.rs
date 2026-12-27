@@ -1,6 +1,15 @@
 //! A view onto *loaded* Library cards, never a change to the service's order.
 use std::rc::Rc;
 
+/// What the Sort button and its menu call each order.
+pub(crate) fn label(by_title: bool) -> &'static str {
+    if by_title {
+        "Title A–Z"
+    } else {
+        "Library Order"
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LibraryOrder {
     by_title: bool,
@@ -9,16 +18,23 @@ pub(crate) struct LibraryOrder {
 }
 
 impl LibraryOrder {
-    pub fn by_title(&self) -> bool {
-        self.by_title
+    pub fn new(by_title: bool) -> Self {
+        Self {
+            by_title,
+            ..Self::default()
+        }
     }
 
-    pub fn set_by_title(&mut self, on: bool) {
-        if !on {
-            *self = Self::default();
-        } else {
-            self.by_title = true;
+    /// Follows the listener's choice, which is kept with the preferences. True when it changed.
+    pub fn set_by_title(&mut self, on: bool) -> bool {
+        let changed = self.by_title != on;
+        if changed {
+            *self = Self {
+                by_title: on,
+                ..Self::default()
+            };
         }
+        changed
     }
 
     /// No work for service order. When enabled, cache by the actual sequence of titles:

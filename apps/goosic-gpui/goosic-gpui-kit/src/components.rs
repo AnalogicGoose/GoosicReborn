@@ -2174,14 +2174,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_workspace_shelf_arrow_uses_its_own_card_stride() {
-        let stride = Size::COMPACT_CARD + Space::CARD_GAP;
-        assert_eq!(arrow_offset(px(0.), px(2000.), 3., stride), -stride * 3.);
-        assert_eq!(arrow_offset(-stride * 3., px(2000.), -3., stride), px(0.));
-        assert_eq!(arrow_offset(px(-1950.), px(2000.), 3., stride), px(-2000.));
-    }
-
-    #[test]
     fn arrows_step_a_slider_and_clamp_at_the_ends() {
         assert_eq!(step_value(0.5, 0.1, "right"), Some(0.6));
         assert_eq!(step_value(0.5, 0.1, "up"), Some(0.6));
