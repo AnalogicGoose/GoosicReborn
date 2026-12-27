@@ -96,6 +96,11 @@ git push -q origin development~1:refs/heads/development --force
 
 echo "v0.5.0-beta.2 80" > "$RELEASES"
 ok "stable after three days, whatever development gained" train release 0.5.0
+# A beta is tagged on its merge into main, and main may hold files its release branch does not.
+git switch -q --detach v0.5.0-beta.2; echo old > crates/main-only; save "deploy beta 2"
+git tag -f v0.5.0-beta.2 >/dev/null
+ok "stable although main keeps files of its own" train release 0.5.0
+git switch -q fix/good
 echo "v0.5.0-beta.2 40" > "$RELEASES"
 no "stable before three days" "Stable follows" train release 0.5.0
 git push -q origin fix/good:release/0.5

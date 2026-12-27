@@ -89,7 +89,10 @@ check_release() {
                 || git fetch --quiet origin "refs/tags/$newest:refs/tags/$newest"
             git fetch --quiet origin "+refs/heads/$lane:refs/remotes/origin/$lane" \
                 || refuse "there is no $lane to ship $version from."
-            changed=$(git diff --name-only "$newest" "origin/$lane" -- . \
+            # The tag is the merge into main, which can keep files the release branch never had, such
+            # as the superseded GTK shell. What this branch gained is measured from its own commit.
+            shipped=$(git merge-base "$newest" "origin/$lane")
+            changed=$(git diff --name-only "$shipped" "origin/$lane" -- . \
                 ':(exclude)docs' ':(exclude)updates' ':(exclude,glob)**/*.md')
             [ -z "$changed" ] || refuse "$lane changed since $newest, so stable would ship code nobody has used:
 $changed
