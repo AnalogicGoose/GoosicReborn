@@ -74,6 +74,10 @@ pub enum GpuChoice {
     Device { vendor_id: u32, device_id: u32 },
 }
 
+fn default_announcements() -> bool {
+    true
+}
+
 fn default_close_to_tray() -> bool {
     true
 }
@@ -118,6 +122,11 @@ pub struct Preferences {
     pub last_seen_version: Option<String>,
     /// The last year whose Christmas greeting opened by itself.
     pub greeted_christmas: Option<i32>,
+    /// Announcements are shown as cards.
+    #[serde(default = "default_announcements")]
+    pub announcements: bool,
+    /// The announcements already shown, newest last.
+    pub seen_announcements: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -140,6 +149,8 @@ impl Default for Preferences {
             photo_framing: Default::default(),
             last_seen_version: None,
             greeted_christmas: None,
+            announcements: default_announcements(),
+            seen_announcements: Vec::new(),
         }
     }
 }
@@ -516,6 +527,8 @@ mod tests {
                 photo_framing: crate::backgrounds::PhotoFraming::Fill,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),
+                announcements: true,
+                seen_announcements: Vec::new(),
             }
         );
         assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);

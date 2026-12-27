@@ -160,7 +160,10 @@ impl FullPlayer {
     }
 
     fn missing(&self, cx: &gpui::App) -> bool {
-        matches!(self.state.read(cx).lyrics.words, Words::Missing)
+        matches!(
+            self.state.read(cx).lyrics.words,
+            Words::Missing | Words::Off
+        )
     }
 
     /// The song's name with Like and More, its progress, and the buttons.
