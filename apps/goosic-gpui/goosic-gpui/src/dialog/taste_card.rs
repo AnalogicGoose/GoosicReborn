@@ -5,7 +5,7 @@
 //! an explicit copy is controlled by the system clipboard, not Goosic.
 //!
 //! The card itself is on one side, drawn again as the picks change, and what it is made from on
-//! the other. It is always the exact thing that would be shared: the picture, or the text.
+//! the other. It is always the exact picture that would be shared.
 #[path = "taste_motion.rs"]
 mod motion;
 #[path = "taste_photo.rs"]
@@ -26,8 +26,8 @@ use goosic_gpui_kit::{
     components::picture,
     icon,
     motion::{arrive, follow},
-    Button, ButtonStyle, Heading, Icon, IconButton, Motion, Radius, Segmented, Size, Space,
-    TextField, TextFieldEvent, TextRole, Theme,
+    Button, ButtonStyle, Heading, Icon, IconButton, Motion, Radius, Size, Space, TextField,
+    TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::{
     taste_card::{reference, Draft, Pick, FILLED_TO, MAX_ITEMS},
@@ -35,8 +35,8 @@ use goosic_shell_support::{
 };
 use gpui::{
     canvas, div, img, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, Corners,
-    Div, Entity, FocusHandle, ObjectFit, Pixels, RenderImage, Role, SharedString, Subscription,
-    Task, Window,
+    Div, Entity, FocusHandle, Image, ImageFormat, ObjectFit, Pixels, RenderImage, Role,
+    SharedString, Subscription, Task, Window,
 };
 use http_client::HttpClient;
 use motion::{Colours, Cut, Part, Parts, Photos, Pose, Words};
@@ -65,12 +65,17 @@ pub(crate) fn scope(state: &ShellState) -> Option<Uuid> {
     state.portrait_scope().map(|scope| scope.profile)
 }
 
-/// The two things that can be shared, one shown at a time.
+/// What was just done with the card.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Form {
-    Image,
-    Text,
+enum Done {
+    ImageCopied,
+    Saved,
+    TextCopied,
 }
+
+/// Whether this system takes a picture from the app onto its clipboard. GPUI's Linux clipboards,
+/// X11's and Wayland's, offer nothing but text to other apps.
+const COPIES_PICTURES: bool = !cfg!(target_os = "linux");
 
 /// How far filling the card by itself has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +180,6 @@ pub(super) struct Pane {
     rest: FocusHandle,
     link: Entity<TextField>,
     label: Entity<TextField>,
-    form: Form,
     /// What was wrong with a pick, said beside the fields.
     problem: &'static str,
     /// What came of the draft, or of saving or copying it.
@@ -210,8 +214,8 @@ pub(super) struct Pane {
     filled: Option<Instant>,
     /// The next frame of what is too slow to need every one.
     tick: Option<Task<()>>,
-    /// The form that was just saved or copied, until its button says so no longer.
-    done: Option<Form>,
+    /// What was just done, until its button says so no longer.
+    done: Option<Done>,
     forgets_done: Option<Task<()>>,
     revision: u64,
     drawing: bool,
@@ -281,7 +285,6 @@ impl Pane {
             rest: cx.focus_handle(),
             link,
             label,
-            form: Form::Image,
             problem: "",
             status: if invalidated {
                 "Account changed. Reopen to start a new draft."
@@ -317,6 +320,12 @@ impl Pane {
         }
         pane
     }
+    #[cfg(test)]
+    pub(super) fn links(&self, cx: &App) -> Vec<String> {
+        let picks = self.draft.picks(scope(self.state.read(cx)));
+        picks.iter().map(|pick| pick.link.clone()).collect()
+    }
+
     pub(super) fn focus(&self) -> FocusHandle {
         self.rest.clone()
     }
@@ -781,8 +790,8 @@ impl Pane {
     }
 
     /// Says on the button itself that what it does was done, for a moment.
-    fn finish(&mut self, form: Form, cx: &mut Context<Self>) {
-        self.done = Some(form);
+    fn finish(&mut self, done: Done, cx: &mut Context<Self>) {
+        self.done = Some(done);
         self.forgets_done = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAYS_DONE).await;
             let _ = this.update(cx, |this, cx| {
@@ -847,7 +856,7 @@ impl Pane {
                 }
                 this.saving = false;
                 if result.is_ok() {
-                    this.finish(Form::Image, cx);
+                    this.finish(Done::Saved, cx);
                 }
                 this.status = result
                     .err()
@@ -859,14 +868,27 @@ impl Pane {
         cx.notify();
     }
 
+    fn copy_image(&mut self, cx: &mut Context<Self>) {
+        if self.current_scope(cx).is_none() {
+            return;
+        }
+        if let Some(poster) = &self.poster {
+            let png = Image::from_bytes(ImageFormat::Png, poster.png.to_vec());
+            cx.write_to_clipboard(ClipboardItem::new_image(&png));
+            self.finish(Done::ImageCopied, cx);
+            self.status = "Copied. Paste it wherever you want to share it.";
+            cx.notify();
+        }
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.current_scope(cx) else {
             return;
         };
         if let Some(preview) = self.draft.preview_text(Some(owner)) {
             cx.write_to_clipboard(ClipboardItem::new_string(preview.into()));
-            self.finish(Form::Text, cx);
-            self.status = "Copied. Your system may keep or sync this text. Paste only where you want to share it.";
+            self.finish(Done::TextCopied, cx);
+            self.status = "Copied the names and their links. Your system may keep or sync them.";
             cx.notify();
         }
     }
@@ -962,9 +984,8 @@ impl Pane {
             self.rows.settle();
         }
 
-        // Behind the text the card has already come to rest.
         let mut unseen = Vec::new();
-        if still || self.form == Form::Text {
+        if still {
             unseen.extend(self.strips.settle());
             for part in self.strips.here_mut() {
                 part.settle();
@@ -1005,7 +1026,7 @@ impl Pane {
         let lit = if shines { 1. } else { 0. };
         let lit = follow("taste-light", lit, Motion::Backdrop, window, cx);
         let since = now.saturating_duration_since(self.opened);
-        let along = motion::passing(since).filter(|_| lit > 0. && self.form == Form::Image);
+        let along = motion::passing(since).filter(|_| lit > 0.);
         dropped.extend(self.light.take());
         self.light = along.map(|along| {
             let strength = if cx.global::<Theme>().dark { 0.1 } else { 0.6 };
@@ -1076,20 +1097,6 @@ impl Pane {
             .w(width)
             .h(width * (poster::HEIGHT as f32 / poster::WIDTH as f32))
             .rounded(Radius::COVER);
-        let body = theme.text(TextRole::Secondary);
-        if let Some(text) = text.as_ref().filter(|_| self.form == Form::Text) {
-            return sheet
-                .id("taste-text")
-                .role(Role::Group)
-                .aria_label(text.clone())
-                .p(Space::L)
-                .bg(theme.colors.fill)
-                .overflow_y_scroll()
-                .text_size(body.size)
-                .line_height(px(17.))
-                .child(text.clone())
-                .into_any_element();
-        }
         let whole = || div().absolute().top_0().left_0().size_full();
         let round = || whole().rounded(Radius::COVER);
         let words = if self.drawing || self.filling == Filling::Reading {
@@ -1139,40 +1146,27 @@ impl Pane {
             .into_any_element()
     }
 
-    /// Which form to share, the one action that shares it, and what that takes with it.
+    /// The ways to share the card, the likeliest first, and what each takes with it.
     fn share(&self, empty: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let pane = cx.entity().downgrade();
-        let forms = Segmented::new(
-            "taste-form",
-            "What to share",
-            vec!["Image".into(), "Text".into()],
-            (self.form == Form::Text) as usize,
-        )
-        .on_select(move |at, _, cx| {
-            let _ = pane.update(cx, |pane, cx| {
-                pane.form = [Form::Image, Form::Text][at.min(1)];
-                pane.status = "";
-                pane.done = None;
-                cx.notify();
-            });
+        let copies = COPIES_PICTURES.then(|| {
+            Button::new("taste-image-copy", "Copy Image")
+                .answer("Copied", self.done == Some(Done::ImageCopied))
+                .style(ButtonStyle::Primary)
+                .disabled(self.poster.is_none())
+                .on_click(cx.listener(|pane, _, _, cx| pane.copy_image(cx)))
         });
-        let (action, note) = match self.form {
-            Form::Image => (
-                Button::new("taste-image-save", "Save Image…")
-                    .answer("Saved", self.done == Some(Form::Image))
-                    .disabled(self.poster.is_none() || self.saving)
-                    .on_click(cx.listener(|pane, _, _, cx| pane.save_image(cx))),
-                "Holds what you see on it. The links are left out.",
-            ),
-            Form::Text => (
-                Button::new("taste-card-copy", "Copy Text")
-                    .answer("Copied", self.done == Some(Form::Text))
-                    .disabled(empty)
-                    .on_click(cx.listener(|pane, _, _, cx| pane.copy(cx))),
-                "Holds the names and their links. Goosic doesn't check that a link is public.",
-            ),
-        };
+        let save = Button::new("taste-image-save", "Save Image…")
+            .answer("Saved", self.done == Some(Done::Saved))
+            .when(!COPIES_PICTURES, |save| save.style(ButtonStyle::Primary))
+            .disabled(self.poster.is_none() || self.saving)
+            .on_click(cx.listener(|pane, _, _, cx| pane.save_image(cx)));
+        let text = Button::new("taste-card-copy", "Copy Text")
+            .answer("Copied", self.done == Some(Done::TextCopied))
+            .disabled(empty)
+            .on_click(cx.listener(|pane, _, _, cx| pane.copy(cx)));
         let note = if self.status.is_empty() {
+            let note =
+                "Goosic posts nothing. The image holds what you see, and the text adds links.";
             quiet(theme, note).into_any_element()
         } else {
             quiet(theme, self.status)
@@ -1184,9 +1178,16 @@ impl Pane {
         div()
             .flex()
             .flex_col()
-            .gap(Space::M)
-            .child(div().flex().child(forms))
-            .child(action.style(ButtonStyle::Primary))
+            .gap(Space::S)
+            .children(copies)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(Space::S)
+                    .child(save)
+                    .child(text),
+            )
             .child(note)
     }
 
@@ -1446,16 +1447,34 @@ impl Pane {
                 .h(Size::ROW_HEIGHT)
                 .child(div().flex_1().min_w_0().child(words(&part.what, pose)))
                 .when(more && !pick.own, |row| {
+                    let radius = match part.what.artist {
+                        true => Size::ROW_ARTWORK / 2.,
+                        false => Radius::ROW_ARTWORK,
+                    };
                     row.child(
-                        IconButton::new(
-                            ("taste-swap", index),
-                            Icon::Swap,
-                            format!("Swap {name} for another"),
-                        )
-                        .fades(pose.beside)
-                        .on_click(
-                            cx.listener(move |pane, _, window, cx| pane.swap(&other, window, cx)),
-                        ),
+                        div()
+                            .id(("taste-swap", index))
+                            .debug_selector(move || format!("taste-swap-{index}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Swap {name} for another"))
+                            .tab_index(0)
+                            .absolute()
+                            .left_0()
+                            .top((Size::ROW_HEIGHT - Size::ROW_ARTWORK) / 2.)
+                            .size(Size::ROW_ARTWORK)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius)
+                            .bg(gpui::black().opacity(0.55))
+                            .cursor_pointer()
+                            .opacity(0.)
+                            .hover(|style| style.opacity(pose.beside))
+                            .focus_visible(|style| style.opacity(1.))
+                            .child(icon(Icon::Swap).text_color(gpui::white()))
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.swap(&other, window, cx)
+                            })),
                     )
                 })
                 .when(pick.own, |row| {
@@ -1510,7 +1529,15 @@ impl Pane {
                             .aria_label(words)
                     }))
                     .when(!reading && count > 0, |head| {
-                        head.child(quiet(theme, format!("{count} of {MAX_ITEMS}")))
+                        let count = format!("{count} of {MAX_ITEMS}");
+                        head.child(quiet(
+                            theme,
+                            if more {
+                                format!("Press a picture to swap it · {count}")
+                            } else {
+                                count
+                            },
+                        ))
                     }),
             )
             .child(self.filled(theme, cx))

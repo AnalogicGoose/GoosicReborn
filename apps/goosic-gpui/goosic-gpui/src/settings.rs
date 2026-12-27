@@ -813,25 +813,6 @@ pub(crate) fn page(
         ));
     }
     groups.push(group("Accounts", accounts, theme));
-    let card_scope = crate::dialog::taste_card::scope(state);
-    let open_card = choose.clone();
-    groups.push(group(
-        "Personal",
-        vec![row(
-            "Taste Card",
-            Some("A card made from your likes and recent listening, to save as an image or copy as text."),
-            Button::new("open-taste-card", "Create…")
-                .disabled(card_scope.is_none())
-                .on_click(move |_, window, cx| {
-                    if let Some(owner) = card_scope {
-                        open_card(Choice::Ask(Ask::TasteCard(owner)), window, cx);
-                    }
-                }),
-            theme,
-        )],
-        theme,
-    ));
-
     let mut advanced = vec![row(
         "Debug mode",
         Some("Show technical details, status messages, and full error text."),

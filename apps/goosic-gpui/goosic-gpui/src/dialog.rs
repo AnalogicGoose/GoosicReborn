@@ -415,6 +415,12 @@ impl Dialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn taste_picks(&self, cx: &gpui::App) -> Vec<String> {
+        let pane = self.taste_card.as_ref().expect("a Taste Card");
+        pane.read(cx).links(cx)
+    }
+
+    #[cfg(test)]
     pub(crate) fn ask(&self) -> &Ask {
         &self.ask
     }

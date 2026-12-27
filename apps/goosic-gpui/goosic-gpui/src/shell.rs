@@ -1713,6 +1713,11 @@ impl Shell {
             Some(Place::Search { .. } | Place::Route(Route::Search))
         );
         let on_home = place == Some(Place::Route(Route::Home));
+        // Beside the music it is made from, for whoever has some.
+        let shares_taste = (place == Some(Place::History))
+            .then(|| crate::dialog::taste_card::scope(state))
+            .flatten()
+            .filter(|_| state.signed_in() && state.page.as_ref().is_some_and(|p| !p.is_empty()));
         let plays_later = place == Some(Place::ListenLater)
             && self
                 .state
@@ -1790,6 +1795,8 @@ impl Shell {
                 album_spine: album_spine.as_ref(),
                 workspace_layout: self.workspace_layout,
                 sight: &self.sight,
+                taste: crate::dialog::taste_card::scope(state)
+                    .filter(|_| state.signed_in() && place.is_liked_music() && !page.is_empty()),
                 kept,
                 busy,
                 later: state.later(),
@@ -2098,9 +2105,12 @@ impl Shell {
                                     div()
                                         .pl(insets.left)
                                         .pr(insets.right)
-                                        .when(on_home || plays_later, |heading| {
-                                            heading.flex().items_center().justify_between()
-                                        })
+                                        .when(
+                                            on_home || plays_later || shares_taste.is_some(),
+                                            |heading| {
+                                                heading.flex().items_center().justify_between()
+                                            },
+                                        )
                                         .child(Heading::new("page-title", title.clone(), 1))
                                         .when(on_home, |heading| {
                                             heading.child(
@@ -2113,6 +2123,9 @@ impl Shell {
                                                         },
                                                     )),
                                             )
+                                        })
+                                        .when_some(shares_taste, |heading, owner| {
+                                            heading.child(page::share_taste(owner, &choose))
                                         })
                                         .when(plays_later, |heading| {
                                             heading.child(
@@ -3822,6 +3835,78 @@ mod tests {
         assert!(has("MenuItem", "Copy Link", cx));
         assert!(has("MenuItem", "Subscribe", cx));
         assert!(!has("MenuItem", "Start Radio", cx));
+    }
+
+    #[gpui::test]
+    fn history_shares_a_taste_card_whose_pictures_swap(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Heard;
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        let (shell, cx) = open(cx);
+        cx.run_until_parked();
+        if shell.read_with(cx, |shell, _| shell.dialog.is_some()) {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let owner = uuid::Uuid::from_u128(311).to_string();
+        let page = PageView::from_wire(&CatalogPage {
+            tracks: (0..9).map(|at| song(&format!("fixture{at:04}"))).collect(),
+            ..Default::default()
+        });
+        let songs = page.tracks.clone();
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some(owner.clone()),
+                accounts: vec![AccountSummary {
+                    id: owner.clone(),
+                    webkit_profile_id: owner.clone(),
+                    display_name: "Synthetic listener".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            s.stay_here();
+            s.route = Place::History.key();
+            s.page = Some(page);
+            s.next_cursor = None;
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = |name: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        press("share-taste", cx);
+        assert!(shell.read_with(cx, |shell, cx| {
+            let dialog = shell.dialog.as_ref().expect("the card opens");
+            matches!(dialog.read(cx).ask(), Ask::TasteCard(_))
+        }));
+        let picks = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                shell.dialog.as_ref().unwrap().read(cx).taste_picks(cx)
+            })
+        };
+        state.update(cx, |state, cx| {
+            state.library.taste = [Heard::Known(songs), Heard::Known(Vec::new())];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = picks(cx);
+        assert_eq!(before.len(), 6);
+        press("taste-swap-0", cx);
+        let after = picks(cx);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..], after[1..]);
     }
 
     #[gpui::test]

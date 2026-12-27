@@ -852,11 +852,14 @@ must not accidentally stop or restart playback.
 
 ## Settings, feedback and loading
 
-In the GPUI Personal settings group, Taste Card opens a private session-only draft that fills
-itself. The card is the largest thing in the dialog and is redrawn as picks change, so there is no
-separate preview step. Wide windows put it beside the picks it is made from; narrow ones put it
-above them, with its actions at its side, and nothing is left out. An Image and Text switch under
-the card chooses the form, and the one prominent button saves or copies the form that shows.
+**Share my taste** on Liked Music and History opens the Taste Card, next to the music it is made
+from and only while there is some; Settings has no row for it. It is a private session-only draft
+that fills itself, so what opens is a finished card. The card is the largest thing in the dialog and
+is redrawn as picks change, so there is no separate preview step. Wide windows put it beside the
+picks it is made from; narrow ones put it above them, with its actions at its side, and nothing is
+left out. **Copy Image** is the prominent button, with Save Image and Copy Text under it. Goosic posts
+nothing anywhere and says so there. On Linux GPUI's clipboard offers other apps nothing but text, so
+Save Image is the prominent button and Copy Image is left out rather than failing.
 
 The card is made from the active account's own Liked Music and History, read afresh as the dialog
 opens. YouTube Music gives neither how often something was played nor when, only the newest likes
@@ -868,7 +871,8 @@ come after songs. The dialog says which lists the card was made from. If one fai
 seconds longer than the other, the card is filled from the one there is; a late list adds to what
 can be swapped in and never rearranges a card already on screen.
 
-Each pick Goosic found has Swap, which puts the next of their music in its place, an artist for an
+Pressing the picture of a pick Goosic found swaps it, which the picture shows under the pointer and
+under keyboard focus and a line above the list says. It puts the next of their music in its place, an artist for an
 artist, and comes round to the first again. Add Another brings the next pick. Adding by link is the
 second way: a public YouTube Music song or artist reference with the listener's own words, open at
 once only when there is no music to fill the card from. A guest, an empty library and a failed read
