@@ -22,6 +22,7 @@ mod pins;
 mod place;
 mod playing;
 mod preferences;
+mod quick;
 mod snapshots;
 mod way_back;
 pub use listen_later::later_item;
@@ -32,6 +33,7 @@ pub use library::{
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
+pub use quick::Kept;
 
 #[derive(Default)]
 pub enum UpdateStatus {
@@ -67,6 +69,9 @@ pub struct ShellState {
     queue: QueueEngine,
     way_back: Option<way_back::Waiting>,
     later: listen_later::Later,
+    quick: quick::Quick,
+    /// What was played lately, the newest first.
+    heard: Vec<Track>,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
     /// The albums looked up for songs that came without one, by video id: the album's id and

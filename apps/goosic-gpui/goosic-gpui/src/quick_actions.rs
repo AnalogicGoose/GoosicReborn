@@ -1,26 +1,38 @@
-//! A window-local, keyboard-first index of existing Goosic commands. No new playback authority,
-//! background key capture, or network search: an action goes through the main shell's handlers.
+//! Quick Search: one box for songs, the library, pages and commands. It has no playback authority
+//! and hears no keys outside its window: what is chosen goes through the main shell's handlers.
+//! Songs come from the public catalog, once the listener stops typing.
 
 mod chord;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::shell::Shell;
-use goosic_gpui::state::{Section, ShellState};
+use goosic_gpui::state::{Kept, Section, ShellState};
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::{
     glass_surface, icon, Glass, Icon, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
 };
+use goosic_shell_support::catalog::Track;
+use goosic_shell_support::navigation::{EntityReference, Route};
+use goosic_shell_support::quick_search::{fit, sleep_minutes, Fit};
 use gpui::{
     actions, deferred, div, prelude::*, px, App, Context, Entity, KeyBinding, Role, ScrollHandle,
-    Subscription, Window,
+    SharedString, Subscription, Task, Window,
 };
 
+use crate::page::{cover, track_cover};
 use crate::player::Player;
 use crate::shortcuts::{shortcut, Shortcut};
+use crate::sidebar::{Destination, GROUPS};
 use crate::workspace_layout::FullPlayerStart;
 
 const CONTEXT: &str = "GoosicQuickActions";
+/// How long the typing rests before songs are looked for.
+const REST: Duration = Duration::from_millis(250);
+/// A picture beside a song, and as wide for an icon, so that names line up.
+const PICTURE: gpui::Pixels = px(32.);
+
 actions!(goosic_quick_actions, [MoveDown, MoveUp]);
 
 pub fn init(cx: &mut App) {
@@ -147,11 +159,124 @@ impl Entry {
             icon: Icon::Timer,
         }
     }
-    fn matches(&self, query: &str) -> bool {
-        let words = format!("{} {}", self.label, self.aliases).to_lowercase();
-        query
-            .split_whitespace()
-            .all(|term| words.contains(&term.to_lowercase()))
+    fn fit(&self, query: &str) -> Option<Fit> {
+        fit(query, self.label, self.aliases)
+    }
+}
+
+/// What was chosen, for the shell to carry out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Run(Action),
+    Go(Destination),
+    Open(EntityReference, String),
+    Play(Box<Track>),
+    /// Everything found for these words, on the Search page.
+    Search(String),
+}
+
+/// One row: something to choose, and how it is shown.
+#[derive(Clone)]
+struct Hit {
+    /// Its own among all rows, so that a row keeps its identity as others come and go around it.
+    id: SharedString,
+    name: SharedString,
+    detail: SharedString,
+    picture: Picture,
+    /// What Return does with it, as in "Play Slow Harbour". Nothing for a command.
+    verb: &'static str,
+    heading: &'static str,
+    chosen: Chosen,
+}
+
+#[derive(Clone)]
+enum Picture {
+    Icon(Icon),
+    Song,
+    Cover(Option<String>, bool),
+}
+
+impl Hit {
+    fn command(entry: &Entry) -> Self {
+        Self {
+            id: entry.label.into(),
+            name: entry.label.into(),
+            detail: "".into(),
+            picture: Picture::Icon(entry.icon),
+            verb: "",
+            heading: "Commands",
+            chosen: Chosen::Run(entry.action),
+        }
+    }
+
+    fn sleep(minutes: u64) -> Self {
+        let name = match minutes {
+            1 => "Sleep in 1 minute".into(),
+            minutes => format!("Sleep in {minutes} minutes"),
+        };
+        Self {
+            // A length that is also offered by itself is the same row.
+            id: name.clone().into(),
+            name: name.into(),
+            detail: "".into(),
+            picture: Picture::Icon(Icon::Timer),
+            verb: "",
+            heading: "Commands",
+            chosen: Chosen::Run(Action::Sleep(Sleep::Minutes(minutes))),
+        }
+    }
+
+    fn song(track: &Track, heading: &'static str) -> Self {
+        Self {
+            id: format!("song {}", track.video_id).into(),
+            name: track.title.clone().into(),
+            detail: track.artist.clone().into(),
+            picture: Picture::Song,
+            verb: "Play",
+            heading,
+            chosen: Chosen::Play(Box::new(track.clone())),
+        }
+    }
+
+    fn kept(kept: Kept) -> Self {
+        let round = matches!(kept.entity, EntityReference::Artist(_));
+        Self {
+            id: format!("library {:?}", kept.entity).into(),
+            name: kept.title.clone().into(),
+            detail: kept.subtitle.into(),
+            picture: Picture::Cover(kept.thumbnail, round),
+            verb: "Open",
+            heading: "Your library",
+            chosen: Chosen::Open(kept.entity, kept.title),
+        }
+    }
+
+    fn page(page: &crate::sidebar::Entry) -> Self {
+        Self {
+            id: format!("page {}", page.label).into(),
+            name: page.label.into(),
+            detail: "".into(),
+            picture: Picture::Icon(page.icon),
+            verb: "Open",
+            heading: "Pages",
+            chosen: Chosen::Go(page.to.clone()),
+        }
+    }
+
+    fn search(query: &str) -> Self {
+        Self {
+            id: "search for".into(),
+            name: format!("Search for “{query}”").into(),
+            detail: "".into(),
+            picture: Picture::Icon(Icon::Search),
+            verb: "",
+            heading: "Search",
+            chosen: Chosen::Search(query.into()),
+        }
+    }
+
+    fn is_find(&self) -> bool {
+        self.chosen == Chosen::Run(Action::Key(Shortcut::Find))
     }
 }
 
@@ -232,13 +357,18 @@ const ENTRIES: &[Entry] = &[
     Entry::sleep(Sleep::Off, "Turn off sleep timer", "cancel disable timer"),
 ];
 
-type Finish = Rc<dyn Fn(Option<Action>, &mut Window, &mut App)>;
+type Finish = Rc<dyn Fn(Option<Chosen>, &mut Window, &mut App)>;
 
 pub struct QuickActions {
     state: Entity<ShellState>,
     player: Entity<Player>,
     field: Entity<TextField>,
-    selected: Option<Action>,
+    /// The chosen row's id, once the listener has moved to one.
+    selected: Option<SharedString>,
+    /// The last row drawn as chosen was Find, which nothing may take the place of.
+    on_find: bool,
+    /// Waits for the typing to rest.
+    typing: Task<()>,
     scroll: ScrollHandle,
     finish: Finish,
     focused: bool,
@@ -256,7 +386,8 @@ impl QuickActions {
         cx: &mut Context<Self>,
     ) -> Self {
         let field =
-            cx.new(|cx| TextField::new(cx, "Find an action", "Search actions or shortcuts…"));
+            cx.new(|cx| TextField::new(cx, "Quick Search", "Find a song, album, page or command"));
+        state.update(cx, |state, _| state.prepare_quick_search());
         let subscriptions = vec![
             cx.subscribe_in(
                 &field,
@@ -264,6 +395,8 @@ impl QuickActions {
                 |palette, _, event, window, cx| match event {
                     TextFieldEvent::Changed(_) => {
                         palette.selected = None;
+                        palette.on_find = false;
+                        palette.look(cx);
                         palette.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     }
@@ -279,6 +412,8 @@ impl QuickActions {
             player,
             field,
             selected: None,
+            on_find: false,
+            typing: Task::ready(()),
             scroll: ScrollHandle::new(),
             finish,
             focused: false,
@@ -291,8 +426,57 @@ impl QuickActions {
         window.focus(&self.field.read(cx).focus_handle(), cx);
     }
 
-    fn entries(&self, cx: &App) -> Vec<&'static Entry> {
-        let query = self.field.read(cx).text();
+    /// Looks for songs once the typing rests, so that a word is not asked for letter by letter.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.typing = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |palette, cx| {
+                let query = palette.field.read(cx).text().to_owned();
+                palette.state.update(cx, |state, cx| {
+                    state.quick_search(&query);
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    /// The rows for what is typed. What the words name comes first and is known at once, so songs
+    /// arriving later do not push it from under a Return. The Search page is always a way on, and
+    /// what the words only touch on comes last.
+    fn hits(&self, cx: &App) -> Vec<Hit> {
+        let query = self.field.read(cx).text().trim();
+        let state = self.state.read(cx);
+        let (named, loose) = self.commands(query, cx);
+        let commands = |entries: Vec<&'static Entry>| entries.into_iter().map(Hit::command);
+        if query.is_empty() {
+            let played = state.last_played();
+            let played = played.iter().map(|track| Hit::song(track, "Last played"));
+            return played.chain(commands(loose)).collect();
+        }
+        let pages = GROUPS.iter().flat_map(|(_, pages)| *pages);
+        let pages = pages.filter(|page| {
+            // Search is offered with the words themselves.
+            page.to != Destination::Page(Route::Search)
+                && fit(query, page.label, "") == Some(Fit::Name)
+        });
+        let timer = sleep_minutes(query).map(Hit::sleep);
+        let songs = state.quick_songs(query).iter();
+        let mut hits: Vec<Hit> = timer
+            .into_iter()
+            .chain(state.quick_library(query).into_iter().map(Hit::kept))
+            .chain(pages.map(Hit::page))
+            .chain(commands(named))
+            .chain(songs.map(|track| Hit::song(track, "Songs")))
+            .chain([Hit::search(query)])
+            .chain(commands(loose))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        hits.retain(|hit| seen.insert(hit.id.clone()));
+        hits
+    }
+
+    /// The commands that can run now: those the words name, then those they touch on.
+    fn commands(&self, query: &str, cx: &App) -> (Vec<&'static Entry>, Vec<&'static Entry>) {
         let mac = cfg!(target_os = "macos");
         let typed_key = chord::parse_query(query, mac);
         let state = self.state.read(cx);
@@ -300,54 +484,46 @@ impl QuickActions {
             .local_find
             .as_ref()
             .is_some_and(|expected| FindScope::current(state).as_ref() == Some(expected));
-        let mut entries: Vec<_> = ENTRIES
-            .iter()
-            .filter(|entry| {
-                (entry.matches(query)
-                    || typed_key
-                        .as_ref()
-                        .is_some_and(|key| chord::direct(entry.action, mac) == Some(key)))
-                    && entry.action.available(state, self.player.read(cx), cx)
-                    && (entry.action != Action::Key(Shortcut::Find) || current_find)
-            })
-            .collect();
-        // Retain the existing empty-palette default and global Search aliases. A
-        // nonempty query that matches both "Find" actions prefers the local one.
-        if !query.trim().is_empty() && current_find {
-            let at = |action| entries.iter().position(|entry| entry.action == action);
-            if let (Some(search), Some(find)) = (
-                at(Action::Key(Shortcut::Search)),
-                at(Action::Key(Shortcut::Find)),
-            ) {
-                if search < find {
-                    entries.swap(search, find);
-                }
+        let (mut named, mut loose) = (Vec::new(), Vec::new());
+        for entry in ENTRIES {
+            let can_run = entry.action.available(state, self.player.read(cx), cx)
+                && (entry.action != Action::Key(Shortcut::Find) || current_find);
+            let typed =
+                typed_key.is_some() && chord::direct(entry.action, mac) == typed_key.as_ref();
+            match entry.fit(query) {
+                _ if !can_run => {}
+                _ if typed => named.push(entry),
+                Some(Fit::Name) => named.push(entry),
+                Some(Fit::Loose) => loose.push(entry),
+                None => {}
             }
         }
-        entries
+        (named, loose)
     }
 
-    fn selected_index(&self, entries: &[&Entry]) -> Option<usize> {
+    fn selected_index(&self, hits: &[Hit]) -> Option<usize> {
         let selected = self
             .selected
-            .and_then(|action| entries.iter().position(|entry| entry.action == action));
+            .as_ref()
+            .and_then(|id| hits.iter().position(|hit| hit.id == *id));
         // Do not turn a formerly highlighted local Find into some other command upon
         // account/page change. Return may run only a newly chosen or queried action.
-        if self.selected == Some(Action::Key(Shortcut::Find)) {
-            selected
+        if self.on_find {
+            selected.or_else(|| hits.first().filter(|hit| hit.is_find()).map(|_| 0))
         } else {
-            selected.or_else(|| (!entries.is_empty()).then_some(0))
+            selected.or_else(|| (!hits.is_empty()).then_some(0))
         }
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let entries = self.entries(cx);
-        if !entries.is_empty() {
+        let hits = self.hits(cx);
+        if !hits.is_empty() {
             let index = self
-                .selected_index(&entries)
-                .map(|index| (index as isize + delta).rem_euclid(entries.len() as isize) as usize)
-                .unwrap_or_else(|| if delta < 0 { entries.len() - 1 } else { 0 });
-            self.selected = Some(entries[index].action);
+                .selected_index(&hits)
+                .map(|index| (index as isize + delta).rem_euclid(hits.len() as isize) as usize)
+                .unwrap_or_else(|| if delta < 0 { hits.len() - 1 } else { 0 });
+            self.selected = Some(hits[index].id.clone());
+            self.on_find = hits[index].is_find();
             self.scroll.scroll_to_item(index);
             cx.notify();
         }
@@ -366,10 +542,107 @@ impl QuickActions {
     }
 
     fn run_selected(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.entries(cx);
-        if let Some(index) = self.selected_index(&entries) {
-            (self.finish)(Some(entries[index].action), window, cx);
+        let hits = self.hits(cx);
+        if let Some(index) = self.selected_index(&hits) {
+            (self.finish)(Some(hits[index].chosen.clone()), window, cx);
         }
+    }
+
+    fn row(
+        &self,
+        hit: &Hit,
+        active: bool,
+        scale: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (body, detail) = (theme.text(TextRole::Body), theme.text(TextRole::Secondary));
+        let mac = cfg!(target_os = "macos");
+        let binding = match hit.chosen {
+            Chosen::Run(action) => chord::direct(action, mac).map(|key| chord::hint(key, mac)),
+            _ => None,
+        };
+        let spoken = match &binding {
+            Some((_, words)) => format!("Keyboard shortcut: {words}"),
+            None => hit.detail.to_string(),
+        };
+        let picture = match (&hit.picture, &hit.chosen) {
+            (Picture::Song, Chosen::Play(track)) => {
+                goosic_gpui_kit::artwork(track_cover(track, PICTURE, scale), PICTURE, false, theme)
+            }
+            (Picture::Cover(url, round), _) => {
+                let art = cover(url.as_deref(), PICTURE, scale);
+                goosic_gpui_kit::artwork(art, PICTURE, *round, theme)
+            }
+            (Picture::Icon(which), _) => div()
+                .size(PICTURE)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(*which).text_color(theme.colors.text_secondary))
+                .into_any_element(),
+            (Picture::Song, _) => div().size(PICTURE).into_any_element(),
+        };
+        let id = hit.id.clone();
+        div()
+            // A row may take another row's old position. Its own id keeps its accessibility
+            // action with what it stands for.
+            .id(hit.id.clone())
+            .role(Role::Button)
+            .aria_label(hit.name.clone())
+            .when(!spoken.is_empty(), |row| row.aria_description(spoken))
+            .aria_selected(active)
+            .relative()
+            .flex_none()
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .gap(Space::M)
+            .px(Space::S)
+            .rounded(Radius::ROW)
+            .when(active, |row| row.bg(theme.colors.selection))
+            .when(!active, |row| {
+                row.hover(|row| row.bg(theme.colors.fill_hover))
+            })
+            .cursor_pointer()
+            .child(div().flex_none().child(picture))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(body.size)
+                            .line_height(px(18.))
+                            .child(hit.name.clone()),
+                    )
+                    .when(!hit.detail.is_empty(), |text| {
+                        text.child(
+                            div()
+                                .truncate()
+                                .text_size(detail.size)
+                                .line_height(px(15.))
+                                .text_color(theme.colors.text_secondary)
+                                .child(hit.detail.clone()),
+                        )
+                    }),
+            )
+            .when_some(binding, |row, (label, _)| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(detail.size)
+                        .text_color(theme.colors.text_secondary)
+                        .child(label),
+                )
+            })
+            .on_click(cx.listener(move |palette, _, window, cx| {
+                let hit = palette.hits(cx).into_iter().find(|hit| hit.id == id);
+                if let Some(hit) = hit {
+                    (palette.finish)(Some(hit.chosen), window, cx)
+                }
+            }))
     }
 }
 
@@ -388,109 +661,65 @@ impl Render for QuickActions {
             self.take_focus(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let entries = self.entries(cx);
-        let selected = self.selected_index(&entries);
+        let hits = self.hits(cx);
+        let selected = self.selected_index(&hits);
+        let stale_find = self.on_find && selected.is_none();
         // Remember a rendered local highlight even if it was the implicit first match.
-        if selected.is_some_and(|index| entries[index].action == Action::Key(Shortcut::Find)) {
-            self.selected = Some(Action::Key(Shortcut::Find));
+        if let Some(index) = selected {
+            self.on_find = hits[index].is_find();
         }
-        let stale_find = self.selected == Some(Action::Key(Shortcut::Find)) && selected.is_none();
         // A stable status id and label reflect only the actual rendered selection or its
         // loss. In particular, a progress sample or redraw with unchanged selection must
-        // not manufacture a new message. The description never includes the typed query.
-        let selection_status = if let Some(index) = selected {
-            format!("Selected: {}", entries[index].label)
-        } else if stale_find {
-            "This view changed. Select an action again.".into()
-        } else {
-            "No available actions match.".into()
+        // not manufacture a new message.
+        let (status, spoken_status) = match selected.map(|index| &hits[index]) {
+            Some(hit) => (
+                format!("↵  {} {}", hit.verb, hit.name).replace("   ", "  "),
+                format!("Selected: {}", hit.name),
+            ),
+            None if stale_find => {
+                let changed = "This view changed. Select an action again.".to_owned();
+                (changed.clone(), changed)
+            }
+            None => Default::default(),
         };
-        let accessible_status = selection_status.clone();
-        let heading = theme.text(TextRole::ShelfTitle);
+        let looking = self.state.read(cx).quick_is_looking();
         let detail = theme.text(TextRole::Secondary);
-        let body = theme.text(TextRole::Body);
-        let rows = entries
+        let quiet = move |line: gpui::Div| {
+            line.text_size(detail.size)
+                .line_height(detail.line_height)
+                .text_color(detail.color)
+        };
+        let scale = window.scale_factor();
+        let mut heading = "";
+        let rows = hits
             .iter()
             .enumerate()
-            .map(|(index, entry)| {
-                let active = selected == Some(index);
-                let action = entry.action;
-                let binding = chord::direct(action, cfg!(target_os = "macos"))
-                    .map(|key| chord::hint(key, cfg!(target_os = "macos")));
+            .map(|(index, hit)| {
+                let first = std::mem::replace(&mut heading, hit.heading) != hit.heading;
+                // One child for each row, headings included, so that a row's index scrolls to it.
                 div()
-                    // A filtered row may take another row's old position. The static,
-                    // unique command label keeps its accessibility action with its command.
-                    .id(entry.label)
-                    .role(Role::Button)
-                    .aria_label(entry.label)
-                    .when_some(binding.as_ref(), |row, (_, words)| {
-                        row.aria_description(format!("Keyboard shortcut: {words}"))
-                    })
-                    .aria_selected(active)
-                    .relative()
                     .flex_none()
-                    .h(px(36.))
-                    .flex()
-                    .items_center()
-                    .gap(Space::M)
-                    .px(Space::M)
-                    .rounded(Radius::ROW)
-                    .border_1()
-                    .border_color(if active {
-                        theme.colors.text_secondary
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(active, |row| row.bg(theme.colors.fill_hover))
-                    .hover(|row| row.bg(theme.colors.fill_hover))
-                    .cursor_pointer()
-                    .child(
-                        icon(entry.icon)
-                            .flex_none()
-                            .text_color(theme.colors.text_secondary),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(body.size)
-                            .child(entry.label),
-                    )
-                    .when_some(binding, |row, (label, _)| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(detail.size)
-                                .text_color(theme.colors.text_secondary)
-                                .child(label),
+                    .when(first, |group| {
+                        group.child(
+                            quiet(div())
+                                .px(Space::S)
+                                .pt(if index == 0 { px(0.) } else { Space::S })
+                                .pb(Space::XS)
+                                .child(hit.heading),
                         )
                     })
-                    .when(active, |row| {
-                        row.child(
-                            div()
-                                .text_size(detail.size)
-                                .text_color(theme.colors.text_secondary)
-                                .child("↵"),
-                        )
-                    })
-                    .on_click(cx.listener(move |palette, _, window, cx| {
-                        if palette
-                            .entries(cx)
-                            .iter()
-                            .any(|entry| entry.action == action)
-                        {
-                            (palette.finish)(Some(action), window, cx)
-                        }
-                    }))
+                    .child(self.row(hit, selected == Some(index), scale, &theme, cx))
             })
             .collect::<Vec<_>>();
+        let tall = (window.viewport_size().height - px(180.))
+            .max(px(72.))
+            .min(px(420.));
         let card = div()
             .id("quick-actions-card")
             .role(Role::Dialog)
-            .aria_label("Quick Actions")
+            .aria_label("Quick Search")
             .aria_description(
-                "Type an action name or keyboard shortcut. Up and Down select, Return runs, Escape closes.",
+                "Type a song, album, page, command or keyboard shortcut. Up and Down select, Return plays, opens or runs, Escape closes.",
             )
             .key_context(CONTEXT)
             .on_action(cx.listener(|palette, _: &MoveDown, _, cx| palette.step(1, cx)))
@@ -500,59 +729,45 @@ impl Render for QuickActions {
             .occlude()
             .relative()
             .w_full()
-            .max_w(px(520.))
-            .gap(Space::S)
+            .max_w(px(560.))
+            .gap(Space::M)
             .p(Space::L)
             .rounded(Radius::POPOVER)
             .flex()
             .flex_col()
             .child(glass_surface(Glass::Card, &theme))
-            .child(
-                div()
-                    .relative()
-                    .text_size(heading.size)
-                    .font_weight(heading.weight)
-                    .child("Quick Actions"),
-            )
             .child(div().relative().child(self.field.clone()))
-            .child(
-                div()
-                    .id("quick-action-selection-status")
-                    .role(Role::Status)
-                    .a11y_synthetic_children(move |builder| {
-                        write_selection_status(builder.parent_node(), &accessible_status);
-                    })
-                    .text_color(theme.colors.text_secondary)
-                    .text_size(detail.size)
-                    .line_height(detail.line_height)
-                    .child(selection_status),
-            )
             .child(
                 div()
                     .id("quick-action-results")
                     .role(Role::List)
-                    .aria_label("Available actions")
+                    .aria_label("Results")
                     .relative()
                     .flex()
                     .flex_col()
-                    .max_h(
-                        (window.viewport_size().height
-                            - px(184.)
-                            - detail.line_height * 2.
-                            - Space::S)
-                            .max(px(72.))
-                            .min(px(300.)),
-                    )
+                    .max_h(tall)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
             .child(
-                div()
+                quiet(div())
                     .relative()
-                    .text_color(theme.colors.text_secondary)
-                    .text_size(detail.size)
-                    .child("↑ ↓   Select     ↵   Run     Esc   Close"),
+                    .flex()
+                    .gap(Space::M)
+                    .child(
+                        div()
+                            .id("quick-action-selection-status")
+                            .role(Role::Status)
+                            .a11y_synthetic_children(move |builder| {
+                                write_selection_status(builder.parent_node(), &spoken_status);
+                            })
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(status),
+                    )
+                    .when(looking, |line| line.child("Finding songs…")),
             );
         deferred(
             div()
@@ -563,9 +778,11 @@ impl Render for QuickActions {
                 .size_full()
                 .occlude()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
                 .px(Space::L)
+                // Hung from a fixed height, so the field stays put as the results come and go.
+                .pt((window.viewport_size().height * 0.14).min(px(120.)))
                 .bg(gpui::black().opacity(0.28))
                 .on_key_down(
                     cx.listener(|palette, event: &gpui::KeyDownEvent, window, cx| {
@@ -598,7 +815,6 @@ mod tests {
             "Selected: Search music",
             "Selected: Toggle Up Next",
             "This view changed. Select an action again.",
-            "No available actions match.",
         ] {
             write_selection_status(&mut node, label);
             assert_eq!(node.role(), Role::Status);
@@ -615,7 +831,7 @@ mod tests {
         let matches = |query| {
             ENTRIES
                 .iter()
-                .filter(|entry| entry.matches(query))
+                .filter(|entry| entry.fit(query).is_some())
                 .map(|entry| entry.action)
                 .collect::<Vec<_>>()
         };

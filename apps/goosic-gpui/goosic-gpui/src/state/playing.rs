@@ -144,6 +144,7 @@ impl ShellState {
         self.leave_queue(&command);
         if command == Command::Reset {
             self.way_back = None;
+            self.heard.clear();
         }
         let outcome = self.queue.handle(command);
         self.settle_way_back();
@@ -173,6 +174,7 @@ impl ShellState {
             match effect {
                 Effect::Play { entry } => {
                     if let Some(track) = self.entries.get(&entry) {
+                        super::quick::remember(&mut self.heard, track);
                         // One song plays: an order nobody has carried out yet is superseded.
                         self.orders.retain(|order| !matches!(order, Order::Play(_)));
                         self.orders.push(Order::Play(track.clone()));
