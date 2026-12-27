@@ -2,9 +2,9 @@
 //! of the Direct3D 11 renderer, so the glass pass added to the wgpu renderer runs on Windows too.
 //!
 //! It has the same shape as `gpui_renderer_d3d11`'s session and renderer, which is all the window
-//! code sees (`graphics.rs`). Two things are simpler than Direct3D 11's: the window keeps its
-//! redirection bitmap rather than presenting through DirectComposition, and a lost device is found
-//! by the renderer when it next draws, not by the vsync thread's monitor.
+//! code sees (`graphics.rs`). Two things are simpler than Direct3D 11's: only a window that opens
+//! see-through presents through DirectComposition, the others keep their redirection bitmap, and a
+//! lost device is found by the renderer when it next draws, not by the vsync thread's monitor.
 //!
 //! Not yet built or run on Windows: the machine that wrote it has no Windows target. Gemini's
 //! Windows CI is the first check, and a live run on a real machine is the second.
@@ -18,7 +18,14 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::DirectComposition::{
+        DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget,
+        IDCompositionVisual2,
+    },
+};
+use windows::core::Interface;
 
 /// The GPU context every window shares, created by the first window's renderer.
 #[derive(Clone)]
@@ -50,28 +57,33 @@ impl GraphicsSession {
         &self,
         hwnd: HWND,
         _font_params: &crate::direct_write::FontRenderingParams,
+        transparent: bool,
     ) -> Result<GraphicsRenderer> {
         let window = Win32Window::new(hwnd)?;
+        let composition = transparent.then(|| Composition::new(hwnd)).transpose()?;
         let config = WgpuSurfaceConfig {
             size: Size {
                 width: DevicePixels(1),
                 height: DevicePixels(1),
             },
-            transparent: false,
+            transparent,
             preferred_present_mode: None,
+            composition_visual: composition.as_ref().map(Composition::visual),
         };
         let renderer = WgpuRenderer::new(Rc::clone(&self.context), &window, config, None)
             .context("creating the wgpu renderer for a window")?;
         Ok(GraphicsRenderer {
             window,
             renderer,
-            transparent: false,
+            transparent,
+            composition,
         })
     }
 
     pub(crate) fn recover_renderer(&self, renderer: &mut GraphicsRenderer) -> Result<()> {
         let window = renderer.window.clone();
-        renderer.renderer.recover(&window)
+        renderer.renderer.recover(&window)?;
+        renderer.commit()
     }
 }
 
@@ -79,6 +91,8 @@ pub(crate) struct GraphicsRenderer {
     window: Win32Window,
     renderer: WgpuRenderer,
     transparent: bool,
+    /// Only for a window that opened see-through. Dropped after the renderer that draws on it.
+    composition: Option<Composition>,
 }
 
 impl GraphicsRenderer {
@@ -97,7 +111,9 @@ impl GraphicsRenderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let transparent = background_appearance != WindowBackgroundAppearance::Opaque;
-        if transparent != self.transparent {
+        // A composed window stays one: its swapchain cannot change how it is mixed, and a solid
+        // page covers it all the same.
+        if self.composition.is_none() && transparent != self.transparent {
             self.transparent = transparent;
             self.renderer.update_transparency(transparent);
         }
@@ -106,7 +122,15 @@ impl GraphicsRenderer {
             self.renderer.recover(&window)?;
         }
         self.renderer.draw(scene);
-        Ok(())
+        self.commit()
+    }
+
+    /// Shows what the visual was last given. The swapchain presents by itself after that.
+    fn commit(&mut self) -> Result<()> {
+        match &mut self.composition {
+            Some(composition) => composition.commit(),
+            None => Ok(()),
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -126,6 +150,49 @@ impl GraphicsRenderer {
         self.renderer
             .gpu_specs()
             .context("the wgpu renderer has no adapter")
+    }
+}
+
+/// The DirectComposition tree of a see-through window: one visual over all of it, whose content is
+/// the renderer's swapchain. A swapchain made for the window itself is always opaque.
+struct Composition {
+    device: IDCompositionDesktopDevice,
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual2,
+}
+
+impl Composition {
+    fn new(hwnd: HWND) -> Result<Self> {
+        // SAFETY: plain COM calls on objects made here, for a window that is being created.
+        unsafe {
+            let device: IDCompositionDesktopDevice =
+                DCompositionCreateDevice2(None).context("creating a DirectComposition device")?;
+            let target = device
+                .CreateTargetForHwnd(hwnd, false)
+                .context("creating a DirectComposition target")?;
+            let visual = device
+                .CreateVisual()
+                .context("creating a DirectComposition visual")?;
+            target
+                .SetRoot(&visual)
+                .context("setting the DirectComposition root")?;
+            Ok(Self {
+                device,
+                _target: target,
+                visual,
+            })
+        }
+    }
+
+    fn visual(&self) -> std::ptr::NonNull<std::ffi::c_void> {
+        std::ptr::NonNull::new(self.visual.as_raw()).expect("a COM object is never null")
+    }
+
+    /// wgpu gives the visual a new swapchain when the surface is first configured and after a lost
+    /// device, and leaves the commit to us. One with nothing to commit costs next to nothing.
+    fn commit(&mut self) -> Result<()> {
+        // SAFETY: the device lives as long as `self`.
+        unsafe { self.device.Commit() }.context("committing the DirectComposition tree")
     }
 }
 

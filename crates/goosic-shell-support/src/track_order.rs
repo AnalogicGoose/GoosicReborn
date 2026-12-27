@@ -39,9 +39,14 @@ impl TrackOrder {
     /// The rows matching `typed`, by their place in `tracks`, in this order. Ties keep the
     /// playlist's own order, and a row whose length is unknown goes last.
     pub fn rows(self, tracks: &[Track], typed: &str) -> Vec<usize> {
-        let mut rows: Vec<usize> = (0..tracks.len())
-            .filter(|row| matches(&tracks[*row], typed))
-            .collect();
+        let typed = typed.trim().to_lowercase();
+        let mut rows: Vec<usize> = if typed.is_empty() {
+            (0..tracks.len()).collect()
+        } else {
+            (0..tracks.len())
+                .filter(|row| matches_folded(&tracks[*row], &typed))
+                .collect()
+        };
         match self {
             TrackOrder::Custom => {}
             TrackOrder::Title => rows.sort_by_cached_key(|row| tracks[*row].title.to_lowercase()),
@@ -67,11 +72,14 @@ fn artist_line(track: &Track) -> &str {
 
 /// Whether a row matches what was typed in the find box: its title, artist line or album.
 pub fn matches(track: &Track, typed: &str) -> bool {
-    let typed = typed.trim().to_lowercase();
+    matches_folded(track, &typed.trim().to_lowercase())
+}
+
+fn matches_folded(track: &Track, typed: &str) -> bool {
     typed.is_empty()
         || [&track.title, &track.artist, &track.subtitle, &track.album]
             .iter()
-            .any(|text| text.to_lowercase().contains(&typed))
+            .any(|text| text.to_lowercase().contains(typed))
 }
 
 #[cfg(test)]
@@ -121,5 +129,43 @@ mod tests {
         assert_eq!(TrackOrder::Title.rows(&list, "zed"), [0, 2]);
         assert_eq!(TrackOrder::Custom.rows(&list, "two"), [1]);
         assert!(TrackOrder::Custom.rows(&list, "nothing").is_empty());
+    }
+
+    #[test]
+    fn whole_query_folding_and_blank_rows_preserve_every_order_and_occurrence() {
+        let mut list = list();
+        list.extend([
+            track("ΟΣ", "", "Greek", ""),
+            track("οσ", "", "Greek", "3:22"),
+            track("İSTANBUL", "", "Cities", "0:57"),
+            track("Árbol", "", "Forests", "0:57"),
+            track("Árbol", "", "Forests", ""),
+        ]);
+        list[7].subtitle = "Invitado".into();
+
+        for order in TrackOrder::ALL {
+            let sorted = order.rows(&list, "");
+            for query in [
+                "  ", " ΟΣ ", "οσ", "i\u{307}", "árb", "INVITADO", "no match",
+            ] {
+                let expected: Vec<_> = sorted
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        // The original public predicate folded the whole query for each row.
+                        let folded = query.trim().to_lowercase();
+                        let row = &list[index];
+                        folded.is_empty()
+                            || [&row.title, &row.artist, &row.subtitle, &row.album]
+                                .iter()
+                                .any(|field| field.to_lowercase().contains(&folded))
+                    })
+                    .collect();
+                assert_eq!(order.rows(&list, query), expected);
+                for (index, row) in list.iter().enumerate() {
+                    assert_eq!(matches(row, query), expected.contains(&index));
+                }
+            }
+        }
     }
 }
