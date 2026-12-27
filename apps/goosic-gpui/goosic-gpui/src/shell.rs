@@ -335,6 +335,7 @@ impl Shell {
             cx.observe(&search, |_, _, cx| cx.notify()),
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::announcements::Notices>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
             // Mac's native power observer updates the application theme even if only Mini is open.
             #[cfg(not(target_os = "macos"))]
@@ -515,7 +516,11 @@ impl Shell {
             return;
         }
         if crate::christmas::wish(cx) {
-            self.open_dialog(Ask::Christmas, window, cx);
+            return self.open_dialog(Ask::Christmas, window, cx);
+        }
+        if let Some(news) = crate::announcements::Notices::waiting(cx) {
+            crate::announcements::Notices::seen(&news.id, cx);
+            self.open_dialog(Ask::Announcement(Box::new(news)), window, cx);
         }
     }
 
@@ -2112,6 +2117,9 @@ impl Render for Shell {
                     }
                 }
             });
+        }
+        if self.dialog.is_none() && crate::announcements::Notices::waiting(cx).is_some() {
+            cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
         }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
@@ -4193,6 +4201,61 @@ mod tests {
     fn come_back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| shell.greet(window, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_announcement_is_shown_once_and_never_over_something_else(cx: &mut TestAppContext) {
+        use goosic_shell_support::announcements::{Announcement, Audience, Board};
+
+        let (shell, cx) = open(cx);
+        pretend::TODAY.set(Some(Day {
+            year: 2027,
+            month: 3,
+            day: 1,
+        }));
+        let news = |id: &str| Announcement {
+            id: id.into(),
+            title: "Fixture news".into(),
+            message: "Words".into(),
+            link: None,
+            starts: None,
+            ends: "2027-03-31".into(),
+            audience: Audience::default(),
+        };
+        let publish = |cx: &mut VisualTestContext, sequence, id: &str| {
+            let board = Board {
+                sequence,
+                announcements: vec![news(id)],
+                switches: Vec::new(),
+            };
+            cx.update(|_, cx| crate::announcements::Notices::take(Some(board), cx));
+        };
+
+        let ask = Ask::Rename("PLfixture".into(), "Mix".into());
+        shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+        publish(cx, 2, "first");
+        come_back(&shell, cx);
+        assert!(matches!(asked(&shell, cx), Some(Ask::Rename(..))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Announcement(..))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+
+        // An older file is not taken back.
+        publish(cx, 1, "older");
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+
+        // Turned off, nothing is shown.
+        cx.update(|_, cx| {
+            crate::preferences::Preferences::change(cx, |kept| kept.announcements = false)
+        });
+        publish(cx, 3, "second");
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
     }
 
     #[gpui::test]

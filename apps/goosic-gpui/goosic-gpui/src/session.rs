@@ -148,6 +148,10 @@ impl Session {
         #[cfg(not(target_os = "macos"))]
         let (tray_events, mut tray_rx) = mpsc::unbounded();
 
+        let off = crate::announcements::Notices::switched_off(cx);
+        state.update(cx, |state, _| {
+            state.switch_off(off);
+        });
         let on_air = crate::on_air::Output::start(cx);
         let entity = cx.new(|cx: &mut Context<Self>| {
             let mut subscriptions = vec![
@@ -159,6 +163,16 @@ impl Session {
                     session.refresh_menu_bar(cx);
                     #[cfg(not(target_os = "macos"))]
                     session.refresh_tray(cx);
+                }),
+                // A published switch takes effect at once.
+                cx.observe_global::<crate::announcements::Notices>(|session, cx| {
+                    let off = crate::announcements::Notices::switched_off(cx);
+                    session.state.update(cx, |state, cx| {
+                        if state.switch_off(off) {
+                            cx.notify();
+                        }
+                    });
+                    session.tell_discord(cx);
                 }),
                 // The Discord switch counts for the song that is already playing.
                 cx.observe_global::<crate::preferences::Kept>(|session, cx| {
@@ -709,7 +723,8 @@ impl Session {
     pub fn tell_discord(&mut self, cx: &mut Context<Self>) {
         let player = self.player.read(cx);
         let heard = player.progress.is_some_and(|now| !now.advertisement);
-        let on = Preferences::get(cx).discord_status && heard && player.is_playing();
+        let off = crate::announcements::Notices::switched_off(cx).discord_status;
+        let on = !off && Preferences::get(cx).discord_status && heard && player.is_playing();
         let playing = player.song.as_ref().filter(|_| on).map(|track| Playing {
             track,
             position: player.position(),

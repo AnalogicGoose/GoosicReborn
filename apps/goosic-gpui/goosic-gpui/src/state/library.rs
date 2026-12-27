@@ -451,6 +451,10 @@ impl ShellState {
 
     /// Asks for one change, and says `done` once the account has made it.
     fn change(&mut self, change: Change, done: String) -> Result<(), Unavailable> {
+        if self.switched_off().library_edits {
+            self.say("Changing your library is turned off for now.");
+            return Err(Unavailable("switchedOff"));
+        }
         if self.changing.contains(&change) {
             return Ok(());
         }

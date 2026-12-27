@@ -3,6 +3,7 @@
 //! An order to play is never a lease: the player asks Rust for one first.
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
 use goosic_protocol::{AccountsSnapshot, PlaybackState, SettingsSnapshot};
+use goosic_shell_support::announcements::SwitchedOff;
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::SearchFilter;
 use goosic_shell_support::track_order::TrackOrder;
@@ -71,6 +72,8 @@ pub struct ShellState {
     /// Populated only from a service acknowledgement, never from an optimistic click.
     pub player: Option<PlaybackState>,
     pub lyrics: Lyrics,
+    /// Features left off for now by a published switch.
+    switched_off: SwitchedOff,
     pub settings: Option<SettingsSnapshot>,
     pub update: UpdateStatus,
 

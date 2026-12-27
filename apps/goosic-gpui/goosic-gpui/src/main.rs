@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accessibility;
+mod announcements;
 mod appearance;
 mod artwork;
 mod artwork_attempt;
@@ -106,6 +107,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        announcements::follow(cx);
         power::start(cx, initial_power);
         graphics::install(initial_prefs.graphics.clone(), cx);
         accessibility::start(cx);

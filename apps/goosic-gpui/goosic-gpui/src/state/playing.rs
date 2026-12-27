@@ -4,6 +4,7 @@
 //! An [`Order`] is not permission. The player still asks Rust for the lease before any sound.
 use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{CatalogPage, PreferencesPatch, RequestPayload};
+use goosic_shell_support::announcements::SwitchedOff;
 use goosic_shell_support::catalog::{CardAction, PageView, Track};
 use goosic_shell_support::queue_engine::{Command, Effect, QueueControls, QueueTrack, Snapshot};
 
@@ -210,6 +211,23 @@ impl ShellState {
             page.shelves.retain(|shelf| !shelf.cards.is_empty());
         }
         (page, entries)
+    }
+
+    pub fn switched_off(&self) -> SwitchedOff {
+        self.switched_off
+    }
+
+    /// Leaves features off, or brings them back. True when that changed anything.
+    pub fn switch_off(&mut self, off: SwitchedOff) -> bool {
+        if off == self.switched_off {
+            return false;
+        }
+        let lyrics = off.lyrics != self.switched_off.lyrics;
+        self.switched_off = off;
+        if lyrics {
+            self.load_lyrics(false);
+        }
+        true
     }
 
     pub fn say(&mut self, text: impl Into<String>) {

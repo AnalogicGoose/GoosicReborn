@@ -1,5 +1,6 @@
 //! What Goosic asks before a change it cannot take back, and for a playlist's name.
 
+mod announcement;
 mod archive;
 mod changelog;
 mod christmas;
@@ -46,6 +47,8 @@ pub enum Ask {
     Changelog,
     /// Goosic's own greeting, over the whole window.
     Christmas,
+    /// Something the owner has to say (announcements.rs).
+    Announcement(Box<goosic_shell_support::announcements::Announcement>),
     Inbox(uuid::Uuid, Option<String>),
     TasteCard(uuid::Uuid),
     #[cfg(not(target_os = "macos"))]
@@ -489,6 +492,7 @@ impl Dialog {
             Ask::WhatsNew
             | Ask::Changelog
             | Ask::Christmas
+            | Ask::Announcement(..)
             | Ask::Inbox(..)
             | Ask::TasteCard(..) => {}
             #[cfg(not(target_os = "macos"))]
@@ -513,6 +517,7 @@ impl Dialog {
                         Ask::WhatsNew
                         | Ask::Changelog
                         | Ask::Christmas
+                        | Ask::Announcement(..)
                         | Ask::Inbox(..)
                         | Ask::TasteCard(..) => Ok(()),
                         #[cfg(not(target_os = "macos"))]
@@ -642,6 +647,9 @@ impl Render for Dialog {
                 .render_changelog(shown, &theme, window, cx)
                 .into_any_element(),
             Ask::Christmas => self.render_christmas(&theme, window, cx).into_any_element(),
+            Ask::Announcement(news) => self
+                .render_announcement((**news).clone(), shown, &theme, cx)
+                .into_any_element(),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(offer) => self
                 .render_update(offer.clone(), shown, &theme, cx)
@@ -735,6 +743,7 @@ impl Dialog {
             Ask::WhatsNew => ("What's New".into(), None, "Done"),
             Ask::Changelog => ("Changelog".into(), None, "Done"),
             Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
+            Ask::Announcement(news) => (news.title.clone().into(), None, "Done"),
             Ask::Inbox(..) => ("Listening Inbox".into(), None, "Done"),
             Ask::TasteCard(..) => ("Taste Card".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
