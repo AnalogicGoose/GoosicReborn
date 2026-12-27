@@ -14,6 +14,7 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use goosic_protocol::CatalogPage;
+use goosic_shell_support::membership::{self, Membership};
 use goosic_shell_support::{bridge, login};
 use goosic_web_host::protocol::{Change, Code, Event, OwnPlaylist, Reader as Source, Surface};
 use tao::event_loop::EventLoopProxy;
@@ -55,6 +56,7 @@ enum Asked {
     Page(Source),
     Change,
     Picture,
+    Membership,
 }
 
 struct Job {
@@ -135,6 +137,10 @@ impl Reader {
 
     pub fn picture(&mut self, request: NonZeroU64) {
         self.push(request, PICTURE.into(), Asked::Picture);
+    }
+
+    pub fn membership(&mut self, request: NonZeroU64) {
+        self.push(request, call("membership", &[(); 0]), Asked::Membership);
     }
 
     fn push(&mut self, request: NonZeroU64, call: String, asked: Asked) {
@@ -319,6 +325,10 @@ impl Reader {
                         request_id: job.request,
                         avatar_url: login::account_picture(Some(body)),
                     }),
+                    ("ok", Asked::Membership) => report(&Event::Membership {
+                        request_id: job.request,
+                        premium: premium(body),
+                    }),
                     ("signedOut", _) => failed(job.request, Code::SignedOut),
                     _ => failed(job.request, Code::Unavailable),
                 }
@@ -353,6 +363,18 @@ impl Reader {
             cursor,
         });
     }
+}
+
+/// Whether the account has Premium, by the shared rule.
+fn premium(body: &str) -> Option<bool> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Said {
+        subscriber: Option<bool>,
+        upsell: Option<bool>,
+    }
+    let said: Said = serde_json::from_str(body).unwrap_or_default();
+    membership::membership(said.subscriber, said.upsell).map(|has| has == Membership::Premium)
 }
 
 /// The page, and beside each of its tracks the playlist entry it is.

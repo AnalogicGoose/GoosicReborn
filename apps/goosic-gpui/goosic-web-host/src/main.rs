@@ -442,7 +442,8 @@ fn main() {
                     | Command::Cancel { request_id }
                     | Command::Read { request_id, .. }
                     | Command::Change { request_id, .. }
-                    | Command::Picture { request_id } => Some(request_id),
+                    | Command::Picture { request_id }
+                    | Command::Membership { request_id } => Some(request_id),
                     _ => None,
                 };
                 report(&Report::Error {
@@ -487,6 +488,10 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Command(Command::Picture { request_id })) => {
                 reader.picture(request_id);
+                reader.tick(profile.as_mut(), &library, &proxy);
+            }
+            Event::UserEvent(UserEvent::Command(Command::Membership { request_id })) => {
+                reader.membership(request_id);
                 reader.tick(profile.as_mut(), &library, &proxy);
             }
             Event::UserEvent(UserEvent::Load {

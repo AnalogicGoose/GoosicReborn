@@ -18,6 +18,7 @@
 //! | [`login`] | `AccountLoginModel.swift`, C# `AccountLoginWindow` | where sign-in may go, when it is complete |
 //! | [`bridge`] | `OfficialBridge.swift`, `OfficialPlaybackHost+macOS.swift` | whether a web player's report is trustworthy |
 //! | [`media`] | `SystemMediaPlayback.swift`, C# media controls | what the system media controls show and allow |
+//! | [`membership`] | (new) | whether an account has Premium, or that it cannot be told |
 //! | [`catalog`] | `Catalog.swift` | which rows are playable and how a page is shaped |
 //! | [`playback`] | `Models.swift`, `VolumeTaper.swift`, `TrackEnd.swift` (with `AdPlaybackRecovery`), C# `VolumeTaper`, `SeekSettle` and `PlaybackOrder` | clamps, the volume taper, time text, seek settling, when a track has finished, preference saves, a page that stops delivering, a song kept paused after the computer wakes |
 //! | [`queue`] | `QueueEditing.swift` | clear boundaries and revision-bound undo |
@@ -56,6 +57,7 @@ pub mod login;
 pub mod lyrics;
 pub mod lyrics_motion;
 pub mod media;
+pub mod membership;
 pub mod navigation;
 pub mod official_seek;
 pub mod on_air;

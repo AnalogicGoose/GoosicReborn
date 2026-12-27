@@ -647,6 +647,10 @@ impl ShellState {
                 request_id,
                 avatar_url,
             } => self.personal_picture(request_id, avatar_url),
+            Event::Membership {
+                request_id,
+                premium,
+            } => self.personal_membership(request_id, premium),
             Event::Changed {
                 request_id,
                 playlist_id,
