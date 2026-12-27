@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    icon, Button, Icon, IconButton, ListRow, Size, Space, TextField, TextFieldEvent, TextRole,
-    Theme,
+    icon, Button, Icon, IconButton, ListRow, Radius, Size, Space, TextField, TextFieldEvent,
+    TextRole, Theme,
 };
 use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
 use goosic_shell_support::queue_engine::{PinnedShuffleDraft, Snapshot};
@@ -19,6 +19,10 @@ use gpui::{
 
 use crate::menus::{with_menu, From, Kind};
 use crate::page::{track_cover, OnChoose};
+
+/// The panel's side margin. The header, its buttons, every row fill and the lines between rows
+/// keep to it, so that a highlight never reaches past what stands above it (UI_DESIGN.md).
+const MARGIN: gpui::Pixels = px(18.);
 
 /// A song on its way to another place in the queue, and what follows the pointer meanwhile.
 #[derive(Clone)]
@@ -406,7 +410,7 @@ impl QueuePanel {
                 .id(("queue-item", entry))
                 .debug_selector(move || format!("pin-shuffle-row-{entry}"))
                 .w_full()
-                .px(px(10.))
+                .px(MARGIN)
                 .py(if self.immersive { px(2.) } else { px(6.) })
                 .child(row)
                 .into_any_element();
@@ -431,6 +435,7 @@ impl QueuePanel {
             title: track.title.clone().into(),
         };
         let over = cx.global::<Theme>().colors.fill_strong;
+        let group = SharedString::from(format!("queue-line-{entry}"));
         div()
             .id(("queue-item", entry))
             .when(current, |item| {
@@ -438,39 +443,23 @@ impl QueuePanel {
             })
             .relative()
             .w_full()
-            .px(px(10.))
+            .px(MARGIN)
             .py(if self.immersive { px(2.) } else { px(6.) })
             .when(self.immersive && index + 1 < queue.len, |item| {
                 item.child(
                     div()
                         .absolute()
                         .bottom_0()
-                        .left(px(10.) + Space::S * 2. + Size::ROW_ARTWORK)
-                        .right(px(18.))
+                        .left(MARGIN + Space::S * 2. + Size::ROW_ARTWORK)
+                        .right(MARGIN)
                         .h(px(1.))
                         .bg(cx.global::<Theme>().colors.hairline),
-                )
-            })
-            // The find marker is not the playback selection. The actual current song
-            // alone keeps its speaker glyph and selected accessibility state.
-            .when(found, |item| {
-                item.bg(cx.global::<Theme>().colors.fill_strong).child(
-                    div()
-                        .debug_selector(|| "queue-found-marker".into())
-                        .absolute()
-                        .left(px(3.))
-                        .top(px(7.))
-                        .bottom(px(7.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(cx.global::<Theme>().colors.accent),
                 )
             })
             .on_drag(dragged, |dragged, _, _, cx| {
                 let dragged = dragged.clone();
                 cx.new(|_| dragged)
             })
-            .drag_over::<Dragged>(move |row, _, _, _| row.bg(over))
             .on_drop(cx.listener(move |panel, dragged: &Dragged, _, cx| {
                 panel.ask(cx, |state| state.move_in_queue(dragged.entry, index));
             }))
@@ -490,14 +479,37 @@ impl QueuePanel {
                     cx.stop_propagation();
                 }),
             )
-            .child(with_menu(
-                row,
-                Kind::Song(
-                    Box::new(track.clone()),
-                    From::Queue(entry, Some(cx.entity().downgrade())),
-                ),
-                &self.choose,
-            ))
+            // The whole line, gaps included, takes a drop. Its fills are the row's shape.
+            .group(group.clone())
+            .child(
+                div()
+                    .relative()
+                    .rounded(Radius::ROW)
+                    // The find marker is not the playback selection. The actual current song
+                    // alone keeps its speaker glyph and selected accessibility state.
+                    .when(found, |fill| {
+                        fill.bg(cx.global::<Theme>().colors.fill_strong).child(
+                            div()
+                                .debug_selector(|| "queue-found-marker".into())
+                                .absolute()
+                                .left(px(2.))
+                                .top(Space::S)
+                                .bottom(Space::S)
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(cx.global::<Theme>().colors.accent),
+                        )
+                    })
+                    .group_drag_over::<Dragged>(group, move |fill| fill.bg(over))
+                    .child(with_menu(
+                        row,
+                        Kind::Song(
+                            Box::new(track.clone()),
+                            From::Queue(entry, Some(cx.entity().downgrade())),
+                        ),
+                        &self.choose,
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -625,7 +637,7 @@ impl Render for QueuePanel {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .px(px(18.))
+                    .px(MARGIN)
                     .pb(Space::S)
                     .gap(Space::S)
                     .child(
