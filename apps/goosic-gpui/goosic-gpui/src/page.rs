@@ -1305,7 +1305,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
         let tools = showing.library_tools.as_ref();
         let query = tools.map_or("", |tools| tools.query.trim());
         let filtering = !query.is_empty();
-        let matches = crate::library_order::visible(
+        let matches = goosic_shell_support::catalog::visible_library_cards(
             tools.and_then(|tools| tools.sorted.as_deref()),
             shelf.and_then(|s| s.matching_library_cards(query)),
         );
