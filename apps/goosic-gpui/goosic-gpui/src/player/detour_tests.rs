@@ -202,3 +202,20 @@ fn ungranted_detour_rejection_does_not_restore_across_request_account_or_queue(
         assert_eq!(s.queue(), edited);
     });
 }
+
+#[gpui::test]
+fn detour_still_returns_after_a_stopped_temporary_song_is_retried(cx: &mut gpui::TestAppContext) {
+    let (state, player) = detour_fixture(cx);
+    let temporary = song("ccccccccccc");
+    player.update(cx, |p, cx| p.start_detour(&temporary, cx));
+    grant_detour(&player, 2, cx);
+    told(&player, cx);
+    player.update(cx, |p, cx| p.keep("The song did not start", cx));
+    player.update(cx, |p, cx| p.toggle(cx));
+    grant_detour(&player, 3, cx);
+    report(&player, at("playing", 9.), cx);
+    report(&player, at("ended", 200.), cx);
+    grant_detour(&player, 4, cx);
+    assert_eq!(loaded_at(&told(&player, cx)), Some(47.));
+    state.read_with(cx, |s, _| assert!(!s.detour_pending()));
+}
