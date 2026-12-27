@@ -354,54 +354,41 @@ transition must not replace the menu's destinations or submit the old dialog int
 account. The listener reopens the action after that transition. Existing playlist ownership is
 checked again at activation, and the same-account operation still uses the current playlist ID.
 
-Browsing Backgrounds (GPUI) offers Artwork (the existing setting), Solid and Your Photo.
-The photo picker accepts a still local JPEG/PNG only; a bounded, metadata-free derivative and
-its appearance-specific tonal treatments are prepared off-thread. Preview, Apply and Cancel
-are separate actions. Applying retains only the derived image on this device; Reset removes
-it and returns to Artwork. A failed import, save or reset never replaces the current photo.
-No custom photo belongs behind Settings, an album, playlist, artist, full player or mini
-player, even while their artwork loads. High contrast, reduced transparency and Performance
-use the ordinary solid browsing canvas instead. A static photo changes no playback behavior,
-requests no network resource, and adds no animation loop. With a photo saved or in preview,
-**Photo framing** chooses how all personal browsing and song photos appear on this device.
-**Fill** keeps the original center crop; **Fit** centers the whole picture without stretching,
-using the page background around it. Both the preview and browsing use that choice, without
-rewriting the saved picture or changing any official artwork.
+The browsing background (GPUI) is changed on the page it changes. Home carries a **Background**
+button beside its title, and it opens a small glass bar above the player with Artwork, Solid and
+Photo; a photo adds Fill and Fit, a Dim slider, Change and Remove. Every choice shows on the real
+page at once, so there is no preview to apply or cancel: Done, Escape or leaving the browsing
+pages only puts the bar away. A picture dropped anywhere on the window becomes the background and
+opens the same bar. Settings has one row, which leads to Home with the bar open, because a
+background cannot be judged from a page that does not show it.
 
-Photo for current song is a separate opt-in choice: the binding is the acknowledged recording
-and confirmed canonical WebView UUID (not the account-list slot, which can be re-used on
-renewal), never a title match or an optimistic queue entry. The acknowledged sample must
-separately match the active account, with known metadata and the host ready, not refreshing,
-switching or expired. No old slot-keyed photos migrate into a new identity. A guest profile is
-separate from every signed-in profile. The private derivative uses only hashed identifiers
-in the application settings folder, does not replace actual artwork, and takes precedence
-over the general browsing background only while the matching song is confirmed. Preview
-is canceled when the song or profile changes; an already requested save is serialized
-to its original binding. Ads, uncertain/expired sessions and pending playback suppress it.
-The profile stores at most 32 still photos and 64 MiB; no photo is silently evicted. Remove
-Photo returns to the ordinary browsing background, and an explicit confirmation removes all
-managed copies for that profile without touching originals. A separate, explicitly confirmed
-device-level removal also clears guest and former account copies in the managed namespace
-without inspecting sign-ins, following links, or touching the general browsing photo. Both
-photo editors cancel their uncommitted preview when Settings is left or the Mac main window is
-put away. The empty app-owned photo-store lock is held exclusively on the worker for every
-managed read, save, reset and removal, so a second Goosic process cannot touch a live
-staged derivative. A busy, unsafe or unavailable lock refuses the operation and reports
-an error; the lock itself is never removed and there is no polling loop. The same
-static-image and accessibility constraints apply. Native platform visual and picker acceptance is still required:
+There is one photo for the app. Photos bound to single songs existed in the 0.5 betas and were
+removed: they were a second, competing kind of background that nobody could predict, and Goosic
+deletes its own copies of them at launch without touching the originals or following links.
 
-- On each desktop, use an invented local test image, not a downloaded album cover. Open
-  and cancel the native picker, preview, leave Settings while a new page is loading, or
-  put away the Mac main window. No uncommitted choice may reappear; Apply and reopening
-  should retain exactly that choice. Check the original file hash is unchanged.
-- Check dark and light appearance, increased contrast, reduced transparency, Performance
-  and reduced motion. The custom layer must disappear for the three solid-canvas modes;
-  no photo should introduce an animation loop. Check the screenshot's actual text
-  contrast, not just the baked pixel floor.
-- Try a long mixed-direction title, keyboard navigation, a screen reader and 100%/150%/200%
-  display scale where supported. The two workspace choices must preserve full control
-  target sizes and prevent clipped labels, and the personal-photo controls must distinguish
-  removal for this profile from removal across the device.
+The photo is a still local JPEG or PNG. Goosic keeps a bounded copy without metadata on this
+device, prepared off-thread, and an import that fails leaves the current background as it was.
+The copy is kept at full brightness and dimmed as it is drawn. The first dimming is chosen from how
+bright the picture is, so that white text reads over it, and the listener may then move it either
+way. **Fill** keeps a center crop; **Fit** shows the whole picture without stretching. Choosing
+Artwork or Solid puts the photo aside rather than deleting it; only Remove deletes the copy.
+
+Text over a photo uses the dark appearance whatever the system appearance is, as pages over
+artwork do. No photo belongs behind Settings, an album, playlist, artist, full player or mini
+player, even while their artwork loads. High contrast and reduced transparency use the ordinary
+solid canvas instead. Performance mode keeps the photo, because a still picture costs nothing to
+hold on screen. A photo changes no playback behavior, requests no network resource and adds no
+animation loop. Native platform visual, drop and picker acceptance is still required:
+
+- On each desktop, use an invented local test image, not a downloaded album cover. Choose it
+  with the native picker, cancel the picker once, and drop it on the window from the system's file
+  manager. Reopening Goosic keeps the photo, its framing and its dimming. Check the original
+  file hash is unchanged.
+- Check dark and light appearance, increased contrast, reduced transparency, Performance and
+  reduced motion. The photo must disappear for increased contrast and reduced transparency, and
+  introduce no animation loop. Check the screenshot's actual text contrast at the first dimming.
+- Try keyboard navigation, a screen reader and 100%/150%/200% display scale where supported. The
+  background bar must wrap rather than clip at the narrowest window.
 - Resize across the sidebar breakpoint, change Standard/Compact with one page open, and
   verify existing queue, route, panel and player identity. Video cards and detail heroes
   remain unchanged. Per-song tests use acknowledged synthetic samples; they don't imply

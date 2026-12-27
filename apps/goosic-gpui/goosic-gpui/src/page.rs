@@ -65,6 +65,8 @@ pub enum Choice {
     ListeningRoom,
     ShowMain,
     Settings,
+    /// Home, with the bar that adjusts what is behind the pages.
+    Background,
     #[cfg(not(target_os = "macos"))]
     Quit,
     Shortcut(Shortcut),

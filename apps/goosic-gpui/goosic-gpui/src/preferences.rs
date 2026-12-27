@@ -82,6 +82,10 @@ fn default_close_to_tray() -> bool {
     true
 }
 
+fn default_photo_background() -> bool {
+    true
+}
+
 fn default_mini_large_artwork() -> bool {
     true
 }
@@ -116,6 +120,11 @@ pub struct Preferences {
     /// The mini player is a large cover with its controls over it, and not the small card.
     #[serde(default = "default_mini_large_artwork")]
     pub mini_large_artwork: bool,
+    /// The listener's photo is behind the pages, when there is one.
+    #[serde(default = "default_photo_background")]
+    pub photo_background: bool,
+    /// How far the photo is dimmed. Nothing until the slider is moved: the photo decides.
+    pub photo_dim: Option<f32>,
     /// Frame only personal browsing photos; missing or invalid values preserve the old Fill.
     pub photo_framing: crate::backgrounds::PhotoFraming,
     /// The last packaged version whose What's New dialog the listener has seen.
@@ -146,6 +155,8 @@ impl Default for Preferences {
             discord_status: false,
             close_to_tray: default_close_to_tray(),
             mini_large_artwork: default_mini_large_artwork(),
+            photo_background: default_photo_background(),
+            photo_dim: None,
             photo_framing: Default::default(),
             last_seen_version: None,
             greeted_christmas: None,
@@ -524,6 +535,8 @@ mod tests {
                 discord_status: true,
                 close_to_tray: false,
                 mini_large_artwork: true,
+                photo_background: true,
+                photo_dim: None,
                 photo_framing: crate::backgrounds::PhotoFraming::Fill,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),

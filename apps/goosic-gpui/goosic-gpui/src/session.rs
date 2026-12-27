@@ -280,7 +280,8 @@ impl Session {
             self.mini = None;
         }
         if self.main.is_some_and(|main| main.window_id() == closed) {
-            crate::backgrounds::Backgrounds::dismiss_open_preview(cx);
+            crate::backgrounds::Backgrounds::shared(cx)
+                .update(cx, |view, cx| view.adjust(false, cx));
             self.main = None;
             #[cfg(target_os = "macos")]
             let keep = false;
