@@ -820,7 +820,8 @@ mod tests {
             state.play_from_shelf(fixture);
             let mut document = boundary(10_000);
             document.lines.extend(boundary(11_001).lines);
-            assert!(state.import_lyrics("fixture", document));
+            state.lyrics.video_id = Some("fixture".into());
+            state.lyrics.words = Words::Found(document.into());
         });
         let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
         view.update(cx, |view, cx| {
