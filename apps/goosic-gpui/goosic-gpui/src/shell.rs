@@ -1712,7 +1712,13 @@ impl Shell {
                     &page_theme,
                 )]
             }
-            _ if loading => page::loading(place.as_ref(), insets, width, self.workspace_layout),
+            _ if loading => page::loading(
+                place.as_ref(),
+                insets,
+                width,
+                self.workspace_layout,
+                &choose,
+            ),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
                 wants_more = !self.local_library_view(cx)
@@ -1874,6 +1880,13 @@ impl Shell {
             scroller.under_title_bar()
         };
         let names_itself = is_artist || is_collection && !failed || on_landing;
+        // What a page keeps, such as how far each shelf has scrolled and whether it has arrived,
+        // is that page's own. The library's lists are one page with a picker, which has to outlive
+        // the switch to slide its lift and keep the keyboard.
+        let body_id: SharedString = match &place {
+            Some(Place::Library(_)) => "page-library".into(),
+            _ => format!("page-{key}").into(),
+        };
         let page = focus_region(div().id("page-region"), 1)
             .absolute()
             .top_0()
@@ -1887,9 +1900,7 @@ impl Shell {
                 div().size_full().child(
                     scroller.child(
                         div()
-                            // What a page keeps, such as how far each shelf has scrolled and whether
-                            // it has arrived, is that page's own.
-                            .id(SharedString::from(format!("page-{key}")))
+                            .id(body_id)
                             .flex()
                             .flex_col()
                             .gap(Space::SHELF_GAP)
@@ -2437,6 +2448,71 @@ mod tests {
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn the_library_picker_is_the_same_one_from_list_to_list(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Section;
+        use goosic_protocol::CatalogPage;
+        let (shell, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let picker = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let mut nodes = tree["nodes"].as_object().unwrap().iter();
+                nodes
+                    .find(|(_, node)| {
+                        node["aria"]["role"] == "RadioGroup" && node["aria"]["label"] == "Library"
+                    })
+                    // The key is only the node's place in this frame's tree; this comes from the
+                    // element's id and those above it.
+                    .map(|(_, node)| node["accesskit_id"].clone())
+            })
+        };
+        let show = |section: Section, cx: &mut VisualTestContext| {
+            state.update(cx, |state, cx| {
+                state.route = Place::Library(section).key();
+                state.page = Some(PageView::from_wire(&CatalogPage {
+                    title: section.label().into(),
+                    ..Default::default()
+                }));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        state.update(cx, |state, _| {
+            state.accounts = Some(goosic_protocol::AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some("example".into()),
+                accounts: vec![goosic_protocol::AccountSummary {
+                    id: "example".into(),
+                    webkit_profile_id: "fixture".into(),
+                    display_name: "Example".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            state.accounts_failed = false;
+        });
+        // A picker drawn under a new id loses its focus, and its lift has nowhere to slide from.
+        show(Section::Playlists, cx);
+        let first = picker(cx).expect("the picker over the playlists");
+        show(Section::Albums, cx);
+        assert_eq!(picker(cx), Some(first.clone()));
+        // A list on its way has the same picker over its placeholders.
+        state.update(cx, |state, cx| {
+            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
+                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
+            });
+            let _ = state.load_route(Place::Library(Section::Artists).key(), true, None);
+            assert!(state.loading().is_some());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(picker(cx), Some(first));
     }
 
     #[gpui::test]
