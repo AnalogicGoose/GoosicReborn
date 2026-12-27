@@ -16,6 +16,7 @@ mod appearance;
 mod artwork;
 mod artwork_attempt;
 mod backdrop;
+mod background_bar;
 mod backgrounds;
 mod bleed;
 mod christmas;

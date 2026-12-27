@@ -26,7 +26,7 @@ use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
-use crate::hero::{self as artist_hero, page_theme};
+use crate::hero::{self as artist_hero, page_theme, photo_theme};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
 use crate::page::{self, Choice, Insets, Showing};
@@ -108,7 +108,8 @@ pub struct Shell {
     last_panel: Panel,
     backdrop: Backdrop,
     backgrounds: Entity<crate::backgrounds::Backgrounds>,
-    song_photos: Entity<crate::backgrounds::Backgrounds>,
+    /// The file being dragged over the window, from outside Goosic.
+    dropping: Option<std::path::PathBuf>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// Memory only, scoped to one verified account and Library tab.
@@ -249,8 +250,6 @@ impl Shell {
             cx.new(|cx| TextField::new(cx, "Find in Library", "Find in this section"));
         let library_find_scope = Self::library_scope(state.read(cx));
         let backgrounds = crate::backgrounds::Backgrounds::shared(cx);
-        let song_photos = crate::backgrounds::Backgrounds::song_shared(cx);
-        song_photos.update(cx, |photos, cx| photos.sync_song(&state, &player, cx));
 
         let system_dark = appearance::system_dark(window);
         let initial_settings = state.read(cx).settings.clone();
@@ -263,7 +262,6 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&backgrounds, |_, _, cx| cx.notify()),
-            cx.observe(&song_photos, |_, _, cx| cx.notify()),
             cx.observe_global::<crate::preferences::Kept>(|shell, cx| {
                 if shell.workspace_layout
                     != crate::preferences::Preferences::get(cx).workspace_layout
@@ -272,9 +270,6 @@ impl Shell {
                 }
             }),
             cx.observe(&player, |shell, player, cx| {
-                shell
-                    .song_photos
-                    .update(cx, |photos, cx| photos.sync_song(&shell.state, &player, cx));
                 let playing = Playing::of(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
@@ -391,7 +386,7 @@ impl Shell {
             last_panel: Panel::Lyrics,
             backdrop: Backdrop::default(),
             backgrounds,
-            song_photos,
+            dropping: None,
             find,
             library_find,
             library_find_scope,
@@ -421,7 +416,8 @@ impl Shell {
         };
         #[cfg(target_os = "macos")]
         window.on_window_should_close(cx, |window, cx| {
-            crate::backgrounds::Backgrounds::dismiss_hidden_previews(cx);
+            crate::backgrounds::Backgrounds::shared(cx)
+                .update(cx, |view, cx| view.adjust(false, cx));
             crate::mac::put_away(window);
             false
         });
@@ -595,15 +591,10 @@ impl Shell {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
-        self.song_photos.update(cx, |photos, cx| {
-            photos.sync_song(&self.state, &self.player, cx)
-        });
-        if self.shown == Route::Settings.raw_value() && self.at(cx) != Route::Settings.raw_value() {
-            // A requested new route already hides Settings, even if it has not loaded.
+        if !crate::backgrounds::browsing_route(&self.at(cx)) {
+            // The background can't be seen from here, so there is nothing to adjust.
             self.backgrounds
-                .update(cx, |backgrounds, cx| backgrounds.dismiss_preview(cx));
-            self.song_photos
-                .update(cx, |photos, cx| photos.dismiss_preview(cx));
+                .update(cx, |backgrounds, cx| backgrounds.adjust(false, cx));
         }
         let state = self.state.read(cx);
         let library_scope = Self::library_scope(state);
@@ -739,6 +730,7 @@ impl Shell {
                 self.about_open = true;
                 cx.notify();
             }
+            Choice::Background => self.adjust_background(window, cx),
             Choice::Toggle => self.player.update(cx, |player, cx| player.toggle(cx)),
             // What these ask of the player comes back as orders.
             Choice::Station(song) => self.ask(cx, |state| state.play_from_shelf(*song)),
@@ -1138,6 +1130,9 @@ impl Shell {
             } else if self.expanded && !self.docked {
                 self.expanded = false;
                 cx.notify();
+            } else if self.backgrounds.read(cx).adjusting() {
+                self.backgrounds
+                    .update(cx, |backgrounds, cx| backgrounds.adjust(false, cx));
             } else {
                 return;
             }
@@ -1184,6 +1179,102 @@ impl Shell {
     }
 
     /// The colour of a page drawn over its own picture's colours, if this is one.
+    /// The colour of the photo behind the page, while there is one.
+    fn photo_tint(&self, cx: &gpui::App) -> Option<gpui::Hsla> {
+        let backgrounds = self.backgrounds.read(cx);
+        let shown = backgrounds.shows(&self.at(cx), cx.global::<Theme>(), cx);
+        shown.then(|| backgrounds.tint(cx)).flatten()
+    }
+
+    /// The theme of what stands beside the page and lets it through.
+    fn beside_page(&self, theme: &Theme, cx: &gpui::App) -> Theme {
+        if let Some(tint) = self.art_tint(cx) {
+            page_theme(theme, tint)
+        } else if let Some(tint) = self.photo_tint(cx) {
+            photo_theme(theme, tint)
+        } else {
+            theme.clone()
+        }
+    }
+
+    /// Goes to a page the background is behind, and opens the bar that adjusts it.
+    fn adjust_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_open {
+            self.leave_full(window, cx);
+        }
+        if !crate::backgrounds::browsing_route(&self.at(cx)) {
+            self.go(Destination::Page(Route::Home), window, cx);
+        }
+        self.backgrounds
+            .update(cx, |view, cx| view.adjust(true, cx));
+    }
+
+    /// Lets a picture be dropped anywhere on the window. GPUI's own `on_drop` asks whether the
+    /// pointer is over the element, which it denies after a key was the last thing pressed, and a
+    /// file dragged in from another app does not change that. So the drag is followed here.
+    fn picture_drop(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.entity().downgrade();
+        let dropping = self.dropping.is_some();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(cx.listener(
+                |shell, drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                    if shell.dialog.is_none() && shell.dropping.is_none() {
+                        shell.dropping = drag.drag(cx).paths().first().cloned();
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|shell, _, _, cx| {
+                shell.dropping = None;
+                cx.notify();
+            }))
+            .when(dropping, |over| {
+                over.flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(Space::M)
+                    .bg(gpui::black().opacity(0.6))
+                    .text_color(gpui::white())
+                    .child(
+                        goosic_gpui_kit::icon(Icon::Picture)
+                            .size(px(40.))
+                            .text_color(gpui::white()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Drop to use as your background"),
+                    )
+                    .child(gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(
+                                move |_: &gpui::MouseUpEvent, phase, window, cx| {
+                                    if phase != gpui::DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        if let Some(path) = shell.dropping.take() {
+                                            shell.adjust_background(window, cx);
+                                            shell
+                                                .backgrounds
+                                                .update(cx, |view, cx| view.take(path, cx));
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            );
+                        },
+                    ))
+            })
+    }
+
     fn art_tint(&self, cx: &gpui::App) -> Option<gpui::Hsla> {
         let Some(Place::Entity { entity, .. }) = Place::parse(&self.at(cx)) else {
             return None;
@@ -1301,6 +1392,9 @@ impl Shell {
     /// The page, with what floats over its top.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
+        // Over a photo, as over a cover's colours, the page is drawn light on dark.
+        let photo_tint = self.photo_tint(cx);
+        let theme = photo_tint.map_or_else(|| theme.clone(), |tint| photo_theme(&theme, tint));
         let Placement {
             docked,
             width,
@@ -1345,8 +1439,6 @@ impl Shell {
         let settings_page = if key == Route::Settings.raw_value() {
             settings::page(
                 &self.state,
-                &self.backgrounds,
-                &self.song_photos,
                 insets,
                 &choose,
                 &theme,
@@ -1380,13 +1472,8 @@ impl Shell {
                 player.artwork_request(),
             )
         };
-        let photos = if self.song_photos.read(cx).custom() {
-            self.song_photos.clone()
-        } else {
-            self.backgrounds.clone()
-        };
-        let custom_browsing = crate::backgrounds::browsing_route(&key) && photos.read(cx).custom();
-        // A custom photo is already a static appearance-specific RenderImage. Do not
+        let custom_browsing = photo_tint.is_some();
+        // The photo is already a static RenderImage. Do not
         // request a cover to hide behind it or schedule any extra animation.
         self.backdrop.show_browsing(
             scope.clone(),
@@ -1491,6 +1578,7 @@ impl Shell {
             &place,
             Some(Place::Search { .. } | Place::Route(Route::Search))
         );
+        let on_home = place == Some(Place::Route(Route::Home));
         let on_landing = place == Some(Place::Route(Route::Search));
         let on_settings = place == Some(Place::Route(Route::Settings));
         // What only an account has, with no account to ask or one whose session has ended.
@@ -1825,7 +1913,7 @@ impl Shell {
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
                 if custom_browsing {
-                    photos.read(cx).layer(&theme, cx)
+                    self.backgrounds.read(cx).layer(cx)
                 } else {
                     self.backdrop.layer(tint)
                 }
@@ -1866,7 +1954,23 @@ impl Shell {
                                 page.child(
                                     div()
                                         .pl(insets.left)
+                                        .pr(insets.right)
+                                        .when(on_home, |heading| {
+                                            heading.flex().items_center().justify_between()
+                                        })
                                         .child(Heading::new("page-title", title.clone(), 1))
+                                        .when(on_home, |heading| {
+                                            heading.child(
+                                                Button::new("home-background", "Background")
+                                                    .icon(Icon::Picture)
+                                                    .style(ButtonStyle::Glass)
+                                                    .on_click(cx.listener(
+                                                        |shell, _, window, cx| {
+                                                            shell.adjust_background(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                        })
                                         .when(on_search, |heading| {
                                             heading.child(
                                                 div()
@@ -1882,6 +1986,21 @@ impl Shell {
                     ),
                 ),
             ));
+
+        let available = self.placement.available();
+        let adjusting = self.backgrounds.read(cx).adjusting().then(|| {
+            let above = Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::M;
+            let bar =
+                crate::background_bar::bar(&self.state, &self.backgrounds, available, &theme, cx);
+            div()
+                .absolute()
+                .bottom(above)
+                .left(reserved + Size::PLAYER_SIDE_CLEARANCE)
+                .w(available)
+                .flex()
+                .justify_center()
+                .child(themed(theme.clone(), bar))
+        });
 
         // Back stands after the button that expands the rail.
         let beside_menu =
@@ -1946,6 +2065,7 @@ impl Shell {
                 )
             })
             .children(about)
+            .children(adjusting)
             .into_any_element()
     }
 
@@ -2012,9 +2132,7 @@ impl Shell {
 
         // Docked, it stands on the page's colours.
         let theme = cx.global::<Theme>().clone();
-        let docked_theme = self
-            .art_tint(cx)
-            .map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
+        let docked_theme = self.beside_page(&theme, cx);
         // The rail is there until a wider form has taken its place.
         let forms = [
             (Form::Rail, 1. - docked.max(floated)),
@@ -2165,8 +2283,11 @@ impl Render for Shell {
             }
         };
         // What stands on the page's colours is drawn for them, as the page is.
-        let side_theme = self.art_tint(cx).filter(|_| !floats);
-        let side_theme = side_theme.map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
+        let side_theme = if floats {
+            theme.clone()
+        } else {
+            self.beside_page(&theme, cx)
+        };
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
             let player = Size::player_height(available);
             let pick = choose.clone();
@@ -2294,6 +2415,7 @@ impl Render for Shell {
                 )
             }
         }))
+        .child(self.picture_drop(cx))
         .children(frame::caption(window, &theme))
         .children(frame::edges(window, &theme, px(0.)))
     }
@@ -2506,175 +2628,50 @@ mod tests {
     }
 
     #[gpui::test]
-    fn personal_song_photo_observer_only_exposes_acknowledged_recording(cx: &mut TestAppContext) {
-        use crate::player::Progress;
-        use goosic_protocol::AccountsSnapshot;
+    fn the_background_is_adjusted_over_home_and_takes_a_dropped_picture(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        let (state, player, photos) = shell.read_with(cx, |shell, _| {
-            (
-                shell.state.clone(),
-                shell.player.clone(),
-                shell.song_photos.clone(),
-            )
-        });
-        state.update(cx, |state, cx| {
-            state.accounts = Some(AccountsSnapshot::default());
-            state.accounts_failed = false;
-            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
-                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
-            });
-            state.route = Route::Settings.raw_value().into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let track = Track::from_catalog(&song("Synthetic recording")).unwrap();
-        player.update(cx, |player, cx| player.show(Some(&track), cx));
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
-        player.update(cx, |player, cx| {
-            player.accept(1, Progress::at("playing", 3.), cx)
-        });
-        cx.run_until_parked();
-        let revision = photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some("Synthetic recording"));
-            photos.revision()
-        });
-        let prior_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
-        player.update(cx, |player, cx| {
-            player.accept(2, Progress::at("playing", 4.), cx)
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert_eq!(revision, photos.revision()));
-        let after_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
-        // The known, matching profile must not cause new browsing or sidebar builds
-        // just because the song's position moved.
-        assert_eq!(prior_builds[0..2], after_builds[0..2]);
-
-        let mut ad = Progress::at("playing", 1.);
-        ad.advertisement = true;
-        player.update(cx, |player, cx| player.accept(3, ad, cx));
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
-        player.update(cx, |player, cx| {
-            player.accept(4, Progress::at("playing", 5.), cx)
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some("Synthetic recording"))
-        });
-        state.update(cx, |state, cx| {
-            state.accounts_failed = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
-    }
-
-    #[gpui::test]
-    fn auto_power_does_not_revive_a_hidden_photo_from_a_previous_profile(cx: &mut TestAppContext) {
-        use crate::player::Progress;
-        use crate::power::simulate_auto_power;
-        use goosic_gpui::web_host::protocol::{Engine, Event};
-        use goosic_protocol::{AccountSummary, AccountsSnapshot};
-        use uuid::Uuid;
-
-        let (shell, cx) = open(cx);
-        let (state, player, photos) = shell.read_with(cx, |shell, _| {
-            (
-                shell.state.clone(),
-                shell.player.clone(),
-                shell.song_photos.clone(),
-            )
-        });
-        let power = |cx: &mut VisualTestContext, active| {
-            cx.update(|_, cx| simulate_auto_power(active, cx));
-            cx.run_until_parked();
-        };
-        let profile = |cx: &mut VisualTestContext, slot: &str, owner: Uuid, epoch| {
-            // Fake service metadata; the separate state snapshot tests cover real
-            // queue invalidation and checkpoint restoration on these boundaries.
+        let (state, view) = shell.read_with(cx, |s, _| (s.state.clone(), s.backgrounds.clone()));
+        let to = |route: Route, cx: &mut VisualTestContext| {
             state.update(cx, |state, cx| {
-                state.accounts = Some(AccountsSnapshot {
-                    epoch,
-                    active_account_id: Some(slot.into()),
-                    accounts: vec![AccountSummary {
-                        id: slot.into(),
-                        webkit_profile_id: owner.to_string(),
-                        display_name: "Synthetic profile".into(),
-                        email: None,
-                        channel: None,
-                        avatar_url: None,
-                    }],
-                });
-                state.accounts_failed = false;
-                state.hear(Event::Ready {
-                    engine: Engine::WKWebView,
-                });
+                state.route = route.raw_value().into();
                 cx.notify();
             });
             cx.run_until_parked();
         };
-        let layer = |cx: &mut VisualTestContext, performance, stored, visible| {
-            photos.read_with(cx, |photos, cx| {
-                let theme = cx.global::<Theme>();
-                assert_eq!(theme.performance, performance);
-                assert_eq!(photos.custom(), stored);
-                assert_eq!(photos.layer(theme, cx).is_some(), visible);
-            });
-        };
-        power(cx, false);
-        profile(cx, "synthetic-a", Uuid::from_u128(101), 1);
-        let mut track = Track::from_catalog(&song("Synthetic A recording")).unwrap();
-        track.artist = "Synthetic artist".into();
-        player.update(cx, |player, cx| {
-            player.show(Some(&track), cx);
-            player.accept_for_account(
-                Some("synthetic-a".into()),
-                1,
-                Progress::at("playing", 3.),
-                cx,
-            );
-        });
+        to(Route::Home, cx);
+        assert!(cx.debug_bounds("background-bar").is_none());
+        shell.update_in(cx, |shell, window, cx| shell.adjust_background(window, cx));
         cx.run_until_parked();
-        photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some(track.title.as_str()));
-        });
-        photos.update(cx, |photos, cx| photos.seed_test_song_photo(cx));
+        assert!(cx.debug_bounds("background-bar").is_some());
+        // The page behind a photo is drawn light on dark, and only where the photo is.
+        view.update(cx, |view, cx| view.hold_test_photo(cx));
         cx.run_until_parked();
-        layer(cx, false, true, true);
-        assert!(!player
-            .read_with(cx, |player, cx| player.on_air_caption(cx))
-            .is_empty());
-
-        power(cx, true);
-        layer(cx, true, true, false);
-        // A genuine power-only hide/show never erases the owner's in-memory photo.
-        power(cx, false);
-        layer(cx, false, true, true);
-        power(cx, true);
-        layer(cx, true, true, false);
-
-        state.update(cx, |state, cx| {
-            state.accounts_failed = true;
-            state.player = None;
-            cx.notify();
-        });
+        shell.read_with(cx, |shell, cx| assert!(shell.photo_tint(cx).is_some()));
+        // Going on battery changes the glass, not the listener's photo.
+        cx.update(|_, cx| crate::power::simulate_auto_power(true, cx));
         cx.run_until_parked();
-        layer(cx, true, false, false);
-        photos.read_with(cx, |photos, _| {
-            assert!(photos.song_title().is_none() && !photos.has_preview());
+        shell.read_with(cx, |shell, cx| {
+            assert!(cx.global::<Theme>().performance && shell.photo_tint(cx).is_some());
         });
+        cx.update(|_, cx| crate::power::simulate_auto_power(false, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("background-bar").is_none());
+        to(Route::Settings, cx);
+        shell.read_with(cx, |shell, cx| assert!(shell.photo_tint(cx).is_none()));
 
-        profile(cx, "synthetic-b", Uuid::from_u128(102), 2);
-        layer(cx, true, false, false);
-        power(cx, false);
-        layer(cx, false, false, false);
-        photos.read_with(cx, |photos, _| {
-            assert!(photos.song_title().is_none() && !photos.has_preview());
+        to(Route::Home, cx);
+        let paths = gpui::ExternalPaths(["/nowhere/picture.png".into()].into_iter().collect());
+        let position = gpui::point(px(300.), px(300.));
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            let view = shell.backgrounds.read(cx);
+            // A test keeps nothing, so the drop is refused and the photo that was there stays.
+            assert!(view.adjusting() && view.has_photo());
+            assert!(view.error().is_some());
         });
-        assert!(player
-            .read_with(cx, |player, cx| player.on_air_caption(cx))
-            .is_empty());
     }
 
     #[gpui::test]
