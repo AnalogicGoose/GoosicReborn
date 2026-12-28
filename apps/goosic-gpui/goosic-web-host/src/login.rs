@@ -50,6 +50,7 @@ fn open_window(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
     stage: &Stage,
+    page: &str,
 ) -> Option<Browser> {
     let window = WindowBuilder::new()
         .with_title("Sign in to YouTube Music")
@@ -112,7 +113,7 @@ fn open_window(
         })
         .build(&window)
         .ok()?;
-    view.load_url(LOGIN).ok()?;
+    view.load_url(page).ok()?;
     window.set_visible(true);
     Some(Browser {
         view,
@@ -134,7 +135,7 @@ impl Session {
         }
         *slot = dirs::data_local_dir().and_then(|base| {
             let stage = Stage::begin(&base).ok()?;
-            let browser = open_window(target, proxy, &stage)?;
+            let browser = open_window(target, proxy, &stage, LOGIN)?;
             let now = Instant::now();
             Some(Self {
                 browser: Some(browser),
@@ -366,5 +367,58 @@ mod tests {
             .status()
             .unwrap()
             .success());
+    }
+
+    /// WebView2's processes hold the store's files for a moment after the window closes, and Windows
+    /// will not rename a folder with open files. Every sign-in commits inside that moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_sign_in_is_kept_although_the_engine_is_still_closing() {
+        use tao::{
+            event::Event as Happened,
+            event_loop::{ControlFlow, EventLoopBuilder},
+            platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows},
+        };
+        let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let request = NonZeroU64::new(1).unwrap();
+        let mut events = EventLoopBuilder::<UserEvent>::with_user_event()
+            .with_any_thread(true)
+            .build();
+        let proxy = events.create_proxy();
+        let stage = Stage::begin(&base).unwrap();
+        let (id, pending) = (stage.id(), stage.path());
+        let browser = open_window(&events, &proxy, &stage, "about:blank").unwrap();
+        let start = Instant::now();
+        let mut slot = Some(Session {
+            browser: Some(browser),
+            stage,
+            account: Uuid::new_v4(),
+            request,
+            next: start,
+            deadline: start + login::COMPLETION_TIMEOUT,
+            polling: None,
+        });
+        events.run_return(|event, _, flow| {
+            *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20));
+            let Some(session) = slot.as_mut() else {
+                *flow = ControlFlow::Exit;
+                return;
+            };
+            match event {
+                Happened::UserEvent(UserEvent::Login(Reply::Navigated(_)))
+                    if session.browser.is_some() =>
+                {
+                    assert!(pending.join("EBWebView").is_dir());
+                    session.browser = None;
+                    Session::finish(&mut slot, Some(request), true);
+                }
+                Happened::MainEventsCleared => Session::tick(&mut slot, &proxy),
+                _ => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+        });
+        assert!(crate::storage::exists(&base, id), "the sign-in was lost");
+        assert!(!pending.exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 }
