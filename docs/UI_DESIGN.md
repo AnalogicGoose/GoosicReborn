@@ -1136,6 +1136,14 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
   and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
   desktop that frames the window itself keeps its own buttons.
+- **Mini player's More menu:** it has a window of its own, so it can reach past the mini player's
+  edge, and it is the only panel there: nothing outlines the space round it. No window can read the
+  desktop beneath it, which is what drawn glass bends, so the material is the system's. macOS 26 and
+  later give it AppKit's Liquid Glass. Windows, older macOS and KDE Plasma on Wayland blur the
+  desktop under the same tint as the small card, and the window is exactly the menu's size, with the
+  system's own corner and shadow. Other Linux desktops with a compositor cannot blur, so the menu is
+  nearly solid there. It is solid with Reduce transparency or Performance mode on. The mini player
+  shows no tooltips while its menu is open.
 - **Mini player, large artwork:** how the mini player first opens, and what it is between the
   card and the full player's shape; see "One player outside the main window". At rest the
   window is the cover alone, 320 by 320 until it is sized. Pointing at it melts the cover's foot out of focus under

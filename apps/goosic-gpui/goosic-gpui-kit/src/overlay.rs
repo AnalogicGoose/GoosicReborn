@@ -6,12 +6,13 @@
 //! Dismissal is the screen's decision: the component reports a mouse down outside it or Escape
 //! through `on_dismiss` and never closes itself, because only the screen owns whether it is open.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, AnyWindowHandle, App, Context,
-    ElementId, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role,
-    SharedString, Size as GpuiSize, Window,
+    ElementId, Entity, FocusHandle, Global, IntoElement, MouseDownEvent, Pixels, Point, Render,
+    Role, SharedString, Size as GpuiSize, Window, WindowId,
 };
 
 use crate::components::{draw_glyph, focus_ring, text, Glyph};
@@ -281,6 +282,8 @@ pub struct Menu {
     on_dismiss: Option<Callback>,
     /// The window it belongs to, when it has one of its own, and the room it leaves round itself.
     apart: Option<(AnyWindowHandle, Pixels)>,
+    /// Whether that window is the menu's surface, and the menu draws none.
+    bare: bool,
 }
 
 /// How high a row of a menu is, and a line between two groups with the space round it.
@@ -310,6 +313,7 @@ impl Menu {
             focus: None,
             on_dismiss: None,
             apart: None,
+            bare: false,
         }
     }
 
@@ -356,6 +360,13 @@ impl Menu {
         }
         let width = width.min(MENU_ROW_WIDEST) + Space::XS * 2.;
         gpui::size(width.max(MENU_NARROWEST), height)
+    }
+
+    /// The window it has to itself is its surface: it draws none, and stays where it is as it
+    /// fades in.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
@@ -408,7 +419,13 @@ impl RenderOnce for Menu {
         }
         let dismiss = self.on_dismiss;
         // It comes out of whatever opened it.
-        let from = if self.above { OPENS_FROM } else { -OPENS_FROM };
+        let from = if self.bare {
+            px(0.)
+        } else if self.above {
+            OPENS_FROM
+        } else {
+            -OPENS_FROM
+        };
         let room = self
             .apart
             .map_or(WINDOW_MARGIN + Space::XS, |(_, margin)| margin);
@@ -542,7 +559,9 @@ impl RenderOnce for Menu {
             .top(from * (1. - shown))
             .opacity(shown)
             .occlude()
-            .child(glass_surface(Glass::Card, &theme))
+            .when(!self.bare, |list| {
+                list.child(glass_surface(Glass::Card, &theme))
+            })
             // A long menu, such as the playlists a song can go to, scrolls inside its glass.
             .child(
                 div()
@@ -615,12 +634,42 @@ impl RenderOnce for Menu {
 
 // ── Tooltip ─────────────────────────────────────────────────────────────────────────────────
 
+/// The windows that show no tooltips for now.
+#[derive(Default)]
+struct Hushed(HashSet<WindowId>);
+
+impl Global for Hushed {}
+
+/// Keeps the tooltips of `window` away while `hushed`. A menu in a window of its own does not cover
+/// the button it came from as far as GPUI knows, so the button's name would come up beside it.
+pub fn hush_tooltips(window: &Window, hushed: bool, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if hushed == is_hushed(window, cx) {
+        return;
+    }
+    let windows = &mut cx.default_global::<Hushed>().0;
+    if hushed {
+        windows.insert(id);
+    } else {
+        windows.remove(&id);
+    }
+}
+
+fn is_hushed(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<Hushed>()
+        .is_some_and(|windows| windows.0.contains(&id))
+}
+
 struct TooltipView {
     text: SharedString,
 }
 
 impl Render for TooltipView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if is_hushed(window, cx) {
+            return div().into_any_element();
+        }
         let theme = cx.global::<Theme>().clone();
         text(TextRole::Secondary, &theme)
             .relative()
@@ -630,6 +679,7 @@ impl Render for TooltipView {
             .text_color(theme.colors.text_primary)
             .child(glass_surface(Glass::Card, &theme))
             .child(self.text.clone())
+            .into_any_element()
     }
 }
 
@@ -733,6 +783,21 @@ mod tests {
             width: px(w),
             height: px(h),
         }
+    }
+
+    #[gpui::test]
+    fn tooltips_are_kept_from_the_window_whose_menu_is_open_and_no_other(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let windows = [(); 2].map(|_| cx.add_empty_window().window_handle());
+        let mut hush = |hushed| {
+            windows[0]
+                .update(cx, |_, window, cx| hush_tooltips(window, hushed, cx))
+                .unwrap();
+            windows.map(|w| w.update(cx, |_, window, cx| is_hushed(window, cx)).unwrap())
+        };
+        assert_eq!(hush(true), [true, false]);
+        assert_eq!(hush(false), [false, false]);
     }
 
     #[test]
