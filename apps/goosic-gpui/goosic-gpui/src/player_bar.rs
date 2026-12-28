@@ -612,6 +612,7 @@ mod tests {
             subtitle: String::new(),
             duration: String::new(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         };

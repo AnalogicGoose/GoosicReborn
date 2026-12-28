@@ -13,6 +13,7 @@ use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE, TAB_RISE}
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
     Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
+    UNAVAILABLE_OPACITY,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::listen_later::{Item, ListenLater};
@@ -272,6 +273,7 @@ fn rows(
             .detail(detail)
             .duration(track.duration.clone())
             .explicit(track.explicit)
+            .unavailable(track.unavailable)
             .playing(
                 showing
                     .current
@@ -282,9 +284,13 @@ fn rows(
             let kept = Item::Song(Box::new(track.clone()));
             let keep = opens.clone();
             let carried = Carried::song(kept.clone(), &track.title);
-            let row = row.later(showing.later.has(&kept.key()), move |_, window, cx| {
-                keep(Choice::Later(Box::new(kept.clone())), window, cx)
-            });
+            let row = if track.unavailable {
+                row
+            } else {
+                row.later(showing.later.has(&kept.key()), move |_, window, cx| {
+                    keep(Choice::Later(Box::new(kept.clone())), window, cx)
+                })
+            };
             let row = if albums {
                 row.album(track.album.clone())
             } else {
@@ -317,7 +323,9 @@ fn is_wide(card: &catalog::Card) -> bool {
 
 /// Every card of a shelf is given room for a subtitle if any has one.
 fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
-    let subtitle = shelf.cards.iter().any(|card| !card.subtitle.is_empty());
+    let subtitle = shelf.cards.iter().any(|card| {
+        !card.subtitle.is_empty() || card.track().is_some_and(|track| track.unavailable)
+    });
     Card::height(subtitle, theme) - Size::CARD + size
 }
 
@@ -365,7 +373,10 @@ fn cards<'a>(
         if wide {
             view = view.wide();
         }
-        if !card.subtitle.is_empty() {
+        let unavailable = card.track().is_some_and(|track| track.unavailable);
+        if unavailable {
+            view = view.subtitle(unavailable_line(&card.subtitle));
+        } else if !card.subtitle.is_empty() {
             view = view.subtitle(card.subtitle.clone());
         }
         // A row this build does not understand stays visible but inert.
@@ -392,7 +403,9 @@ fn cards<'a>(
         }
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
-        let view = with_menu(view, menu, choose).flex_none();
+        let view = with_menu(view, menu, choose)
+            .flex_none()
+            .when(unavailable, |card| card.opacity(UNAVAILABLE_OPACITY));
         match carried {
             Some(carried) => {
                 let id = ElementId::NamedInteger(format!("{key}-carry").into(), original as u64);
@@ -647,6 +660,9 @@ fn pick(
             format!("Explicit · {line}")
         };
     }
+    if track.unavailable {
+        line = unavailable_line(&line);
+    }
     let art = track_cover(track, Size::TRACK_COLUMN_ARTWORK, scale);
     let row = ListRow::new(id, track.title.clone())
         .subtitle(line)
@@ -659,7 +675,18 @@ fn pick(
         })
         .pick();
     let row = with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens);
-    carries(row, carry, carried)
+    div()
+        .when(track.unavailable, |row| row.opacity(UNAVAILABLE_OPACITY))
+        .child(carries(row, carry, carried))
+}
+
+/// The line under a song that cannot be played, which says so first.
+fn unavailable_line(line: &str) -> String {
+    if line.is_empty() {
+        "Unavailable".into()
+    } else {
+        format!("Unavailable · {line}")
+    }
 }
 
 /// Quick picks and the like: songs in columns of four that scroll sideways.
@@ -1913,6 +1940,7 @@ mod tests {
             album_id: None,
             duration: "2:40".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: Some("https://i.ytimg.com/vi/synthetic/hqdefault.jpg".into()),
         };

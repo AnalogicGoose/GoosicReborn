@@ -28,6 +28,7 @@ pub struct TrackRow {
     album: Option<SharedString>,
     duration: SharedString,
     explicit: bool,
+    unavailable: bool,
     /// The song playing now, and whether it is sounding.
     playing: Option<bool>,
     last: bool,
@@ -68,6 +69,7 @@ impl TrackRow {
             album: None,
             duration: SharedString::default(),
             explicit: false,
+            unavailable: false,
             playing: None,
             last: false,
             position: (1, 1),
@@ -112,6 +114,13 @@ impl TrackRow {
         self
     }
 
+    /// A song that is listed but cannot be played: dimmed, marked and never offering Play. Choosing
+    /// it still answers, so that the caller can say why nothing plays.
+    pub fn unavailable(mut self, unavailable: bool) -> Self {
+        self.unavailable = unavailable;
+        self
+    }
+
     pub fn playing(mut self, playing: Option<bool>) -> Self {
         self.playing = playing;
         self
@@ -145,6 +154,11 @@ fn padding(numbered: bool) -> Pixels {
 }
 
 const DURATION: Pixels = px(44.);
+
+/// How much is left of a song that cannot be played.
+pub const UNAVAILABLE_OPACITY: f32 = 0.45;
+/// What such a song says when it is pointed at.
+pub const UNAVAILABLE_TIP: &str = "This song isn’t available on YouTube Music";
 
 /// The clock that keeps something in Listen Later, or a check when it is kept already. It is for the
 /// pointer: with the keyboard the same action is in the menu, so a list keeps one stop for each row.
@@ -227,6 +241,7 @@ impl RenderOnce for TrackRow {
             draw_glyph(icon.into(), px(15.), mark)
         });
         let playing = self.playing.is_some();
+        let unavailable = self.unavailable;
         let over = || {
             div()
                 .absolute()
@@ -251,7 +266,9 @@ impl RenderOnce for TrackRow {
             .child(match self.lead {
                 Lead::Number(number) => div()
                     .when(playing, |n| n.opacity(0.))
-                    .group_hover(group.clone(), |n| n.opacity(0.))
+                    .when(!unavailable, |n| {
+                        n.group_hover(group.clone(), |n| n.opacity(0.))
+                    })
                     .child(quiet(number.to_string().into()))
                     .into_any_element(),
                 Lead::Cover(art) => picture(art, (width, width), Radius::ROW_ARTWORK, &theme),
@@ -260,6 +277,13 @@ impl RenderOnce for TrackRow {
                 Some(speaker) => over()
                     .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
                     .child(speaker),
+                // An album's number stays; a cover is marked, as YouTube Music marks it.
+                None if unavailable => over().when(!numbered, |shade| {
+                    shade
+                        .debug_selector(|| "track-unavailable".into())
+                        .bg(gpui::black().opacity(0.55))
+                        .child(draw_glyph(Icon::Info.into(), px(18.), mark))
+                }),
                 None => over()
                     .opacity(0.)
                     .group_hover(group.clone(), |shade| shade.opacity(1.))
@@ -311,6 +335,7 @@ impl RenderOnce for TrackRow {
 
         let mut announced = self.detail.to_string();
         for part in [
+            unavailable.then(|| "Unavailable".to_owned()),
             self.explicit.then(|| "Explicit".to_owned()),
             self.album.as_ref().map(ToString::to_string),
             Some(self.duration.to_string()),
@@ -364,6 +389,10 @@ impl RenderOnce for TrackRow {
             .px(Space::S)
             .py(padding(numbered))
             .rounded(Radius::ROW)
+            .when(unavailable, |row| {
+                row.opacity(UNAVAILABLE_OPACITY)
+                    .tooltip(crate::tooltip(UNAVAILABLE_TIP))
+            })
             .track_focus(&focus)
             .key_context(SONG)
             .when(chosen, |row| row.bg(colors.selection))

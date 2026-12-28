@@ -1,6 +1,6 @@
 //! Where a song's title stands when there is, and is not, a line under it.
 
-use goosic_gpui_kit::{Lead, Theme, TrackRow};
+use goosic_gpui_kit::{Artwork, Lead, Theme, TrackRow};
 use gpui::{div, prelude::*, px, Context, TestAppContext, Window};
 
 struct Page {
@@ -42,4 +42,35 @@ fn a_row_is_the_same_height_with_and_without_a_second_line(cx: &mut TestAppConte
     let (bare, _) = measure("", cx);
     let (full, _) = measure("SZA", cx);
     assert_eq!(bare, full);
+}
+
+struct Song {
+    unavailable: bool,
+}
+
+impl Render for Song {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(600.)).child(
+            TrackRow::new("row", "Snooze", Lead::Cover(Artwork::Empty), |_, _, _| {})
+                .detail("SZA")
+                .unavailable(self.unavailable),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_song_that_cannot_be_played_is_marked_in_a_row_of_the_same_height(cx: &mut TestAppContext) {
+    let mut drawn = |unavailable| {
+        cx.update(|cx| {
+            cx.set_global(Theme::new(true));
+            goosic_gpui_kit::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Song { unavailable });
+        cx.run_until_parked();
+        let marked = cx.debug_bounds("track-unavailable").is_some();
+        (marked, cx.debug_bounds("track-row").unwrap().size.height)
+    };
+    let (plain, height) = drawn(false);
+    assert!(!plain);
+    assert_eq!(drawn(true), (true, height));
 }

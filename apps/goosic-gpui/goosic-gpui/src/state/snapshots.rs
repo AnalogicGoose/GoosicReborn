@@ -252,6 +252,7 @@ mod tests {
             duration: "3:00".into(),
             video_id: video_id.into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

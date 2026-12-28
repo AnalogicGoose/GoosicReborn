@@ -28,6 +28,8 @@ pub struct Track {
     pub duration: String,
     pub video_id: String,
     pub explicit: bool,
+    /// YouTube Music lists the song but has disabled it. Its row says so, and nothing plays it.
+    pub unavailable: bool,
     /// A music video, which a shelf draws wide, in its picture's own shape.
     pub is_video: bool,
     pub thumbnail: Option<String>,
@@ -48,6 +50,7 @@ impl Track {
             duration: item.duration.clone().unwrap_or_default(),
             video_id: video_id.to_owned(),
             explicit: item.explicit,
+            unavailable: item.unavailable,
             is_video: item.kind == CatalogItemKind::Video,
             thumbnail: item.thumbnail.clone(),
         })
@@ -563,6 +566,7 @@ mod tests {
             thumbnail: None,
             video_id: video_id.map(Into::into),
             explicit: false,
+            unavailable: false,
             color: None,
         }
     }
@@ -579,6 +583,7 @@ mod tests {
             duration: duration.into(),
             video_id: "v".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

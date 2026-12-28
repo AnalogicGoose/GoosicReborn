@@ -131,6 +131,7 @@ impl Item {
                 duration: String::new(),
                 video_id: video.into(),
                 explicit: false,
+                unavailable: false,
                 is_video: false,
                 thumbnail: None,
             }))

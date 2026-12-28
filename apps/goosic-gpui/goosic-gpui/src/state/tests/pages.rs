@@ -26,6 +26,7 @@ fn page() -> CatalogPage {
         thumbnail: None,
         video_id: Some("abcdefghijk".into()),
         explicit: false,
+        unavailable: false,
         color: None,
     };
     CatalogPage {

@@ -17,6 +17,7 @@ fn song(name: &str) -> CatalogItem {
         thumbnail: None,
         video_id: Some(name.into()),
         explicit: false,
+        unavailable: false,
         color: None,
     }
 }
@@ -218,6 +219,27 @@ fn a_refused_song_is_named_and_passed_over() {
     let orders = state.take_orders();
     assert!(matches!(&orders[0], Order::Say(text) if text.contains("“A”")));
     assert!(matches!(&orders[1], Order::Play(track) if track.video_id == "b"));
+}
+
+#[test]
+fn a_song_youtube_music_disabled_is_not_played_from_its_page() {
+    let mut state = album(&["a", "b", "c"]);
+    state.page.as_mut().unwrap().tracks[1].unavailable = true;
+    state.play_from_page(1);
+    let orders = state.take_orders();
+    assert!(matches!(&orders[..], [Order::Say(text)] if text.contains("“B”")));
+    assert!(state.current_track().is_none());
+
+    state.play_from_page(0);
+    assert_eq!(upcoming(&state), ["c"]);
+    let songs = state.page.as_ref().unwrap().tracks.clone();
+    state.take_orders();
+    state.enqueue_next(songs[1..2].to_vec());
+    assert_eq!(upcoming(&state), ["c"]);
+    assert_eq!(
+        state.take_orders(),
+        [Order::Say("Nothing here can be played.".into())]
+    );
 }
 
 #[test]

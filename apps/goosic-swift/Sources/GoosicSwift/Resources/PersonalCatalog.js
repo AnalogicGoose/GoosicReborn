@@ -184,6 +184,12 @@ const GoosicPersonalCatalog = (() => {
     return false;
   }
 
+  // YouTube Music lists a song it has disabled greyed out, and gives it a sentence saying why in
+  // the watch queue.
+  const readUnavailable = (raw) =>
+    raw.musicItemRendererDisplayPolicy === "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" ||
+    raw.unplayableText != null;
+
   const isDurationText = (text) => /^\d{1,2}:\d{2}(:\d{2})?$/.test(text);
 
   function pageTypeToKind(pageType) {
@@ -263,7 +269,7 @@ const GoosicPersonalCatalog = (() => {
     }
     return { kind, id, title, subtitle, thumbnails, artists, album,
       albumId: albumId ?? (kind === "song" || kind === "video" ? menuAlbum(raw) : undefined),
-      explicit: readExplicit(raw), playableVideoId };
+      explicit: readExplicit(raw), unavailable: readUnavailable(raw), playableVideoId };
   }
 
   function mapResponsiveListItem(raw) {
@@ -315,7 +321,7 @@ const GoosicPersonalCatalog = (() => {
 
     if (videoId) {
       return { kind: "song", id: videoId, title, subtitle, thumbnails, artists, album,
-        albumId: albumId ?? menuAlbum(raw), duration, explicit };
+        albumId: albumId ?? menuAlbum(raw), duration, explicit, unavailable: readUnavailable(raw) };
     }
     if (navBrowseId) {
       const kind = pageTypeToKind(navPageType);
@@ -547,6 +553,7 @@ const GoosicPersonalCatalog = (() => {
       thumbnail: largestUrl(item.thumbnails),
       videoId: playable ? item.id : (item.playableVideoId ?? null),
       explicit: !!item.explicit,
+      unavailable: !!item.unavailable,
     };
   }
 
@@ -1007,6 +1014,8 @@ const GoosicPersonalCatalog = (() => {
         ?.primaryRenderer?.playlistPanelVideoRenderer;
       if (!row || !/^[A-Za-z0-9_-]{11}$/.test(row.videoId ?? "") || seen.has(row.videoId)) continue;
       seen.add(row.videoId);
+      // A recommendation is there to be played, so one that cannot be has no place here.
+      if (readUnavailable(row)) continue;
       const links = bylineLinks(row.longBylineText?.runs ?? row.shortBylineText?.runs);
       // A byline with no artist link still names the artist, which the row keeps without an id.
       const artists = links.artists.length > 0
