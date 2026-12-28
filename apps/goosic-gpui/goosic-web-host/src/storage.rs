@@ -190,8 +190,10 @@ impl Stage {
         fs::File::open(&self.root)?.sync_all()
     }
 
-    /// Called only after the engine has closed and Rust accepted the account.
-    pub fn promote(mut self) -> io::Result<()> {
+    /// Called only after the engine's view has closed and Rust accepted the account. The engine's
+    /// processes may still have files open, which Windows refuses to rename the folder of, so a
+    /// failure leaves the stage as it was, to be tried again.
+    pub fn promote(&mut self) -> io::Result<()> {
         let destination = self.root.join(self.id.to_string());
         let meta = fs::symlink_metadata(self.path())?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -374,13 +376,14 @@ fn an_erased_store_is_gone_and_an_interrupted_one_is_finished_later() {
 #[test]
 fn active_stages_survive_sweep_and_promotion_keeps_only_the_new_store() {
     let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
-    let stage = Stage::begin(&base).unwrap();
+    let mut stage = Stage::begin(&base).unwrap();
     let id = stage.id();
     let path = stage.path();
     fs::write(path.join("fixture"), b"test").unwrap();
     sweep(&base).unwrap();
     assert!(path.exists());
     stage.promote().unwrap();
+    drop(stage);
     assert!(!path.exists());
     let promoted = directory(&base, id).unwrap();
     assert_eq!(fs::read(promoted.join("fixture")).unwrap(), b"test");
@@ -401,7 +404,7 @@ fn active_stages_survive_sweep_and_promotion_keeps_only_the_new_store() {
 #[test]
 fn promotion_never_replaces_an_existing_store() {
     let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
-    let stage = Stage::begin(&base).unwrap();
+    let mut stage = Stage::begin(&base).unwrap();
     let destination = directory(&base, stage.id()).unwrap();
     fs::write(destination.join("fixture"), b"original").unwrap();
     assert!(stage.promote().is_err());
