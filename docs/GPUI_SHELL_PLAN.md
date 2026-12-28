@@ -7,7 +7,8 @@
 > now cut from `development` and return to it, and wherever this plan says `feature/gpui-shell`, read
 > `development`. Features go there and fixes to a release into its `release/<x.y>`.
 >
-> What is left before it can be a stable release is parity: [`PARITY.md`](../apps/goosic-gpui/PARITY.md)
+> Stable releases ship it from 0.5.0, without waiting for parity (the owner, 2026-12-27). What is
+> still unchecked is listed in [`PARITY.md`](../apps/goosic-gpui/PARITY.md)
 > for Windows and Linux, where nothing has been ticked yet, and
 > [`MAC_PARITY.md`](../apps/goosic-gpui/MAC_PARITY.md) for the Mac. The largest known gaps are in the
 > [0.5.0 beta 1 notes](RELEASE_0.5.0-beta.1.md): on Windows and Linux, no media controls of Goosic's
@@ -45,11 +46,11 @@ These were made by the owner and are not reopened without asking.
 - **Linux is an AppImage** (the owner, 2026-12-21), not a Flatpak. One file replaces itself, as
   the other two systems' copies do, which nothing inside a Flatpak can. It carries WebKitGTK and
   GStreamer, so the distribution's own do not matter.
-- **The milestone is full parity.** The GPUI shell replaces the WinUI shell in a stable release only
-  when it does everything the WinUI shell does ([FEATURE_PARITY.md](FEATURE_PARITY.md) and the
-  checklist below). Until then, WinUI keeps shipping on the stable channel and receives fixes only.
-  The betas ship the GPUI shell since 0.5.0 beta 1 (the owner, 2026-12-21). New features land in the
-  GPUI shell.
+- **The goal is full parity, and stable does not wait for it.** The aim is everything the WinUI shell
+  does ([FEATURE_PARITY.md](FEATURE_PARITY.md) and the checklist below). The owner decided on
+  2026-12-27 that stable 0.5.0 replaces the native shells without it, and the notes say what is
+  missing. The betas ship the GPUI shell since 0.5.0 beta 1 (the owner, 2026-12-21). New features
+  land in the GPUI shell.
 - **The work landed on `feature/gpui-shell`,** a long-lived integration branch cut while
   `development` was frozen at 0.4.8 beta 7. It merged into `development` on 2026-12-21 for 0.5.0
   beta 1. The WinUI shell is removed in the stable release that replaces it.

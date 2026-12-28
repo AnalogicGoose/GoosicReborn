@@ -68,18 +68,17 @@ feature fixes it there. It is claimed on its GitHub issue before work starts, so
 never fix the same thing. A stable version's bug is fixed on the same branch and ships as the next
 patch, which has betas of its own; the branch stays for that and is not pruned.
 
-**The fix days are for hands-on use.** Install the packaged beta on a Mac and a Windows machine
+**Between betas is hands-on use.** Install the packaged beta on a Mac and a Windows machine
 and listen to it, because CI cannot see a release the way a listener does. Each bug found gets a
-fix, and the fixes go out as at most one beta a day, so every beta has had some listening before
-the next replaces it. Each beta's notes say what was checked by hand and what was not.
+fix, and the next beta goes out when the fixes are ready. Each beta's notes say what was checked by
+hand and what was not.
 
-**The stable release follows three quiet days.** It ships when the last beta has been in daily
-use for three days with no new bug against macOS or Windows, so the earliest a train can reach
-stable is about a week after it started. The stable version is the same tree as that beta with
-only the version changed, which is the version-only freeze described in *Why a release is fast*,
-so what reaches stable listeners is exactly what was tested. A new bug restarts the three days
-after its fix lands. If the quiet days do not come, the train is late, and building goes on beside
-it. A late release is allowed to slip. What it may never do is grow.
+**The stable release follows its last beta when the owner says so.** There is no waiting period. The
+owner removed the day between betas and the three quiet days before a stable release on
+27 December 2026, because they slowed the work down. The stable version is still the same tree as
+that beta with only the version changed, which is the version-only freeze described in *Why a
+release is fast*, so what reaches stable listeners is exactly what the beta was. Its notes say what
+nobody has checked by hand.
 
 **Each train has a GitHub milestone** named after its version. Anything in it that has not merged when
 the release branch is cut moves to the next one. Work too large for one train stays on its feature
@@ -90,9 +89,9 @@ conflict.
 
 **None of this is optional, and it is checked by machine.** `tools/release.sh` asks
 `tools/release-train.sh` before every freeze. The check refuses a new version's first beta while the
-previous version is still in its betas (a patch answers only to its own `x.y`), a beta less than a day after the one before it, and a
-stable release less than three days after its last beta or with anything but documentation
-changed on its release branch since that beta. The Release train workflow runs the same script on
+previous version is still in its betas (a patch answers only to its own `x.y`), a beta whose predecessor was
+never published, and a stable release that does not follow a beta of its own version or that has
+anything but documentation changed on its release branch since that beta. The Release train workflow runs the same script on
 every pull request. Into a release branch it refuses a `feature/` branch that changes `crates/`,
 `apps/` or the Cargo files, and any branch that carries commits of `development`. An emergency the
 owner approves can pass with `GOOSIC_TRAIN_OVERRIDE=<reason>` on the release command, or the
