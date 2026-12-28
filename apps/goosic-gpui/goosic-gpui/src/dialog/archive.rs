@@ -122,7 +122,9 @@ mod tests {
     fn a_late_channel_does_not_overwrite_a_manual_filter_or_release() {
         let mut archive = Archive::new(ChangelogFilter::Stable, None);
         assert!(archive.channel_arrived(ChangelogFilter::All));
-        assert!(archive.choose(0));
+        // Never the one already open: that is the newest stable, which may head the list.
+        let other = archive.visible.len() - 1;
+        assert!(archive.choose(other));
         let chosen = archive.current();
         assert!(!archive.channel_arrived(ChangelogFilter::Stable));
         assert_eq!(archive.current(), chosen);
