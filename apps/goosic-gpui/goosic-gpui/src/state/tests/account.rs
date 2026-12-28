@@ -61,6 +61,7 @@ fn song(name: &str) -> CatalogItem {
         thumbnail: None,
         video_id: Some(name.into()),
         explicit: false,
+        unavailable: false,
         color: None,
     }
 }

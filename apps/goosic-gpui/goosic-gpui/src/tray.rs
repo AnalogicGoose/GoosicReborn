@@ -1079,6 +1079,7 @@ mod tests {
             duration: "3:42".into(),
             video_id: "dQw4w9WgXcQ".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

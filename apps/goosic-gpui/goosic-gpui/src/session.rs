@@ -391,6 +391,7 @@ impl Session {
             album_id: None,
             duration: String::new(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         };
@@ -941,6 +942,7 @@ mod tests {
             album_id: None,
             duration: String::new(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

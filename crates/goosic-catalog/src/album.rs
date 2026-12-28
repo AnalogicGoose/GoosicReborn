@@ -121,6 +121,7 @@ mod tests {
             thumbnail: None,
             video_id: Some("videoid".into()),
             explicit: false,
+            unavailable: false,
             color: None,
         }
     }

@@ -191,6 +191,7 @@ mod tests {
             duration: None,
             thumbnail: None,
             explicit: false,
+            unavailable: false,
             color: None,
         });
         Some(CatalogPage {

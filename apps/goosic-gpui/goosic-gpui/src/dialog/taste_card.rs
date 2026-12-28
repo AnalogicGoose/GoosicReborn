@@ -1657,6 +1657,7 @@ mod tests {
             duration: String::new(),
             video_id: format!("{at:011}"),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         };
