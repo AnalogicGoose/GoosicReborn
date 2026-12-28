@@ -101,6 +101,15 @@ fn is_explicit(node: &Value) -> bool {
         })
 }
 
+/// Whether YouTube Music lists the song but has disabled it: a list greys such a row out, and the
+/// watch queue gives it the sentence that says why.
+fn is_unavailable(node: &Value) -> bool {
+    node.get("musicItemRendererDisplayPolicy")
+        .and_then(Value::as_str)
+        .is_some_and(|policy| policy == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT")
+        || node.get("unplayableText").is_some()
+}
+
 /// Named references (artist, album) discovered among a row's subtitle runs.
 #[derive(Default)]
 struct References {
@@ -280,6 +289,7 @@ pub fn responsive_item(node: &Value) -> Option<CatalogItem> {
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id,
         explicit: is_explicit(node),
+        unavailable: is_unavailable(node),
         color: None,
     })
 }
@@ -338,6 +348,7 @@ pub fn two_row_item(node: &Value) -> Option<CatalogItem> {
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id,
         explicit: is_explicit(node),
+        unavailable: is_unavailable(node),
         color: None,
     })
 }
@@ -384,6 +395,7 @@ pub fn queue_item(node: &Value) -> Option<CatalogItem> {
         thumbnail: json::thumbnail(node, THUMBNAIL_BUDGET),
         video_id: Some(video_id),
         explicit: is_explicit(node),
+        unavailable: is_unavailable(node),
         color: None,
     })
 }
@@ -403,6 +415,8 @@ pub fn radio_page(seed_video_id: &str, response: &Value) -> CatalogPage {
     {
         tracks.remove(0);
     }
+    // A recommendation is there to be played, so one that cannot be has no place here.
+    tracks.retain(|track| !track.unavailable);
     // Upstream can repeat a row across continuations; a queue with duplicates plays the same
     // track twice in a row.
     let mut seen = std::collections::HashSet::new();
@@ -492,6 +506,7 @@ fn top_result(card: &Value) -> Vec<CatalogItem> {
             thumbnail,
             video_id: Some(video_id),
             explicit: is_explicit(card),
+            unavailable: false,
             color: None,
         })
     } else {
@@ -510,6 +525,7 @@ fn top_result(card: &Value) -> Vec<CatalogItem> {
                 thumbnail,
                 video_id: None,
                 explicit: false,
+                unavailable: false,
                 color: None,
             })
         })
@@ -714,6 +730,7 @@ pub fn navigation_button_item(node: &Value) -> Option<CatalogItem> {
         thumbnail: None,
         video_id: None,
         explicit: false,
+        unavailable: false,
         color,
     })
 }
@@ -1701,6 +1718,28 @@ mod tests {
             {"playlistPanelVideoRenderer": queue_row("othervideoi", "Not the seed")},
         ]});
         assert_eq!(radio_page("seedvideoid", &response).tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_greyed_out_row_is_kept_and_marked_unavailable() {
+        let mut row = song_row();
+        assert!(!responsive_item(&row).unwrap().unavailable);
+        row["musicItemRendererDisplayPolicy"] =
+            json!("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT");
+        assert!(responsive_item(&row).unwrap().unavailable);
+    }
+
+    #[test]
+    fn radio_leaves_out_a_song_that_cannot_be_played() {
+        let mut off = queue_row("aaaaaaaaaaa", "Disabled");
+        off["unplayableText"] = json!({"runs": [{"text": "Song unavailable"}]});
+        let response = json!({"contents": [
+            {"playlistPanelVideoRenderer": off},
+            {"playlistPanelVideoRenderer": queue_row("bbbbbbbbbbb", "Two")},
+        ]});
+        let tracks = radio_page("seedvideoid", &response).tracks;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "bbbbbbbbbbb");
     }
 
     #[test]

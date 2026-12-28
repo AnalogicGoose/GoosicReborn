@@ -829,6 +829,72 @@ fn refused_songs_are_left_out_of_lists_unless_chosen_and_out_of_radio() {
     assert_eq!(video_ids(&engine), ["seed", "ok"]);
 }
 
+fn disabled(id: &str) -> QueueTrack {
+    QueueTrack {
+        unavailable: true,
+        ..track(id)
+    }
+}
+
+fn with_a_disabled_song(engine: &mut QueueEngine, start: Option<usize>, shuffle: bool) -> Outcome {
+    engine.handle(Command::Launch {
+        tracks: vec![track("a"), disabled("off"), track("c")],
+        start,
+        kind: LaunchKind::Ordered,
+        source_title: None,
+        source_key: None,
+        shuffle: Some(shuffle),
+    })
+}
+
+#[test]
+fn a_disabled_song_never_enters_the_queue() {
+    let mut engine = engine();
+    with_a_disabled_song(&mut engine, Some(0), false);
+    assert_eq!(video_ids(&engine), ["a", "c"]);
+    with_a_disabled_song(&mut engine, None, true);
+    assert!(!video_ids(&engine).contains(&"off".to_owned()));
+
+    let first = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&first).unwrap();
+    engine.handle(Command::RadioLoaded {
+        request,
+        tracks: vec![disabled("off"), track("ok")],
+        next_cursor: None,
+    });
+    assert_eq!(video_ids(&engine), ["seed", "ok"]);
+}
+
+#[test]
+fn choosing_a_disabled_song_says_why_and_leaves_the_music_alone() {
+    let mut engine = engine();
+    ordered(&mut engine, &["x", "y"], Some(0));
+    let before = engine.snapshot();
+    let chosen = with_a_disabled_song(&mut engine, Some(1), true);
+    let others = [
+        Command::StartRadio {
+            track: disabled("off"),
+        },
+        Command::PlayNext {
+            track: disabled("off"),
+        },
+        Command::AddToQueue {
+            track: disabled("off"),
+        },
+    ]
+    .map(|command| engine.handle(command));
+    for outcome in std::iter::once(&chosen).chain(&others) {
+        assert_eq!(
+            notices(outcome),
+            ["“Song off” isn’t available on YouTube Music."]
+        );
+        assert_eq!(outcome.effects.len(), 1, "nothing but the notice");
+        assert_eq!(outcome.snapshot, before);
+    }
+}
+
 #[test]
 fn recently_played_songs_are_kept_out_of_recommendations() {
     let mut engine = engine();

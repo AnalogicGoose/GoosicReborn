@@ -230,6 +230,7 @@ mod tests {
             duration: duration.into(),
             video_id: "v".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

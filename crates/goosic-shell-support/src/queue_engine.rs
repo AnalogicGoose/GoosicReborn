@@ -47,6 +47,9 @@ pub struct QueueTrack {
     pub video_id: String,
     #[serde(default)]
     pub title: String,
+    /// YouTube Music has disabled the song. It never enters the queue, not even when chosen.
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 impl QueueTrack {
@@ -54,7 +57,12 @@ impl QueueTrack {
         Self {
             video_id: video_id.into(),
             title: title.into(),
+            unavailable: false,
         }
+    }
+
+    fn unavailable_notice(&self) -> String {
+        format!("“{}” isn’t available on YouTube Music.", self.title)
     }
 }
 
@@ -678,6 +686,11 @@ impl QueueEngine {
         shuffle: Option<bool>,
     ) {
         let start = start.filter(|index| *index < tracks.len());
+        // A song YouTube Music has disabled cannot start, so choosing it changes nothing.
+        if let Some(chosen) = start.map(|index| &tracks[index]).filter(|t| t.unavailable) {
+            out.notice(&chosen.unavailable_notice());
+            return;
+        }
         // Each track keeps its index in the command's list: the shell resolves `Added.input`
         // against that list, so a station started from the third row must say 2, not 0.
         let candidates: Vec<(usize, QueueTrack)> = match (kind, start) {
@@ -697,7 +710,10 @@ impl QueueEngine {
         let mut kept: Vec<(usize, QueueTrack)> = Vec::with_capacity(candidates.len());
         for (input, track) in candidates {
             let chosen = Some(input) == start;
-            if track.video_id.is_empty() || (!chosen && self.refused.contains(&track.video_id)) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || (!chosen && self.refused.contains(&track.video_id))
+            {
                 continue;
             }
             kept.push((input, track));
@@ -785,7 +801,10 @@ impl QueueEngine {
         }
         let mut position = None;
         for (input, track) in tracks.into_iter().enumerate() {
-            if track.video_id.is_empty() || self.refused.contains(&track.video_id) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || self.refused.contains(&track.video_id)
+            {
                 continue;
             }
             // The first row kept at or after the saved position is where the listener was: the
@@ -1053,7 +1072,10 @@ impl QueueEngine {
             .collect();
         let previous_len = self.entries.len();
         for (input, track) in tracks.into_iter().enumerate() {
-            if track.video_id.is_empty() || !seen.insert(track.video_id.clone()) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || !seen.insert(track.video_id.clone())
+            {
                 continue;
             }
             let id = self.allocate();
@@ -1129,6 +1151,10 @@ impl QueueEngine {
     fn enqueue(&mut self, out: &mut Output, track: QueueTrack, next: bool) {
         if track.video_id.is_empty() {
             out.notice("That row does not carry a playable track.");
+            return;
+        }
+        if track.unavailable {
+            out.notice(&track.unavailable_notice());
             return;
         }
         let Some(current) = self.current else {

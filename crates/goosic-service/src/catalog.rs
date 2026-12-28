@@ -394,6 +394,7 @@ mod tests {
             thumbnail: Some(format!("https://example.test/{index}/maxresdefault.jpg")),
             video_id: Some(format!("video-{index:05}")),
             explicit: false,
+            unavailable: false,
             color: None,
         }
     }

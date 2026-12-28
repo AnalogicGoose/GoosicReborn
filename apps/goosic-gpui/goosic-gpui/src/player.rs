@@ -1815,6 +1815,7 @@ mod tests {
             duration: "3:20".into(),
             video_id: video_id.into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }
@@ -3431,6 +3432,7 @@ mod tests {
                             thumbnail: None,
                             video_id: Some("delayed".into()),
                             explicit: false,
+                            unavailable: false,
                             color: None,
                         }],
                         ..Default::default()

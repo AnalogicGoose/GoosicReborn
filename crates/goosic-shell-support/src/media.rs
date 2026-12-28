@@ -231,6 +231,7 @@ mod tests {
             duration: "3:42".into(),
             video_id: "video".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: Some("https://example.test/art.jpg".into()),
         }
