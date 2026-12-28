@@ -836,7 +836,9 @@ More menu, so both are left out of Music's design.
 
 Always-on-top behavior is a native capability, not a recreated fake titlebar. Window close,
 tray/background and explicit quit follow documented platform preferences; presentation changes
-must not accidentally stop or restart playback.
+must not accidentally stop or restart playback. The account menu ends with Settings on every
+system and never holds Quit: next to Settings it was pressed by mistake and ended the music. Quit is
+in the menu bar on macOS, and in the tray menu and Settings on Windows and Linux.
 
 ## Settings, feedback and loading
 

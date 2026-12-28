@@ -1588,8 +1588,9 @@ impl Menus {
                 );
             }
         }
-        #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut menu = menu.item(
+        // Settings stays last, where the Mac has it. Quit is in Settings and in the tray, so a press
+        // meant for Settings never ends the music.
+        menu.item(
             item(
                 "settings",
                 "Settings…",
@@ -1597,17 +1598,7 @@ impl Menus {
                 chooses(&self.choose, || Choice::Settings),
             )
             .shortcut(crate::shortcuts::hint(",")),
-        );
-        #[cfg(not(target_os = "macos"))]
-        {
-            menu = menu.item(MenuItem::separator()).item(item(
-                "quit",
-                "Quit Goosic",
-                Icon::Close,
-                chooses(&self.choose, || Choice::Quit),
-            ));
-        }
-        menu
+        )
     }
 
     fn manage(&self, menu: Menu, id: &str, cx: &Context<Self>) -> Option<Menu> {
@@ -2318,6 +2309,30 @@ mod tests {
             assert_eq!(choices.borrow()[0].0, expected);
             assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
         }
+    }
+
+    #[gpui::test]
+    fn the_account_menu_ends_with_settings(cx: &mut TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let settings = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let chosen = settings.clone();
+        let choose: OnChoose = Rc::new(move |choice, _, _| {
+            chosen.borrow_mut().push(matches!(choice, Choice::Settings));
+        });
+        let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(state, player, choose, cx));
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(Kind::Account, point(px(9.), px(9.)), false, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(*settings.borrow(), [true]);
     }
 
     /// The last thing asked of the web host.
