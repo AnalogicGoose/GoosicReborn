@@ -16,6 +16,9 @@ use uuid::Uuid;
 const LOGIN: &str =
     "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com";
 const POLL: Duration = Duration::from_millis(500);
+/// How long the engine may take to let go of a profile that is being kept, and how often to look.
+const KEEPING: Duration = Duration::from_secs(20);
+const RETRY: Duration = Duration::from_millis(100);
 
 struct Browser {
     view: wry::WebView,
@@ -31,6 +34,8 @@ pub struct Session {
     next: Instant,
     deadline: Instant,
     polling: Option<Uuid>,
+    /// Until when to go on trying to keep the profile, once the shell has asked for it.
+    keeping: Option<Instant>,
 }
 
 pub enum Reply {
@@ -50,6 +55,7 @@ fn open_window(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
     stage: &Stage,
+    page: &str,
 ) -> Option<Browser> {
     let window = WindowBuilder::new()
         .with_title("Sign in to YouTube Music")
@@ -112,7 +118,7 @@ fn open_window(
         })
         .build(&window)
         .ok()?;
-    view.load_url(LOGIN).ok()?;
+    view.load_url(page).ok()?;
     window.set_visible(true);
     Some(Browser {
         view,
@@ -134,7 +140,7 @@ impl Session {
         }
         *slot = dirs::data_local_dir().and_then(|base| {
             let stage = Stage::begin(&base).ok()?;
-            let browser = open_window(target, proxy, &stage)?;
+            let browser = open_window(target, proxy, &stage, LOGIN)?;
             let now = Instant::now();
             Some(Self {
                 browser: Some(browser),
@@ -144,6 +150,7 @@ impl Session {
                 next: now + POLL,
                 deadline: now + login::COMPLETION_TIMEOUT,
                 polling: None,
+                keeping: None,
             })
         });
         if slot.is_none() {
@@ -152,7 +159,9 @@ impl Session {
     }
 
     pub fn wake(&self) -> Instant {
-        if self.browser.is_none() || self.polling.is_some() {
+        if let Some(until) = self.keeping {
+            self.next.min(until)
+        } else if self.browser.is_none() || self.polling.is_some() {
             self.deadline
         } else {
             self.next.min(self.deadline)
@@ -178,43 +187,69 @@ impl Session {
     }
 
     pub fn finish(slot: &mut Option<Self>, request: Option<NonZeroU64>, commit: bool) {
-        let Some(active) = slot.as_ref() else {
+        let Some(active) = slot.as_mut() else {
             if let Some(id) = request {
                 failure(id, Code::InvalidCommand);
             }
             return;
         };
-        if request.is_some_and(|id| id != active.request) || (commit && active.browser.is_some()) {
+        if request.is_some_and(|id| id != active.request)
+            || (commit && (active.browser.is_some() || active.keeping.is_some()))
+        {
             failure(request.unwrap_or(active.request), Code::InvalidCommand);
             return;
         }
+        if commit {
+            let now = Instant::now();
+            active.keeping = Some(if now < active.deadline {
+                now + KEEPING
+            } else {
+                now
+            });
+            Self::keep(slot);
+        } else {
+            Self::end(slot, LoginState::Cancelled);
+        }
+    }
+
+    /// Tries to keep the profile. The window has only just closed, and WebView2's processes hold
+    /// the store's files for a moment longer, so the first refusal is not the answer.
+    fn keep(slot: &mut Option<Self>) {
+        let Some(active) = slot.as_mut() else { return };
+        let Some(until) = active.keeping else { return };
+        let now = Instant::now();
+        if now >= until {
+            Self::end(slot, LoginState::Failed);
+        } else if active.stage.promote().is_ok() {
+            Self::end(slot, LoginState::SignedIn);
+        } else {
+            active.next = now + RETRY;
+        }
+    }
+
+    fn end(slot: &mut Option<Self>, state: LoginState) {
         let Some(session) = slot.take() else { return };
         let request_id = session.request;
-        let state = if commit && Instant::now() < session.deadline {
-            if session.stage.promote().is_ok() {
-                LoginState::SignedIn
-            } else {
-                LoginState::Failed
-            }
-        } else {
-            #[cfg(target_os = "macos")]
-            let abandoned = session.stage.id();
-            drop(session);
-            // The Mac's engine keeps the store itself, by the stage's identity.
-            #[cfg(target_os = "macos")]
+        #[cfg(target_os = "macos")]
+        let abandoned = session.stage.id();
+        drop(session);
+        // The Mac's engine keeps the store itself, by the stage's identity.
+        #[cfg(target_os = "macos")]
+        if state != LoginState::SignedIn {
             crate::profile::erase(abandoned, |_| {});
-            if commit {
-                LoginState::Failed
-            } else {
-                LoginState::Cancelled
-            }
-        };
+        }
         report(&Event::Login { request_id, state });
     }
 
     pub fn tick(slot: &mut Option<Self>, proxy: &EventLoopProxy<UserEvent>) {
         let Some(active) = slot.as_mut() else { return };
         let now = Instant::now();
+        if active.keeping.is_some() {
+            if now >= active.next {
+                Self::keep(slot);
+            }
+            return;
+        }
         if now >= active.deadline {
             Self::finish(slot, None, false);
             return;
@@ -366,5 +401,101 @@ mod tests {
             .status()
             .unwrap()
             .success());
+    }
+
+    fn closed(stage: Stage) -> Session {
+        let now = Instant::now();
+        Session {
+            browser: None,
+            stage,
+            account: Uuid::new_v4(),
+            request: NonZeroU64::new(1).unwrap(),
+            next: now,
+            deadline: now + login::COMPLETION_TIMEOUT,
+            polling: None,
+            keeping: None,
+        }
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_kept_yet_is_tried_again_until_it_is_given_up() {
+        let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        for released in [true, false] {
+            let stage = Stage::begin(&base).unwrap();
+            let (id, pending) = (stage.id(), stage.path());
+            // Any refusal will do: this one is the same on every system.
+            let obstacle = pending.with_file_name(id.to_string());
+            std::fs::create_dir(&obstacle).unwrap();
+            let mut slot = Some(closed(stage));
+            let request = slot.as_ref().map(|session| session.request);
+            Session::finish(&mut slot, request, true);
+            let waiting = slot.as_mut().expect("one refusal does not end the sign-in");
+            assert!(pending.exists());
+            assert!(waiting.wake() <= Instant::now() + RETRY);
+            waiting.next = Instant::now();
+            if released {
+                std::fs::remove_dir(&obstacle).unwrap();
+            } else {
+                waiting.keeping = Some(Instant::now());
+            }
+            Session::keep(&mut slot);
+            assert!(slot.is_none() && !pending.exists());
+            assert!(obstacle.exists());
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// WebView2's processes hold the store's files for a moment after the window closes, and Windows
+    /// will not rename a folder with open files. Every sign-in commits inside that moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_sign_in_is_kept_although_the_engine_is_still_closing() {
+        use tao::{
+            event::Event as Happened,
+            event_loop::{ControlFlow, EventLoopBuilder},
+            platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows},
+        };
+        let base = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let request = NonZeroU64::new(1).unwrap();
+        let mut events = EventLoopBuilder::<UserEvent>::with_user_event()
+            .with_any_thread(true)
+            .build();
+        let proxy = events.create_proxy();
+        let stage = Stage::begin(&base).unwrap();
+        let (id, pending) = (stage.id(), stage.path());
+        let browser = open_window(&events, &proxy, &stage, "about:blank").unwrap();
+        let start = Instant::now();
+        let mut slot = Some(Session {
+            browser: Some(browser),
+            stage,
+            account: Uuid::new_v4(),
+            request,
+            next: start,
+            deadline: start + login::COMPLETION_TIMEOUT,
+            polling: None,
+            keeping: None,
+        });
+        events.run_return(|event, _, flow| {
+            *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20));
+            let Some(session) = slot.as_mut() else {
+                *flow = ControlFlow::Exit;
+                return;
+            };
+            match event {
+                Happened::UserEvent(UserEvent::Login(Reply::Navigated(_)))
+                    if session.browser.is_some() =>
+                {
+                    assert!(pending.join("EBWebView").is_dir());
+                    session.browser = None;
+                    Session::finish(&mut slot, Some(request), true);
+                }
+                Happened::MainEventsCleared => Session::tick(&mut slot, &proxy),
+                _ => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+        });
+        assert!(crate::storage::exists(&base, id), "the sign-in was lost");
+        assert!(!pending.exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 }
