@@ -70,6 +70,8 @@ enum UserEvent {
     },
     /// What the page calls the video it left the song for, with the load's token.
     PageTitle(String, String, String),
+    /// What an account's page said of its session as an advertisement began, with the load's token.
+    Session(String, String),
     /// A page setting answered, with the load's token.
     Setting(String, Setting, String),
     /// A media key or a button of Now Playing, with the load's token.
@@ -128,6 +130,9 @@ struct Load {
     stray: u32,
     moved_on: bool,
     settings: Settings,
+    /// Whether to ask the page about its session at the first advertisement. Never for a guest,
+    /// who has none.
+    asks_session: bool,
     drawing: drawing::Drawing,
     /// What Now Playing shows, kept for a document that was not ready to be told.
     #[cfg(target_os = "macos")]
@@ -141,6 +146,11 @@ impl Load {
     /// listener has turned the volume to 0, and must not be hidden again for it.
     fn may_hide(&self) -> bool {
         self.settings.settled() && self.gain.is_none_or(|gain| gain > 0.)
+    }
+
+    /// Whether this report is the first of an advertisement on an account's page.
+    fn is_first_advertisement(&mut self, event: &bridge::BridgeEvent) -> bool {
+        event.is_advertisement && std::mem::take(&mut self.asks_session)
     }
 
     /// Whether the document holds some other video by now, so that Play has to load the song again.
@@ -254,6 +264,20 @@ const PAGE_TITLE_SCRIPT: &str = r#"(() => {
   const data = document.getElementById('movie_player')?.getVideoData?.();
   return data && data.video_id ? String(data.title || '') : '';
 })()"#;
+
+/// Two flags of the page's own configuration and nothing else.
+const SESSION_SCRIPT: &str = r#"(() => {
+  const flag = (name) => {
+    const value = window.ytcfg?.get?.(name);
+    return typeof value === 'boolean' ? value : null;
+  };
+  return JSON.stringify([flag('LOGGED_IN'), flag('IS_SUBSCRIBER')]);
+})()"#;
+
+/// Whether the page is signed in and has Premium, as far as it said.
+fn session_flags(answer: &str) -> (Option<bool>, Option<bool>) {
+    serde_json::from_str(answer).unwrap_or_default()
+}
 
 /// The lease-wide sample sequence. It survives a new load within the same generation.
 struct Lease {
@@ -549,6 +573,16 @@ fn main() {
                     current.settings.answered(which, &answer);
                 }
             }
+            Event::UserEvent(UserEvent::Session(token, answer)) => {
+                if let Some(current) = load.as_ref().filter(|l| l.token == token) {
+                    let (signed_in, premium) = session_flags(&answer);
+                    report(&Report::Advertised {
+                        generation: current.generation,
+                        signed_in,
+                        premium,
+                    });
+                }
+            }
             Event::UserEvent(UserEvent::PageTitle(token, page_video, page_title)) => {
                 let Some(current) = load.as_ref().filter(|l| l.token == token) else {
                     return;
@@ -729,6 +763,17 @@ fn main() {
                         #[cfg(target_os = "macos")]
                         if let (Some(view), false) = (&web_view, current.presented) {
                             present(view, current, &proxy);
+                        }
+                        if current.is_first_advertisement(&event) {
+                            if let Some(view) = &web_view {
+                                ask(
+                                    view,
+                                    SESSION_SCRIPT,
+                                    &proxy,
+                                    &current.token,
+                                    UserEvent::Session,
+                                );
+                            }
                         }
                         // A pause sent while the page was still loading had nothing to pause.
                         if current.paused && event.state == "playing" {
@@ -987,6 +1032,7 @@ fn start(
         stray: 0,
         moved_on: false,
         settings: Settings::new(Instant::now()),
+        asks_session: profile.id != bridge::GUEST_PROFILE_ID,
         drawing: drawing::Drawing::new(cfg!(windows)),
         #[cfg(target_os = "macos")]
         shown: None,
@@ -1168,6 +1214,7 @@ mod tests {
             stray: 0,
             moved_on: false,
             settings: Settings::new(Instant::now()),
+            asks_session: true,
             drawing: drawing::Drawing::new(cfg!(windows)),
             #[cfg(target_os = "macos")]
             shown: None,
@@ -1183,6 +1230,28 @@ mod tests {
             "duration": 1, "isAdvertisement": advertisement, "volume": 1, "muted": false
         })
         .to_string()
+    }
+
+    #[test]
+    fn an_accounts_page_is_asked_about_its_session_once_an_advertisement_begins() {
+        let url = "https://music.youtube.com/";
+        let mut load = loaded();
+        let mut heard = |sequence, advertisement| {
+            let body = sample("abcdefghijk", sequence, advertisement);
+            let event = accept(&mut load, url, &body).ok().unwrap();
+            load.is_first_advertisement(&event)
+        };
+        assert!(!heard(1, false));
+        assert!(heard(2, true));
+        assert!(!heard(3, true));
+    }
+
+    #[test]
+    fn a_session_is_only_what_the_page_said_of_it() {
+        assert_eq!(session_flags("[true,false]"), (Some(true), Some(false)));
+        assert_eq!(session_flags("[false,null]"), (Some(false), None));
+        assert_eq!(session_flags(""), (None, None));
+        assert_eq!(session_flags(r#"["name",1]"#), (None, None));
     }
 
     #[test]

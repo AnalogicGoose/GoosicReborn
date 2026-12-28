@@ -652,6 +652,9 @@ impl ShellState {
                 request_id,
                 avatar_url,
             } => self.personal_picture(request_id, avatar_url),
+            Event::Advertised {
+                signed_in, premium, ..
+            } => self.note_advertisement(signed_in, premium),
             Event::Membership {
                 request_id,
                 premium,
@@ -678,6 +681,31 @@ impl ShellState {
                 self.personal_failed(request_id, code);
             }
             _ => {}
+        }
+    }
+
+    /// Logs what the page that plays said of its session as an advertisement began, beside what the
+    /// account's own page last said. Said again only when it changes. The advertisement plays on.
+    fn note_advertisement(&mut self, signed_in: Option<bool>, premium: Option<bool>) {
+        if self.account().is_none() {
+            return;
+        }
+        let word = |flag| match flag {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "not said",
+        };
+        let note = format!(
+            "advertisement on an account: player signed in: {}, player Premium: {}, \
+             account Premium: {}, session ended: {}",
+            word(signed_in),
+            word(premium),
+            word(self.library.premium),
+            word(Some(self.session_expired)),
+        );
+        if self.library.advertisement_note.as_ref() != Some(&note) {
+            log::info!("{note}");
+            self.library.advertisement_note = Some(note);
         }
     }
 

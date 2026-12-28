@@ -310,6 +310,13 @@ pub enum Event {
         generation: u64,
         outcome: Moved,
     },
+    /// An advertisement began on an account's page: what that page says of its own session, for the
+    /// log. Nothing where it does not say.
+    Advertised {
+        generation: u64,
+        signed_in: Option<bool>,
+        premium: Option<bool>,
+    },
     Media {
         generation: u64,
         press: MediaCommand,

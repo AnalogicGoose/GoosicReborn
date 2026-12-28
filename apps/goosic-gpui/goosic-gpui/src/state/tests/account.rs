@@ -277,6 +277,28 @@ fn a_membership_is_the_answer_to_what_was_asked_and_goes_with_its_account() {
 }
 
 #[test]
+fn an_advertisement_notes_the_players_session_beside_the_accounts() {
+    let advertised = || Event::Advertised {
+        generation: 1,
+        signed_in: Some(false),
+        premium: None,
+    };
+    let (mut state, _) = signed_in();
+    state.library.premium = Some(true);
+    state.hear(advertised());
+    assert_eq!(
+        state.library.advertisement_note.as_deref(),
+        Some(
+            "advertisement on an account: player signed in: no, player Premium: not said, \
+             account Premium: yes, session ended: no"
+        )
+    );
+    let mut guest = ShellState::default();
+    guest.hear(advertised());
+    assert_eq!(guest.library.advertisement_note, None);
+}
+
+#[test]
 fn leaving_an_account_stops_the_music_first_and_changes_the_profile_last() {
     let (mut state, _) = signed_in();
     assert!(state.switch_account(None).is_ok());
