@@ -466,6 +466,9 @@ impl ShellState {
 
     /// The host could not keep the new profile, which is gone. Rust has it active already.
     fn not_kept(&mut self) {
+        if matches!(self.work, Some(Work::Keeping(..))) {
+            log::warn!("sign-in: the web host could not keep the new profile");
+        }
         match self.work.take() {
             // The same account, so its earlier profile is all there is to put back.
             Some(Work::Keeping(signed_in, _)) if signed_in.previous.is_some() => {
@@ -483,6 +486,7 @@ impl ShellState {
 
     /// A sign-in that could not be stored or activated keeps nothing.
     fn abandon(&mut self, signed_in: SignedIn) {
+        log::warn!("sign-in: the account could not be stored or activated");
         self.tell_host(Command::Cancel {
             request_id: signed_in.request,
         });
@@ -629,6 +633,7 @@ impl ShellState {
                 let ours = matches!(&self.work,
                     Some(Work::SigningIn { request, .. }) if *request == request_id);
                 if ours && state != LoginState::SignedIn {
+                    log::warn!("sign-in: ended before the account was known ({state:?})");
                     self.work = None;
                     self.say(if state == LoginState::Cancelled {
                         "Sign-in was cancelled."
@@ -659,6 +664,7 @@ impl ShellState {
                 if matches!(&self.work,
                     Some(Work::SigningIn { request, .. }) if *request == request_id)
                 {
+                    log::warn!("sign-in: the window could not be opened ({code:?})");
                     self.work = None;
                     self.say("Goosic can't open the sign-in window right now.");
                 }
