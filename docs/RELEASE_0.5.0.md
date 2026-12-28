@@ -2,7 +2,7 @@
 
 One Goosic, on every desktop. Now stable on Mac and Windows, and for the first time on Linux.
 
-0.5.0 is the app from 0.5.0 beta 5, unchanged. Copies on Stable are offered it through the usual update prompt. It replaces the separate Mac and Windows apps that 0.4.9 shipped.
+0.5.0 is the app from 0.5.0 beta 6, unchanged. Copies on Stable are offered it through the usual update prompt. It replaces the separate Mac and Windows apps that 0.4.9 shipped.
 
 ## A new app, everywhere
 
