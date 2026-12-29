@@ -17,7 +17,7 @@ SPEC.loader.exec_module(seal)
 RUN = 123
 ATTEMPT = 2
 BASE = dict(RUST="true", SWIFT="true", LINUX="false", WINDOWS="true", GPUI="true",
-            GPUI_DEVELOPMENT="false")
+            GPUI_DEVELOPMENT="false", MACOS_LOCAL="false", WINDOWS_LOCAL="false")
 DEVELOPMENT = dict(BASE, SWIFT="false", WINDOWS="false", GPUI_DEVELOPMENT="true")
 
 
@@ -76,6 +76,17 @@ class SealTests(unittest.TestCase):
         for flags in (dict(DEVELOPMENT, GPUI="false"), dict(DEVELOPMENT, SWIFT="true")):
             with self.assertRaises(seal.EvidenceError):
                 seal.expected_jobs(flags)
+
+    def test_locally_checked_systems_need_no_job_and_the_others_still_do(self):
+        mac = {"Rust (macos-latest)", "Shell (GPUI, macos-latest)", "Shell (macOS, AppKit)"}
+        windows = {seal.ADVISORY, "Shell (GPUI, windows-latest)", "Shell (Windows, WinUI)"}
+        for local, gone in ((dict(MACOS_LOCAL="true"), mac), (dict(WINDOWS_LOCAL="true"), windows),
+                            (dict(MACOS_LOCAL="true", WINDOWS_LOCAL="true"), mac | windows)):
+            flags = dict(BASE, **local)
+            self.assertEqual(seal.expected_jobs(flags), seal.expected_jobs(BASE) - gone)
+            self.assertFalse(seal.verify(fixture(flags), flags, RUN, ATTEMPT))
+            with self.assertRaises(seal.EvidenceError):
+                seal.verify(fixture(flags), BASE, RUN, ATTEMPT)
 
     def test_cancelled_rust_mac_and_gpui_legs_never_pass(self):
         for name in ("Rust (macos-latest)", "Shell (GPUI, macos-latest)", "Shell (GPUI, windows-latest)"):

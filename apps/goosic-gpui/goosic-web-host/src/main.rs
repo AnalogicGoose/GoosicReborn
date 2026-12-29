@@ -286,7 +286,7 @@ struct Lease {
 }
 
 fn main() {
-    if let Some(base) = dirs::data_local_dir() {
+    if let Some(base) = storage::base() {
         match storage::sweep(&base) {
             Ok(abandoned) => {
                 #[cfg(target_os = "macos")]
