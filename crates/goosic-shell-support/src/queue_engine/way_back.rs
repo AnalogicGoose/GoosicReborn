@@ -15,6 +15,7 @@ pub struct WayBack {
     entries: Vec<Entry>,
     current: usize,
     unshuffled: Option<Vec<u64>>,
+    placed: HashSet<u64>,
     source_title: Option<String>,
     source_key: Option<String>,
     shuffle: bool,
@@ -66,6 +67,7 @@ impl QueueEngine {
             current: self.current.filter(|at| *at < self.entries.len())?,
             entries: self.entries.clone(),
             unshuffled: self.unshuffled.clone(),
+            placed: self.placed.clone(),
             source_title: self.source_title.clone(),
             source_key: self.source_key.clone(),
             shuffle: self.shuffle,
@@ -88,6 +90,7 @@ impl QueueEngine {
         let preference_changed = way.shuffle != self.shuffle;
         self.entries = way.entries;
         self.unshuffled = way.unshuffled;
+        self.placed = way.placed;
         self.source_title = way.source_title;
         self.source_key = way.source_key;
         self.shuffle = way.shuffle;
@@ -171,6 +174,20 @@ mod tests {
                 entry: after.entries[after.current.unwrap()]
             }));
         }
+    }
+
+    #[test]
+    fn a_song_placed_next_keeps_its_place_after_the_queue_returns() {
+        let mut queue = QueueEngine::with_seed(3);
+        queue.handle(album(false));
+        queue.handle(Command::PlayNext { track: song("z") });
+        let kept_to = queue.after_placed();
+        let next = queue.snapshot().entries[2];
+        let way = replace(&mut queue, radio("y"));
+        queue.go_back(way);
+        assert_eq!(queue.after_placed(), kept_to);
+        queue.handle(Command::ToggleShuffle);
+        assert_eq!(queue.snapshot().entries[2], next);
     }
 
     #[test]
