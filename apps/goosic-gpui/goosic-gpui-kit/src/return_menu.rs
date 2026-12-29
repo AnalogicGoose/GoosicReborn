@@ -36,8 +36,6 @@ const RETURN_ROW: f32 = COVER + (INSET - EDGE) * 2.;
 const STAY_ROW: f32 = 36.;
 const MENU_HEIGHT: f32 = EDGE * 2. + RETURN_ROW + 2. + STAY_ROW;
 const MENU_RADIUS: f32 = 26.;
-/// How much narrower the drop is halfway up.
-const WAIST: f32 = 6.;
 /// How far it and its neighbour reach for each other while they are one.
 const MELT: f32 = 58.;
 /// How much of its size the neck takes from it.
@@ -102,33 +100,34 @@ fn shape(shown: f32, open: f32, room: Room, swell: f32) -> Shape {
             melt: melt * (1. - stage(shown, 0.84, 1.)),
         };
     }
-    // The top leads and the foot follows, which is what draws the drop out.
-    let foot = room.clear * stage(open, 0.06, 0.55);
-    let top = CIRCLE + (room.clear + MENU_HEIGHT - CIRCLE) * stage(open, 0., 0.62);
+    // Rising and spreading are one movement along a curve: it sets off upwards, and all the way it
+    // turns towards the side. The spring alone paces it, so nothing in it starts or stops halfway.
+    let along = open.min(1.);
+    let rise = (along * FRAC_PI_2).sin();
+    let spread = open.powf(1.5);
+    // The foot comes up first, out of the way of the neighbour it passes over.
+    let foot = room.clear * (1. - (1. - along).powi(4));
+    let top = CIRCLE + (room.clear + MENU_HEIGHT - CIRCLE) * rise;
     // What the spring runs past its end carries the whole menu with it. It had come to rest upwards,
     // so it starts gently, while the spread is still on its way and only slows.
     let past = (open - 1.).max(0.);
     let over = past * past / (past + 0.02);
-    let bottom = foot + over * LIFT;
     let height = top - foot + over * STRETCH;
-    let rising = stage(open, 0., 0.56);
-    let waist = WAIST * 4. * rising * (1. - rising);
-    let spread = ((open - 0.42) / (1. - 0.42)).max(0.);
     let spread = CIRCLE + (room.widest - CIRCLE) * spread;
     let width = if past > 0. {
         room.widest + OVERSPREAD * (1. - ((room.widest - spread) / OVERSPREAD).exp())
     } else {
-        spread - waist
+        spread
     };
-    let round = stage(open, 0.36, 1.);
+    let radius = CIRCLE / 2. + (MENU_RADIUS - CIRCLE / 2.) * along;
     Shape {
-        left: waist / 2.,
-        bottom,
+        left: 0.,
+        bottom: foot + over * LIFT,
         width,
         height,
-        radius: (CIRCLE / 2. + (MENU_RADIUS - CIRCLE / 2.) * round).min(width.min(height) / 2.),
-        // It reaches back for its neighbour, is drawn up out of it, and lets go before it spreads.
-        melt: MELT * stage(open, 0., 0.16) * (1. - stage(open, 0.34, 0.56)),
+        radius: radius.min(width.min(height) / 2.),
+        // It reaches back for its neighbour, is drawn up out of it, and lets go on the way.
+        melt: MELT * stage(open, 0., 0.12) * (1. - stage(open, 0.26, 0.5)),
     }
 }
 
@@ -358,9 +357,9 @@ impl RenderOnce for ReturnMenu {
         // The cover shrinks with the circle and keeps its size in the menu.
         let scale = if open <= 0. { at.width / CIRCLE } else { 1. };
         let cover = px(COVER * scale);
-        let square = stage(open, 0.3, 0.9);
+        let square = stage(open, 0.1, 0.9);
         let cover_radius = cover / 2. + (Radius::ARTWORK - cover / 2.) * square;
-        let words = stage(open, 0.55, 1.);
+        let words = stage(open, 0.4, 0.95);
         let circled = 1. - stage(open, 0., 0.5);
         let radius = px(at.radius);
 
@@ -626,6 +625,33 @@ mod tests {
         assert!(joined.iter().filter(|joined| **joined).count() >= 15);
         let changes = joined.windows(2).filter(|at| at[0] != at[1]).count();
         assert_eq!(changes, 2, "{joined:?}");
+    }
+
+    #[test]
+    fn it_opens_along_one_curve() {
+        let middle = |at: Shape| (at.left + at.width / 2., at.bottom + at.height / 2.);
+        let corner = |at: Shape| (at.left + at.width, at.bottom + at.height);
+        for of in [middle, corner] {
+            let path: Vec<_> = (0..=50)
+                .map(|step| of(shape(1., step as f32 / 50., ROOM, 1.)))
+                .collect();
+            let headings: Vec<_> = path
+                .windows(2)
+                .map(|at| (at[1].1 - at[0].1).atan2(at[1].0 - at[0].0).to_degrees())
+                .collect();
+            // Up at first and sideways at last, turning one way and never at a corner.
+            assert!(headings[0] > 60. && headings[49] < 20., "{headings:?}");
+            for turn in headings.windows(2).map(|at| at[0] - at[1]) {
+                assert!((-1. ..9.).contains(&turn), "{turn}: {headings:?}");
+            }
+            // Halfway up it is well on its way to the side.
+            let (from, to) = (path[0], path[50]);
+            let half = path
+                .iter()
+                .find(|at| at.1 - from.1 >= (to.1 - from.1) / 2.)
+                .unwrap();
+            assert!((half.0 - from.0) / (to.0 - from.0) > 0.1, "{half:?}");
+        }
     }
 
     #[test]

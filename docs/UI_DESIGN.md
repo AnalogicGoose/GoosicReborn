@@ -1097,13 +1097,14 @@ table above reads:
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
   springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
   panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
-  lyrics follow the Mac's per-row spring. The way back is one drop of the
-  player's glass (`return_menu.rs`). It stretches the player's end, is held by a neck that thins,
-  and snaps free. Opening, it melts into the player again, rises off it on another neck and spreads
-  into the menu, which springs past its place and size, once, and falls back. Going back does the same in reverse, and at rest
-  the two are apart. The player paints both (`GlassJoin`), because two glasses drawn apart cannot
-  run into each other. A light runs once around its rim when it arrives, is pointed at or opens.
-  Its name comes up above it, clear of the player's buttons. Text cannot be blurred here, so a distant lyric line is
+  lyrics follow the Mac's per-row spring. The way back is one drop of the player's glass
+  (`return_menu.rs`). It stretches the player's end, is held by a neck that thins, and snaps free.
+  Opening, it melts into the player again and leaves it on another neck, rising and spreading along
+  one curve into the menu, which springs past its place and size, once, and falls back. Going back
+  does the same in reverse, and at rest the two are apart. The player paints both (`GlassJoin`),
+  because two glasses drawn apart cannot run into each other. A light runs once around its rim when
+  it arrives, is pointed at or opens. Its name comes up above it, clear of the player's buttons.
+  Text cannot be blurred here, so a distant lyric line is
   drawn a few times around its place to soften it, and the sung line's glow is made the same way;
   each word lifts and a held word's letters swell and glow in turn, as on the Mac
   (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
