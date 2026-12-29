@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use gpui::{
     canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, BoxShadow, Corners,
-    GlassParams, Global, Window, WindowId,
+    GlassParams, Global, Pixels, Window, WindowId,
 };
 use spark_glass::{glam::vec2, interaction_energy};
 
@@ -141,6 +141,15 @@ fn is_see_through(window: &Window, cx: &App) -> bool {
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
+    glass_with(surface, None, theme)
+}
+
+/// The same with a corner of its own, for a surface that fills a window the system rounds.
+pub fn glass_surface_rounded(surface: Glass, corner: Pixels, theme: &Theme) -> AnyElement {
+    glass_with(surface, Some(corner), theme)
+}
+
+fn glass_with(surface: Glass, corner: Option<Pixels>, theme: &Theme) -> AnyElement {
     if theme.reduce_transparency || theme.performance {
         let mut fill = theme.colors.glass_solid;
         if !theme.reduce_transparency {
@@ -156,7 +165,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             .bg(fill)
             .border_1()
             .border_color(theme.colors.glass_border);
-        return match surface.solid_radius() {
+        return match corner.or(surface.solid_radius()) {
             Some(radius) => solid.rounded(radius),
             None => solid.rounded_full(),
         }
@@ -169,7 +178,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
         return sidebar_surface(surface, theme);
     }
     let preset = surface.preset();
-    let design_radius = surface.solid_radius();
+    let design_radius = corner.or(surface.solid_radius());
     let dark = theme.dark;
     let slider = theme.glass_tint;
     let button = matches!(surface, Glass::Capsule | Glass::Control);
@@ -207,7 +216,8 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             // SparkGlass's square presets (the docked sidebar) have a radius of zero, which the
             // glass pass's shape does not survive: it frosts the whole margin around the surface.
             // The design's own radius is used when larger, and never less than half a point.
-            let radius = (built.geometry.radius() / scale)
+            let radius = corner
+                .map_or(built.geometry.radius() / scale, |_| 0.)
                 .max(design_radius.map(f32::from).unwrap_or(0.))
                 .max(0.5);
             // Clear glass, such as a button over artwork, is another material the slider leaves alone.
