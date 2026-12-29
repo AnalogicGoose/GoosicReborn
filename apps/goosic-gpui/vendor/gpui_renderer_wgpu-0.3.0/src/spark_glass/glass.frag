@@ -88,22 +88,28 @@ const float PANEL_SHADOW_SIGMA = 33.5;
 const float CONTROL_SHADOW_SIGMA = 5.3;
 const float SHADOW_OFFSET = 16.0;
 
-// Rim light fitted to native captures of a 380x88 capsule at 2x. All three
-// materials share one shape: a crisp line in the outer ~1.5 px that fades
-// around the rounded ends as |ny|^2, and an inner glow held to the top and
-// bottom edges. Lengths are device px at u_depth = 30 and scale with depth.
-const float RIM_LINE = 0.1494;
-const float RIM_LINE_WIDTH = 1.49;
-const float RIM_LINE_SOFT = 0.89;
-const float RIM_LINE_FALLOFF = 1.34;
-const float RIM_LINE_BROAD = 0.581;
-const float RIM_GLOW = 0.0962;
-const float RIM_GLOW_SPAN = 3.31;
-const float RIM_TAIL = 0.0083;
-const float RIM_TAIL_SPAN = 5.8;
-const float RIM_GLOW_FALLOFF = 4.73;
-const float RIM_GLOW_BROAD = 0.711;
-const float RIM_NARROW_FALLOFF = 133.0;
+// Rim light fitted to native captures at 2x of eight shapes, 44 to 440 pt: a crisp line in the
+// outer 1.5 px or so, over a glow that fades inward. Lengths are device px at u_depth = 30 and
+// scale with depth. Native draws a straight run that squarely faces the light at full strength and
+// a curve at a share of it, CURVE, that falls as |ny|^FALLOFF while the edge turns away; the dark
+// ring outside the edge is built the same way, a quarter turn round.
+const float RIM_LINE_WIDTH = 1.498;
+const float RIM_LINE_SOFT = 0.899;
+const float STRAIGHT_FALLOFF = 133.0;
+// Regular glass from LARGE_SIDE pt up has a fainter line than Clear or a small control, and its
+// curves keep far less of the glow. Lists are (Clear, small Regular, large Regular).
+const vec2 LARGE_SIDE = vec2(58.0, 66.0);
+const vec3 RIM_LINE = vec3(0.1494, 0.181, 0.140);
+const vec3 RIM_LINE_CURVE = vec3(0.581, 0.644, 0.712);
+const vec3 RIM_LINE_FALLOFF = vec3(1.34, 1.55, 1.55);
+const vec3 RIM_GLOW = vec3(0.1040, 0.0704, 0.0704);
+const vec3 RIM_GLOW_SPAN = vec3(3.55, 4.3, 4.3);
+const vec3 RIM_GLOW_CURVE = vec3(0.711, 0.964, 0.30);
+const vec3 RIM_GLOW_FALLOFF = vec3(4.73, 6.6, 1.85);
+// The continuous corner of a card stays lit almost all the way round, more so on a larger one.
+const float RIM_CORNER_CURVE = 0.72;
+const vec2 RIM_CORNER_FALLOFF = vec2(0.64, 0.16); // at the two sides below
+const vec2 RIM_CORNER_SIDE = vec2(90.0, 190.0);
 
 // Regular controls are shaded inside, relative to their core: darker in a
 // band under the lit edge and toward the ends, a touch brighter across the
@@ -149,26 +155,20 @@ const float WEAK_DETAIL = 0.28;
 const vec2 SOFT_SIDE = vec2(68.0, 92.0);
 const float CLEAR_RIM_CHROMA = 0.2;
 
-// Dark ring just outside the edge, strongest at the rounded ends, fitted per
-// material: (Clear, Regular Light, Regular Dark). Its strength depends on the
-// backdrop brightness t: a + b t.
-// The ring is a one-pixel stroke just outside the edge, a tent profile
-// about half a pixel out. Controls (compact) and panels were fitted apart;
-// vectors are (Clear, Regular Light, Regular Dark).
-const vec3 RING_A_CONTROL = vec3(0.652, 0.579, 0.471);
-const vec3 RING_B_CONTROL = vec3(-0.450, -0.353, -0.025);
-const vec3 RING_FALLOFF_CONTROL = vec3(3.82, 2.08, 2.72);
-const vec3 RING_A_PANEL = vec3(0.720, 0.694, 0.522);
-const vec3 RING_B_PANEL = vec3(-0.470, -0.416, 0.163);
-const vec3 RING_FALLOFF_PANEL = vec3(3.69, 2.22, 1.51);
-const vec2 RING_CENTER = vec2(0.500, 0.535);      // (panel, control)
-const vec2 RING_HALF_WIDTH = vec2(0.757, 1.050);
-// Regular Light also draws a faint hairline along the straight edges.
-const vec2 LIGHT_HAIRLINE_A = vec2(0.282, 0.294);  // (panel, control)
-const vec2 LIGHT_HAIRLINE_B = vec2(-0.184, -0.189);
-const vec2 LIGHT_HAIRLINE_CENTER = vec2(0.417, 0.654);
-const vec2 LIGHT_HAIRLINE_HALF_WIDTH = vec2(1.084, 0.609);
-const vec2 LIGHT_HAIRLINE_FALLOFF = vec2(4.0, 15.8);
+// Dark ring: a stroke about a pixel wide just outside the edge, with a tent profile. Its strength
+// is a + b t for a backdrop of brightness t. It is drawn on the sides the light does not face;
+// Regular Light also draws a fainter one, HAIRLINE, on the sides it does.
+const float RING_CENTER = 0.413;
+const float RING_OUTER = 1.098; // from the centre to where the stroke ends, each way
+const float RING_INNER = 0.80;
+const vec2 RING_CLEAR = vec2(0.786, -0.514);
+const vec2 RING_LIGHT = vec2(0.738, -0.459);
+const vec2 RING_DARK = vec2(0.537, 0.146);
+const vec2 LIGHT_HAIRLINE = vec2(0.256, -0.161);
+const vec3 RING_CURVE = vec3(0.770, 0.713, 0.513);  // (small or Clear, large Regular, card corner)
+const vec3 RING_FALLOFF = vec3(2.533, 1.161, 0.447);
+const vec3 HAIRLINE_CURVE = vec3(0.830, 1.0, 0.491);
+const vec3 HAIRLINE_FALLOFF = vec3(2.23, 4.24, 1.436);
 const float RING_REACH = 2.4;
 
 // Share of the softened backdrop kept under the frost, fitted to native
@@ -403,37 +403,46 @@ float layer_shadow(vec2 p, vec2 half_size, float coverage) {
     return u_shadow * opacity * blurred_coverage(sd, sigma) * (1.0 - coverage);
 }
 
-// Dark ring around the edge, applied to the composited pixel. It is
-// strongest where the normal points along x (the rounded ends of a
-// horizontal capsule) and fades as |nx|^falloff toward the straight edges.
+// How far this is a Regular surface too tall to be lit like a small control.
+float large_regular() {
+    return regular_amount() * panel_share(LARGE_SIDE.x, LARGE_SIDE.y);
+}
+
+// 1 for a card's continuous corners, 0 for a circular arc.
+float continuous_corner() {
+    return clamp(u_smoothing / CORNER_GAP_SMOOTHING, 0.0, 1.0);
+}
+
+// Strength of an edge line where the edge faces it by `facing`: full on a straight run squarely
+// facing it, `curve` of that at the start of a curve, less as the curve turns away.
+float edge_strength(float facing, float curve, float falloff) {
+    return mix(curve * pow(facing, falloff), 1.0, pow(facing, STRAIGHT_FALLOFF));
+}
+
+float by_size(vec3 value) {
+    return mix(value.x, mix(value.y, value.z, panel_share(LARGE_SIDE.x, LARGE_SIDE.y)), regular_amount());
+}
+
+float by_kind(vec3 value) {
+    return mix(mix(value.x, value.y, large_regular()), value.z, continuous_corner());
+}
+
+// Dark ring around the edge, applied to the composited pixel.
 float layer_ring(float sd, vec2 nr, vec3 backdrop) {
     float reg_amt = regular_amount();
-    float compact = compact_amount();
     float t = dot(backdrop, vec3(0.2126, 0.7152, 0.0722));
     float s = sd / calibration_scale();
     // On a display of one pixel a point the lines are thinner than a pixel, which would break them
     // up on a curve: they stay as wide as at 2x there and get fainter instead.
     float thin = min(calibration_scale(), 1.0);
-    vec2 regular = vec2(1.0 - u_tint_mode, u_tint_mode);
-    vec3 ra = mix(RING_A_PANEL, RING_A_CONTROL, compact);
-    vec3 rb = mix(RING_B_PANEL, RING_B_CONTROL, compact);
-    vec3 rf = mix(RING_FALLOFF_PANEL, RING_FALLOFF_CONTROL, compact);
-    float a = mix(ra.x, dot(ra.yz, regular), reg_amt);
-    float b = mix(rb.x, dot(rb.yz, regular), reg_amt);
-    float falloff = mix(rf.x, dot(rf.yz, regular), reg_amt);
-    float center = mix(RING_CENTER.x, RING_CENTER.y, compact);
-    float half_width = mix(RING_HALF_WIDTH.x, RING_HALF_WIDTH.y, compact);
-    float tent = thin * clamp(1.0 - thin * abs(s - center) / half_width, 0.0, 1.0);
-    float ring = tent * max(a + b * t, 0.0) * pow(abs(nr.x), falloff);
-    float h_center = mix(LIGHT_HAIRLINE_CENTER.x, LIGHT_HAIRLINE_CENTER.y, compact);
-    float h_half = mix(LIGHT_HAIRLINE_HALF_WIDTH.x, LIGHT_HAIRLINE_HALF_WIDTH.y, compact);
-    float h_tent = thin * clamp(1.0 - thin * abs(s - h_center) / h_half, 0.0, 1.0);
-    float h_a = mix(LIGHT_HAIRLINE_A.x, LIGHT_HAIRLINE_A.y, compact);
-    float h_b = mix(LIGHT_HAIRLINE_B.x, LIGHT_HAIRLINE_B.y, compact);
-    float h_falloff = mix(LIGHT_HAIRLINE_FALLOFF.x, LIGHT_HAIRLINE_FALLOFF.y, compact);
-    float hairline = reg_amt * (1.0 - u_tint_mode) * max(h_a + h_b * t, 0.0);
-    ring += h_tent * hairline * pow(abs(nr.y), h_falloff);
-    return clamp(ring, 0.0, 1.0);
+    float reach = s > RING_CENTER ? RING_OUTER : RING_INNER;
+    float tent = thin * clamp(1.0 - thin * abs(s - RING_CENTER) / reach, 0.0, 1.0);
+    vec2 strength = mix(RING_CLEAR, mix(RING_LIGHT, RING_DARK, u_tint_mode), reg_amt);
+    float ring = max(strength.x + strength.y * t, 0.0)
+        * edge_strength(abs(nr.x), by_kind(RING_CURVE), by_kind(RING_FALLOFF));
+    float hairline = reg_amt * (1.0 - u_tint_mode) * max(LIGHT_HAIRLINE.x + LIGHT_HAIRLINE.y * t, 0.0)
+        * edge_strength(abs(nr.y), by_kind(HAIRLINE_CURVE), by_kind(HAIRLINE_FALLOFF));
+    return clamp(tent * (ring + hairline), 0.0, 1.0);
 }
 
 vec3 adjust_saturation(vec3 col, float sat) {
@@ -550,6 +559,8 @@ float body_shading(vec2 p, vec2 half_size, float d, vec2 nr, float ca, float sa)
 // light the whole chord. main() sets this to the light's coverage over the
 // fill's, so the light ends up weighted by its own coverage.
 float g_light_scale = 1.0;
+// Distance to the outline the fill follows, set by main().
+float g_outline = 0.0;
 
 vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float dist = max(-sd, 0.0);
@@ -602,16 +613,21 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float sa = sin(angle);
     vec2 nr = vec2(ca * n2.x + sa * n2.y, -sa * n2.x + ca * n2.y);
     float facing = abs(nr.y);
-    float d = dist / scale;
+    // Measured from the true outline: the superellipse's own distance is short on a corner's
+    // diagonal, which would widen the line there.
+    float d = max(-g_outline, 0.0) / scale;
     float x = clamp((d - (RIM_LINE_WIDTH - RIM_LINE_SOFT)) / (2.0 * RIM_LINE_SOFT), 0.0, 1.0);
-    // Each part of the rim light has a broad share that follows the turn of
-    // the edge and a narrow share that only lights edges squarely facing the
-    // light, so straight runs are brighter than the start of a curve.
-    float narrow = pow(facing, RIM_NARROW_FALLOFF);
-    float line = RIM_LINE * (1.0 - x * x * (3.0 - 2.0 * x))
-        * mix(narrow, pow(facing, RIM_LINE_FALLOFF), RIM_LINE_BROAD);
-    float glow = (RIM_GLOW * exp(-d / RIM_GLOW_SPAN) + RIM_TAIL * exp(-d / RIM_TAIL_SPAN))
-        * mix(narrow, pow(facing, RIM_GLOW_FALLOFF), RIM_GLOW_BROAD);
+    float corner = continuous_corner();
+    float corner_falloff = mix(RIM_CORNER_FALLOFF.x, RIM_CORNER_FALLOFF.y,
+        panel_share(RIM_CORNER_SIDE.x, RIM_CORNER_SIDE.y));
+    float line_curve = by_size(RIM_LINE_CURVE) * mix(1.0, RIM_CORNER_CURVE, corner);
+    float line_falloff = mix(by_size(RIM_LINE_FALLOFF), corner_falloff, corner);
+    float glow_curve = by_size(RIM_GLOW_CURVE);
+    float glow_falloff = mix(by_size(RIM_GLOW_FALLOFF), RIM_GLOW_FALLOFF.z, corner);
+    float line = by_size(RIM_LINE) * (1.0 - x * x * (3.0 - 2.0 * x))
+        * edge_strength(facing, line_curve, line_falloff);
+    float glow = by_size(RIM_GLOW) * exp(-d / by_size(RIM_GLOW_SPAN))
+        * edge_strength(facing, glow_curve, glow_falloff);
     vec3 reflected = srgb_to_p3(texture2D(u_scene_blur, screen_uv(v_px + n2 * (dist + RIM_REFLECT_REACH * scale))).rgb);
     vec3 rim_source = mix(tinted, reflected, reg_amt * u_tint_mode);
     vec3 rim_chroma = rim_source - dot(rim_source, LUMA_709);
@@ -650,6 +666,7 @@ void main() {
     float sd = merged_sd_shape(p, half_size, u_radius);
     float chord = join_chord(p, half_size, u_radius);
     float sd_fill = sd + corner_fix(p, half_size, u_radius, u_smoothing);
+    g_outline = sd_fill;
     float sd_edge = sd_fill + JOIN_CHORD_DEPTH * chord;
     float coverage = hard_coverage(sd_edge);
     g_light_scale = coverage > 0.0 ? hard_coverage(sd_fill + chord) / coverage : 1.0;
@@ -667,13 +684,12 @@ void main() {
 
     vec2 n2 = shape_normal(p, half_size);
     vec3 backdrop = texture2D(u_scene, screen_uv(v_px)).rgb * (1.0 - shadow);
+    float angle = radians(u_light_angle);
+    vec2 nr = vec2(cos(angle) * n2.x + sin(angle) * n2.y, -sin(angle) * n2.x + cos(angle) * n2.y);
     vec3 col = backdrop;
     if (coverage > 0.0) {
         col = mix(backdrop, layer_glass(p, half_size, sd, n2), coverage);
     }
-
-    float angle = radians(u_light_angle);
-    vec2 nr = vec2(cos(angle) * n2.x + sin(angle) * n2.y, -sin(angle) * n2.x + cos(angle) * n2.y);
     col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_opacity);
 }
