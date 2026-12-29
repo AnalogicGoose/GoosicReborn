@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui_kit::{motion::blend, Motion, Radius, Theme};
-use goosic_shell_support::artwork_field::{compose, Scene, Texture, UNDER_CONTROLS};
+use goosic_shell_support::artwork_field::{compose, sunk, Scene, Texture, UNDER_CONTROLS};
 use gpui::{
     div, img, prelude::*, relative, AnyElement, Context, Hsla, ImgResourceLoader, ObjectFit,
     Pixels, RenderImage, Resource, Task, Window,
@@ -781,7 +781,7 @@ const MELTS: (f32, f32) = (0.16, 0.5);
 const DIMMED_HEAD: (f32, f32) = (0.17, 0.34);
 /// The most light the melted foot has, of 255. White stands out from it by four and a half to one,
 /// whatever the cover, and dark covers keep the light they have.
-const MELTED_LIGHT: f32 = UNDER_CONTROLS;
+const MELTED_LIGHT: f32 = 112.;
 
 /// The foot of a cover for white words: further and further out of focus on the way down, and no
 /// lighter than they can be read on. The head keeps its detail, and is held to the same light.
@@ -992,7 +992,7 @@ const CONTINUED: f32 = 0.36;
 /// Where the foot begins to lose its light and then its detail, above the picture's last row, and
 /// where the name over it can be read, just above that row. All are parts of the picture's shorter
 /// side. The light goes slowly, or its loss is seen as a line across the cover.
-const DIMMED: f32 = -0.58;
+const DIMMED: f32 = -0.72;
 const SOFTENED: f32 = -0.18;
 const HELD: f32 = -0.01;
 
@@ -1028,13 +1028,9 @@ fn continued(pixels: &[u8], width: u32, height: u32) -> Option<(image::RgbaImage
                 *channel = (own + (under - own) * blurs).round() as u8;
             }
             // Blue first, as GPUI holds it.
-            let light = f32::from(pixel[0]) * 0.0722
-                + f32::from(pixel[1]) * 0.7152
-                + f32::from(pixel[2]) * 0.2126;
-            let held = (MELTED_LIGHT / light.max(1.)).min(1.);
-            let scale = 1. + (held - 1.) * holds;
-            for channel in &mut pixel[..3] {
-                *channel = (f32::from(*channel) * scale).round() as u8;
+            let own = std::array::from_fn(|i| f32::from(pixel[i]));
+            for (channel, own) in pixel.iter_mut().zip(sunk(own, UNDER_CONTROLS, holds)) {
+                *channel = own.round() as u8;
             }
         }
     }
@@ -1424,14 +1420,14 @@ mod tests {
         assert_eq!(out.get_pixel(100, 199)[3], 255);
         assert!(out.get_pixel(100, 210)[3] > 200);
         assert!(out.get_pixel(100, 271)[3] < 3);
-        assert_eq!(out.get_pixel(100, 80)[0], 255);
+        assert_eq!(out.get_pixel(100, 50)[0], 255);
         // Its light goes a little with every row, so none of them is seen as a line.
-        for y in 80..199 {
+        for y in 50..199 {
             let (row, next) = (out.get_pixel(100, y)[1], out.get_pixel(100, y + 1)[1]);
             assert!(next <= row && row - next <= 3, "{y}: {row} {next}");
         }
         for y in 224..272 {
-            assert!(f32::from(out.get_pixel(100, y)[1]) <= MELTED_LIGHT + 1.);
+            assert!(f32::from(out.get_pixel(100, y)[1]) <= UNDER_CONTROLS + 1.);
         }
     }
 

@@ -473,11 +473,12 @@ impl Render for FullPlayer {
                 })
                 .child(self.cover.picture(size))
         });
-        // What the controls stand on, whatever the cover's foot looks like.
+        // The colours are already dark enough for the controls. This only settles them, and any more
+        // of it would turn a bright cover's own colours to mud.
         let shade = whole().bg(linear_gradient(
             180.,
             linear_color_stop(gpui::black().opacity(0.), 0.45),
-            linear_color_stop(gpui::black().opacity(0.4), 1.),
+            linear_color_stop(gpui::black().opacity(0.2), 1.),
         ));
         let controls = self.controls(column, &theme, cx);
         let body = whole()

@@ -48,7 +48,10 @@ const PIVOT: (f64, f64) = (-0.22, -0.19);
 const LIGHTEST: f32 = 140.;
 /// The most under the controls beside a cover, where the cover itself carries on as dark as this:
 /// were the field lighter, the carried part would be seen as a patch.
-pub const UNDER_CONTROLS: f32 = 112.;
+pub const UNDER_CONTROLS: f32 = 100.;
+/// How much stronger a colour gets as it is darkened for them. Darkened alone, pale colours turn to
+/// mud.
+const VIVID: f32 = 0.7;
 /// How much darker than that the field is where the cover's light has gone.
 const SHADE: f32 = 0.32;
 /// The light goes from a cover towards the words and the controls, and around the corner between
@@ -60,6 +63,9 @@ const SQUARE: f64 = 3.;
 /// How much slower the light goes over the cover, where nothing has to be read, than towards the
 /// words. It only has to round that corner.
 const OVERHEAD: f64 = 1.5;
+/// Where the light begins to go towards the controls, as a part of the cover's height. They are
+/// close, so it begins above the middle or it would all go at once.
+const LOWERS: f64 = 0.28;
 /// How round the corners are where the cover's shapes give way to its colours alone, and how far
 /// inside its edges that begins and outside them it ends. All are parts of its shorter side.
 const ROUND: f64 = 0.4;
@@ -124,6 +130,19 @@ fn luma([blue, green, red]: Color) -> f32 {
 fn bounded(color: Color) -> Color {
     let scale = (LIGHTEST / luma(color).max(1.)).min(1.);
     color.map(|channel| channel * scale)
+}
+
+/// Brought `part` of the way to no more light than `most`, and stronger the more light it loses, so
+/// that a pale cover keeps its own hue where it is dark. Grey stays grey.
+pub fn sunk(color: Color, most: f32, part: f32) -> Color {
+    let light = luma(color);
+    let scale = 1. + ((most / light.max(1.)).min(1.) - 1.) * part;
+    let left = light * scale;
+    let strong = 1. + VIVID * (1. - scale);
+    let color = color.map(|channel| (left + (channel * scale - left) * strong).clamp(0., 255.));
+    // A channel that ran out has left the colour a little lighter.
+    let over = (left / luma(color).max(1.)).min(1.);
+    color.map(|channel| channel * over)
 }
 
 /// More saturated, with lifted midtones: the blur and the two copies both pull colours together,
@@ -361,13 +380,11 @@ pub fn compose(
         (words - middle.0 + 2. * (words - scene.width).max(0.)).max(0.5 * wide)
     });
     // The name stands on the light under the cover alone, so all of it has gone there.
-    let to_controls = ((scene.controls_y - middle.1) / GLOW.1).max(1.);
-    let glow = |x: f64, y: f64| {
-        let x = (x - middle.0).max(0.) / to_words;
-        let y = ((y - middle.1) / to_controls).max((middle.1 - y) / (OVERHEAD * to_words));
-        let far = (x.powf(SQUARE) + y.powf(SQUARE)).powf(1. / SQUARE);
-        1. - smooth(((far - GLOW.0) / (GLOW.1 - GLOW.0)) as f32)
-    };
+    let lowers = scene.cover.y + LOWERS * tall;
+    let to_controls = ((scene.controls_y - lowers) / GLOW.1).max(1.);
+    let sideways = |x: f64| (x - middle.0).max(0.) / to_words;
+    let downwards = |y: f64| ((y - lowers) / to_controls).max(0.);
+    let glow = |far: f64| 1. - smooth(((far - GLOW.0) / (GLOW.1 - GLOW.0)) as f32);
     // A longer gradient should carry colour farther without extending details as streaks.
     let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
@@ -383,8 +400,9 @@ pub fn compose(
     for row in 0..rows {
         let y = (row as f64 + 0.5) / rows as f64 * height;
         let foot = smooth(((scene.controls_y - y) / (0.24 * short)) as f32);
-        let sunk = if even && y > middle.1 {
-            1. - glow(middle.0, y)
+        let sinks = if even {
+            // Later than the light, which has gone some of this way already.
+            (1. - glow(downwards(y))).powi(2)
         } else {
             0.
         };
@@ -415,8 +433,10 @@ pub fn compose(
             // Carry the original brightness out under the title bar and to both sides, and bring
             // the contrast limit back gradually before either the controls or the words begin.
             let (light, lit) = if even {
-                let (light, beside) = (glow(x, y), glow(x, middle.1));
-                (light, 1. - SHADE * (1. - beside))
+                let beside = sideways(x);
+                let level = downwards(y).max((middle.1 - y) / (OVERHEAD * to_words));
+                let far = (beside.powf(SQUARE) + level.powf(SQUARE)).powf(1. / SQUARE);
+                (glow(far), 1. - SHADE * (1. - glow(beside)))
             } else {
                 (foot * smooth(((wide - u) / (0.15 * short)) as f32), 1.)
             };
@@ -451,8 +471,7 @@ pub fn compose(
                 (Some(before), None) => before.color(&place),
                 (None, None) => [18.; 3],
             };
-            let held = (UNDER_CONTROLS / luma(color).max(1.)).min(1.);
-            let lit = lit * (1. + (held - 1.) * sunk);
+            let color = sunk(color, UNDER_CONTROLS, sinks);
             out.extend(color.map(|channel| (channel * lit).round() as u8));
             out.push(255);
         }
@@ -621,17 +640,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pale_colour_keeps_its_hue_where_it_is_darkened() {
+        let pink = [200., 160., 240.];
+        let dark = sunk(pink, 100., 1.);
+        assert!((luma(dark) - 100.).abs() < 1.);
+        let spread = |[blue, green, red]: Color| (red - green) / (red + green + blue);
+        assert!(spread(dark) > 1.2 * spread(pink), "{dark:?}");
+        assert!(dark[2] > dark[0] && dark[0] > dark[1], "{dark:?}");
+        // Grey stays grey, and what is dark enough already is left alone.
+        let grey = sunk([250.; 3], 100., 1.);
+        assert!(grey.iter().all(|channel| (channel - 100.).abs() < 0.5));
+        assert_eq!(sunk([20., 30., 40.], 100., 1.), [20., 30., 40.]);
+    }
+
+    #[test]
     fn the_light_beside_words_goes_around_rounded_corners() {
         let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
         let field = compose(Some(&white), None, 1., beside_words(), (128, 80));
         let light = |x: usize, y: usize| luma(pixel(&field, 128, x, y));
-        // Column 50 is near the cover's trailing edge and row 29 its middle. An upright fade would
-        // be as light in the corners.
-        let beside = light(50, 29);
+        // Column 50 is near the cover's trailing edge, and the light goes down from a little above
+        // the cover's middle. An upright fade would be as light in the corners.
+        let beside = light(50, 20);
         assert!(light(50, 45) < beside - 30.);
-        assert!(light(50, 2) < beside - 8.);
+        assert!(light(50, 2) < beside - 8., "{beside} {}", light(50, 2));
         // The leading edge has nothing to be read beside it and stays lit.
-        assert!(light(1, 29) > 235., "{}", light(1, 29));
+        assert!(light(1, 20) > 235., "{}", light(1, 20));
     }
 
     #[test]
