@@ -820,10 +820,11 @@ impl MiniPlayer {
         drawn
     }
 
-    /// Follows the pointer over the top `high` of the window. GPUI's own hover goes by where the
+    /// Follows the pointer over the top `high` of the window, and closes the menu for a press anywhere. GPUI's own hover goes by where the
     /// pointer last was, and takes it to be there still when it has left the window over that part.
     fn watch(&self, high: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let (moved, left) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let mini = cx.entity().downgrade();
+        let (moved, pressed, left) = (mini.clone(), mini.clone(), mini);
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -831,6 +832,15 @@ impl MiniPlayer {
                     if phase.capture() {
                         let over = bounds.contains(&event.position);
                         let _ = moved.update(cx, |mini, cx| mini.point(over, cx));
+                    }
+                });
+                // The menu has a window of its own, which does not see a press in this one. The
+                // controls and the band hide the pointer from the card, so the window is asked.
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = pressed.update(cx, |mini, cx| {
+                            mini.menus.update(cx, |menus, cx| menus.leave(cx));
+                        });
                     }
                 });
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
@@ -1295,10 +1305,6 @@ impl Render for MiniPlayer {
             {
                 cx.stop_propagation();
             }
-        }))
-        // The menu has a window of its own, which does not see a press in this one.
-        .capture_any_mouse_down(cx.listener(|mini, _, _, cx| {
-            mini.menus.update(cx, |menus, cx| menus.leave(cx));
         }))
         .on_mouse_down(MouseButton::Right, opens_menu.clone())
         .map(|card| {
@@ -1945,6 +1951,32 @@ mod tests {
         press(cx, MouseButton::Left);
         assert_eq!(count(cx), 1);
         assert!(!mini.read_with(cx, |mini, cx| mini.menus.read(cx).is_open()));
+    }
+
+    #[gpui::test]
+    fn a_press_anywhere_in_the_large_cover_closes_the_menu(cx: &mut TestAppContext) {
+        let (mini, _, cx) = open(cx);
+        mini.update_in(cx, |mini, window, cx| {
+            mini.toggle(Panel::UpNext, window, cx)
+        });
+        cx.simulate_resize(gpui::size(LARGE, LARGE));
+        cx.run_until_parked();
+        assert_eq!(mini.read_with(cx, |mini, _| mini.form), Form::Cover);
+        let is_open = |cx: &mut VisualTestContext| {
+            mini.read_with(cx, |mini, cx| mini.menus.read(cx).is_open())
+        };
+        // The band over the cover, the cover, the timeline and Shuffle each keep the pointer.
+        for (x, y) in [(200., 12.), (160., 120.), (100., 244.), (30., 290.)] {
+            let at = gpui::point(px(160.), px(120.));
+            cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(is_open(cx));
+            cx.simulate_click(gpui::point(px(x), px(y)), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(!is_open(cx), "a press at {x}, {y}");
+            assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        }
     }
 
     #[gpui::test]
