@@ -334,15 +334,11 @@ mod tests {
 
     /// A client pointed at a port nothing listens on: any request it makes fails as a network
     /// error, so an `InvalidRequest` proves the request was refused before any I/O.
+    ///
+    /// Port 1 is outside the range the system hands out. A free port asked for and released again
+    /// could be given to another test's server, which then answered this client's request.
     fn offline_catalog() -> Catalog {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        Catalog::with_client(InnertubeClient::with_origin(&format!(
-            "http://127.0.0.1:{port}"
-        )))
+        Catalog::with_client(InnertubeClient::with_origin("http://127.0.0.1:1"))
     }
 
     fn flex(text: Value) -> Value {
