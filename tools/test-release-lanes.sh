@@ -92,6 +92,13 @@ ok "a fix cut from the release branch" train pull-request fix/good release/0.5
 git switch -q development; git merge -q --no-ff -m "merge fix" fix/good; git push -q origin development
 git switch -q fix/good
 ok "the same fix after development has it" train pull-request fix/good release/0.5
+# The owner may move all of development into the release; the next fix must still pass.
+before=$(git rev-parse origin/release/0.5)
+git push -q origin development:release/0.5
+git switch -q -c fix/after-all development; echo again > crates/app; save "fix again"
+ok "a fix once the release has all of development" train pull-request fix/after-all release/0.5
+git push -q --force origin "$before:refs/heads/release/0.5"; git fetch -q origin
+git switch -q fix/good
 git push -q origin development~1:refs/heads/development --force
 
 echo "v0.5.0-beta.2" > "$RELEASES"

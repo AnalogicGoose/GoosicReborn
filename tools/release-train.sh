@@ -110,7 +110,10 @@ check_pull_request() {
     # been merged into development as well, and is still a fix.
     trunk=$(mktemp)
     git rev-list --first-parent origin/development "^origin/$base" > "$trunk"
-    strays=$(git rev-list "origin/$base..HEAD" | grep -Fxc -f "$trunk" || true)
+    # With all of development already on the release branch there is nothing to look for, and grep
+    # prints no count at all for an empty list.
+    strays=0
+    [ ! -s "$trunk" ] || strays=$(git rev-list "origin/$base..HEAD" | grep -Fxc -f "$trunk" || true)
     rm -f "$trunk"
     [ "$strays" -eq 0 ] || refuse "$head carries $strays commits of development into $base, features included. Cut the fix from $base instead."
     echo "Release train: $head may merge into $base."
