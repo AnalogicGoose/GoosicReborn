@@ -1311,6 +1311,8 @@ pub struct GlassParams {
     pub detail: f32,
     /// How softly that detail shows: the sigma of a Gaussian. At 0 the shader softens it by itself.
     pub softness: f32,
+    /// Whether the window is not the active one.
+    pub inactive: bool,
     /// What becomes of the colours beneath the glass: `spark_glass::Tone::uniforms`.
     pub tone: [[f32; 4]; 3],
     /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
