@@ -2419,6 +2419,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "uuid",
+ "windows 0.62.2",
  "winresource",
  "zbus 5.19.0",
 ]
