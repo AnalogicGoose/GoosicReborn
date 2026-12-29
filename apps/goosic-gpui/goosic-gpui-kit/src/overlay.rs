@@ -760,8 +760,10 @@ struct Hushed(HashSet<WindowId>);
 impl Global for Hushed {}
 
 /// Keeps the tooltips of `window` away while `hushed`. A menu in a window of its own does not cover
-/// the button it came from as far as GPUI knows, so the button's name would come up beside it.
-pub fn hush_tooltips(window: &Window, hushed: bool, cx: &mut App) {
+/// the button it came from as far as GPUI knows, so the button's name would come up beside it. The
+/// menu also took the pointer's moves, so once it is gone the pointer is looked for before they come
+/// back.
+pub fn hush_tooltips(window: &mut Window, hushed: bool, cx: &mut App) {
     let id = window.window_handle().window_id();
     if hushed == is_hushed(window, cx) {
         return;
@@ -770,7 +772,10 @@ pub fn hush_tooltips(window: &Window, hushed: bool, cx: &mut App) {
     if hushed {
         windows.insert(id);
     } else {
-        windows.remove(&id);
+        window.defer(cx, move |window, cx| {
+            window.find_pointer(cx);
+            cx.default_global::<Hushed>().0.remove(&id);
+        });
     }
 }
 
@@ -917,6 +922,35 @@ mod tests {
         };
         assert_eq!(hush(true), [true, false]);
         assert_eq!(hush(false), [false, false]);
+    }
+
+    struct Lit(bool);
+
+    impl Render for Lit {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("more")
+                    .absolute()
+                    .top(px(50.))
+                    .left(px(50.))
+                    .size(px(20.))
+                    .on_hover(cx.listener(|lit, over: &bool, _, _| lit.0 = *over)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_button_the_pointer_left_for_the_menu_is_not_lit_once_the_menu_is_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (lit, cx) = cx.add_window_view(|_, _| Lit(false));
+        cx.simulate_mouse_move(point(px(60.), px(60.)), None, gpui::Modifiers::default());
+        cx.update(|window, cx| hush_tooltips(window, true, cx));
+        assert!(lit.read_with(cx, |lit, _| lit.0));
+        // The menu's window has the moves. The test's system has the pointer in the corner.
+        cx.update(|window, cx| hush_tooltips(window, false, cx));
+        assert!(!lit.read_with(cx, |lit, _| lit.0));
     }
 
     #[test]
