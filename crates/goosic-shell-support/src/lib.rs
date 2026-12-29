@@ -18,15 +18,18 @@
 //! | [`login`] | `AccountLoginModel.swift`, C# `AccountLoginWindow` | where sign-in may go, when it is complete |
 //! | [`bridge`] | `OfficialBridge.swift`, `OfficialPlaybackHost+macOS.swift` | whether a web player's report is trustworthy |
 //! | [`media`] | `SystemMediaPlayback.swift`, C# media controls | what the system media controls show and allow |
+//! | [`membership`] | (new) | whether an account has Premium, or that it cannot be told |
 //! | [`catalog`] | `Catalog.swift` | which rows are playable and how a page is shaped |
 //! | [`playback`] | `Models.swift`, `VolumeTaper.swift`, `TrackEnd.swift` (with `AdPlaybackRecovery`), C# `VolumeTaper`, `SeekSettle` and `PlaybackOrder` | clamps, the volume taper, time text, seek settling, when a track has finished, preference saves, a page that stops delivering, a song kept paused after the computer wakes |
 //! | [`queue`] | `QueueEditing.swift` | clear boundaries and revision-bound undo |
 //! | [`queue_engine`] | `Models.swift`, C# `ShellViewModel.Queue` and `PlaybackOrder` | the whole listening queue: launch, Next/Previous, natural ends, shuffle, repeat, radio, editing, Clear and Undo |
 //! | [`saved_queue`] | (new; the GTK shell's `playback.rs`) | the queue kept between launches: its format, which saved rows are trusted, how much is kept, whose it is |
+//! | [`quick_search`] | (new) | what Quick Search's words fit, and the sleep timer they ask for |
 //! | [`recent_searches`] | `ListRules.swift`, C# `ListRules` | which searches are kept and offered again |
 //! | [`player_text`] | `ListRules.swift`, C# `ListRules` | Up Next, song-count and sleep-timer copy |
 //! | [`lyrics`] | `Models.swift` | which line is current |
 //! | [`lyrics_motion`] | `LyricsTiming.swift`, C# lyrics rules | drawing spans, rests, interludes and row motion |
+//! | [`announcements`] | (new) | which signed announcements and feature switches to believe and show |
 //! | [`artwork`] | `ArtworkCache.swift`, `CoverShape.swift`, C# `CoverShape` | which hosts artwork may come from, its cache key, the playing cover's shape |
 //! | [`hero`] | `ArtistHero.swift`, C# `ArtistHero` | an artist hero's height and the colour its page takes |
 //! | [`artwork_field`] | `NativeMacFullPlayer.swift` | the full player's moving colours, made from the cover |
@@ -40,7 +43,7 @@
 
 use std::time::Duration;
 
-pub mod album_spine;
+pub mod announcements;
 pub mod artwork;
 pub mod artwork_field;
 pub mod bridge;
@@ -51,11 +54,12 @@ pub mod discord;
 pub mod framing;
 pub mod hero;
 pub mod immersive;
-pub mod listening_inbox;
+pub mod listen_later;
 pub mod login;
 pub mod lyrics;
 pub mod lyrics_motion;
 pub mod media;
+pub mod membership;
 pub mod navigation;
 pub mod official_seek;
 pub mod on_air;
@@ -65,6 +69,7 @@ pub mod player_text;
 pub mod playlist_move;
 pub mod queue;
 pub mod queue_engine;
+pub mod quick_search;
 pub mod recent_searches;
 pub mod response;
 pub mod saved_queue;

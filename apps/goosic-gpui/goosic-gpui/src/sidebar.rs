@@ -12,6 +12,7 @@ use goosic_gpui_kit::{
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
 
+use crate::carry::{carries, Carried, Landing};
 use crate::page::cover;
 use goosic_shell_support::sidebar_pins::{playlist_key, Pin, PinKey, PinScope, SidebarPins};
 use goosic_shell_support::sidebar_visibility::{SidebarDestination as Key, SidebarVisibility};
@@ -22,6 +23,8 @@ pub enum PinEdit {
     Insert(Pin),
     Remove(PinKey),
     Move(PinKey, PinKey),
+    /// Puts it in the other's place, or last.
+    Place(Pin, Option<PinKey>),
     Clear,
 }
 
@@ -51,27 +54,28 @@ pub fn edit_pins(state: &Entity<ShellState>, owner: &PinScope, action: &PinEdit,
     if pin_scope(live).as_ref() != Some(owner) {
         return;
     }
+    let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+    let exists = |key: &PinKey| pins.contains_key(owner.profile, key);
     // Only a current owned playlist can be added. Removal/reordering of existing
     // unavailable pins is a local preference operation, not a library mutation.
-    if let PinEdit::Insert(Pin {
-        key: PinKey::Playlist(id),
-        ..
-    }) = action
-    {
-        if !own(live, id) {
+    if let PinEdit::Insert(pin) | PinEdit::Place(pin, _) = action {
+        if matches!(&pin.key, PinKey::Playlist(id) if !own(live, id)) && !exists(&pin.key) {
             return;
         }
     }
-    let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
-    let exists = |key: &PinKey| pins.contains_key(owner.profile, key);
     let edits = match action {
-        PinEdit::Insert(pin) => {
+        PinEdit::Insert(pin) | PinEdit::Place(pin, None) => {
             !exists(&pin.key)
                 && pins.list(owner.profile).len() < goosic_shell_support::sidebar_pins::LIMIT
                 && Pin::new(pin.key.clone(), pin.title.as_deref().unwrap_or_default()).is_some()
         }
         PinEdit::Remove(key) => exists(key),
         PinEdit::Move(a, b) => a != b && exists(a) && exists(b),
+        PinEdit::Place(pin, Some(at)) => {
+            &pin.key != at
+                && (exists(&pin.key)
+                    || pins.list(owner.profile).len() < goosic_shell_support::sidebar_pins::LIMIT)
+        }
         PinEdit::Clear => !pins.list(owner.profile).is_empty(),
     };
     if !edits {
@@ -86,6 +90,10 @@ pub fn edit_pins(state: &Entity<ShellState>, owner: &PinScope, action: &PinEdit,
         }
         PinEdit::Move(a, b) => {
             p.sidebar_playlist_pins.swap_keys(owner.profile, a, b);
+        }
+        PinEdit::Place(pin, at) => {
+            p.sidebar_playlist_pins
+                .place(owner.profile, pin.clone(), at.as_ref());
         }
         PinEdit::Clear => {
             p.sidebar_playlist_pins.clear(owner.profile);
@@ -123,6 +131,7 @@ pub enum Destination {
     LikedMusic,
     Library(Section),
     History,
+    ListenLater,
     /// One of the account's own playlists: its id and its title.
     Playlist(String, String),
     /// Confirm the same profile at click time; the row's cached label is not permission.
@@ -140,6 +149,7 @@ impl Destination {
             Destination::LikedMusic => playlist(LIKED_MUSIC, "Liked Music"),
             Destination::Library(section) => Place::Library(*section),
             Destination::History => Place::History,
+            Destination::ListenLater => Place::ListenLater,
             Destination::Playlist(id, title) => playlist(id, title),
             Destination::Pinned(_, key, title) => Place::Entity {
                 entity: key.to_entity(),
@@ -159,6 +169,7 @@ impl Destination {
             Self::Page(Route::NewReleases) => Key::NewReleases,
             Self::LikedMusic => Key::LikedMusic,
             Self::History => Key::History,
+            Self::ListenLater => Key::ListenLater,
             Self::Library(Section::Artists) => Key::Artists,
             Self::Library(Section::Albums) => Key::Albums,
             Self::Library(Section::Playlists) | Self::Page(Route::Library) => Key::AllPlaylists,
@@ -249,6 +260,7 @@ pub static GROUPS: &[(Option<&str>, &[Entry])] = &[
                 Destination::Library(Section::Albums),
             ),
             entry("History", Icon::History, Destination::History),
+            entry("Listen Later", Icon::Clock, Destination::ListenLater),
         ],
     ),
     (
@@ -279,6 +291,8 @@ pub fn title(place: &Place) -> &'static str {
 pub struct Who {
     name: Option<String>,
     detail: &'static str,
+    /// Whether the account has Premium, drawn as a badge in the detail's place.
+    premium: bool,
     picture: Option<String>,
     /// Id, title and cover.
     playlists: Vec<PlaylistRow>,
@@ -321,13 +335,11 @@ impl Who {
                 .iter()
                 .filter_map(|pin| {
                     let title = pin_title(state, pin)?;
-                    // Keep the existing live owned-playlist thumbnail treatment,
-                    // but never ask for or keep artwork for a public pin.
                     let picture = match &pin.key {
                         PinKey::Playlist(id) => {
                             state.own_playlist(id).and_then(|p| p.thumbnail.clone())
                         }
-                        _ => None,
+                        _ => pin.picture.clone(),
                     };
                     Some((pin.key.clone(), title, picture))
                 })
@@ -345,12 +357,25 @@ impl Who {
     pub fn of(state: &ShellState) -> Who {
         let account = state.account();
         let scope = pin_scope(state);
+        // Only an account that is signed in, now, has a membership to speak of.
+        let settled = !state.accounts_failed
+            && state.account_metadata_available()
+            && !state.account_busy()
+            && !state.session_expired;
+        let premium = state
+            .library
+            .premium
+            .filter(|_| settled && account.is_some());
         let detail = match account {
             _ if state.accounts_failed => "Account status unavailable",
             _ if !state.account_metadata_available() => "Checking account status…",
             _ if state.account_busy() => "Changing account…",
             Some(_) if state.session_expired => "Session ended",
-            Some(_) => "YouTube Music",
+            Some(_) => match premium {
+                Some(true) => "Premium",
+                Some(false) => "Free account",
+                None => "",
+            },
             None => "Browsing as a guest",
         };
         Who {
@@ -367,6 +392,7 @@ impl Who {
                     })
                 }),
             detail,
+            premium: premium == Some(true),
             picture: account.and_then(|account| account.avatar_url.clone()),
             scope: scope.clone(),
             pinned: Vec::new(),
@@ -419,6 +445,7 @@ pub fn rail_button(window: &Window) -> gpui::Pixels {
 }
 
 type OnOpen = Rc<dyn Fn(Destination, &mut Window, &mut App)>;
+type OnLand = Rc<dyn Fn(Carried, Landing, &mut Window, &mut App)>;
 type OnMenu = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -432,12 +459,41 @@ pub struct Sidebar {
     pub who: Who,
     pub scale: f32,
     pub on_open: OnOpen,
+    /// Something dragged was let go here.
+    pub on_land: OnLand,
     /// Expands the rail, or collapses the panel to it.
     pub on_menu: OnMenu,
     pub on_account: OnMenu,
 }
 
 impl Sidebar {
+    /// Takes what is let go on `element`, which shows that it would.
+    fn lands<E: InteractiveElement + Styled>(
+        &self,
+        element: E,
+        landing: Landing,
+        fill: gpui::Hsla,
+    ) -> E {
+        let land = self.on_land.clone();
+        let later = landing == Landing::ListenLater;
+        element
+            .drag_over::<Carried>(move |style, carried, _, _| {
+                let takes = if later {
+                    carried.later.is_some()
+                } else {
+                    carried.entity.is_some()
+                };
+                if takes {
+                    style.bg(fill).rounded(Radius::SIDEBAR_ROW)
+                } else {
+                    style
+                }
+            })
+            .on_drop(move |carried: &Carried, window, cx| {
+                land(carried.clone(), landing.clone(), window, cx)
+            })
+    }
+
     fn row(&self, entry: &'static Entry, mark: &Marker) -> AnyElement {
         let open = self.on_open.clone();
         let to = entry.to.clone();
@@ -466,24 +522,42 @@ impl Sidebar {
             let to = Destination::Playlist(id.clone(), title.clone());
             let here = self.current.as_ref();
             let open = self.on_open.clone();
-            ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
+            let entity = EntityReference::Playlist(id.clone());
+            let scope = self.who.scope.as_ref();
+            let carried = Carried::entity(&entity, title, None, scope, None);
+            let row = ListRow::new(SharedString::from(format!("own-{id}")), title.clone())
                 .icon(Icon::Playlist)
                 .compact(self.form == Form::Rail)
                 .marked(mark)
                 .thumbnail(cover(picture.as_deref(), px(19.), self.scale))
                 .selected(here.is_some_and(|here| to.leads_to(here)))
-                .on_click(move |_, window, cx| open(to.clone(), window, cx))
-                .into_any_element()
+                .on_click(move |_, window, cx| open(to.clone(), window, cx));
+            let carry = SharedString::from(format!("carry-own-{id}"));
+            carries(div().child(row), carry, carried).into_any_element()
         })
     }
 
-    fn pins<'a>(&'a self, mark: &'a Marker) -> impl Iterator<Item = AnyElement> + 'a {
+    fn pins<'a>(
+        &'a self,
+        mark: &'a Marker,
+        over: gpui::Hsla,
+    ) -> impl Iterator<Item = AnyElement> + 'a {
         let scope = self.who.scope.as_ref();
         self.who
             .pinned
             .iter()
             .filter_map(move |(key, title, picture)| {
                 let owner = scope?.clone();
+                let carried = Carried {
+                    pinned: true,
+                    ..Carried::entity(
+                        &key.to_entity(),
+                        title,
+                        picture.as_deref(),
+                        Some(&owner),
+                        None,
+                    )
+                };
                 let to = Destination::Pinned(owner, key.clone(), title.clone());
                 let open = self.on_open.clone();
                 let rail = self.form == Form::Rail;
@@ -503,23 +577,17 @@ impl Sidebar {
                 };
                 let row = ListRow::new(SharedString::from(id.clone()), label)
                     .icon(icon)
-                    .when(matches!(key, PinKey::Playlist(_)), |row| {
-                        row.thumbnail(cover(picture.as_deref(), px(19.), self.scale))
-                    });
+                    .thumbnail(cover(picture.as_deref(), px(19.), self.scale));
                 let row = if rail { row } else { row.subtitle(kind) };
                 let row = row
                     .compact(rail)
                     .marked(mark)
                     .selected(self.current.as_ref().is_some_and(|here| to.leads_to(here)))
                     .on_click(move |_, window, cx| open(to.clone(), window, cx));
-                // Existing playlist artwork is live-only; new public rows use the familiar type glyph.
-                Some(
-                    div()
-                        .debug_selector(move || id)
-                        .flex_none()
-                        .child(row)
-                        .into_any_element(),
-                )
+                let carry = SharedString::from(format!("carry-{id}"));
+                let row = div().debug_selector(move || id).flex_none().child(row);
+                let row = self.lands(row, Landing::Pins(Some(key.clone())), over);
+                Some(carries(row, carry, carried).into_any_element())
             })
     }
 
@@ -527,6 +595,7 @@ impl Sidebar {
         let rail = self.form == Form::Rail;
         let header = theme.text(TextRole::SidebarHeader);
         let mark = Marker::default();
+        let over = theme.colors.fill_strong;
         let fill = MarkerStyle {
             color: theme.colors.selection,
             radius: if rail {
@@ -578,8 +647,14 @@ impl Sidebar {
             if let (Some(heading), false) = (heading, rail) {
                 list = list.child(group_heading(heading));
             }
-            list =
-                list.children(visible.map(|entry| div().flex_none().child(self.row(entry, &mark))));
+            list = list.children(visible.map(|entry| {
+                let row = div().flex_none().child(self.row(entry, &mark));
+                if entry.to == Destination::ListenLater {
+                    self.lands(row, Landing::ListenLater, over)
+                } else {
+                    row
+                }
+            }));
             if heading.is_none() && !self.who.pinned.is_empty() {
                 if !rail {
                     list = list.child(
@@ -590,9 +665,11 @@ impl Sidebar {
                             .aria_level(2),
                     );
                 }
-                list = list.children(self.pins(&mark));
+                list = list.children(self.pins(&mark, over));
             }
         }
+        // Anywhere else in the list pins it after the others, so the first pin has a place to go.
+        let list = self.lands(list, Landing::Pins(None), theme.colors.fill);
         list.when(!rail, |list| {
             list.children(
                 self.playlists(&self.who.playlists, &mark)
@@ -658,7 +735,11 @@ impl Sidebar {
                         IconButton::new(
                             "account",
                             Icon::Account,
-                            format!("Account: {name}, {}", self.who.detail),
+                            if self.who.detail.is_empty() {
+                                format!("Account: {name}")
+                            } else {
+                                format!("Account: {name}, {}", self.who.detail)
+                            },
                         )
                         .size(ACCOUNT)
                         .style(ButtonStyle::Glass)
@@ -688,7 +769,7 @@ impl Sidebar {
         let docked = self.form == Form::Docked;
         let edit = self.on_open.clone();
         let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
-        let mut who = AccountRow::new("account", name, self.who.detail);
+        let mut who = AccountRow::new("account", name, self.who.detail).badged(self.who.premium);
         if let art @ Artwork::Image(_) = cover(self.who.picture.as_deref(), px(32.), self.scale) {
             who = who.picture(art);
         }
@@ -838,7 +919,19 @@ mod tests {
         });
         let account = Who::of(&state);
         assert_eq!(account.name.as_deref(), Some("Example"));
-        assert_eq!(account.detail, "YouTube Music");
+        // Nothing is claimed until the account's page has said.
+        assert_eq!((account.detail, account.premium), ("", false));
+        state.library.premium = Some(true);
+        let premium = Who::of(&state);
+        assert_eq!((premium.detail, premium.premium), ("Premium", true));
+        state.library.premium = Some(false);
+        let free = Who::of(&state);
+        assert_eq!((free.detail, free.premium), ("Free account", false));
+        state.library.premium = Some(true);
+        state.session_expired = true;
+        let ended = Who::of(&state);
+        assert_eq!((ended.detail, ended.premium), ("Session ended", false));
+        state.session_expired = false;
 
         state.accounts_failed = true;
         let cached = Who::of(&state);
@@ -860,6 +953,7 @@ mod tests {
                 visibility: SidebarVisibility::default(),
                 scale: 1.,
                 on_open: Rc::new(|_, _, _| {}),
+                on_land: Rc::new(|_, _, _, _| {}),
                 on_menu: Rc::new(move |_, _| pressed.set(pressed.get() + 1)),
                 on_account: Rc::new(|_, _| {}),
             })
@@ -1113,6 +1207,7 @@ mod tests {
         pins: SidebarPins,
         form: Form,
         opened: Rc<std::cell::RefCell<Vec<Destination>>>,
+        landed: Rc<std::cell::RefCell<Vec<(Carried, Landing)>>>,
     }
 
     impl Render for MixedPins {
@@ -1125,6 +1220,7 @@ mod tests {
                 visibility.set_shown(key, false);
             }
             let opened = self.opened.clone();
+            let landed = self.landed.clone();
             div().size_full().child(Sidebar {
                 form: self.form,
                 shown: 1.,
@@ -1137,10 +1233,53 @@ mod tests {
                 visibility,
                 scale: 1.,
                 on_open: Rc::new(move |destination, _, _| opened.borrow_mut().push(destination)),
+                on_land: Rc::new(move |carried, landing, _, _| {
+                    landed.borrow_mut().push((carried, landing))
+                }),
                 on_menu: Rc::new(|_, _| {}),
                 on_account: Rc::new(|_, _| {}),
             })
         }
+    }
+
+    #[gpui::test]
+    fn a_pin_dragged_onto_another_lands_in_its_place(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            goosic_gpui_kit::init(cx);
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| signed_fixture());
+        let pins = state.read_with(cx, |state, _| mixed_fixture(state));
+        let landed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = landed.clone();
+        let (_, cx) = cx.add_window_view(|_, _| MixedPins {
+            state,
+            pins,
+            form: Form::Docked,
+            opened: Default::default(),
+            landed: record,
+        });
+        cx.run_until_parked();
+        let mut middle = |id: String| {
+            let id: &'static str = Box::leak(id.into_boxed_str());
+            cx.debug_bounds(id).expect("the pin is drawn").center()
+        };
+        let from = middle(format!("pin-Album-{FIXTURE_ALBUM}"));
+        let to = middle(format!("pin-Artist-{FIXTURE_ARTIST}"));
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
+        for at in [from + point(px(0.), px(8.)), to] {
+            cx.simulate_mouse_move(at, gpui::MouseButton::Left, Modifiers::default());
+        }
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+        let landed = landed.borrow();
+        let [(carried, landing)] = &landed[..] else {
+            panic!("one drop, not {}", landed.len());
+        };
+        assert!(carried.pinned && carried.pin.is_some());
+        let artist = PinKey::artist(FIXTURE_ARTIST).unwrap();
+        assert_eq!(landing, &Landing::Pins(Some(artist)));
     }
 
     #[gpui::test]
@@ -1163,6 +1302,7 @@ mod tests {
             state: state.clone(),
             pins,
             form: Form::Rail,
+            landed: Default::default(),
             opened: record,
         });
         cx.simulate_accessibility_activation();

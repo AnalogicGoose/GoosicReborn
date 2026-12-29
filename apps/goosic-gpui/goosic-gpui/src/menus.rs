@@ -5,26 +5,30 @@
 //! in the same place. Each window holds one [`Menus`].
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use goosic_gpui::state::{PageRow, PlaylistIntent, Playlists, ShellState};
+use goosic_gpui::state::{PageRow, Place, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
-use goosic_gpui_kit::{Icon, Menu, MenuItem, Theme};
-use goosic_shell_support::catalog::{CardAction, Track};
+use goosic_gpui_kit::{glass_surface_rounded, themed, Glass, Icon, Menu, MenuItem, Radius, Theme};
+use goosic_shell_support::catalog::{Card, CardAction, Track};
+use goosic_shell_support::listen_later::Item;
 use goosic_shell_support::navigation::EntityReference;
 use goosic_shell_support::queue::PlayNext;
 use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
 use gpui::{
-    canvas, div, prelude::*, px, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Div, Entity,
-    FocusHandle, HitboxBehavior, LongPressEvent, MouseButton, Pixels, Point, Subscription,
-    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions,
+    canvas, div, img, prelude::*, px, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Div,
+    Entity, FocusHandle, HitboxBehavior, LongPressEvent, MouseButton, Pixels, Point, RenderImage,
+    Subscription, TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
 
+use crate::desktop::{Desktop, Live, LINGERS};
 use crate::dialog::Ask;
-use crate::page::{Choice, OnChoose};
+use crate::mini_player::{Backing, Form};
+use crate::page::{cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
@@ -62,6 +66,8 @@ pub enum Kind {
     Privacy(String),
     Sleep,
     Order,
+    /// How the Library is sorted.
+    LibraryOrder,
 }
 
 /// One confirmed Library/account context shared by the cards drawn on a settled page.
@@ -80,6 +86,10 @@ impl PinContext {
                 route: state.route.clone(),
             })
         })
+    }
+
+    pub fn scope(&self) -> &PinScope {
+        &self.scope
     }
 
     fn valid(&self, state: &ShellState) -> bool {
@@ -136,6 +146,12 @@ impl PublicPinTarget {
         Self::new(context, entity, title, PinSource::Detail)
     }
 
+    /// With the cover beside the title it was chosen by.
+    pub fn pictured(mut self, picture: Option<&str>) -> Self {
+        self.pin = self.pin.with_picture(picture);
+        self
+    }
+
     fn valid(&self, state: &ShellState) -> bool {
         if !self.context.valid(state) {
             return false;
@@ -146,8 +162,7 @@ impl PublicPinTarget {
         let same = |entity: &EntityReference, title: &str| {
             PinKey::entity(entity)
                 .and_then(|key| Pin::new(key, title))
-                .as_ref()
-                == Some(&self.pin)
+                .is_some_and(|pin| (&pin.key, &pin.title) == (&self.pin.key, &self.pin.title))
         };
         match self.source {
             PinSource::Card => page.shelves.iter().any(|shelf| {
@@ -299,7 +314,7 @@ impl MoveNext {
         {
             return None;
         }
-        let offer = PlayNext::capture(&state.queue(), entry, state.detour_pending())?;
+        let offer = PlayNext::capture(&state.queue(), entry)?;
         let accounts = state.accounts.as_ref()?;
         let account = state.account();
         if accounts.active_account_id.as_deref() != account.map(|a| a.id.as_str()) {
@@ -348,6 +363,8 @@ pub struct Menus {
     apart: Option<Apart>,
     /// The system would not open one, and the menu is drawn in the mini player's window.
     inside: bool,
+    /// The screen from before the mini player's menu opened, for its glass.
+    desktop: Option<Desktop>,
     _state: Subscription,
 }
 
@@ -390,7 +407,14 @@ fn track_navigation(track: &Track) -> [Option<(EntityReference, String)>; 2] {
             .cloned()
     };
     [
-        usable(&track.album_id).map(|id| (EntityReference::Album(id), track.album.clone())),
+        usable(&track.album_id).map(|id| {
+            // An album read from a menu comes without its name.
+            let name = match track.album.as_str() {
+                "" => "Album",
+                name => name,
+            };
+            (EntityReference::Album(id), name.to_owned())
+        }),
         usable(&track.artist_id).map(|id| (EntityReference::Artist(id), track.artist.clone())),
     ]
 }
@@ -472,6 +496,7 @@ impl Menus {
             focus: None,
             apart: None,
             inside: false,
+            desktop: None,
             _state: changed,
         }
     }
@@ -518,6 +543,13 @@ impl Menus {
             None
         };
         let pin_target = PlaylistPinTarget::capture(self.state.read(cx), &kind);
+        let song = match &kind {
+            Kind::Song(track, _) | Kind::TrackNavigation(track) => Some(track.as_ref()),
+            _ => player_song.as_deref(),
+        };
+        if let Some(song) = song {
+            self.state.update(cx, |state, _| state.ask_album(song));
+        }
         let move_next = match &kind {
             Kind::Song(_, From::Queue(entry, _)) => MoveNext::capture(self.state.read(cx), *entry),
             _ => None,
@@ -548,19 +580,38 @@ impl Menus {
         self.refresh_open(cx);
         let theme = cx.global::<Theme>().clone();
         let Some((open, size)) = self.open.as_ref().and_then(|open| {
-            let size = self.build(open, cx)?.size(window, &theme);
+            let size = self
+                .build(open, window.scale_factor(), cx)?
+                .size(window, &theme);
             Some((open, size))
         }) else {
             return;
         };
-        // Its shadow and round corners need a desktop that mixes windows.
-        let clear = crate::mini_player::shows_through(window, &theme);
-        let margin = if clear { SHADOW } else { px(0.) };
+        let mut surface = Surface::of(window, &theme);
         let owner = window.window_handle();
         let screen = window.display(cx);
         let room = screen.as_ref().map(|screen| screen.visible_bounds());
         let corner = window.bounds().origin + open.at;
         let menu = placed(corner, open.above, size, room);
+        let mut under = None;
+        if surface == Surface::Window(Backing::Blurred) {
+            let scale = window.scale_factor();
+            if let Some(desktop) = self.desktop.as_mut().filter(|desktop| desktop.holds()) {
+                desktop.stay();
+            } else {
+                self.desktop = screen
+                    .as_ref()
+                    .and_then(|screen| Desktop::see(screen.bounds(), scale));
+            }
+            under = self
+                .desktop
+                .as_ref()
+                .and_then(|desktop| desktop.under(menu, scale));
+            if under.is_some() {
+                surface = Surface::Spark;
+            }
+        }
+        let margin = surface.margin();
         let bounds = menu.dilate(margin);
         let of = self.opened;
         // Wayland places a window only beside another. Everywhere else it has a place of its own.
@@ -591,18 +642,18 @@ impl Menus {
                     is_minimizable: false,
                     display_id: screen,
                     app_id: Some(crate::session::APP_ID.into()),
-                    window_background: if clear {
-                        WindowBackgroundAppearance::Transparent
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: surface.background(),
                     window_decorations: Some(gpui::WindowDecorations::Client),
                     ..Default::default()
                 };
                 let shown = menus.clone();
+                let under = under.clone();
                 let opening = cx.update(|_, cx| {
                     cx.open_window(options, move |window, cx| {
-                        cx.new(|cx| MenuWindow::new(shown, owner, of, (size, margin), window, cx))
+                        cx.new(|cx| {
+                            let fits = (size, surface);
+                            MenuWindow::new(shown, owner, of, fits, under, window, cx)
+                        })
                     })
                 });
                 let Ok(opening) = opening else { return };
@@ -644,12 +695,30 @@ impl Menus {
         }
     }
 
+    /// The next menu looks at the screen again, unless it opens at once. The picture is let go of.
+    fn leave_desktop(&mut self, cx: &mut Context<Self>) {
+        let Some(desktop) = &mut self.desktop else {
+            return;
+        };
+        desktop.leave();
+        cx.spawn(async move |menus, cx| {
+            cx.background_executor().timer(LINGERS).await;
+            let _ = menus.update(cx, |menus, _| {
+                if !menus.desktop.as_ref().is_some_and(Desktop::holds) {
+                    menus.desktop = None;
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Closes the mini player's menu for a press outside it, and says whether one was open.
     pub fn leave(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inside || self.open.is_none() {
             return false;
         }
         self.close_apart(cx);
+        self.leave_desktop(cx);
         (self.open, self.next, self.focus) = (None, None, None);
         // One that is still opening is not for this any more.
         self.opened += 1;
@@ -722,8 +791,11 @@ impl Menus {
                 self.opened += 1;
                 self.open_apart(window, cx);
             }
-        } else if let Some(focus) = self.focus.take().filter(|_| kept) {
-            window.focus(&focus, cx);
+        } else {
+            self.leave_desktop(cx);
+            if let Some(focus) = self.focus.take().filter(|_| kept) {
+                window.focus(&focus, cx);
+            }
         }
         cx.notify();
     }
@@ -858,46 +930,6 @@ impl Menus {
                     "Add to Queue",
                     Icon::Queue,
                     asks(&self.state, move |state| state.enqueue(last.clone(), false)),
-                ));
-        }
-        if matches!(from, From::List | From::Row(_) | From::Queue(..)) && !state.detour_pending() {
-            let available = self.player.read(cx).offers_detour(track, cx);
-            let (player, track) = (self.player.clone(), track.clone());
-            menu = menu.item(
-                item(
-                    "take-detour",
-                    "Play as Detour",
-                    Icon::Forward,
-                    Rc::new(move |_, cx| player.update(cx, |p, cx| p.start_detour(&track, cx))),
-                )
-                .disabled(!available),
-            );
-        }
-        if matches!(from, From::Player) && state.detour_pending() {
-            let player = self.player.clone();
-            let available = player.read(cx).offers_detour_return(cx);
-            menu = menu
-                .item(
-                    item(
-                        "return-detour",
-                        "Return to My Queue",
-                        Icon::Back,
-                        Rc::new(move |_, cx| {
-                            player.update(cx, |p, cx| {
-                                p.return_from_detour(false, cx);
-                            })
-                        }),
-                    )
-                    .disabled(!available),
-                )
-                .item(item(
-                    "keep-detour",
-                    "Keep This Song in Queue",
-                    Icon::Queue,
-                    asks(&self.state, |s| {
-                        s.keep_detour();
-                        s.say("Return cancelled. Your current queue is kept.");
-                    }),
                 ));
         }
         let seed = track.clone();
@@ -1043,21 +1075,9 @@ impl Menus {
                 }
             }
         }
-        menu = self.navigation(menu.item(MenuItem::separator()), track);
+        menu = self.navigation(menu.item(MenuItem::separator()), track, cx);
         let link = ShellState::link_for(track);
-        if let (Some(scope), Some(kept)) = (
-            state.inbox_profile(),
-            goosic_shell_support::listening_inbox::link(&link),
-        ) {
-            menu = menu.item(item(
-                "save-to-inbox",
-                "Save to Listening Inbox…",
-                Icon::Library,
-                chooses(&self.choose, move || {
-                    Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
-                }),
-            ));
-        }
+        menu = menu.item(self.later_item(Item::Song(Box::new(track.clone())), state, cx));
         menu.item(item(
             "copy-link",
             "Copy Link",
@@ -1066,9 +1086,59 @@ impl Menus {
         ))
     }
 
+    /// One press either way: what is kept needs no name and no window.
+    fn later_item(&self, kept: Item, state: &ShellState, cx: &Context<Self>) -> MenuItem {
+        let saved = state.later().has(&kept.key());
+        item(
+            "listen-later",
+            if saved {
+                "Remove from Listen Later"
+            } else {
+                "Listen Later"
+            },
+            Icon::Clock,
+            self.entity_action(
+                asks(&self.state, move |state| state.toggle_later(kept.clone())),
+                cx,
+            ),
+        )
+    }
+
+    /// An album or a playlist with the cover it is shown with, from the card or the page.
+    fn later_entity(
+        &self,
+        entity: &EntityReference,
+        title: &str,
+        state: &ShellState,
+    ) -> Option<Item> {
+        let page = state.page.as_ref()?;
+        let shows = CardAction::Show(entity.clone());
+        let card = page
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.cards)
+            .find(|card| card.action.as_ref() == Some(&shows))
+            .cloned()
+            .unwrap_or_else(|| {
+                let own = matches!(Place::parse(&state.route),
+                    Some(Place::Entity { entity: shown, .. }) if shown == *entity);
+                Card {
+                    id: String::new(),
+                    title: title.to_owned(),
+                    subtitle: String::new(),
+                    action: None,
+                    thumbnail: page.cover().filter(|_| own).map(str::to_owned),
+                    color: None,
+                }
+            });
+        goosic_gpui::state::later_item(&shows, &card)
+    }
+
     /// Both actions are always present, in the same order and with the same icons. A missing
     /// browse ID is not a route: announce the item as disabled instead of guessing from text.
-    fn navigation(&self, mut menu: Menu, track: &Track) -> Menu {
+    fn navigation(&self, mut menu: Menu, track: &Track, cx: &Context<Self>) -> Menu {
+        // Filled in when the lookup asked for as the menu opened answers.
+        let track = &self.state.read(cx).with_album(track);
         let items = [
             ("go-to-album", "Go to Album", Icon::Albums),
             ("go-to-artist", "Go to Artist", Icon::Artists),
@@ -1274,21 +1344,8 @@ impl Menus {
         }
         match ShellState::link_for_entity(entity) {
             Some(link) => {
-                if let (Some(scope), Some(kept)) = (
-                    state.inbox_profile(),
-                    goosic_shell_support::listening_inbox::link(&link),
-                ) {
-                    menu = menu.item(item(
-                        "save-to-inbox",
-                        "Save to Listening Inbox…",
-                        Icon::Library,
-                        self.entity_action(
-                            chooses(&self.choose, move || {
-                                Choice::Ask(Ask::Inbox(scope, Some(kept.clone())))
-                            }),
-                            cx,
-                        ),
-                    ));
+                if let Some(kept) = self.later_entity(entity, title, state) {
+                    menu = menu.item(self.later_item(kept, state, cx));
                 }
                 menu.item(item(
                     "copy-link",
@@ -1422,33 +1479,26 @@ impl Menus {
                 Rc::new(move |_, cx| mute.update(cx, |player, cx| player.toggle_mute(cx))),
             ))
             .item(MenuItem::separator());
-        if player.song.is_some() {
-            menu = menu.item(item(
-                "import-lyrics",
-                "Import Timed Lyrics…",
-                Icon::Lyrics,
-                panel(|| Choice::ImportLyrics),
-            ));
-        }
         if self.mini {
-            let large = Preferences::get(cx).mini_large_artwork;
-            menu = menu.item(item(
-                "large-artwork",
-                if large {
-                    "Hide Large Artwork"
-                } else {
-                    "Show Large Artwork"
-                },
-                Icon::Albums,
-                Rc::new(move |_, cx| {
-                    Preferences::change(cx, |kept| kept.mini_large_artwork = !large)
-                }),
-            ));
+            // Dragging a corner does the same; these are for the keyboard.
+            for (id, label, icon, form) in [
+                ("mini-card", "Small Card", Icon::MiniPlayer, Form::Card),
+                ("mini-cover", "Large Cover", Icon::Albums, Form::Cover),
+                ("mini-room", "Cover and Lyrics", Icon::Lyrics, Form::Room),
+            ] {
+                menu = menu.item(item(
+                    id,
+                    label,
+                    icon,
+                    chooses(&self.choose, move || Choice::MiniForm(form)),
+                ));
+            }
+            menu = menu.item(MenuItem::separator());
         }
         menu.item(
             item(
                 "quick-actions",
-                "Quick Actions…",
+                "Quick Search…",
                 Icon::Search,
                 panel(|| Choice::Shortcut(crate::shortcuts::Shortcut::QuickActions)),
             )
@@ -1466,18 +1516,14 @@ impl Menus {
             Icon::Queue,
             panel(|| Choice::UpNext),
         ))
-        .item(item(
-            "mini-player",
-            "Mini Player",
-            Icon::MiniPlayer,
-            panel(|| Choice::MiniPlayer),
-        ))
-        .item(item(
-            "listening-room",
-            "Listening Room",
-            Icon::FullPlayer,
-            panel(|| Choice::ListeningRoom),
-        ))
+        .when(!self.mini, |menu| {
+            menu.item(item(
+                "mini-player",
+                "Mini Player",
+                Icon::MiniPlayer,
+                panel(|| Choice::MiniPlayer),
+            ))
+        })
         .item(item(
             "full-player",
             "Full-Screen Player",
@@ -1486,7 +1532,7 @@ impl Menus {
         ))
     }
 
-    fn account(&self, menu: Menu, cx: &Context<Self>) -> Menu {
+    fn account(&self, menu: Menu, scale: f32, cx: &Context<Self>) -> Menu {
         let state = self.state.read(cx);
         let busy = state.account_busy();
         let active = state.account().cloned();
@@ -1514,7 +1560,17 @@ impl Menus {
                         gpui::SharedString::from(format!("account-{id}")),
                         account.display_name.clone(),
                     )
-                    .icon(if on { Icon::Check } else { Icon::Account })
+                    .picture(cover(
+                        account.avatar_url.as_deref(),
+                        MenuItem::PICTURE,
+                        scale,
+                    ))
+                    .checked(on)
+                    .detail(match (on, state.session_expired) {
+                        (true, true) => "Session ended",
+                        (true, false) => "In use",
+                        _ => "",
+                    })
                     .disabled(busy)
                     .on_click({
                         let act = asks(&self.state, move |state| {
@@ -1524,6 +1580,45 @@ impl Menus {
                     }),
                 );
             }
+            let guest = active.is_none();
+            menu = menu.item(
+                MenuItem::new("guest", "Guest")
+                    .round_icon(Icon::Account)
+                    .checked(guest)
+                    .detail(if guest {
+                        "In use"
+                    } else {
+                        "Listen without an account"
+                    })
+                    .disabled(busy)
+                    .on_click({
+                        let act = asks(&self.state, |state| {
+                            let _ = state.switch_account(None);
+                        });
+                        move |window, cx| act(window, cx)
+                    }),
+            );
+            let known = state
+                .accounts
+                .as_ref()
+                .is_some_and(|all| !all.accounts.is_empty());
+            menu = menu.item(
+                item(
+                    "sign-in",
+                    if known {
+                        "Add Account…"
+                    } else {
+                        "Sign In with Google…"
+                    },
+                    Icon::Plus,
+                    asks(&self.state, |state| {
+                        let _ = state.sign_in();
+                    }),
+                )
+                .round_icon(Icon::Plus)
+                .disabled(busy),
+            );
+            menu = menu.item(MenuItem::separator());
             if state.session_expired {
                 menu = menu.item(
                     item(
@@ -1537,44 +1632,11 @@ impl Menus {
                     .disabled(busy),
                 );
             }
-            if active.is_some() {
-                menu = menu.item(
-                    item(
-                        "guest",
-                        "Browse as a Guest",
-                        Icon::Account,
-                        asks(&self.state, |state| {
-                            let _ = state.switch_account(None);
-                        }),
-                    )
-                    .disabled(busy),
-                );
-            }
-            let known = state
-                .accounts
-                .as_ref()
-                .is_some_and(|all| !all.accounts.is_empty());
-            menu = menu.item(
-                item(
-                    "sign-in",
-                    if known {
-                        "Add Another Account…"
-                    } else {
-                        "Sign In with Google…"
-                    },
-                    if known { Icon::Plus } else { Icon::Account },
-                    asks(&self.state, |state| {
-                        let _ = state.sign_in();
-                    }),
-                )
-                .disabled(busy),
-            );
-            menu = menu.item(MenuItem::separator());
             if let Some(account) = active {
                 menu = menu.item(
                     item(
                         "sign-out",
-                        "Sign Out…",
+                        format!("Sign Out of {}…", account.display_name),
                         Icon::SignOut,
                         chooses(&self.choose, move || {
                             Choice::Ask(Ask::SignOut(
@@ -1587,16 +1649,9 @@ impl Menus {
                 );
             }
         }
-        if let Some(scope) = state.inbox_profile() {
-            menu = menu.item(item(
-                "listening-inbox",
-                "Listening Inbox…",
-                Icon::Library,
-                chooses(&self.choose, move || Choice::Ask(Ask::Inbox(scope, None))),
-            ));
-        }
-        #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut menu = menu.item(
+        // Settings stays last, where the Mac has it. Quit is in Settings and in the tray, so a press
+        // meant for Settings never ends the music.
+        menu.item(
             item(
                 "settings",
                 "Settings…",
@@ -1604,17 +1659,7 @@ impl Menus {
                 chooses(&self.choose, || Choice::Settings),
             )
             .shortcut(crate::shortcuts::hint(",")),
-        );
-        #[cfg(not(target_os = "macos"))]
-        {
-            menu = menu.item(MenuItem::separator()).item(item(
-                "quit",
-                "Quit Goosic",
-                Icon::Close,
-                chooses(&self.choose, || Choice::Quit),
-            ));
-        }
-        menu
+        )
     }
 
     fn manage(&self, menu: Menu, id: &str, cx: &Context<Self>) -> Option<Menu> {
@@ -1795,7 +1840,7 @@ impl Menus {
         menu
     }
 
-    fn build(&self, open: &Open, cx: &Context<Self>) -> Option<Menu> {
+    fn build(&self, open: &Open, scale: f32, cx: &Context<Self>) -> Option<Menu> {
         let menu = |id: &'static str, label: &str| Menu::new(id, label.to_owned());
         // Losing (or gaining) a confirmed scope can remove or shift the account rows
         // under an existing keyboard highlight. Replace the entire song menu with a
@@ -1867,9 +1912,9 @@ impl Menus {
                 self.player(menu("player-menu", "More"), open.player_song.as_deref(), cx)
             }
             Kind::TrackNavigation(track) => {
-                self.navigation(menu("track-navigation-menu", &track.title), track)
+                self.navigation(menu("track-navigation-menu", &track.title), track, cx)
             }
-            Kind::Account => self.account(menu("account-menu", "Account"), cx),
+            Kind::Account => self.account(menu("account-menu", "Account"), scale, cx),
             Kind::Manage(id) => self.manage(menu("manage-menu", "Account"), id, cx)?,
             Kind::AddTo(track) => {
                 // A first listing or recovery changes the number of status rows. A
@@ -1921,6 +1966,24 @@ impl Menus {
                             Icon::Sort
                         },
                         asks(&self.state, move |state| state.track_order = order),
+                    ));
+                }
+                built
+            }
+            Kind::LibraryOrder => {
+                let chosen = Preferences::get(cx).library_by_title;
+                let mut built = menu("library-order-menu", "Sort by");
+                for by_title in [false, true] {
+                    let label = crate::library_order::label(by_title);
+                    built = built.item(item(
+                        label,
+                        label,
+                        if by_title == chosen {
+                            Icon::Check
+                        } else {
+                            Icon::Sort
+                        },
+                        chooses(&self.choose, move || Choice::LibraryByTitle(by_title)),
                     ));
                 }
                 built
@@ -2002,13 +2065,14 @@ impl Menus {
 }
 
 impl Render for Menus {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_open(cx);
+        let scale = window.scale_factor();
         let menus = cx.entity().downgrade();
         let opened = self.opened;
         let here = self.open.as_ref().filter(|_| !self.mini || self.inside);
         let built = here.and_then(|open| {
-            let menu = self.build(open, cx)?;
+            let menu = self.build(open, scale, cx)?;
             let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
@@ -2022,6 +2086,8 @@ impl Render for Menus {
 
 /// The room round a menu's window where its shadow falls.
 const SHADOW: Pixels = px(20.);
+/// The shadow of AppKit's glass reaches further, and was cut off in a straight line at 20 points.
+const GLASS_SHADOW: Pixels = px(48.);
 /// How long one window of the two may take to hand over to the other.
 const HANDOVER: Duration = Duration::from_millis(80);
 /// What is left between a menu and the edge of the screen.
@@ -2049,13 +2115,75 @@ fn placed(
     Bounds::new(at, size)
 }
 
+/// What the mini player's menu is drawn on. No window can read the desktop beneath it, which is what
+/// glass bends, so the system has to supply the glass or at least the blur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Surface {
+    /// The system's own glass, which takes in the desktop, with room round it for its shadow.
+    Glass,
+    /// SparkGlass over a picture of the screen beneath the menu. The window is exactly the menu, and
+    /// the system rounds and shades it.
+    Spark,
+    /// The window is exactly the menu, tinted as the mini player's card is, over the desktop the
+    /// system blurs. The system rounds and shades the window.
+    Window(Backing),
+    /// The desktop shows through unblurred: a nearly solid menu, with a shadow of its own.
+    Drawn,
+}
+
+impl Surface {
+    fn of(window: &Window, theme: &Theme) -> Self {
+        Self::on(
+            Backing::of(window, theme),
+            crate::mini_player::system_glass(),
+        )
+    }
+
+    fn on(backing: Backing, system_glass: bool) -> Self {
+        match backing {
+            Backing::Solid => Surface::Window(backing),
+            _ if system_glass => Surface::Glass,
+            Backing::Blurred => Surface::Window(backing),
+            Backing::Clear => Surface::Drawn,
+        }
+    }
+
+    fn margin(self) -> Pixels {
+        match self {
+            Surface::Spark | Surface::Window(_) => px(0.),
+            Surface::Glass => GLASS_SHADOW,
+            Surface::Drawn => SHADOW,
+        }
+    }
+
+    fn background(self) -> WindowBackgroundAppearance {
+        match self {
+            Surface::Spark => WindowBackgroundAppearance::Opaque,
+            Surface::Window(backing) => backing.appearance(),
+            Surface::Glass | Surface::Drawn => WindowBackgroundAppearance::Transparent,
+        }
+    }
+}
+
+/// How round the menu's window is. Windows and macOS cut a window to their own corner, so the rim
+/// follows it; on Linux the corner is the menu's.
+const WINDOW_CORNER: Pixels = if cfg!(target_os = "linux") {
+    Radius::POPOVER
+} else {
+    Radius::CONTROL
+};
+
 /// The mini player's menu, in the window it has to itself.
 pub struct MenuWindow {
     menus: WeakEntity<Menus>,
     owner: AnyWindowHandle,
     opened: usize,
-    /// How large the menu was when the window was made for it, and the room round it.
-    fits: (gpui::Size<Pixels>, Pixels),
+    /// How large the menu was when the window was made for it, and what it is drawn on.
+    fits: (gpui::Size<Pixels>, Surface),
+    /// The screen beneath it, for [`Surface::Spark`].
+    under: Option<Arc<RenderImage>>,
+    /// Keeps that as the screen is while the menu is open.
+    live: Option<Live>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -2064,11 +2192,12 @@ impl MenuWindow {
         menus: WeakEntity<Menus>,
         owner: AnyWindowHandle,
         opened: usize,
-        fits: (gpui::Size<Pixels>, Pixels),
+        fits: (gpui::Size<Pixels>, Surface),
+        under: Option<Arc<RenderImage>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        goosic_gpui_kit::set_see_through(window, true, cx);
+        goosic_gpui_kit::set_see_through(window, fits.1 == Surface::Drawn, cx);
         let gone =
             |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.remove_window();
         let subscriptions = [
@@ -2091,13 +2220,48 @@ impl MenuWindow {
                 },
             ),
         ];
+        let live = (fits.1 == Surface::Spark)
+            .then(|| Live::follow(window, Bounds::new(window.bounds().origin, fits.0)))
+            .flatten()
+            .map(|(live, mut pictures)| {
+                cx.spawn_in(window, async move |menu, cx| {
+                    while let Some(picture) = pictures.next().await {
+                        let shown = menu.update_in(cx, |menu, window, cx| {
+                            menu.lies_over(picture, window, cx);
+                        });
+                        if shown.is_err() {
+                            return;
+                        }
+                    }
+                    // The screen cannot be read any more, and the last picture stays.
+                    let _ = menu.update(cx, |menu, _| menu.live = None);
+                })
+                .detach();
+                live
+            });
         Self {
             menus,
             owner,
             opened,
             fits,
+            under,
+            live,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The screen beneath the menu looks different now.
+    fn lies_over(
+        &mut self,
+        picture: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(before) = self.under.replace(picture) {
+            // GPUI keeps a drawn picture on the graphics card until it is told otherwise.
+            cx.drop_image(before, Some(window));
+        }
+        cx.notify();
     }
 
     /// Asks something of the menus in the mini player's window.
@@ -2121,8 +2285,13 @@ impl MenuWindow {
 
 impl Render for MenuWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
-        let (size, margin) = self.fits;
+        let scale = window.scale_factor();
+        let (size, surface) = self.fits;
+        let margin = surface.margin();
+        let theme = match surface {
+            Surface::Window(backing) => backing.theme(cx.global::<Theme>()),
+            _ => cx.global::<Theme>().clone(),
+        };
         let opened = self.opened;
         let menu = self
             .menus
@@ -2131,7 +2300,7 @@ impl Render for MenuWindow {
                     return None;
                 }
                 menus.refresh_open(cx);
-                let menu = menus.build(menus.open.as_ref()?, cx)?;
+                let menu = menus.build(menus.open.as_ref()?, scale, cx)?;
                 Some(menu.track_focus(&menus.keyboard))
             })
             .ok()
@@ -2147,19 +2316,56 @@ impl Render for MenuWindow {
             });
         }
         let menus = self.menus.clone();
-        div()
+        let backing = match surface {
+            Surface::Window(backing) => Some(backing),
+            _ => None,
+        };
+        let see_through = backing.is_some_and(|backing| backing != Backing::Solid);
+        if see_through {
+            // Where a compositor blurs behind the window, it follows the menu's shape.
+            window.set_client_corner_radii(gpui::Corners::all(WINDOW_CORNER));
+        }
+        let all = div()
+            .relative()
             .size_full()
             .p(margin)
             .font_family(goosic_gpui_kit::UI_FONT)
             .text_color(theme.colors.text_primary)
-            .when(margin == px(0.), |all| all.bg(theme.colors.background))
-            .children(menu.map(|menu| {
-                menu.apart(self.owner, margin)
-                    .on_dismiss(move |window, cx| {
-                        let _ = menus
-                            .update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
+            .when_some(backing, |all, backing| {
+                all.bg(backing.tint(&theme))
+                    .when(see_through && cfg!(target_os = "linux"), |all| {
+                        all.rounded(WINDOW_CORNER)
                     })
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .border_1()
+                            .border_color(theme.colors.glass_border)
+                            .when(see_through || !cfg!(target_os = "linux"), |rim| {
+                                rim.rounded(WINDOW_CORNER)
+                            }),
+                    )
+            })
+            .children(self.under.clone().map(|under| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(img(under).size_full())
+                    .child(glass_surface_rounded(Glass::Card, WINDOW_CORNER, &theme))
             }))
+            .children(menu.map(|menu| {
+                let menu = menu.apart(self.owner, margin);
+                if margin == px(0.) { menu.bare() } else { menu }.on_dismiss(move |window, cx| {
+                    let _ =
+                        menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
+                })
+            }));
+        themed(theme, all)
     }
 }
 
@@ -2197,6 +2403,7 @@ mod tests {
             thumbnail: None,
             video_id: Some(name.into()),
             explicit: false,
+            unavailable: false,
             color: None,
         };
         Box::new(CatalogPage {
@@ -2215,6 +2422,53 @@ mod tests {
         track.artist = format!("Artist {name}, Another artist");
         track.artist_id = Some(format!("UC_{name}"));
         track
+    }
+
+    #[test]
+    fn the_mini_players_menu_is_glass_or_blur_wherever_the_system_has_either() {
+        use Backing::{Blurred, Clear, Solid};
+        for (backing, system_glass, surface, margin, background) in [
+            (
+                Blurred,
+                true,
+                Surface::Glass,
+                GLASS_SHADOW,
+                WindowBackgroundAppearance::Transparent,
+            ),
+            // With no room round the menu there is no second panel for the desktop to outline.
+            (
+                Blurred,
+                false,
+                Surface::Window(Blurred),
+                px(0.),
+                WindowBackgroundAppearance::Blurred,
+            ),
+            (
+                Clear,
+                false,
+                Surface::Drawn,
+                SHADOW,
+                WindowBackgroundAppearance::Transparent,
+            ),
+            (
+                Solid,
+                true,
+                Surface::Window(Solid),
+                px(0.),
+                WindowBackgroundAppearance::Opaque,
+            ),
+        ] {
+            let on = Surface::on(backing, system_glass);
+            assert_eq!(on, surface);
+            assert_eq!(on.margin(), margin);
+            assert_eq!(on.background(), background);
+        }
+        // With a picture of the desktop, the blur gives way to SparkGlass in the same window.
+        assert_eq!(Surface::Spark.margin(), px(0.));
+        assert_eq!(
+            Surface::Spark.background(),
+            WindowBackgroundAppearance::Opaque
+        );
     }
 
     #[test]
@@ -2306,6 +2560,80 @@ mod tests {
             assert_eq!(choices.borrow().len(), 1);
             assert_eq!(choices.borrow()[0].0, expected);
             assert!(menus.read_with(cx, |menus, _| menus.open.is_none()));
+        }
+    }
+
+    #[gpui::test]
+    fn the_account_menu_ends_with_settings(cx: &mut TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let state = cx.new(|_| ShellState::default());
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let settings = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let chosen = settings.clone();
+        let choose: OnChoose = Rc::new(move |choice, _, _| {
+            chosen.borrow_mut().push(matches!(choice, Choice::Settings));
+        });
+        let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(state, player, choose, cx));
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(Kind::Account, point(px(9.), px(9.)), false, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(*settings.borrow(), [true]);
+    }
+
+    #[gpui::test]
+    fn each_saved_account_shows_its_own_picture(cx: &mut TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let account = |id: &str, name: &str, picture: Option<&str>| AccountSummary {
+            id: id.into(),
+            webkit_profile_id: id.into(),
+            display_name: name.into(),
+            email: None,
+            channel: None,
+            avatar_url: picture.map(str::to_owned),
+        };
+        let state = cx.new(|_| {
+            let mut state = ShellState::default();
+            state.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some("a".into()),
+                accounts: vec![
+                    account("a", "Ada", Some("https://yt3.ggpht.com/ada=s88")),
+                    account("b", "Grace", Some("https://yt3.ggpht.com/grace=s88")),
+                    account("c", "Joan", None),
+                ],
+            });
+            state.accounts_failed = false;
+            state
+        });
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let choose: OnChoose = Rc::new(|_, _, _| {});
+        let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(state, player, choose, cx));
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(Kind::Account, point(px(9.), px(9.)), false, window, cx);
+        });
+        cx.run_until_parked();
+        for shown in [
+            "picture-Ada",
+            "picture-Grace",
+            "initial-Joan",
+            "checked-Ada",
+            "icon-Guest",
+        ] {
+            assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+        }
+        for absent in ["initial-Ada", "picture-Joan", "checked-Grace"] {
+            assert!(cx.debug_bounds(absent).is_none(), "{absent}");
         }
     }
 

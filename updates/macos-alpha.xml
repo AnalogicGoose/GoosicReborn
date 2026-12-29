@@ -3,6 +3,26 @@
     <channel>
         <title>Goosic</title>
         <item>
+            <title>0.5.0 beta 6 macOS experimental</title>
+            <pubDate>Tue, 29 Dec 2026 00:07:52 +0000</pubDate>
+            <sparkle:version>50006</sparkle:version>
+            <sparkle:shortVersionString>0.5.0 beta 6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.6</sparkle:releaseNotesLink>
+            <sparkle:channel>experimental</sparkle:channel>
+            <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.6/Goosic-0.5.0-beta.6-macos-universal.zip" sparkle:edSignature="WAkrhoAF4wothsPpMxySAKwQTYHvvnUOYsM++CFZ01VRV6ciTQUiYWw077KDEfqdJdFy/spUCEr9II7mAyFdCA==" length="40476732" type="application/octet-stream" />
+        </item>
+        <item>
+            <title>0.5.0 beta 5 macOS experimental</title>
+            <pubDate>Sun, 27 Dec 2026 04:15:29 +0000</pubDate>
+            <sparkle:version>50005</sparkle:version>
+            <sparkle:shortVersionString>0.5.0 beta 5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.5</sparkle:releaseNotesLink>
+            <sparkle:channel>experimental</sparkle:channel>
+            <enclosure url="https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.5/Goosic-0.5.0-beta.5-macos-universal.zip" sparkle:edSignature="UtbMn8IsiuFXR/kD0X+8wOIi7O51jBhFQ6TvQhAfTeMmM6aiWwDU02eszlitCodO8KB0KMxHBy5ewnJ1tl4RAQ==" length="40472597" type="application/octet-stream" />
+        </item>
+        <item>
             <title>0.5.0 beta 4 macOS experimental</title>
             <pubDate>Sat, 26 Dec 2026 01:26:58 +0000</pubDate>
             <sparkle:version>50004</sparkle:version>

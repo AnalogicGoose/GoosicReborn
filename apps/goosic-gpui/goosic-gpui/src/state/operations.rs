@@ -5,9 +5,8 @@ use super::{PageRow, Place, ShellState, Unavailable};
 use goosic_protocol::{PlaybackState, PreferencesPatch};
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::{EntityReference, Route, SearchFilter};
-use goosic_shell_support::queue_engine::{
-    launch_kind_for, Command, LaunchKind, LaunchSurface, PinnedShuffleDraft,
-};
+use goosic_shell_support::queue::PlayNext;
+use goosic_shell_support::queue_engine::{launch_kind_for, Command, LaunchKind, LaunchSurface};
 
 impl ShellState {
     /// ShellViewModel.Queue.cs:596 PlayFromPage. `index` is the row's place among the page's songs.
@@ -85,7 +84,7 @@ impl ShellState {
     }
     /// A whole list after the playing song, in its own order.
     pub fn enqueue_next(&mut self, tracks: Vec<Track>) {
-        let count = tracks.len();
+        let count = tracks.iter().filter(|track| !track.unavailable).count();
         let said = self.orders.len();
         for track in tracks.into_iter().rev() {
             self.enqueue(track, true);
@@ -96,6 +95,9 @@ impl ShellState {
             at += 1;
             at <= said || !matches!(order, Order::Say(_))
         });
+        if count == 0 {
+            return self.say("Nothing here can be played.");
+        }
         let count = goosic_shell_support::player_text::song_count(count, false);
         self.say(format!("Playing {count} next."));
     }
@@ -104,6 +106,9 @@ impl ShellState {
     pub fn move_track(&mut self, forward: bool, natural: bool, position: f64) {
         if !natural && !self.may_change_track() {
             return;
+        }
+        if natural {
+            self.heard_through();
         }
         let command = match (natural, forward) {
             (true, _) => Command::Ended,
@@ -135,17 +140,11 @@ impl ShellState {
             self.dispatch(Command::Reorder { entries }, Vec::new());
         }
     }
-    /// Apply a reviewed one-shot order without restarting the playing song.
-    pub fn apply_pinned_shuffle(&mut self, draft: &PinnedShuffleDraft) -> bool {
-        if !self.changing_account() {
-            if let Some(entries) = draft.reorder_for(&self.queue()) {
-                self.dispatch(Command::Reorder { entries }, Vec::new());
-                self.say("Shuffled the unpinned songs.");
-                return true;
-            }
+    /// Puts an upcoming song right behind the playing one, where shuffle leaves it.
+    pub fn play_entry_next(&mut self, entry: u64) {
+        if let Some(offer) = PlayNext::capture(&self.queue(), entry) {
+            self.move_in_queue(entry, offer.next);
         }
-        self.say("The queue changed. Make a new shuffle preview.");
-        false
     }
     /// ShellViewModel.Queue.cs:645 ClearUpcoming
     pub fn clear_upcoming(&mut self, now: f64) {

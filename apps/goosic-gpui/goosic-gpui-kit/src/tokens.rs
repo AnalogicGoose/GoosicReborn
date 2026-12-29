@@ -12,8 +12,6 @@
 
 use gpui::{px, rgb, rgba, FontWeight, Global, Hsla, Pixels};
 
-use spark_glass::GlassPreset;
-
 /// The theme every component reads, set once with `cx.set_global` and replaced when the system
 /// appearance or an accessibility setting changes.
 #[derive(Clone, Debug)]
@@ -330,8 +328,6 @@ impl Size {
     /// A card's square artwork: 158 (UI_DESIGN.md: align density to the Mac; WinUI's 196 is
     /// the recorded gap). Video cards are 280 by 158.
     pub const CARD: Pixels = px(158.);
-    /// The opt-in Compact workspace keeps readable text and controls but fits more covers.
-    pub const COMPACT_CARD: Pixels = px(128.);
     pub const VIDEO_CARD_WIDTH: Pixels = px(280.);
     /// The player pill: 64 high, at most 740 wide, 20 from the sides and 12 from the bottom.
     pub const PLAYER_HEIGHT: Pixels = px(64.);
@@ -444,21 +440,22 @@ pub enum Glass {
 }
 
 impl Glass {
-    pub fn preset(self) -> GlassPreset {
+    /// The SparkGlass surface this is.
+    pub fn material(self) -> spark_glass::Glass {
         match self {
-            Self::Sidebar => GlassPreset::Sidebar,
-            Self::SidebarOverlay => GlassPreset::SidebarOverlay,
-            Self::Rail => GlassPreset::Capsule,
-            Self::SidePanel => GlassPreset::SidePanel,
-            Self::PlayerPill => GlassPreset::PlayerPill,
-            Self::PlayerStacked => GlassPreset::PlayerStacked,
-            Self::Search => GlassPreset::SearchPill,
-            Self::Segmented => GlassPreset::SegmentedPill,
-            Self::Capsule => GlassPreset::Capsule,
-            Self::Control => GlassPreset::Circle,
-            Self::ClearCapsule => GlassPreset::ClearCapsule,
-            Self::ClearCircle => GlassPreset::ClearCircle,
-            Self::Card => GlassPreset::Card,
+            Self::Sidebar => spark_glass::Glass::Sidebar,
+            Self::SidebarOverlay => spark_glass::Glass::SidebarOverlay,
+            Self::Rail => spark_glass::Glass::Capsule,
+            Self::SidePanel => spark_glass::Glass::SidePanel,
+            Self::PlayerPill => spark_glass::Glass::PlayerPill,
+            Self::PlayerStacked => spark_glass::Glass::PlayerStacked,
+            Self::Search => spark_glass::Glass::Search,
+            Self::Segmented => spark_glass::Glass::Segmented,
+            Self::Capsule => spark_glass::Glass::Capsule,
+            Self::Control => spark_glass::Glass::Control,
+            Self::ClearCapsule => spark_glass::Glass::ClearCapsule,
+            Self::ClearCircle => spark_glass::Glass::ClearCircle,
+            Self::Card => spark_glass::Glass::Card,
         }
     }
 
@@ -506,6 +503,10 @@ pub enum Motion {
     /// The edge of a selection marker that moves first, and the one that catches up.
     MarkerLeads,
     MarkerFollows,
+    /// A picker's lift sliding to the segment chosen: SwiftUI's snappy spring.
+    Segment,
+    /// What a picker chose between coming in under it.
+    TabContent,
     /// The side panel, and the full player's own.
     PanelSwap,
     /// A lyric line lit or dimmed.
@@ -540,13 +541,15 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 18] = [
+    pub const ALL: [Motion; 20] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
         Self::Popup,
         Self::MarkerLeads,
         Self::MarkerFollows,
+        Self::Segment,
+        Self::TabContent,
         Self::PanelSwap,
         Self::LyricsLine,
         Self::Press,
@@ -569,6 +572,8 @@ impl Motion {
             Self::Popup => (160, Curve::EaseOut),
             Self::MarkerLeads => (80, Curve::EaseOut),
             Self::MarkerFollows => (280, Curve::EaseOut),
+            Self::Segment => (340, Curve::Spring(0.15)),
+            Self::TabContent => (280, Curve::EaseOut),
             Self::PanelSwap => (250, Curve::EaseInOut),
             Self::LyricsLine => (400, Curve::Spring(0.)),
             Self::Press => (220, Curve::Spring(0.25)),
@@ -622,6 +627,10 @@ impl Motion {
 /// How far page arrival moves headings and items (NavigationMotionRules.cs:6-8).
 pub const ARRIVAL_HEADING_RISE: Pixels = px(22.);
 pub const ARRIVAL_ITEM_RISE: Pixels = px(44.);
+/// A tab's content is already where the eye is, so it rises only a little.
+pub const TAB_RISE: Pixels = px(10.);
+/// How lit that content is as it starts.
+pub const TAB_OPACITY: f32 = 0.35;
 
 /// The volume slider's gain is the position cubed; the rule is `volume_gain` in
 /// goosic-shell-support, which the shell calls. Named here so no one reimplements it.
@@ -677,7 +686,7 @@ mod tests {
             ClearCircle,
             Card,
         ] {
-            let _ = glass.preset();
+            let _ = glass.material();
         }
     }
 }

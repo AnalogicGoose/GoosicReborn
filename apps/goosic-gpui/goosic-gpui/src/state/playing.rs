@@ -4,8 +4,11 @@
 //! An [`Order`] is not permission. The player still asks Rust for the lease before any sound.
 use super::{snapshots::Reply, ShellState};
 use goosic_protocol::{CatalogPage, PreferencesPatch, RequestPayload};
+use goosic_shell_support::announcements::SwitchedOff;
 use goosic_shell_support::catalog::{CardAction, PageView, Track};
-use goosic_shell_support::queue_engine::{Command, Effect, QueueControls, QueueTrack, Snapshot};
+use goosic_shell_support::queue_engine::{
+    Command, Effect, Outcome, QueueControls, QueueTrack, Snapshot,
+};
 
 /// What the queue asks of the player and the screen, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +25,10 @@ pub enum Order {
 }
 
 pub(super) fn queued(track: &Track) -> QueueTrack {
-    QueueTrack::new(track.video_id.clone(), track.title.clone())
+    QueueTrack {
+        unavailable: track.unavailable,
+        ..QueueTrack::new(track.video_id.clone(), track.title.clone())
+    }
 }
 
 impl ShellState {
@@ -40,12 +46,9 @@ impl ShellState {
     }
 
     /// A virtualized row can borrow its track by occurrence without copying the play order.
-    pub fn queue_row(&self, index: usize, preview: Option<&[u64]>) -> Option<(u64, &Track, usize)> {
-        let (id, count) = match preview {
-            Some(ids) => (*ids.get(index)?, ids.len()),
-            None => (self.queue.entry_id_at(index)?, self.queue.controls().len),
-        };
-        Some((id, self.queue_track(id)?, count))
+    pub fn queue_row(&self, index: usize) -> Option<(u64, &Track, usize)> {
+        let id = self.queue.entry_id_at(index)?;
+        Some((id, self.queue_track(id)?, self.queue.controls().len))
     }
 
     pub fn queue_track(&self, entry: u64) -> Option<&Track> {
@@ -55,6 +58,60 @@ impl ShellState {
     /// The song the queue is on, whether or not it is sounding yet.
     pub fn current_track(&self) -> Option<&Track> {
         self.entries.get(&self.queue.current_entry_id()?)
+    }
+
+    /// Looks up the album of a song that came without one, for Go to Album. Cards and music
+    /// videos often do not say. The lookup is anonymous, whoever is signed in.
+    pub fn ask_album(&mut self, track: &Track) {
+        let video_id = &track.video_id;
+        if track.album_id.is_some() || video_id.is_empty() || self.albums.contains_key(video_id) {
+            return;
+        }
+        let Some(connection) = self.connection.as_ref() else {
+            return;
+        };
+        let replies = connection.replies.clone();
+        let payload = RequestPayload {
+            catalog_id: Some(video_id.clone()),
+            ..Default::default()
+        };
+        let asked = video_id.clone();
+        self.albums.insert(asked.clone(), None);
+        connection
+            .client
+            .send("catalog.trackAlbum", payload, move |result| {
+                let page = result
+                    .ok()
+                    .filter(|r| r.ok)
+                    .and_then(|r| r.payload)
+                    .and_then(|p| p.catalog);
+                let _ = replies.unbounded_send(Reply::Album(asked, page));
+            });
+    }
+
+    pub(super) fn album_answered(&mut self, video_id: String, page: Option<CatalogPage>) {
+        // A lookup that failed is forgotten, so that opening the menu again retries it.
+        let Some(page) = page else {
+            self.albums.remove(&video_id);
+            return;
+        };
+        let found = page.tracks.into_iter().next().and_then(|track| {
+            let id = track.album_id.filter(|id| !id.is_empty())?;
+            Some((id, track.album.unwrap_or_default()))
+        });
+        self.albums.insert(video_id, found);
+    }
+
+    /// `track` with the album that was looked up for it, when it came without one.
+    pub fn with_album(&self, track: &Track) -> Track {
+        let mut track = track.clone();
+        if track.album_id.is_none() {
+            if let Some(Some((id, name))) = self.albums.get(&track.video_id) {
+                track.album_id = Some(id.clone());
+                track.album.clone_from(name);
+            }
+        }
+        track
     }
 
     /// Whether the page on screen is the list the queue plays, so its Play button pauses it.
@@ -87,8 +144,18 @@ impl ShellState {
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.
     pub(super) fn dispatch(&mut self, command: Command, carried: Vec<Track>) {
-        self.supersede_detour(&command);
+        self.leave_queue(&command);
+        if command == Command::Reset {
+            self.way_back = None;
+            self.heard.clear();
+        }
         let outcome = self.queue.handle(command);
+        self.settle_way_back();
+        self.apply(outcome, carried);
+    }
+
+    /// Takes in what a change of the queue produced.
+    pub(super) fn apply(&mut self, outcome: Outcome, carried: Vec<Track>) {
         // While account metadata is unknown, a listener can still choose
         // anonymous music. A new populated queue supersedes the pending
         // checkpoint; it must not reappear after an eventual account Reset.
@@ -110,6 +177,7 @@ impl ShellState {
             match effect {
                 Effect::Play { entry } => {
                     if let Some(track) = self.entries.get(&entry) {
+                        super::quick::remember(&mut self.heard, track);
                         // One song plays: an order nobody has carried out yet is superseded.
                         self.orders.retain(|order| !matches!(order, Order::Play(_)));
                         self.orders.push(Order::Play(track.clone()));
@@ -210,6 +278,23 @@ impl ShellState {
             page.shelves.retain(|shelf| !shelf.cards.is_empty());
         }
         (page, entries)
+    }
+
+    pub fn switched_off(&self) -> SwitchedOff {
+        self.switched_off
+    }
+
+    /// Leaves features off, or brings them back. True when that changed anything.
+    pub fn switch_off(&mut self, off: SwitchedOff) -> bool {
+        if off == self.switched_off {
+            return false;
+        }
+        let lyrics = off.lyrics != self.switched_off.lyrics;
+        self.switched_off = off;
+        if lyrics {
+            self.load_lyrics(false);
+        }
+        true
     }
 
     pub fn say(&mut self, text: impl Into<String>) {

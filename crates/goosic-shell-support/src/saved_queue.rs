@@ -172,7 +172,7 @@ fn optional_text(value: &Value, key: &str) -> Option<Option<String>> {
     }
 }
 
-fn track_to_json(track: &Track) -> Value {
+pub(crate) fn track_to_json(track: &Track) -> Value {
     json!({
         "id": track.id,
         "title": track.title,
@@ -190,7 +190,7 @@ fn track_to_json(track: &Track) -> Value {
 
 /// A saved row is data from disk, so it is held to the rules a catalog row meets: a real video id,
 /// and artwork only from the hosts a shell fetches from.
-fn track_from_json(value: &Value) -> Option<Track> {
+pub(crate) fn track_from_json(value: &Value) -> Option<Track> {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let video_id = text("videoId").filter(|id| is_valid_video_id(id))?;
     Some(Track {
@@ -208,6 +208,7 @@ fn track_from_json(value: &Value) -> Option<Track> {
             .get("explicit")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        unavailable: false,
         thumbnail: text("thumbnail").filter(|url| artwork::is_allowed(url)),
     })
 }
@@ -234,6 +235,7 @@ mod tests {
             duration: String::new(),
             video_id: vid(id),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

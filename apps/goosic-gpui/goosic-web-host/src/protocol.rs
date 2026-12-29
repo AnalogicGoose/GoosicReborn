@@ -81,6 +81,9 @@ pub enum Command {
     /// Asks for the active account's own picture, which its page shows.
     #[serde(rename = "personal.picture")]
     Picture { request_id: NonZeroU64 },
+    /// Asks whether the active account has Premium.
+    #[serde(rename = "personal.membership")]
+    Membership { request_id: NonZeroU64 },
     #[serde(rename = "quit")]
     Quit {},
 }
@@ -307,6 +310,13 @@ pub enum Event {
         generation: u64,
         outcome: Moved,
     },
+    /// An advertisement began on an account's page: what that page says of its own session, for the
+    /// log. Nothing where it does not say.
+    Advertised {
+        generation: u64,
+        signed_in: Option<bool>,
+        premium: Option<bool>,
+    },
     Media {
         generation: u64,
         press: MediaCommand,
@@ -349,6 +359,12 @@ pub enum Event {
         request_id: NonZeroU64,
         #[serde(deserialize_with = "portrait")]
         avatar_url: Option<String>,
+    },
+    /// `premium` is nothing when the account's page did not say clearly.
+    #[serde(rename = "personal.membership")]
+    Membership {
+        request_id: NonZeroU64,
+        premium: Option<bool>,
     },
     #[serde(rename = "profile.erased")]
     Erased {

@@ -44,8 +44,12 @@ pub(super) enum Asked {
     Change(Change, String),
     /// The account's own picture.
     Picture,
+    /// Whether the account has Premium.
+    Membership,
     /// One of the two lists a Taste Card is filled from.
     Taste(Source),
+    /// One of the lists Quick Search looks through.
+    Shelf(Section),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,11 +113,17 @@ pub enum Playlists {
 pub struct Library {
     pub playlists: Vec<OwnPlaylist>,
     pub playlists_are: Playlists,
+    /// Whether the account has Premium; nothing until its page has said so clearly.
+    pub premium: Option<bool>,
+    /// The last line logged about an advertisement on this account.
+    pub(super) advertisement_note: Option<String>,
     ratings: HashMap<String, Rating>,
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,
     /// Liked Music and what was played lately, only while a Taste Card is open.
-    taste: [Heard; 2],
+    pub taste: [Heard; 2],
+    /// The library's albums and artists, once Quick Search has asked for them.
+    pub(super) shelves: HashMap<Section, Vec<Card>>,
     /// By the artist's id, for as long.
     pub(super) portraits: HashMap<String, Portrait>,
     pub(super) portrait_session: Option<uuid::Uuid>,
@@ -135,6 +145,9 @@ impl ShellState {
             self.load_user_playlists();
             self.read(liked_music(), None, Asked::Likes);
             self.ask_host(Asked::Picture, |request_id| Command::Picture { request_id });
+            self.ask_host(Asked::Membership, |request_id| Command::Membership {
+                request_id,
+            });
         }
     }
 
@@ -210,7 +223,10 @@ impl ShellState {
                 }
             }
             Asked::Taste(source) => self.library.taste[source as usize] = Heard::Failed,
-            Asked::Likes | Asked::Picture => {}
+            Asked::Shelf(section) => {
+                self.library.shelves.remove(&section);
+            }
+            Asked::Likes | Asked::Picture | Asked::Membership => {}
         }
     }
 
@@ -247,6 +263,11 @@ impl ShellState {
                 self.radio_answered(request, Some(page));
             }
             Some(Asked::Likes) => self.learn_likes(&page),
+            Some(Asked::Shelf(section)) => {
+                let page = one_grid(PageView::from_wire(&page));
+                let cards = page.shelves.into_iter().flat_map(|shelf| shelf.cards);
+                self.library.shelves.insert(section, cards.collect());
+            }
             Some(Asked::Taste(source)) => {
                 self.library.taste[source as usize] = Heard::Known(songs(&page));
             }
@@ -259,6 +280,12 @@ impl ShellState {
         let asked = self.asked.remove(&request);
         if let (Some(Asked::Picture), Some(picture)) = (asked, picture) {
             self.keep_picture(picture);
+        }
+    }
+
+    pub(super) fn personal_membership(&mut self, request: NonZeroU64, premium: Option<bool>) {
+        if let Some(Asked::Membership) = self.asked.remove(&request) {
+            self.library.premium = premium;
         }
     }
 
@@ -451,6 +478,10 @@ impl ShellState {
 
     /// Asks for one change, and says `done` once the account has made it.
     fn change(&mut self, change: Change, done: String) -> Result<(), Unavailable> {
+        if self.switched_off().library_edits {
+            self.say("Changing your library is turned off for now.");
+            return Err(Unavailable("switchedOff"));
+        }
         if self.changing.contains(&change) {
             return Ok(());
         }

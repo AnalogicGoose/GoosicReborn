@@ -211,9 +211,9 @@ carry() {
 prepare() {
     notes="docs/RELEASE_$version.md"
     warn_about_mac_feed
-    # The release train decides whether this version may go out yet: betas a day apart, and
-    # stable only after its last beta's quiet days. A repeat of a release already frozen skips
-    # it, so an interrupted run can always be resumed.
+    # The release train decides whether this version may go out: stable only as its last beta
+    # was. A repeat of a release already frozen skips it, so an interrupted run can always be
+    # resumed.
     if ! lane_exists || [ "$(workspace_version "origin/$lane")" != "$version" ]; then
         sh tools/release-train.sh release "$version"
     fi

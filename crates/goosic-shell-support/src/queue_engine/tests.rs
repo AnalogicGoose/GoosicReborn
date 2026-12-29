@@ -829,6 +829,72 @@ fn refused_songs_are_left_out_of_lists_unless_chosen_and_out_of_radio() {
     assert_eq!(video_ids(&engine), ["seed", "ok"]);
 }
 
+fn disabled(id: &str) -> QueueTrack {
+    QueueTrack {
+        unavailable: true,
+        ..track(id)
+    }
+}
+
+fn with_a_disabled_song(engine: &mut QueueEngine, start: Option<usize>, shuffle: bool) -> Outcome {
+    engine.handle(Command::Launch {
+        tracks: vec![track("a"), disabled("off"), track("c")],
+        start,
+        kind: LaunchKind::Ordered,
+        source_title: None,
+        source_key: None,
+        shuffle: Some(shuffle),
+    })
+}
+
+#[test]
+fn a_disabled_song_never_enters_the_queue() {
+    let mut engine = engine();
+    with_a_disabled_song(&mut engine, Some(0), false);
+    assert_eq!(video_ids(&engine), ["a", "c"]);
+    with_a_disabled_song(&mut engine, None, true);
+    assert!(!video_ids(&engine).contains(&"off".to_owned()));
+
+    let first = engine.handle(Command::StartRadio {
+        track: track("seed"),
+    });
+    let (request, ..) = radio_request(&first).unwrap();
+    engine.handle(Command::RadioLoaded {
+        request,
+        tracks: vec![disabled("off"), track("ok")],
+        next_cursor: None,
+    });
+    assert_eq!(video_ids(&engine), ["seed", "ok"]);
+}
+
+#[test]
+fn choosing_a_disabled_song_says_why_and_leaves_the_music_alone() {
+    let mut engine = engine();
+    ordered(&mut engine, &["x", "y"], Some(0));
+    let before = engine.snapshot();
+    let chosen = with_a_disabled_song(&mut engine, Some(1), true);
+    let others = [
+        Command::StartRadio {
+            track: disabled("off"),
+        },
+        Command::PlayNext {
+            track: disabled("off"),
+        },
+        Command::AddToQueue {
+            track: disabled("off"),
+        },
+    ]
+    .map(|command| engine.handle(command));
+    for outcome in std::iter::once(&chosen).chain(&others) {
+        assert_eq!(
+            notices(outcome),
+            ["“Song off” isn’t available on YouTube Music."]
+        );
+        assert_eq!(outcome.effects.len(), 1, "nothing but the notice");
+        assert_eq!(outcome.snapshot, before);
+    }
+}
+
 #[test]
 fn recently_played_songs_are_kept_out_of_recommendations() {
     let mut engine = engine();
@@ -1468,79 +1534,67 @@ fn a_restore_command_speaks_camel_case_json() {
     ));
 }
 
-#[test]
-fn pinned_shuffle_keeps_history_duplicates_and_exact_slots() {
-    let mut e = engine();
-    ordered(&mut e, &["a", "b", "c", "c", "d", "e"], Some(1));
-    let before = e.snapshot();
-    let mut draft = PinnedShuffleDraft::new(&before, 98).unwrap();
-    draft.toggle_pin(before.entries[0]); // already heard, ignored
-    draft.toggle_pin(before.entries[3]); // second instance of c
-    draft.toggle_pin(before.entries[5]); // closer
-    assert!(!draft.is_pinned(before.entries[0]));
-    let mut second = draft.clone();
-    assert!(draft.reorder_for(&before).is_none());
-    draft.make_preview();
-    second.make_preview();
-    assert_eq!(draft.preview(), second.preview());
-    assert_eq!(e.snapshot(), before);
-    let order = draft.reorder_for(&before).unwrap();
-    assert_ne!(order, before.entries);
-    assert_eq!(&order[..2], &before.entries[..2]);
-    assert_eq!(order[3], before.entries[3]);
-    assert_eq!(order[5], before.entries[5]);
-    let mut sorted = order.clone();
-    sorted.sort_unstable();
-    assert_eq!(sorted, before.entries);
-    let outcome = e.handle(Command::Reorder {
-        entries: order.clone(),
-    });
-    assert!(outcome.effects.is_empty());
-    assert_eq!(e.snapshot().entries, order);
-    assert_eq!(playing(&e).as_deref(), Some("b"));
-    assert!(!e.snapshot().shuffle);
-    assert!(draft.reorder_for(&e.snapshot()).is_none());
+fn upcoming(e: &QueueEngine) -> Vec<String> {
+    let queue = e.snapshot();
+    queue.entries[queue.current.unwrap() + 1..]
+        .iter()
+        .map(|id| e.track(*id).unwrap().video_id.clone())
+        .collect()
 }
 
 #[test]
-fn pinned_shuffle_rejects_stale_current_radio_shuffle_and_account_reset() {
+fn songs_moved_to_the_top_keep_their_places_when_shuffle_changes() {
+    let mut e = engine();
+    ordered(&mut e, &["a", "b", "c", "d", "e", "f", "g", "h"], Some(1));
+    // "g" is dragged to the top, then "z" is asked for next, so it goes before "g".
+    let mut entries = e.snapshot().entries;
+    let g = entries.remove(6);
+    entries.insert(2, g);
+    e.handle(Command::Reorder { entries });
+    e.handle(Command::PlayNext { track: track("z") });
+    assert_eq!(upcoming(&e), ["z", "g", "c", "d", "e", "f", "h"]);
+
+    let heard = e.snapshot().entries[..2].to_vec();
+    e.handle(Command::ToggleShuffle);
+    let shuffled = upcoming(&e);
+    assert_eq!(shuffled[..2], ["z", "g"]);
+    assert_ne!(shuffled[2..], ["c", "d", "e", "f", "h"]);
+    assert_eq!(e.snapshot().entries[..2], heard);
+
+    // One more is moved up while it is shuffled, and it stays when shuffle goes off again.
+    let mut entries = e.snapshot().entries;
+    let last = entries.pop().unwrap();
+    entries.insert(2, last);
+    e.handle(Command::Reorder { entries });
+    let first = upcoming(&e)[0].clone();
+    e.handle(Command::ToggleShuffle);
+    let mut rest = vec!["c", "d", "e", "f", "h"];
+    rest.retain(|id| *id != first);
+    assert_eq!(upcoming(&e)[..3], [first.as_str(), "z", "g"]);
+    assert_eq!(upcoming(&e)[3..], rest);
+}
+
+#[test]
+fn a_song_moved_down_or_further_on_is_shuffled_with_the_rest() {
+    assert_eq!(moved(&[1, 2, 3, 4], &[1, 4, 2, 3]), Some((4, true)));
+    assert_eq!(moved(&[1, 2, 3, 4], &[1, 3, 4, 2]), Some((2, false)));
+    assert_eq!(moved(&[1, 2, 3, 4], &[4, 3, 2, 1]), None);
     let mut e = engine();
     ordered(&mut e, &["a", "b", "c", "d", "e"], Some(0));
-    let before = e.snapshot();
-    let mut draft = PinnedShuffleDraft::new(&before, 0).unwrap();
-    draft.make_preview();
-    e.handle(Command::Next);
-    // Playback can advance without any queue revision change.
-    assert_eq!(e.snapshot().revision, before.revision);
-    assert!(draft.reorder_for(&e.snapshot()).is_none());
-    e.handle(Command::ToggleShuffle);
-    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
-    e.handle(Command::Reset);
-    assert!(draft.reorder_for(&e.snapshot()).is_none());
-    e.handle(Command::StartRadio { track: track("a") });
-    e.handle(Command::AddToQueue { track: track("b") });
-    e.handle(Command::AddToQueue { track: track("c") });
-    assert!(!PinnedShuffleDraft::available(&e.snapshot()));
-}
-
-#[test]
-fn pinned_shuffle_requires_two_unlocked_upcoming_entries_and_valid_revision() {
-    let mut e = engine();
-    ordered(&mut e, &["a", "b", "c", "d"], Some(0));
-    let before = e.snapshot();
-    let mut draft = PinnedShuffleDraft::new(&before, 3).unwrap();
-    draft.toggle_pin(before.entries[1]);
-    draft.toggle_pin(before.entries[2]);
-    assert!(!draft.can_preview());
-    draft.make_preview();
-    assert!(draft.preview().is_none());
-    draft.toggle_pin(before.entries[2]);
-    draft.make_preview();
-    assert!(draft.preview().is_some());
-    e.handle(Command::Remove {
-        entry: before.entries[3],
-    });
-    assert!(draft.reorder_for(&e.snapshot()).is_none());
+    // Moved up, but not to the top: "b" still comes before it.
+    let mut entries = e.snapshot().entries;
+    let last = entries.pop().unwrap();
+    entries.insert(2, last);
+    e.handle(Command::Reorder { entries });
+    assert_eq!(e.after_placed(), Some(1));
+    e.handle(Command::PlayNext { track: track("z") });
+    assert_eq!(e.after_placed(), Some(2));
+    // Taken back down again, it is no longer kept.
+    let mut entries = e.snapshot().entries;
+    let z = entries.remove(1);
+    entries.push(z);
+    e.handle(Command::Reorder { entries });
+    assert_eq!(e.after_placed(), Some(1));
 }
 
 #[test]

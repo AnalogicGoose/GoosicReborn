@@ -99,16 +99,9 @@ pub struct PlayNext {
 }
 
 impl PlayNext {
-    /// Only a song after the next one can move. Repeat-one and sleep would not play it next,
-    /// a station or shuffle keeps its own order, and a detour owns the queue until it ends.
-    pub fn capture(queue: &Snapshot, entry: u64, detour_pending: bool) -> Option<Self> {
-        if detour_pending
-            || queue.shuffle
-            || queue.radio
-            || queue.radio_loading
-            || queue.sleep_at_end
-            || queue.repeat == RepeatMode::One
-        {
+    /// Only a song after the next one can move. Repeat-one and sleep would not play it next.
+    pub fn capture(queue: &Snapshot, entry: u64) -> Option<Self> {
+        if queue.sleep_at_end || queue.repeat == RepeatMode::One {
             return None;
         }
         let current = queue.current?;
@@ -129,8 +122,8 @@ impl PlayNext {
     }
 
     /// Whether the move still means what it did when it was offered.
-    pub fn still_valid(&self, queue: &Snapshot, detour_pending: bool) -> bool {
-        Self::capture(queue, self.entry, detour_pending).as_ref() == Some(self)
+    pub fn still_valid(&self, queue: &Snapshot) -> bool {
+        Self::capture(queue, self.entry).as_ref() == Some(self)
     }
 }
 
@@ -160,19 +153,19 @@ mod tests {
 
     #[test]
     fn only_a_song_after_the_next_one_can_move_to_play_next() {
-        let offered = PlayNext::capture(&queue(), 13, false).unwrap();
+        let offered = PlayNext::capture(&queue(), 13).unwrap();
         assert_eq!((offered.playing, offered.next), (11, 2));
         for entry in [10, 11, 12, 99] {
-            assert!(
-                PlayNext::capture(&queue(), entry, false).is_none(),
-                "{entry}"
-            );
+            assert!(PlayNext::capture(&queue(), entry).is_none(), "{entry}");
         }
-        assert!(PlayNext::capture(&queue(), 13, true).is_none());
-        let blocked: [fn(&mut Snapshot); 6] = [
-            |q| q.shuffle = true,
-            |q| q.radio = true,
-            |q| q.radio_loading = true,
+        // The listener's choice holds its place there too.
+        let kept: [fn(&mut Snapshot); 2] = [|q| q.shuffle = true, |q| q.radio = true];
+        for change in kept {
+            let mut changed = queue();
+            change(&mut changed);
+            assert!(PlayNext::capture(&changed, 13).is_some());
+        }
+        let blocked: [fn(&mut Snapshot); 3] = [
             |q| q.sleep_at_end = true,
             |q| q.repeat = RepeatMode::One,
             |q| q.current = None,
@@ -180,21 +173,20 @@ mod tests {
         for change in blocked {
             let mut changed = queue();
             change(&mut changed);
-            assert!(PlayNext::capture(&changed, 13, false).is_none());
+            assert!(PlayNext::capture(&changed, 13).is_none());
         }
     }
 
     #[test]
     fn a_changed_queue_withdraws_the_offered_move() {
-        let offered = PlayNext::capture(&queue(), 13, false).unwrap();
-        assert!(offered.still_valid(&queue(), false));
-        assert!(!offered.still_valid(&queue(), true));
+        let offered = PlayNext::capture(&queue(), 13).unwrap();
+        assert!(offered.still_valid(&queue()));
         let mut changed = queue();
         changed.revision += 1;
-        assert!(!offered.still_valid(&changed, false));
+        assert!(!offered.still_valid(&changed));
         let mut moved_on = queue();
         moved_on.current = Some(0);
-        assert!(!offered.still_valid(&moved_on, false));
+        assert!(!offered.still_valid(&moved_on));
     }
 
     #[test]

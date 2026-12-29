@@ -1990,6 +1990,13 @@ impl PlatformWindow for MacWindow {
                 NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 0.0001)
             };
             let _: () = msg_send![this.native_window, setBackgroundColor: &*background_color];
+            // GOOSIC-SPIKE: AppKit shades the whole frame of a clear pop-up, and the shade showed
+            // through it as a second panel round the menu. What the pop-up draws has its own.
+            let level: NSInteger = msg_send![this.native_window, level];
+            if level == NSPopUpWindowLevel {
+                let shaded = background_appearance != WindowBackgroundAppearance::Transparent;
+                let _: () = msg_send![this.native_window, setHasShadow: shaded.to_objc()];
+            }
             this.native_views.background = None;
 
             if background_appearance != WindowBackgroundAppearance::Blurred {

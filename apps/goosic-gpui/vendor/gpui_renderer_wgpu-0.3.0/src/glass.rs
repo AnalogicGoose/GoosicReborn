@@ -2,8 +2,8 @@
 //!
 //! SparkGlass v0.2.0 (MIT, github.com/AnalogicGoose/SparkGlass) ships its material as GLSL ES
 //! 1.00 fragment shaders for a host-owned GL context. Its calibration lives in those shaders, so
-//! they are used as shipped (`src/spark_glass/*.frag`, identical to the v0.2.0 tag except for the
-//! `u_detail` uniform and its two uses in `glass.frag`, and the taps of `blur.frag`, all marked)
+//! they are used as shipped (`src/spark_glass/*.frag`: `glass.frag` follows SparkGlass's own, which
+//! has since moved to GLSL 4.50, and the taps of `blur.frag` are this fork's, marked)
 //! and restated here, at load time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
 //! loose uniforms become one std140 block, each `sampler2D` becomes a texture plus a shared
 //! sampler, and `texture2D` becomes an explicit-LOD sample so it is valid in non-uniform control
@@ -468,6 +468,8 @@ struct Targets {
     scene: Target,
     /// The backdrop's blur at half, a quarter and an eighth of the frame.
     levels: [(Target, Target); 3],
+    /// The backdrop as softly as a panel shows its detail, at half the frame.
+    soft: Target,
     glow: Target,
     glow_tmp: Target,
     /// Stands for a stack mask with no glass in it.
@@ -494,6 +496,7 @@ impl Targets {
                     Target::new(d, "glass_blur_tmp", f, width / by, height / by),
                 )
             }),
+            soft: Target::new(d, "glass_soft", f, width / 2, height / 2),
             glow: Target::new(d, "glass_glow", f, gw, gh),
             glow_tmp: Target::new(d, "glass_glow_tmp", f, gw, gh),
             // A new texture is zeroed, which is an empty mask.
@@ -577,6 +580,8 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        softness,
+        tone,
         button: _,
         sidebar_page,
         opacity,
@@ -611,18 +616,21 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        softness,
         opacity,
         page[0],
         page[1],
         page[2],
     ];
     let flags = [glass.order, dark_tint.into(), sidebar_page.is_some().into()];
-    measures.map(f32::to_bits).into_iter().chain(flags).collect()
+    let measures = measures.into_iter().chain(tone.into_iter().flatten());
+    measures.map(f32::to_bits).chain(flags).collect()
 }
 
 /// Every glass of one group goes through the blur together, so they must want the same one.
 fn alike(a: &PaintGlass, b: &PaintGlass) -> bool {
     a.params.frost == b.params.frost
+        && a.params.softness == b.params.softness
         && a.params.sidebar_page.is_some() == b.params.sidebar_page.is_some()
 }
 
@@ -636,6 +644,11 @@ fn level(sigma_px: f32) -> usize {
     } else {
         0
     }
+}
+
+/// Whether a glass shows detail softer than the shader makes it by itself.
+fn shows_soft(params: &GlassParams) -> bool {
+    params.softness > 0. && params.detail > 0.
 }
 
 /// How far from a glass its blur takes in the frame.
@@ -699,9 +712,9 @@ impl GlassRenderer {
     /// Prepares for a frame with `glass_count` surfaces.
     pub(crate) fn begin_frame(&mut self, size: Size<DevicePixels>, glass_count: usize) {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
-        // At most ten a surface: two four-draw blurs (backdrop and mask, or a sidebar's near
-        // and glow), the glass and its mask.
-        let needed = (glass_count as u64 * 10).max(10);
+        // At most thirteen a surface: two four-draw blurs (backdrop and mask, or a sidebar's near
+        // and glow), the three draws of the soft copy, the glass and its mask.
+        let needed = (glass_count as u64 * 13).max(13);
         if needed > self.slots {
             self.slots = needed.next_power_of_two();
             self.uniforms = Self::uniform_buffer(&self.device, self.slots);
@@ -960,7 +973,7 @@ impl GlassRenderer {
             .collect();
         let params = shown.first()?.0.params;
         let sidebar = params.sidebar_page.is_some();
-        let reads = blur_reach(params.frost);
+        let reads = blur_reach(params.frost.max(params.softness));
         // A sidebar's glow is a blur of this blur, and reaches much further.
         let glow = if sidebar {
             3. * GLOW_SIGMA * params.frost / SIDEBAR_BLUR + 4. * GLOW_SHRINK as f32
@@ -1008,6 +1021,13 @@ impl GlassRenderer {
                 .map(|(glass, reach)| self.sidebar_draw(targets, glass, reach.painted, near_level))
                 .collect();
             return Some(Prepared { sidebar, draws });
+        }
+        if shows_soft(&params) {
+            let sigma = params.softness / 2.;
+            let reach = (3. * sigma + 2.) * 2.;
+            let scratch = &targets.levels[0].1;
+            self.shrink_into(encoder, &targets.scene, &targets.soft, 0., &regions, reach, 2.);
+            self.gauss(encoder, &targets.soft, scratch, sigma, &regions, 2.);
         }
 
         let stacked: Vec<_> = regions
@@ -1155,6 +1175,9 @@ impl GlassRenderer {
             .set("u_ambient_reflection", &[params.ambient_reflection])
             .set("u_interaction", &[params.interaction])
             .set("u_detail", &[params.detail])
+            .set("u_control_tone", &params.tone[0])
+            .set("u_panel_tone", &params.tone[1])
+            .set("u_tone_ends", &params.tone[2])
             .set("u_opacity", &[params.opacity])
             .set("u_merge", &[0.0]);
         let bytes = uniforms.bytes;
@@ -1164,7 +1187,12 @@ impl GlassRenderer {
             _ => &targets.no_mask,
         };
         let blurred = &targets.levels[level(params.frost)].0;
-        let textures = [&targets.scene.view, &blurred.view, &mask.view];
+        let soft = if shows_soft(&params) {
+            &targets.soft
+        } else {
+            &targets.scene
+        };
+        let textures = [&targets.scene.view, &blurred.view, &soft.view, &mask.view];
         Draw {
             bind_group: self.bind(&self.glass, at, &textures),
             scissors: vec![painted.scissor(1., (width, height))],

@@ -11,14 +11,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accessibility;
+mod announcements;
 mod appearance;
 mod artwork;
 mod artwork_attempt;
 mod backdrop;
+mod background_bar;
 mod backgrounds;
 mod bleed;
+mod carry;
 mod christmas;
 mod covers;
+mod desktop;
 mod dialog;
 mod discord;
 mod files;
@@ -31,7 +35,6 @@ mod graphics;
 mod hero;
 mod library_order;
 mod library_return;
-mod listening_room;
 mod logging;
 mod lyric_text;
 mod lyric_text_size;
@@ -67,8 +70,8 @@ mod tray;
 // The Mac has Sparkle.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
+mod veil;
 mod whats_new;
-mod workspace_layout;
 
 use goosic_gpui_kit::Theme;
 use gpui::App;
@@ -106,6 +109,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        announcements::follow(cx);
         power::start(cx, initial_power);
         graphics::install(initial_prefs.graphics.clone(), cx);
         accessibility::start(cx);

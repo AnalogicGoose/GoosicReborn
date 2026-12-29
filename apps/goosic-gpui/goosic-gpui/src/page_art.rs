@@ -14,6 +14,7 @@ use gpui::{div, prelude::*, px, rgb, AnyElement, App, Hsla, Pixels, Window};
 use crate::bleed::{Bleed, Cut};
 use crate::hero::visibility;
 use crate::page::Insets;
+use crate::veil::{veil, Sheet};
 
 /// A collection's colour until its cover gives it one. Neutral, since any colour could follow.
 const DEFAULT_TINT: u32 = 0x1c1c1e;
@@ -22,8 +23,6 @@ const SIDE: Pixels = px(280.);
 const STACKED_SIDE: Pixels = px(210.);
 /// Between the cover and the words beside it, which clear most of what the cover carries on as.
 pub const GAP: Pixels = px(56.);
-/// The same before the cover, and between it and what is below.
-const LEAD: Pixels = px(18.);
 const BELOW: Pixels = px(28.);
 /// The least room the words need to stand beside the cover.
 const WORDS: Pixels = px(280.);
@@ -54,6 +53,12 @@ pub struct Stand {
     kept: f32,
 }
 
+/// What is behind a page, and the same again over what has scrolled under the title bar.
+pub struct Backing {
+    pub layer: AnyElement,
+    pub veil: Option<AnyElement>,
+}
+
 /// The colours with the picture's place in them, and without.
 const WITH: usize = 0;
 const WITHOUT: usize = 1;
@@ -82,6 +87,7 @@ impl Stand {
             cover,
             continues,
             // Words can be anywhere, so nowhere keeps the picture's full brightness.
+            words_x: None,
             controls_y: f64::MIN,
             strength,
             seconds: 0.,
@@ -124,7 +130,7 @@ pub fn default_tint() -> Hsla {
 
 /// The cover's side, and whether the words go under it.
 pub fn cover_side(insets: Insets, width: Pixels) -> (Pixels, bool) {
-    let room = width - insets.left - insets.right - Space::S - Space::XL - LEAD;
+    let room = width - insets.left - insets.right - Space::XL;
     if room < SIDE + GAP + WORDS {
         (STACKED_SIDE, true)
     } else {
@@ -137,7 +143,6 @@ pub fn slot(side: Pixels, stacked: bool) -> gpui::Div {
     div()
         .size(side)
         .flex_none()
-        .ml(LEAD)
         .when(stacked, |slot| slot.mb(BELOW))
 }
 
@@ -183,15 +188,33 @@ fn page(
     bleed: &Bleed,
     stand: Stand,
     behind: &Behind,
-    picture: Option<gpui::Div>,
+    // What stands on the colours, and how strongly.
+    picture: Option<(f32, &dyn Fn() -> gpui::Div)>,
     window: &Window,
-) -> AnyElement {
+) -> Backing {
     let shade = if behind.theme.increase_contrast {
         0.5
     } else {
         0.2
     };
-    div()
+    let tint = || div().size_full().bg(behind.tint).into_any_element();
+    let colours = || stand.colours(bleed, px(0.), window).into_any_element();
+    let dark = || div().size_full().bg(gpui::black()).into_any_element();
+    let standing = || {
+        div()
+            .size_full()
+            .children(picture.map(|(_, picture)| picture()))
+            .into_any_element()
+    };
+    let mut sheets: Vec<Sheet> = vec![(1., &tint)];
+    if bleed.has_colours() {
+        sheets.extend([(1., &colours as _), (shade, &dark as _)]);
+    }
+    if let Some((shown, _)) = picture {
+        sheets.push((shown, &standing));
+    }
+    let veil = veil(behind.scrolled, window.viewport_size(), &sheets);
+    let layer = div()
         .absolute()
         .top_0()
         .left_0()
@@ -208,8 +231,9 @@ fn page(
                     .bg(gpui::black().opacity(shade)),
             )
         })
-        .children(picture)
-        .into_any_element()
+        .children(picture.map(|(shown, picture)| picture().opacity(shown)))
+        .into_any_element();
+    Backing { layer, veil }
 }
 
 /// The same colours over the glass of a column beside the page, `left` in the window. The glass
@@ -254,9 +278,9 @@ pub fn collection(
     behind: &Behind,
     window: &mut Window,
     cx: &mut App,
-) -> (AnyElement, Stand) {
+) -> (Backing, Stand) {
     let (side, _) = cover_side(insets, page_width);
-    let x = insets.left + Space::S + LEAD;
+    let x = insets.left;
     let y = Size::TITLE_BAR + Space::XL + Space::S;
     let cover = fitted((x, y), side, bleed.aspect());
     let stand = Stand::scrolled(behind.scrolled, y + side, window.viewport_size().height);
@@ -274,7 +298,7 @@ pub fn artist(
     behind: &Behind,
     window: &mut Window,
     cx: &mut App,
-) -> (AnyElement, Stand) {
+) -> (Backing, Stand) {
     let width = room.width;
     let mut cover = if bleed.cut() == Cut::Circle {
         // Under it is room for the name.
@@ -297,14 +321,14 @@ pub fn artist(
     // A banner's foot is as wide as the page, and carried far it would be stripes behind the songs.
     stand.make(bleed, cover, cover.height * 0.6, window, cx);
     let place = |length: f64| px(length as f32);
-    let picture = (shown > 0. && has_picture).then(|| {
+    let picture = || {
         div()
             .absolute()
             .left(place(cover.x))
             .top(place(cover.y))
-            .opacity(shown)
             .child(bleed.picture((place(cover.width), place(cover.height))))
-    });
+    };
+    let picture = (shown > 0. && has_picture).then_some((shown, &picture as _));
     (page(bleed, stand, behind, picture, window), stand)
 }
 
@@ -359,7 +383,7 @@ mod tests {
                 };
                 artist(&mut self.art, room, px(400.), &behind, window, cx)
             };
-            page
+            div().size_full().child(page.layer).children(page.veil)
         }
     }
 

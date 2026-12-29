@@ -4,6 +4,7 @@
 //! the only part that performs network I/O. Neither layer touches playback ownership; the
 //! catalog answers "what exists" and never "who may play".
 
+mod album;
 mod client;
 mod json;
 mod parse;
@@ -227,6 +228,46 @@ impl Catalog {
         Ok(page)
     }
 
+    /// The song `video_id` with the album it is on, as the page's only track, or no track when it
+    /// is on none. See [`album`](crate::album) for what is matched.
+    pub fn track_album(&self, video_id: &str) -> Result<CatalogPage, CatalogError> {
+        let response = self.client.radio(video_id)?;
+        let watched = album::watched(video_id, &response);
+        let mut page = CatalogPage {
+            id: format!("track-album:{video_id}"),
+            title: String::new(),
+            subtitle: String::new(),
+            shelves: Vec::new(),
+            tracks: Vec::new(),
+            thumbnail: None,
+            next_cursor: None,
+            truncated: false,
+            all_tracks_id: None,
+            artist: None,
+        };
+        let Some(album::Watched {
+            mut item,
+            official_video,
+        }) = watched
+        else {
+            return Ok(page);
+        };
+        if item.album_id.is_none() && official_video {
+            if let Some(query) = album::query(&item) {
+                let found = parse::search_page(&query, &self.client.search(&query, "songs")?);
+                let songs = found.shelves.iter().flat_map(|shelf| &shelf.items);
+                if let Some(song) = album::audio_version(&item, songs) {
+                    item.album.clone_from(&song.album);
+                    item.album_id.clone_from(&song.album_id);
+                }
+            }
+        }
+        if item.album_id.is_some() {
+            page.tracks.push(item);
+        }
+        Ok(page)
+    }
+
     pub fn artist(&self, browse_id: &str) -> Result<CatalogPage, CatalogError> {
         // Library Artists links to the account's saved tracks (MPLA + channel ID).
         // The anonymous endpoint and inherited track links need the public channel.
@@ -325,6 +366,57 @@ mod tests {
             "longBylineText": {"runs": [{"text": "Signal Fires"}]},
             "lengthText": {"runs": [{"text": "3:42"}]}
         }})
+    }
+
+    #[test]
+    fn a_videos_album_is_its_audio_versions() {
+        let linked = |text: &str, id: &str, page_type: &str| {
+            json!({"text": text, "navigationEndpoint": {"browseEndpoint": {
+                "browseId": id,
+                "browseEndpointContextSupportedConfigs": {
+                    "browseEndpointContextMusicConfig": {"pageType": page_type}
+                }
+            }}})
+        };
+        let artist = || linked("Night Windows", "UCnight", "MUSIC_PAGE_TYPE_ARTIST");
+        let watch = json!({"playlistPanelVideoRenderer": {
+            "videoId": "videoid",
+            "title": {"runs": [{"text": "Signal Fires (Official Video)"}]},
+            "longBylineText": {"runs": [artist()]},
+            "navigationEndpoint": {"watchEndpoint": {"watchEndpointMusicSupportedConfigs": {
+                "watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}
+            }}}
+        }});
+        let songs = json!({"musicShelfRenderer": {
+            "title": {"runs": [{"text": "Songs"}]},
+            "contents": [{"musicResponsiveListItemRenderer": {"flexColumns": [
+                flex(json!({"runs": [{
+                    "text": "Signal Fires",
+                    "navigationEndpoint": {"watchEndpoint": {"videoId": "audioid"}}
+                }]})),
+                flex(json!({"runs": [
+                    artist(),
+                    {"text": " • "},
+                    linked("First Light", "MPREb_first", "MUSIC_PAGE_TYPE_ALBUM")
+                ]}))
+            ]}}]
+        }});
+        let server = TestServer::start(vec![Reply::ok(watch), Reply::ok(songs)]);
+        let page = catalog(&server).track_album("videoid").unwrap();
+
+        assert_eq!(page.tracks[0].id, "videoid");
+        assert_eq!(page.tracks[0].album.as_deref(), Some("First Light"));
+        assert_eq!(page.tracks[0].album_id.as_deref(), Some("MPREb_first"));
+        assert_eq!(server.finish().len(), 2);
+    }
+
+    #[test]
+    fn a_fan_upload_is_on_no_album_and_none_is_searched_for() {
+        let server = TestServer::start(vec![Reply::ok(queue_row("videoid", "Lobby music"))]);
+        let page = catalog(&server).track_album("videoid").unwrap();
+
+        assert!(page.tracks.is_empty());
+        assert_eq!(server.finish().len(), 1);
     }
 
     #[test]

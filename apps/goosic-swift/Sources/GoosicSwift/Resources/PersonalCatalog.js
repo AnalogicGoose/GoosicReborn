@@ -184,6 +184,12 @@ const GoosicPersonalCatalog = (() => {
     return false;
   }
 
+  // YouTube Music lists a song it has disabled greyed out, and gives it a sentence saying why in
+  // the watch queue.
+  const readUnavailable = (raw) =>
+    raw.musicItemRendererDisplayPolicy === "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" ||
+    raw.unplayableText != null;
+
   const isDurationText = (text) => /^\d{1,2}:\d{2}(:\d{2})?$/.test(text);
 
   function pageTypeToKind(pageType) {
@@ -210,6 +216,17 @@ const GoosicPersonalCatalog = (() => {
       else if (browseId && pageType.includes("ALBUM")) { album = run.text ?? album; albumId = browseId; }
     }
     return { artists, album, albumId };
+  }
+
+  // The album in a row's or card's own menu, which "Go to album" opens. Cards and many rows
+  // link it there and nowhere in the byline.
+  function menuAlbum(raw) {
+    for (const item of raw?.menu?.menuRenderer?.items ?? []) {
+      const endpoint = item?.menuNavigationItemRenderer?.navigationEndpoint;
+      const browseId = browseOf(endpoint)?.browseId;
+      if (browseId && pageTypeOf(endpoint).includes("ALBUM")) return browseId;
+    }
+    return undefined;
   }
 
   function mapTwoRowItem(raw) {
@@ -250,7 +267,9 @@ const GoosicPersonalCatalog = (() => {
       playableVideoId = raw.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
         ?.playNavigationEndpoint?.watchEndpoint?.videoId;
     }
-    return { kind, id, title, subtitle, thumbnails, artists, album, albumId, explicit: readExplicit(raw), playableVideoId };
+    return { kind, id, title, subtitle, thumbnails, artists, album,
+      albumId: albumId ?? (kind === "song" || kind === "video" ? menuAlbum(raw) : undefined),
+      explicit: readExplicit(raw), unavailable: readUnavailable(raw), playableVideoId };
   }
 
   function mapResponsiveListItem(raw) {
@@ -300,7 +319,10 @@ const GoosicPersonalCatalog = (() => {
       artists.map((a) => a.name).join(", ") || readRuns(flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text);
     const explicit = readExplicit(raw);
 
-    if (videoId) return { kind: "song", id: videoId, title, subtitle, thumbnails, artists, album, albumId, duration, explicit };
+    if (videoId) {
+      return { kind: "song", id: videoId, title, subtitle, thumbnails, artists, album,
+        albumId: albumId ?? menuAlbum(raw), duration, explicit, unavailable: readUnavailable(raw) };
+    }
     if (navBrowseId) {
       const kind = pageTypeToKind(navPageType);
       if (!kind) return null;
@@ -531,6 +553,7 @@ const GoosicPersonalCatalog = (() => {
       thumbnail: largestUrl(item.thumbnails),
       videoId: playable ? item.id : (item.playableVideoId ?? null),
       explicit: !!item.explicit,
+      unavailable: !!item.unavailable,
     };
   }
 
@@ -724,6 +747,25 @@ const GoosicPersonalCatalog = (() => {
         header.thumbnail,
     );
 
+    // An album's rows leave out what its header already says: the album itself always, and the
+    // artist whenever every song is by the album's artist. A playlist's byline is its owner, so
+    // only an album's header speaks for its rows.
+    const isAlbum = browseId.startsWith("MPRE") && !isContinuation;
+    const albumArtists = isAlbum
+      ? bylineLinks([...(header.straplineTextOne?.runs ?? []), ...(header.subtitle?.runs ?? [])]).artists
+      : [];
+    const inherit = (wire) => {
+      if (!isAlbum) return;
+      if (!wire.artistId && albumArtists.length > 0) {
+        wire.artist ??= artistLine(albumArtists);
+        wire.artistId = artistChannel(albumArtists[0].id);
+      }
+      if (!wire.albumId && headerTitle) {
+        wire.album ??= headerTitle;
+        wire.albumId = browseId;
+      }
+    };
+
     const seen = new Set();
     const tracks = [];
     for (const row of rows) {
@@ -735,13 +777,19 @@ const GoosicPersonalCatalog = (() => {
       if (seen.has(key)) continue;
       seen.add(key);
       if (gpuiArtwork) wire.thumbnail = gpuiTrackArtwork(row, mapped, browseId, thumbnails, isContinuation);
+      inherit(wire);
       tracks.push({ ...wire, entryId });
     }
+
+    // The artist sits apart from the other facts, above the title; keep both.
+    const subtitle = isAlbum
+      ? [readRuns(header.subtitle), readRuns(header.straplineTextOne)].filter(Boolean).join(" • ")
+      : readRuns(header.subtitle) || readRuns(header.straplineTextOne) || "";
 
     return {
       id: `personal:${browseId}`,
       title: headerTitle || title,
-      subtitle: readRuns(header.subtitle) || readRuns(header.straplineTextOne) || "",
+      subtitle,
       shelves: [],
       tracks,
       thumbnail: largestUrl(thumbnails),
@@ -966,6 +1014,8 @@ const GoosicPersonalCatalog = (() => {
         ?.primaryRenderer?.playlistPanelVideoRenderer;
       if (!row || !/^[A-Za-z0-9_-]{11}$/.test(row.videoId ?? "") || seen.has(row.videoId)) continue;
       seen.add(row.videoId);
+      // A recommendation is there to be played, so one that cannot be has no place here.
+      if (readUnavailable(row)) continue;
       const links = bylineLinks(row.longBylineText?.runs ?? row.shortBylineText?.runs);
       // A byline with no artist link still names the artist, which the row keeps without an id.
       const artists = links.artists.length > 0
@@ -996,5 +1046,15 @@ const GoosicPersonalCatalog = (() => {
     return JSON.stringify(parseRadio(await innertubePost("next", body), seedVideoId));
   }
 
-  return { browse, mutate, radio, parseRadio };
+  // What the page and its guide say about Premium, unjudged: the host's rule decides. `null`
+  // is "did not say". The upgrade entry counts as absent only in a guide that loaded.
+  async function membership() {
+    const flag = cfg("IS_SUBSCRIBER");
+    const guide = JSON.stringify(await innertubePost("guide", {}));
+    const upsell = guide.includes('"browseId":"SPunlimited"') ? true
+      : guide.includes('"browseId":"FEmusic_library_landing"') ? false : null;
+    return JSON.stringify({ subscriber: typeof flag === "boolean" ? flag : null, upsell });
+  }
+
+  return { browse, mutate, radio, parseRadio, membership };
 })();

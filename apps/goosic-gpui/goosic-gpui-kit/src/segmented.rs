@@ -6,8 +6,8 @@ use gpui::{div, prelude::*, App, ElementId, Role, SharedString, Toggled, Window}
 
 use crate::components::{focus_ring, focus_state};
 use crate::glass::glass_surface;
-use crate::motion::{hover_fill, Marker, MarkerStyle};
-use crate::tokens::{Glass, Radius, Size, Space, TextRole, Theme};
+use crate::motion::{blend, follow, hover_fill, Marker, MarkerStyle};
+use crate::tokens::{Glass, Motion, Radius, Size, Space, TextRole, Theme};
 
 /// The index a Left or Right key moves to, or `None` at an end (the selection does not wrap).
 pub fn step_selection(selected: usize, count: usize, key: &str) -> Option<usize> {
@@ -92,7 +92,7 @@ impl RenderOnce for Segmented {
             .p(Space::XS)
             .rounded_full()
             .child(glass_surface(Glass::Segmented, &theme))
-            .child(marker.track((id.clone(), "marker"), lifted))
+            .child(marker.slide((id.clone(), "marker"), lifted))
             .when(ring, |capsule| {
                 capsule.child(focus_ring(&theme, Radius::PLAYER))
             });
@@ -101,6 +101,14 @@ impl RenderOnce for Segmented {
             let is_selected = i == selected;
             let style = theme.text(TextRole::Control);
             let segment_id = ElementId::NamedInteger(format!("{id}").into(), i as u64);
+            // The words brighten as the lift reaches them, not the moment they are pressed.
+            let lit = follow(
+                (segment_id.clone(), "lit"),
+                if is_selected { 1. } else { 0. },
+                Motion::Segment,
+                window,
+                cx,
+            );
             let mut segment = div()
                 .id(segment_id.clone())
                 .relative()
@@ -126,11 +134,11 @@ impl RenderOnce for Segmented {
                 .text_size(style.size)
                 .line_height(style.line_height)
                 .font_weight(style.weight)
-                .text_color(if is_selected {
-                    theme.colors.text_primary
-                } else {
-                    theme.colors.text_secondary
-                });
+                .text_color(blend(
+                    theme.colors.text_secondary,
+                    theme.colors.text_primary,
+                    lit,
+                ));
             segment = if is_selected {
                 segment.child(marker.here())
             } else {

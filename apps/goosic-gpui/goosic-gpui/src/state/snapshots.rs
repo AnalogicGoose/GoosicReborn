@@ -20,6 +20,10 @@ pub(super) enum Reply {
     /// A change of account, answered or refused.
     AccountChanged(Option<AccountsSnapshot>),
     Lyrics(u64, LyricsAnswer),
+    /// The album of the song with this video id; no page when it could not be asked.
+    Album(String, Option<CatalogPage>),
+    /// The songs Quick Search asked for.
+    Quick(u64, Option<CatalogPage>),
     /// An artist's public page, read for the pictures at its head.
     Portrait(String, super::library::PortraitTicket, Option<CatalogPage>),
 }
@@ -71,6 +75,8 @@ impl ShellState {
                 self.finish_page(ticket, page);
             }
             Reply::Radio(request, page) => self.radio_answered(request, page),
+            Reply::Album(video_id, page) => self.album_answered(video_id, page),
+            Reply::Quick(ticket, page) => self.quick_answered(ticket, page),
             Reply::Accounts(ticket, answer) if self.accounts_read == Some(ticket) => {
                 self.accounts_read = None;
                 match answer {
@@ -246,6 +252,7 @@ mod tests {
             duration: "3:00".into(),
             video_id: video_id.into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }
