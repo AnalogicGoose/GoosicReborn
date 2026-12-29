@@ -151,6 +151,27 @@ fn clean_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_renderer_wgpu::{recovery_backends, wgpu, WgpuBackend};
+
+    #[test]
+    fn a_lost_device_on_windows_is_rebuilt_without_opengl() {
+        let native = |backend| Some(WgpuBackend::Native(backend));
+        for lost in [
+            None,
+            native(wgpu::Backend::Dx12),
+            native(wgpu::Backend::Vulkan),
+        ] {
+            let backends = recovery_backends(lost, true);
+            assert!(!backends.contains(wgpu::Backends::GL), "{lost:?}");
+            assert!(backends.contains(wgpu::Backends::DX12), "{lost:?}");
+            assert!(backends.contains(wgpu::Backends::VULKAN), "{lost:?}");
+            assert!(recovery_backends(lost, false).contains(wgpu::Backends::GL));
+        }
+        assert!(
+            recovery_backends(native(wgpu::Backend::Gl), true).contains(wgpu::Backends::GL),
+            "a window that drew with OpenGL has nothing else"
+        );
+    }
 
     #[test]
     fn short_labels_trim_noise_and_keep_identity() {

@@ -2617,7 +2617,7 @@ impl WgpuRenderer {
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
+            let lost_backend = gpu_context.borrow_mut().take().map(|ctx| ctx.backend());
 
             // Wait briefly for the GPU driver to stabilize, then try to
             // recreate the context without software renderers. If this fails
@@ -2625,7 +2625,9 @@ impl WgpuRenderer {
             // may need more time to come back (e.g. after suspend/resume).
             std::thread::sleep(std::time::Duration::from_millis(350));
 
-            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
+            // GOOSIC-SPIKE: without OpenGL on Windows, whose start panics on a reset driver.
+            let instance =
+                WgpuContext::recovery_instance(Some(Box::new(window.clone())), lost_backend);
             let surface = create_surface_for(&instance, window_handle.as_raw(), &config)?;
             let new_context = WgpuContext::new_rejecting_software(
                 instance,
