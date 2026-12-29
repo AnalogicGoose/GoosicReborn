@@ -236,6 +236,12 @@ job, and it only removes branches whose commits already live in an integration b
   [docs/RELEASING.md](docs/RELEASING.md#codex-reviews-the-release).
 - **Commit messages** state what changed and why it had to change, in the imperative. No
   co-authorship, attribution, or session trailers.
+- **Never make up who a commit is from.** Commit with the name and email already configured in
+  the clone: no `--author`, no `git config user.*`, no `GIT_AUTHOR_*` or `GIT_COMMITTER_*`. This
+  holds for release freezes too. If nothing is configured, ask. GitHub credits a commit to
+  whoever owns its address, and the 0.5.0-beta.5 freeze, signed with the invented
+  `noreply@users.noreply.github.com`, made a stranger a contributor. CI refuses such addresses
+  (`tools/check-commit-identity.py`).
 - **Release notes read like an Apple product page.** This applies to `docs/RELEASE_<version>.md`
   and the GitHub release built from it, not to commits. Open with the version as a headline and
   a one-line tagline that sums up the release. Give each change its own section: a short
