@@ -19,6 +19,10 @@ use crate::tokens::{Size, Space, Theme};
 /// Height of a vertical fade, and width of a horizontal one.
 pub const VERTICAL_FADE: Pixels = px(24.);
 pub const HORIZONTAL_FADE: Pixels = px(32.);
+/// How far down the title bar what has scrolled under it stays hidden, before it fades in over the
+/// rest. The window's buttons and the shell's own stand above this, and no words may run through
+/// them.
+pub const TITLE_FADE_FROM: Pixels = px(36.);
 
 /// Which edges have content hidden beyond them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +103,7 @@ impl ScrollView {
     }
 
     /// The page of the window: it runs up under the title bar, where whatever has scrolled there
-    /// fades out over the bar's height, and it runs off the bottom edge without a fade.
+    /// fades out before it reaches the buttons there, and it runs off the bottom edge without a fade.
     pub fn under_title_bar(mut self) -> Self {
         self.under_title_bar = true;
         self
@@ -133,7 +137,8 @@ impl RenderOnce for ScrollView {
         };
         let background = theme.colors.background;
         let clear = background.opacity(0.);
-        let show = self.fade_edges && !theme.increase_contrast;
+        // Under the title bar it is not decoration: it keeps the words off the buttons.
+        let show = self.fade_edges && (self.under_title_bar || !theme.increase_contrast);
         let offset: Point<Pixels> = handle.offset();
         let max = handle.max_offset();
 
@@ -194,16 +199,16 @@ impl RenderOnce for ScrollView {
                 }
             } else {
                 let f = fades_for(f32::from(offset.y), f32::from(max.y));
-                let fade = if self.under_title_bar {
-                    Size::TITLE_BAR
+                let (fade, from) = if self.under_title_bar {
+                    (Size::TITLE_BAR, TITLE_FADE_FROM / Size::TITLE_BAR)
                 } else {
-                    VERTICAL_FADE
+                    (VERTICAL_FADE, 0.)
                 };
                 if f.start {
                     root = root.child(div().absolute().left_0().right_0().top_0().h(fade).bg(
                         linear_gradient(
                             180.,
-                            linear_color_stop(background, 0.),
+                            linear_color_stop(background, from),
                             linear_color_stop(clear, 1.),
                         ),
                     ));

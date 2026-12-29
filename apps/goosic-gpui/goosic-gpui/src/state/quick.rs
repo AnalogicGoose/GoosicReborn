@@ -42,14 +42,17 @@ pub(super) fn remember(heard: &mut Vec<Track>, track: &Track) {
 impl ShellState {
     /// What was played last, the newest first. After a restart it is what the queue came back with.
     pub fn last_played(&self) -> Vec<Track> {
+        let hidden = self.settings.as_ref().is_some_and(|s| s.hide_explicit);
         let mut played = self.heard.clone();
+        played.retain(|track| !(hidden && track.explicit));
         let queue = self.queue_controls();
         let before = queue.current.map_or(0, |at| at + 1);
         for (_, track, _) in (0..before).rev().filter_map(|at| self.queue_row(at)) {
             if played.len() >= LAST_PLAYED {
                 break;
             }
-            if !played.iter().any(|one| one.video_id == track.video_id) {
+            let shown = !(hidden && track.explicit);
+            if shown && !played.iter().any(|one| one.video_id == track.video_id) {
                 played.push(track.clone());
             }
         }
@@ -248,6 +251,13 @@ mod tests {
             played.map(|track| track.video_id).collect()
         };
         assert_eq!(played(&state), ["a", "b"]);
+        let mut explicit = song("c");
+        explicit.explicit = true;
+        state.play_from_shelf(explicit);
+        state.settings = Some(crate::state::settings_hiding_explicit(true));
+        assert_eq!(played(&state), ["a", "b"], "neither heard nor queued");
+        state.settings = Some(crate::state::settings_hiding_explicit(false));
+        assert_eq!(played(&state), ["c", "a", "b"]);
         state.dispatch(goosic_shell_support::queue_engine::Command::Reset, vec![]);
         assert!(played(&state).is_empty());
     }

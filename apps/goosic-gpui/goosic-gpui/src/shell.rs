@@ -1618,7 +1618,7 @@ impl Shell {
         }
         let art_tint = self.art_tint(cx);
         let is_artist = art_tint.is_some() && matches!(asked, Some(EntityReference::Artist(_)));
-        let (mut art_theme, mut art_layer, mut art_stand) = (None, None, None);
+        let (mut art_theme, mut art_layer, mut art_veil, mut art_stand) = (None, None, None, None);
         if let Some(tint) = art_tint {
             let theme = page_theme(&theme, tint);
             let behind = Behind {
@@ -1627,7 +1627,7 @@ impl Shell {
                 theme: &theme,
             };
             let art = &mut self.art;
-            let (layer, stand) = if is_artist {
+            let (backing, stand) = if is_artist {
                 let room = Room {
                     left: hero_left,
                     width: hero_width,
@@ -1636,7 +1636,8 @@ impl Shell {
             } else {
                 page_art::collection(art, insets, width, &behind, window, cx)
             };
-            (art_layer, art_stand) = (Some(layer), Some((stand, tint)));
+            (art_layer, art_veil) = (Some(backing.layer), backing.veil);
+            art_stand = Some((stand, tint));
             art_theme = Some(theme);
         }
         let over_art = art_layer.is_some();
@@ -2012,7 +2013,8 @@ impl Shell {
                 top,
                 goosic_gpui_kit::scroll::player_bottom_inset(self.placement.available()),
             );
-        // The song's artwork behind the page has no one colour the edge could fade to.
+        // The song's artwork behind the page has no one colour the edge could fade to, so what
+        // scrolls under the title bar goes behind the artwork, drawn again there.
         let art_behind = (!over_art)
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
@@ -2023,6 +2025,17 @@ impl Shell {
                 }
             })
             .flatten();
+        let veil = if over_art {
+            art_veil
+        } else if custom_browsing {
+            let size = window.viewport_size();
+            self.backgrounds.read(cx).veil(scrolled, size, cx)
+        } else {
+            let page = theme.colors.background;
+            let tint = page.opacity(backdrop::tint(theme.dark));
+            self.backdrop
+                .veil(scrolled, window.viewport_size(), page, tint)
+        };
         scroller = if over_art || art_behind.is_some() {
             scroller.fade_edges(false)
         } else {
@@ -2111,7 +2124,8 @@ impl Shell {
                             .children(sections),
                     ),
                 ),
-            ));
+            ))
+            .children(veil);
 
         let available = self.placement.available();
         let adjusting = self.backgrounds.read(cx).adjusting().then(|| {
@@ -2929,6 +2943,56 @@ mod tests {
             assert!(view.adjusting() && view.has_photo());
             assert!(view.error().is_some());
         });
+    }
+
+    /// Words ran through the button that expands the sidebar: over artwork nothing faded.
+    #[gpui::test]
+    fn what_scrolls_under_the_title_bar_goes_behind_the_artwork(cx: &mut TestAppContext) {
+        let (client, _, mode) = crate::artwork::synthetic_artwork_client();
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let (shell, cx) = open(cx);
+        cx.update(|_, cx| {
+            cx.set_http_client(client);
+            cx.global_mut::<Theme>().reduce_motion = true;
+        });
+        cx.simulate_resize(gpui::size(px(740.), px(820.)));
+        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        state.update(cx, |state, cx| {
+            state.route = Route::Settings.raw_value().into();
+            cx.notify();
+        });
+        player.update(cx, |player, cx| {
+            player.song = Some(Track {
+                id: "one".into(),
+                video_id: "one".into(),
+                title: "One".into(),
+                subtitle: String::new(),
+                artist: String::new(),
+                artist_id: None,
+                album: String::new(),
+                album_id: None,
+                duration: String::new(),
+                explicit: false,
+                unavailable: false,
+                is_video: false,
+                thumbnail: Some("https://lh3.googleusercontent.com/synthetic=s226".into()),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let to = |scrolled: f32, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.scroll.set_offset(gpui::point(px(0.), px(-scrolled)));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("title-veil")
+        };
+        assert!(to(0., cx).is_none());
+        let veil = to(140., cx).expect("the artwork over what has scrolled");
+        assert_eq!(veil.origin, gpui::point(px(0.), px(0.)));
+        assert_eq!(veil.size, gpui::size(px(740.), Size::TITLE_BAR));
+        assert!(to(0., cx).is_none());
     }
 
     #[gpui::test]

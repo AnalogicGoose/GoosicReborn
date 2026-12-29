@@ -61,6 +61,24 @@ impl PhotoFraming {
             .child(whole().bg(gpui::black().opacity(dim)))
             .into_any_element()
     }
+
+    /// The same as [`Self::layer`], again over what has scrolled under the title bar.
+    fn veil(
+        self,
+        image: Arc<RenderImage>,
+        dim: f32,
+        scrolled: gpui::Pixels,
+        size: gpui::Size<gpui::Pixels>,
+    ) -> Option<AnyElement> {
+        let black = || div().size_full().bg(gpui::black()).into_any_element();
+        let photo = || {
+            img(image.clone())
+                .size_full()
+                .object_fit(self.object_fit())
+                .into_any_element()
+        };
+        crate::veil::veil(scrolled, size, &[(1., &black), (1., &photo), (dim, &black)])
+    }
 }
 
 type PhotoResult<T> = Result<T, &'static str>;
@@ -686,6 +704,17 @@ impl Backgrounds {
         let image = self.photo.as_ref()?.image.clone();
         let framing = crate::preferences::Preferences::get(cx).photo_framing;
         Some(framing.layer(image, self.dim(cx)))
+    }
+
+    pub fn veil(
+        &self,
+        scrolled: gpui::Pixels,
+        size: gpui::Size<gpui::Pixels>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let image = self.photo.as_ref()?.image.clone();
+        let framing = crate::preferences::Preferences::get(cx).photo_framing;
+        framing.veil(image, self.dim(cx), scrolled, size)
     }
 
     /// A photo of one colour, kept nowhere.

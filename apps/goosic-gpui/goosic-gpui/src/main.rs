@@ -70,6 +70,7 @@ mod tray;
 // The Mac has Sparkle.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod updater;
+mod veil;
 mod whats_new;
 
 use goosic_gpui_kit::Theme;

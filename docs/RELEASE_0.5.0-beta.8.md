@@ -47,7 +47,7 @@ Make it small for a card, taller for the large cover, or wide for the cover with
 
 Closer to Apple's, on every system.
 
-Goosic draws its own glass on Windows, Linux and Macs before macOS 26. It now follows Apple's more closely at every setting of the Liquid Glass slider: it bends what lies beneath it, keeps softened detail, and has finer edges. On Windows, the mini player's More menu is made of it too. On macOS 26 and later, the glass is Apple's own, now in that menu as well. The second panel that showed around the menu is gone.
+Goosic draws its own glass on Windows, Linux and Macs before macOS 26. It now follows Apple's more closely at every setting of the Liquid Glass slider: it bends what lies beneath it, keeps softened detail, and has finer edges. On Windows, the mini player's More menu is made of it too, and follows what moves behind it. For that, Goosic looks at the screen under the menu while it is open; the pictures stay in memory and go when it closes. On macOS 26 and later, the glass is Apple's own, now in that menu as well. The second panel that showed around the menu is gone.
 
 ## Pin by dragging
 
@@ -75,6 +75,7 @@ When Windows restarts the graphics driver, Goosic now rebuilds its picture inste
 - The Library keeps your sort order, and its tabs no longer blink.
 - The full player's cover sits evenly in its colors, and the player opens as you left it.
 - Lyrics size is an **Aa** button in the lyrics. The Taste Card is made from Liked Music or History.
+- Page headings fade out under the title bar instead of running through the sidebar button.
 - Lyrics wait while an advertisement plays, and start with the song.
 - Quit has moved from the account menu to Settings, away from accidental presses.
 - Goosic can show short announcements, which you can turn off in Settings.
@@ -84,11 +85,9 @@ When Windows restarts the graphics driver, Goosic now rebuilds its picture inste
 
 Automated tests pass on macOS, Windows and Linux, but most of this has not been used by hand. Dragging pins, sorting the Library and the Premium badge need a try with a signed-in account. This is also the first Mac version built with Xcode 27, so signing in and playing a song on a Mac matter most. If you go back to an earlier beta, it cannot read your Listen Later list, and some settings return to their defaults.
 
-On Windows, the glass of the mini player's More menu shows the screen as it was when the menu opened, so it does not follow what moves behind it. It has not been tried on a second display or at another display scale.
+On Windows, the live glass of the mini player's More menu has been seen working on one PC. It has not been tried on a second display, with HDR or at another display scale. The rest of the new glass was compared with Apple's on a Mac, and nobody has looked at it closely on a Windows or Linux desktop yet.
 
-The new glass was compared with Apple's on a Mac. Nobody has looked at it on a real Windows or Linux desktop yet.
-
-An automated test on Windows takes the graphics device away from Goosic and has it start again, but nobody has put it through a real graphics driver restart. Passkeys do not work in Google sign-in on a Mac. The lyrics fix for advertisements is covered by a test but has not been seen with a real one. Editing playlist descriptions is still unavailable, and Windows and Linux offer only the web player's system media controls.
+An automated test on Windows takes the graphics device away from Goosic and has it start again. It also passes on a PC with a real graphics card, but nobody has put Goosic through a real graphics driver restart. Passkeys do not work in Google sign-in on a Mac. The lyrics fix for advertisements is covered by a test but has not been seen with a real one. Editing playlist descriptions is still unavailable, and Windows and Linux offer only the web player's system media controls.
 
 ## Install the beta
 
