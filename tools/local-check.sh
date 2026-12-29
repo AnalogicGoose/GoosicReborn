@@ -103,8 +103,14 @@ run() {
     nice -n 10 "$@"
 }
 
-started=$(date +%s)
+# GitHub always takes the newest stable Rust. 1.100 is the oldest known to build the GPUI shell;
+# 1.97 stops minutes in, inside a dependency, with an error that says nothing about its age.
+rust=$(rustc --version | sed 's/^rustc 1\.\([0-9]*\).*/\1/')
 rustc --version
+[ "$rust" -ge 100 ] 2>/dev/null \
+    || { echo "Rust 1.100 or newer is needed: rustup update stable" >&2; exit 1; }
+
+started=$(date +%s)
 run cargo test --workspace
 run cargo build -p goosic-service
 (
