@@ -535,6 +535,8 @@ pub enum Motion {
     Drop,
     /// That circle opens into its menu, and closes.
     Morph,
+    /// The menu falls back into its place after it.
+    MorphSettle,
     /// A light runs along the rim of its glass.
     Glint,
 }
@@ -547,7 +549,7 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 23] = [
+    pub const ALL: [Motion; 24] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -570,6 +572,7 @@ impl Motion {
         Self::Settle,
         Self::Drop,
         Self::Morph,
+        Self::MorphSettle,
         Self::Glint,
     ];
 
@@ -596,8 +599,10 @@ impl Motion {
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
             Self::Drop => (880, Curve::Spring(0.3)),
-            // Apple: a bounce shows from 0.3 and is too much for a control past 0.4.
-            Self::Morph => (700, Curve::Spring(0.38)),
+            // Both fitted to iOS's own menu opening out of its button, frame by frame. What the
+            // first is ahead of the second by is the bounce.
+            Self::Morph => (340, Curve::Spring(0.2)),
+            Self::MorphSettle => (440, Curve::Spring(0.2)),
             Self::Glint => (900, Curve::EaseInOut),
         }
     }

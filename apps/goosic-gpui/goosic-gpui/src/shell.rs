@@ -2246,6 +2246,13 @@ impl Shell {
         let opened = *self.way_back_open.read(cx);
         let up = |on: bool| if on { 1. } else { 0. };
         let open = follow("way-back-opens", up(opened), Motion::Morph, window, cx);
+        let settled = follow(
+            "way-back-settles",
+            up(opened),
+            Motion::MorphSettle,
+            window,
+            cx,
+        );
         // Left open, it is a circle again before it goes.
         let shown = up(waits || open > 0.15);
         let shown = follow("way-back-comes", shown, Motion::Drop, window, cx);
@@ -2291,7 +2298,7 @@ impl Shell {
                     });
                 }),
             )
-            .at(shown, open)
+            .at(shown, open, settled)
             .opened(opened)
             .within(available)
             .clears(if beside {

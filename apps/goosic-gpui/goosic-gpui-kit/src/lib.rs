@@ -33,6 +33,7 @@ pub mod decor;
 mod glass;
 pub mod icons;
 pub mod keys;
+pub mod lens;
 pub mod motion;
 pub mod overlay;
 mod return_menu;

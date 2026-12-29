@@ -191,6 +191,12 @@ pub fn glass_surface_joined(surface: Glass, join: &GlassJoin, theme: &Theme) -> 
     glass_with(surface, None, Some(join.clone()), theme)
 }
 
+/// 0 where the ends are round, and 1 from corners half as large on.
+fn squareness(size: Size<Pixels>, corner: Pixels) -> f32 {
+    let round = f32::from(size.width.min(size.height)) / 2.;
+    ((1. - f32::from(corner) / round.max(f32::EPSILON)) / 0.45).clamp(0., 1.)
+}
+
 /// The tint a surface is where the desktop shows through the window.
 fn paint_plain(bounds: Bounds<Pixels>, round: Pixels, fill: Hsla, rim: Hsla, window: &mut Window) {
     let corners = Corners::all(round);
@@ -262,8 +268,9 @@ fn glass_with(
             let drop = drop.map(|(shape, corner_radius, melt)| GlassDrop {
                 shape,
                 corner_radius,
-                // A circle's corners are plain arcs, and a card's are not.
-                smoothing: glass_params(surface, &look, shape.size, scale).0.smoothing,
+                // A round end is a plain arc, and a card's corners are not: they would square it off.
+                smoothing: glass_params(surface, &look, shape.size, scale).0.smoothing
+                    * squareness(shape.size, corner_radius),
                 melt,
             });
             let radius = corner.unwrap_or(radius).max(px(0.5));
