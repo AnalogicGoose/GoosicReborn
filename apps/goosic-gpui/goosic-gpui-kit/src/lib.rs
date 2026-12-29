@@ -55,7 +55,6 @@ pub use overlay::{hush_tooltips, tooltip, Menu, MenuItem, Popover, Toast};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;
 pub use sight::Sight;
-pub use spark_glass::GlassPreset;
 pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;
 pub use timeline::Timeline;

@@ -2547,6 +2547,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "uuid",
+ "windows 0.62.2",
  "winresource",
  "zbus 5.19.0",
 ]
@@ -2564,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-protocol"
-version = "0.5.0"
+version = "0.5.0-beta.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -2572,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "goosic-shell-support"
-version = "0.5.0"
+version = "0.5.0-beta.7"
 dependencies = [
  "ed25519-dalek",
  "goosic-protocol",
@@ -6218,8 +6219,8 @@ dependencies = [
 
 [[package]]
 name = "spark_glass"
-version = "0.5.0"
-source = "git+https://github.com/AnalogicGoose/SparkGlass?rev=5520f73ea37c684a670e71aba0c85067015c34d8#5520f73ea37c684a670e71aba0c85067015c34d8"
+version = "0.6.0"
+source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=latest#5639c141b88979b5e1a4d0685a8bff064adcd5d4"
 dependencies = [
  "glam",
  "windows 0.101.0",

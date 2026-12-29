@@ -12,8 +12,6 @@
 
 use gpui::{px, rgb, rgba, FontWeight, Global, Hsla, Pixels};
 
-use spark_glass::GlassPreset;
-
 /// The theme every component reads, set once with `cx.set_global` and replaced when the system
 /// appearance or an accessibility setting changes.
 #[derive(Clone, Debug)]
@@ -442,21 +440,22 @@ pub enum Glass {
 }
 
 impl Glass {
-    pub fn preset(self) -> GlassPreset {
+    /// The SparkGlass surface this is.
+    pub fn material(self) -> spark_glass::Glass {
         match self {
-            Self::Sidebar => GlassPreset::Sidebar,
-            Self::SidebarOverlay => GlassPreset::SidebarOverlay,
-            Self::Rail => GlassPreset::Capsule,
-            Self::SidePanel => GlassPreset::SidePanel,
-            Self::PlayerPill => GlassPreset::PlayerPill,
-            Self::PlayerStacked => GlassPreset::PlayerStacked,
-            Self::Search => GlassPreset::SearchPill,
-            Self::Segmented => GlassPreset::SegmentedPill,
-            Self::Capsule => GlassPreset::Capsule,
-            Self::Control => GlassPreset::Circle,
-            Self::ClearCapsule => GlassPreset::ClearCapsule,
-            Self::ClearCircle => GlassPreset::ClearCircle,
-            Self::Card => GlassPreset::Card,
+            Self::Sidebar => spark_glass::Glass::Sidebar,
+            Self::SidebarOverlay => spark_glass::Glass::SidebarOverlay,
+            Self::Rail => spark_glass::Glass::Capsule,
+            Self::SidePanel => spark_glass::Glass::SidePanel,
+            Self::PlayerPill => spark_glass::Glass::PlayerPill,
+            Self::PlayerStacked => spark_glass::Glass::PlayerStacked,
+            Self::Search => spark_glass::Glass::Search,
+            Self::Segmented => spark_glass::Glass::Segmented,
+            Self::Capsule => spark_glass::Glass::Capsule,
+            Self::Control => spark_glass::Glass::Control,
+            Self::ClearCapsule => spark_glass::Glass::ClearCapsule,
+            Self::ClearCircle => spark_glass::Glass::ClearCircle,
+            Self::Card => spark_glass::Glass::Card,
         }
     }
 
@@ -687,7 +686,7 @@ mod tests {
             ClearCircle,
             Card,
         ] {
-            let _ = glass.preset();
+            let _ = glass.material();
         }
     }
 }
