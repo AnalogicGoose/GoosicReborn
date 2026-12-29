@@ -978,16 +978,36 @@ pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::
     picture(art, (size, size), radius, theme)
 }
 
+/// What stands for a person: a picture, or an icon for somebody without one, such as the guest.
+#[derive(Clone)]
+pub enum Face {
+    Picture(Artwork),
+    Icon(Glyph),
+}
+
+impl Face {
+    pub(crate) fn draw(self, name: &str, size: Pixels, theme: &Theme) -> gpui::AnyElement {
+        match self {
+            Self::Picture(art) => portrait(art, name, size, theme),
+            Self::Icon(glyph) => div()
+                .size(size)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.colors.fill_strong)
+                .child(draw_glyph(glyph, size * 0.5, theme.colors.text_primary))
+                .into_any_element(),
+        }
+    }
+}
+
 /// Someone's round picture, or the initial of their name until there is one.
-pub fn portrait(art: Artwork, name: &str, size: Pixels, theme: &Theme) -> gpui::AnyElement {
+fn portrait(art: Artwork, name: &str, size: Pixels, theme: &Theme) -> gpui::AnyElement {
     if !matches!(art, Artwork::Empty) {
         return artwork(art, size, true, theme);
     }
-    let role = if size < Size::AVATAR {
-        TextRole::CardSubtitle
-    } else {
-        TextRole::PlayerTitle
-    };
     div()
         .size(size)
         .flex_none()
@@ -997,8 +1017,10 @@ pub fn portrait(art: Artwork, name: &str, size: Pixels, theme: &Theme) -> gpui::
         .rounded_full()
         .bg(theme.colors.text_secondary.opacity(0.3))
         .child(
-            text(role, theme)
-                .text_color(theme.colors.text_primary)
+            text(TextRole::PlayerTitle, theme)
+                .when(size > Size::AVATAR, |initial| {
+                    initial.text_size(size * 0.38).line_height(size * 0.5)
+                })
                 .child(
                     name.chars()
                         .next()
@@ -1994,6 +2016,131 @@ impl RenderOnce for ListRow {
     }
 }
 
+/// One of the people to choose from: a large round picture over a name and a line about them.
+#[derive(IntoElement)]
+pub struct Person {
+    id: ElementId,
+    name: SharedString,
+    detail: SharedString,
+    face: Face,
+    current: bool,
+    disabled: bool,
+    on_click: Option<OnClick>,
+}
+
+impl Person {
+    /// How large the picture is drawn, for the size to ask for.
+    pub const PICTURE: Pixels = px(88.);
+    const WIDTH: Pixels = px(116.);
+
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, face: Face) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            detail: SharedString::default(),
+            face,
+            current: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    /// Rings the picture of the one in use.
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Person {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<Theme>().clone();
+        let (focus, ring) = focus_state(&self.id, window, cx);
+        let id = self.id.clone();
+        let name = self.name.clone();
+        let gap = px(3.);
+        div()
+            .id(self.id)
+            .debug_selector(move || format!("person-{name}"))
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .aria_selected(self.current)
+            .relative()
+            .flex_none()
+            .w(Self::WIDTH)
+            .p(Space::S)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(Space::XS)
+            .rounded(Radius::POPOVER)
+            .when(!self.detail.is_empty(), |tile| {
+                tile.aria_description(self.detail.clone())
+            })
+            .when(ring, |tile| tile.child(focus_ring(&theme, Radius::POPOVER)))
+            .map(|tile| {
+                if self.disabled {
+                    return tile.aria_disabled(true).opacity(0.4);
+                }
+                tile.track_focus(&focus)
+                    .cursor_pointer()
+                    .child(hover_fill(&id, Radius::POPOVER, theme.colors.fill_hover))
+                    .when_some(self.on_click, |tile, handler| {
+                        tile.on_click(move |event, window, cx| handler(event, window, cx))
+                    })
+            })
+            .child(
+                div()
+                    .relative()
+                    .m(gap * 2.)
+                    .child(self.face.draw(&self.name, Self::PICTURE, &theme))
+                    .when(self.current, |face| {
+                        face.child(
+                            div()
+                                .absolute()
+                                .top(-gap * 2.)
+                                .left(-gap * 2.)
+                                .right(-gap * 2.)
+                                .bottom(-gap * 2.)
+                                .rounded_full()
+                                .border(gap)
+                                .border_color(theme.colors.accent),
+                        )
+                    }),
+            )
+            .child(
+                text(TextRole::Control, &theme)
+                    .max_w_full()
+                    .truncate()
+                    .child(self.name),
+            )
+            // Kept when it says nothing, so every picture sits as high.
+            .child(
+                text(TextRole::Secondary, &theme)
+                    .min_h(theme.text(TextRole::Secondary).line_height)
+                    .child(self.detail),
+            )
+    }
+}
+
 /// The account at the foot of an expanded sidebar: a round picture, or the name's initial until
 /// there is one, the name over what state it is in, and the mark of a menu that opens upwards.
 #[derive(IntoElement)]
@@ -2048,6 +2195,8 @@ impl RenderOnce for AccountRow {
         let (focus, ring) = focus_state(&self.id, window, cx);
         let hover = theme.colors.fill_hover;
         let id = self.id.clone();
+        // Without one it only names the account, as in Settings.
+        let opens = self.on_click.is_some();
         let picture = portrait(
             self.picture.unwrap_or(Artwork::Empty),
             &self.name,
@@ -2056,7 +2205,7 @@ impl RenderOnce for AccountRow {
         );
         div()
             .id(self.id)
-            .role(Role::Button)
+            .when(opens, |row| row.role(Role::Button))
             .aria_label(format!("Account: {}", self.name))
             .aria_description(self.detail.clone())
             .relative()
@@ -2066,9 +2215,11 @@ impl RenderOnce for AccountRow {
             .px(Space::S + Space::XXS)
             .py(Space::S)
             .rounded(Radius::ROW)
-            .child(hover_fill(&id, Radius::ROW, hover))
-            .cursor_pointer()
-            .track_focus(&focus)
+            .when(opens, |row| {
+                row.child(hover_fill(&id, Radius::ROW, hover))
+                    .cursor_pointer()
+                    .track_focus(&focus)
+            })
             .when(ring, |row| row.child(focus_ring(&theme, Radius::ROW)))
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
@@ -2103,11 +2254,13 @@ impl RenderOnce for AccountRow {
                         })
                     }),
             )
-            .child(draw_glyph(
-                Icon::ChevronUpDown.into(),
-                px(12.),
-                theme.colors.text_tertiary,
-            ))
+            .when(opens, |row| {
+                row.child(draw_glyph(
+                    Icon::ChevronUpDown.into(),
+                    px(12.),
+                    theme.colors.text_tertiary,
+                ))
+            })
     }
 }
 

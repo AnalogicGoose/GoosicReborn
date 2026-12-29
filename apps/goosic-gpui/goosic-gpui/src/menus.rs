@@ -1523,6 +1523,11 @@ impl Menus {
                         scale,
                     ))
                     .checked(on)
+                    .detail(match (on, state.session_expired) {
+                        (true, true) => "Session ended",
+                        (true, false) => "In use",
+                        _ => "",
+                    })
                     .disabled(busy)
                     .on_click({
                         let act = asks(&self.state, move |state| {
@@ -1532,6 +1537,45 @@ impl Menus {
                     }),
                 );
             }
+            let guest = active.is_none();
+            menu = menu.item(
+                MenuItem::new("guest", "Guest")
+                    .round_icon(Icon::Account)
+                    .checked(guest)
+                    .detail(if guest {
+                        "In use"
+                    } else {
+                        "Listen without an account"
+                    })
+                    .disabled(busy)
+                    .on_click({
+                        let act = asks(&self.state, |state| {
+                            let _ = state.switch_account(None);
+                        });
+                        move |window, cx| act(window, cx)
+                    }),
+            );
+            let known = state
+                .accounts
+                .as_ref()
+                .is_some_and(|all| !all.accounts.is_empty());
+            menu = menu.item(
+                item(
+                    "sign-in",
+                    if known {
+                        "Add Account…"
+                    } else {
+                        "Sign In with Google…"
+                    },
+                    Icon::Plus,
+                    asks(&self.state, |state| {
+                        let _ = state.sign_in();
+                    }),
+                )
+                .round_icon(Icon::Plus)
+                .disabled(busy),
+            );
+            menu = menu.item(MenuItem::separator());
             if state.session_expired {
                 menu = menu.item(
                     item(
@@ -1545,44 +1589,11 @@ impl Menus {
                     .disabled(busy),
                 );
             }
-            if active.is_some() {
-                menu = menu.item(
-                    item(
-                        "guest",
-                        "Browse as a Guest",
-                        Icon::Account,
-                        asks(&self.state, |state| {
-                            let _ = state.switch_account(None);
-                        }),
-                    )
-                    .disabled(busy),
-                );
-            }
-            let known = state
-                .accounts
-                .as_ref()
-                .is_some_and(|all| !all.accounts.is_empty());
-            menu = menu.item(
-                item(
-                    "sign-in",
-                    if known {
-                        "Add Another Account…"
-                    } else {
-                        "Sign In with Google…"
-                    },
-                    if known { Icon::Plus } else { Icon::Account },
-                    asks(&self.state, |state| {
-                        let _ = state.sign_in();
-                    }),
-                )
-                .disabled(busy),
-            );
-            menu = menu.item(MenuItem::separator());
             if let Some(account) = active {
                 menu = menu.item(
                     item(
                         "sign-out",
-                        "Sign Out…",
+                        format!("Sign Out of {}…", account.display_name),
                         Icon::SignOut,
                         chooses(&self.choose, move || {
                             Choice::Ask(Ask::SignOut(
@@ -2386,6 +2397,7 @@ mod tests {
             "picture-Grace",
             "initial-Joan",
             "checked-Ada",
+            "icon-Guest",
         ] {
             assert!(cx.debug_bounds(shown).is_some(), "{shown}");
         }

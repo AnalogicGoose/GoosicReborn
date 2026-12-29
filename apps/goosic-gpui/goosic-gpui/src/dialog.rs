@@ -6,6 +6,7 @@ mod changelog;
 mod christmas;
 mod stage;
 pub(crate) mod taste_card;
+mod who;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -49,6 +50,8 @@ pub enum Ask {
     /// Something the owner has to say (announcements.rs).
     Announcement(Box<goosic_shell_support::announcements::Announcement>),
     TasteCard(uuid::Uuid),
+    /// Which account to listen with.
+    Who,
     #[cfg(not(target_os = "macos"))]
     Update(FeedOffer),
 }
@@ -305,7 +308,7 @@ impl Dialog {
             field
         });
         let mut subscriptions = Vec::new();
-        if matches!(ask, Ask::NewPlaylist(..)) {
+        if matches!(ask, Ask::NewPlaylist(..) | Ask::Who) {
             subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
         }
         if let Some(field) = &field {
@@ -490,7 +493,8 @@ impl Dialog {
             | Ask::Changelog
             | Ask::Christmas
             | Ask::Announcement(..)
-            | Ask::TasteCard(..) => {}
+            | Ask::TasteCard(..)
+            | Ask::Who => {}
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => {}
             _ => {
@@ -514,7 +518,8 @@ impl Dialog {
                         | Ask::Changelog
                         | Ask::Christmas
                         | Ask::Announcement(..)
-                        | Ask::TasteCard(..) => Ok(()),
+                        | Ask::TasteCard(..)
+                        | Ask::Who => Ok(()),
                         #[cfg(not(target_os = "macos"))]
                         Ask::Update(_) => Ok(()),
                     };
@@ -635,6 +640,9 @@ impl Render for Dialog {
             Ask::TasteCard(..) => self
                 .render_taste_card(shown, &theme, window, cx)
                 .into_any_element(),
+            Ask::Who => self
+                .render_who(shown, &theme, window, cx)
+                .into_any_element(),
             Ask::WhatsNew => self.render_whats_new(shown, &theme, cx).into_any_element(),
             Ask::Changelog => self
                 .render_changelog(shown, &theme, window, cx)
@@ -738,6 +746,7 @@ impl Dialog {
             Ask::Christmas => ("Merry Christmas".into(), None, "Done"),
             Ask::Announcement(news) => (news.title.clone().into(), None, "Done"),
             Ask::TasteCard(..) => ("Taste Card".into(), None, "Done"),
+            Ask::Who => ("Who's listening?".into(), None, "Done"),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(_) => ("Update".into(), None, "Install"),
         };
