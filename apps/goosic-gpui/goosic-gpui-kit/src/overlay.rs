@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, AnyWindowHandle, App, Context,
-    ElementId, Entity, FocusHandle, Global, IntoElement, MouseDownEvent, Pixels, Point, Render,
-    Role, SharedString, Size as GpuiSize, Window, WindowId,
+    Div, ElementId, Entity, FocusHandle, Global, IntoElement, MouseDownEvent, Pixels, Point,
+    Render, Role, SharedString, Size as GpuiSize, Window, WindowId,
 };
 
 use crate::components::{draw_glyph, focus_ring, text, Artwork, Face, Glyph};
@@ -794,17 +794,42 @@ impl Render for TooltipView {
         if is_hushed(window, cx) {
             return div().into_any_element();
         }
-        let theme = cx.global::<Theme>().clone();
-        text(TextRole::Secondary, &theme)
-            .relative()
-            .px(Space::S)
-            .py(Space::XS)
-            .rounded(Radius::CONTROL)
-            .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, &theme))
-            .child(self.text.clone())
-            .into_any_element()
+        label(self.text.clone(), cx).into_any_element()
     }
+}
+
+fn label(words: SharedString, cx: &App) -> Div {
+    let theme = cx.global::<Theme>().clone();
+    text(TextRole::Secondary, &theme)
+        .relative()
+        .px(Space::S)
+        .py(Space::XS)
+        .rounded(Radius::CONTROL)
+        .text_color(theme.colors.text_primary)
+        .child(glass_surface(Glass::Card, &theme))
+        .child(words)
+}
+
+/// A tooltip that stands over the element it is put in, from its left edge and `gap` above it,
+/// rather than beside the pointer. The element is `relative` or `absolute`.
+pub(crate) fn label_above(
+    words: SharedString,
+    gap: Pixels,
+    widest: Pixels,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let above = div().absolute().left_0().bottom_full().mb(gap).flex();
+    if is_hushed(window, cx) {
+        return above;
+    }
+    above.child(
+        label(words, cx)
+            .debug_selector(|| "label-above".into())
+            .flex_none()
+            .max_w(widest)
+            .truncate(),
+    )
 }
 
 /// A tooltip for GPUI's `.tooltip(...)` on a stateful element:

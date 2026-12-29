@@ -531,6 +531,14 @@ pub enum Motion {
     Bloom,
     /// A pick rises into its place, on the card and in the list beside it, or moves to another.
     Settle,
+    /// The circle beside the player comes out of it, and goes back in.
+    Drop,
+    /// That circle opens into its menu, and closes.
+    Morph,
+    /// The menu falls back into its place after it.
+    MorphSettle,
+    /// A light runs along the rim of its glass.
+    Glint,
 }
 
 enum Curve {
@@ -541,7 +549,7 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 20] = [
+    pub const ALL: [Motion; 24] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -562,6 +570,10 @@ impl Motion {
         Self::Shelf,
         Self::Bloom,
         Self::Settle,
+        Self::Drop,
+        Self::Morph,
+        Self::MorphSettle,
+        Self::Glint,
     ];
 
     fn shape(self) -> (u64, Curve) {
@@ -586,6 +598,12 @@ impl Motion {
             Self::Shelf => (380, Curve::Spring(0.)),
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
+            Self::Drop => (880, Curve::Spring(0.3)),
+            // Both fitted to iOS's own menu opening out of its button, frame by frame. What the
+            // first is ahead of the second by is the bounce.
+            Self::Morph => (340, Curve::Spring(0.2)),
+            Self::MorphSettle => (440, Curve::Spring(0.2)),
+            Self::Glint => (900, Curve::EaseInOut),
         }
     }
 
