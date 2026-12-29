@@ -46,6 +46,11 @@ const PIVOT: (f64, f64) = (-0.22, -0.19);
 /// The most light a colour behind white text may have, of 255: white still stands out from it by
 /// three to one. Saturated colours are darker than this already and keep their full depth.
 const LIGHTEST: f32 = 140.;
+/// How much darker than that the field is under the words, once they have fully begun.
+const SHADE: f32 = 0.32;
+/// Where the light begins to go before the words, and how far into them it has gone, as parts of
+/// the cover's shorter side. Any shorter than this, and a bright cover ends in a line beside them.
+const DIMS: (f64, f64) = (0.46, 0.3);
 
 /// A black surround needs no blur layers, but still participates in track crossfades.
 pub struct Texture(Option<Layers>);
@@ -65,8 +70,8 @@ pub struct Scene {
     /// How far past the cover its colours carry on.
     pub continues: f64,
     /// For a cover whose two sides look alike, where the words past its trailing edge begin and
-    /// need full contrast: beyond the window when there are none. Without it the colours are
-    /// carried further on the leading side.
+    /// need full contrast: beyond the window when there are none. The colours darken towards them
+    /// by themselves. Without it the colours are carried further on the leading side.
     pub words_x: Option<f64>,
     /// The first row that needs full contrast under the transport.
     pub controls_y: f64,
@@ -336,12 +341,13 @@ pub fn compose(
     let sides = extend(scene.cover.x);
     let top = extend(scene.cover.y);
     // Past the trailing edge the light is kept for as far as there is beside the leading one, at
-    // most half the way to the words, and is back under the contrast limit where they begin.
+    // most half the way to the words. Where they stand close to the cover it begins to go under
+    // the cover's own fading edge instead, so that it goes gradually however little room there is.
     let trailing = scene.cover.x + wide;
     let words = scene.words_x.unwrap_or(trailing);
     let room = (words - trailing).max(0.);
-    let held = trailing + scene.cover.x.clamp(0., 0.5 * room);
-    let eases = (words - held).max(1.);
+    let held = (trailing + scene.cover.x.clamp(0., 0.5 * room)).min(words - DIMS.0 * short);
+    let eases = (words + DIMS.1 * short - held).max(1.);
     // A longer gradient should carry colour farther without extending details as streaks.
     let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
@@ -388,6 +394,15 @@ pub fn compose(
             } else {
                 smooth(((wide - u) / (0.15 * short)) as f32)
             };
+            // What is left of the cover's shapes goes gradually as well. All at once, further out,
+            // they would end in an upright edge under the words.
+            let margin = if even { (-u).max(u - wide) } else { -u }.max(-v) / short;
+            let apart = 0.65 * smooth((margin / 0.1) as f32)
+                + if even {
+                    0.35 * smooth((margin / 0.45) as f32)
+                } else {
+                    0.
+                };
             let place = Place {
                 rear: ((0.5 - mx / longest) as f32, (0.5 - my / longest) as f32),
                 front: (
@@ -398,13 +413,10 @@ pub fn compose(
                 kept,
                 // Diffuse the top and side margins too, so individual stripes in a
                 // busy sleeve cannot stretch all the way to the window edge.
-                away: smooth(progress(blur_reach) * 2.).max(
-                    0.65 * smooth(
-                        (if even { (-u).max(u - wide) } else { -u }.max(-v) / (0.1 * short)) as f32,
-                    ),
-                ),
+                away: smooth(progress(blur_reach) * 2.).max(apart),
                 light: foot * side,
             };
+            let lit = if even { 1. - SHADE * (1. - side) } else { 1. };
             let color = match (before, now) {
                 (Some(before), Some(now)) if part < 1. => {
                     mix(before.color(&place), now.color(&place), part)
@@ -413,7 +425,7 @@ pub fn compose(
                 (Some(before), None) => before.color(&place),
                 (None, None) => [18.; 3],
             };
-            out.extend(color.map(|channel| channel.round() as u8));
+            out.extend(color.map(|channel| (channel * lit).round() as u8));
             out.push(255);
         }
     }
@@ -542,6 +554,57 @@ mod tests {
         view.words_x = Some(1000.);
         let field = compose(Some(&white), None, 1., view, (128, 80));
         assert!(pixel(&field, 128, 101, 30)[1] <= LIGHTEST + 1.);
+    }
+
+    /// The full player at 1280 by 800, whose words begin 66 units past the cover.
+    fn beside_words() -> Scene {
+        Scene {
+            cover: crate::immersive::Cover {
+                x: 28.,
+                y: 36.,
+                width: 514.,
+                height: 514.,
+            },
+            continues: 570.,
+            words_x: Some(608.),
+            controls_y: 530.,
+            ..scene(0.)
+        }
+    }
+
+    #[test]
+    fn a_bright_cover_close_to_the_words_ends_in_no_line() {
+        let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
+        let field = compose(Some(&white), None, 1., beside_words(), (128, 80));
+        let light = |x: usize| luma(pixel(&field, 128, x, 25));
+        // Four columns are 40 units. The light used to lose more than 100 in them.
+        for x in 10..124 {
+            let lost = light(x) - light(x + 4);
+            assert!((-6. ..36.).contains(&lost), "{x}: {lost}");
+        }
+        // The words can be read from their first letter on, and are on the darkest part soon after.
+        assert!(light(61) <= LIGHTEST + 1., "{}", light(61));
+        assert!(light(80) <= LIGHTEST * (1. - SHADE) + 1.);
+    }
+
+    #[test]
+    fn the_words_darken_nothing_until_their_column_is_in_the_window() {
+        let cover = halves();
+        let mut view = beside_words();
+        // The column begins to open, and the cover has not left the middle.
+        view.cover.x = 383.;
+        let field = |words| {
+            let view = Scene {
+                words_x: Some(words),
+                ..view
+            };
+            compose(Some(&cover), None, 1., view, (128, 80))
+        };
+        let (closed, opening) = (field(2560.), field(608. + 1280.));
+        assert!(closed
+            .iter()
+            .zip(&opening)
+            .all(|(closed, opening)| closed.abs_diff(*opening) <= 2));
     }
 
     #[test]
