@@ -11,10 +11,6 @@ namespace Goosic.Windows.Presentation;
 /// </remarks>
 public static class LyricsPosition
 {
-    /// <summary>Where lyrics that have just arrived begin. An advertisement's time is not the song's.</summary>
-    public static double ForLoaded(double shownSeconds, bool isAdvertisement) =>
-        isAdvertisement ? 0 : Math.Max(0, shownSeconds);
-
     /// <summary>The position to confirm, or null to skip this sample.</summary>
     public static double? Choose(double sampleSeconds, PendingSeek? pending, bool scrubbing, DateTimeOffset now)
     {

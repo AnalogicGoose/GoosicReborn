@@ -144,7 +144,7 @@ public sealed partial class ShellViewModel
         if (_lyricFollower.Synced && Lyrics.Count > 0)
         {
             var now = DateTimeOffset.Now;
-            _lyricFollower.Confirm(LyricsPosition.ForLoaded(PlaybackPosition, IsAdvertisement), _lyricsFrozen, now);
+            _lyricFollower.Confirm(Math.Max(0, PlaybackPosition), _lyricsFrozen, now);
             var index = _lyricFollower.Index;
             var resting = _lyricFollower.Resting;
             foreach (var line in Lyrics)
