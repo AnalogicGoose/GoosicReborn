@@ -10,7 +10,9 @@
 use std::{cell::RefCell, num::NonZeroIsize, rc::Rc};
 
 use gpui::{DevicePixels, Scene, Size};
-use gpui_renderer_wgpu::{wgpu, GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{
+    wgpu, GpuContext, WgpuBackend, WgpuContext, WgpuRenderer, WgpuSurfaceConfig,
+};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle,
     Win32WindowHandle, WindowHandle,
@@ -134,6 +136,8 @@ fn a_removed_device_is_rebuilt_without_a_panic() {
             Err(error) => println!("no card to recover on: {error:#}"),
         }
         assert!(!renderer.is_first_to_find_loss());
+        // A second try must know this too: only a window that drew with OpenGL may return to it.
+        assert_eq!(renderer.backend(), WgpuBackend::Native(wgpu::Backend::Dx12));
     }
 
     if context.borrow().is_none() {

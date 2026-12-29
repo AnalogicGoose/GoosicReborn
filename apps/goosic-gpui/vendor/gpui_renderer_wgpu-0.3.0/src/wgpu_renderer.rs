@@ -370,6 +370,9 @@ pub struct WgpuRenderer {
     /// GOOSIC-SPIKE: kept from the configuration, for `recover`.
     #[cfg(target_os = "windows")]
     composition_visual: Option<std::ptr::NonNull<std::ffi::c_void>>,
+    /// GOOSIC-SPIKE: what this window draws with, kept for `recover`: the shared context is gone
+    /// after the first try, and a later one must still know.
+    backend: crate::WgpuBackend,
     max_texture_size: u32,
     is_bgr: bool,
     failed_frame_count: u32,
@@ -704,6 +707,7 @@ impl WgpuRenderer {
             opaque_alpha_mode,
             #[cfg(target_os = "windows")]
             composition_visual: config.composition_visual,
+            backend: context.backend(),
             max_texture_size,
             is_bgr: false,
             failed_frame_count: 0,
@@ -2571,6 +2575,11 @@ impl WgpuRenderer {
         self.device_errors.device_lost()
     }
 
+    /// GOOSIC-SPIKE: what this window draws with, or drew with before its device was lost.
+    pub fn backend(&self) -> crate::WgpuBackend {
+        self.backend
+    }
+
     /// GOOSIC-SPIKE: whether this is the first window to find the shared device lost. The others
     /// still hold it then, and must let go before Direct3D 12 can give a new one.
     #[cfg(not(target_family = "wasm"))]
@@ -2631,7 +2640,7 @@ impl WgpuRenderer {
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
             self.atlas.release_device();
-            let lost_backend = gpu_context.borrow_mut().take().map(|ctx| ctx.backend());
+            drop(gpu_context.borrow_mut().take());
 
             // Wait briefly for the GPU driver to stabilize, then try to
             // recreate the context without software renderers. If this fails
@@ -2641,7 +2650,7 @@ impl WgpuRenderer {
 
             // GOOSIC-SPIKE: without OpenGL on Windows, whose start panics on a reset driver.
             let instance =
-                WgpuContext::recovery_instance(Some(Box::new(window.clone())), lost_backend);
+                WgpuContext::recovery_instance(Some(Box::new(window.clone())), Some(self.backend));
             let surface = create_surface_for(&instance, window_handle.as_raw(), &config)?;
             let new_context = WgpuContext::new_rejecting_software(
                 instance,
