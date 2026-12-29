@@ -1083,7 +1083,9 @@ table above reads:
   whichever of the two draws the glass. AppKit's stands between layers of the window, and with some
   of it in the page the player's changed layers as songs passed beneath it, was put up anew each time
   and flickered; SparkGlass has no such fault, and follows so that a page looks the same on every
-  system. The button that appears on a cover under the pointer is white on a dark disc in either
+  system. SparkGlass follows AppKit's glass at every position of the Liquid Glass slider, in light,
+  dark and increased contrast; what it looks like is changed in the SparkGlass repository, never
+  here. The button that appears on a cover under the pointer is white on a dark disc in either
   theme, because that fill cannot be seen on every cover.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
