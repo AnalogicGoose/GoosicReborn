@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use goosic_gpui::state::{PageRow, Place, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
-use goosic_gpui_kit::{Icon, Menu, MenuItem, Theme};
+use goosic_gpui_kit::{themed, Icon, Menu, MenuItem, Radius, Theme};
 use goosic_shell_support::catalog::{Card, CardAction, Track};
 use goosic_shell_support::listen_later::Item;
 use goosic_shell_support::navigation::EntityReference;
@@ -25,7 +25,7 @@ use gpui::{
 };
 
 use crate::dialog::Ask;
-use crate::mini_player::Form;
+use crate::mini_player::{Backing, Form};
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 use crate::preferences::Preferences;
@@ -580,9 +580,8 @@ impl Menus {
         }) else {
             return;
         };
-        // Its shadow and round corners need a desktop that mixes windows.
-        let clear = crate::mini_player::shows_through(window, &theme);
-        let margin = if clear { SHADOW } else { px(0.) };
+        let surface = Surface::of(window, &theme);
+        let margin = surface.margin();
         let owner = window.window_handle();
         let screen = window.display(cx);
         let room = screen.as_ref().map(|screen| screen.visible_bounds());
@@ -618,18 +617,14 @@ impl Menus {
                     is_minimizable: false,
                     display_id: screen,
                     app_id: Some(crate::session::APP_ID.into()),
-                    window_background: if clear {
-                        WindowBackgroundAppearance::Transparent
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: surface.background(),
                     window_decorations: Some(gpui::WindowDecorations::Client),
                     ..Default::default()
                 };
                 let shown = menus.clone();
                 let opening = cx.update(|_, cx| {
                     cx.open_window(options, move |window, cx| {
-                        cx.new(|cx| MenuWindow::new(shown, owner, of, (size, margin), window, cx))
+                        cx.new(|cx| MenuWindow::new(shown, owner, of, (size, surface), window, cx))
                     })
                 });
                 let Ok(opening) = opening else { return };
@@ -2051,13 +2046,66 @@ fn placed(
     Bounds::new(at, size)
 }
 
+/// What the mini player's menu is drawn on. No window can read the desktop beneath it, which is what
+/// glass bends, so the system has to supply the glass or at least the blur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Surface {
+    /// The system's own glass, which takes in the desktop, with room round it for its shadow.
+    Glass,
+    /// The window is exactly the menu, tinted as the mini player's card is, over the desktop the
+    /// system blurs. The system rounds and shades the window.
+    Window(Backing),
+    /// The desktop shows through unblurred: a nearly solid menu, with a shadow of its own.
+    Drawn,
+}
+
+impl Surface {
+    fn of(window: &Window, theme: &Theme) -> Self {
+        Self::on(
+            Backing::of(window, theme),
+            crate::mini_player::system_glass(),
+        )
+    }
+
+    fn on(backing: Backing, system_glass: bool) -> Self {
+        match backing {
+            Backing::Solid => Surface::Window(backing),
+            _ if system_glass => Surface::Glass,
+            Backing::Blurred => Surface::Window(backing),
+            Backing::Clear => Surface::Drawn,
+        }
+    }
+
+    fn margin(self) -> Pixels {
+        match self {
+            Surface::Window(_) => px(0.),
+            Surface::Glass | Surface::Drawn => SHADOW,
+        }
+    }
+
+    fn background(self) -> WindowBackgroundAppearance {
+        match self {
+            Surface::Window(backing) => backing.appearance(),
+            Surface::Glass | Surface::Drawn => WindowBackgroundAppearance::Transparent,
+        }
+    }
+}
+
+/// How round the menu's window is. Windows and macOS cut a window to their own corner, so the rim
+/// follows it; on Linux the corner is the menu's.
+const WINDOW_CORNER: Pixels = if cfg!(target_os = "linux") {
+    Radius::POPOVER
+} else {
+    Radius::CONTROL
+};
+
 /// The mini player's menu, in the window it has to itself.
 pub struct MenuWindow {
     menus: WeakEntity<Menus>,
     owner: AnyWindowHandle,
     opened: usize,
-    /// How large the menu was when the window was made for it, and the room round it.
-    fits: (gpui::Size<Pixels>, Pixels),
+    /// How large the menu was when the window was made for it, and what it is drawn on.
+    fits: (gpui::Size<Pixels>, Surface),
     _subscriptions: [Subscription; 3],
 }
 
@@ -2066,11 +2114,11 @@ impl MenuWindow {
         menus: WeakEntity<Menus>,
         owner: AnyWindowHandle,
         opened: usize,
-        fits: (gpui::Size<Pixels>, Pixels),
+        fits: (gpui::Size<Pixels>, Surface),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        goosic_gpui_kit::set_see_through(window, true, cx);
+        goosic_gpui_kit::set_see_through(window, fits.1 == Surface::Drawn, cx);
         let gone =
             |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.remove_window();
         let subscriptions = [
@@ -2123,8 +2171,12 @@ impl MenuWindow {
 
 impl Render for MenuWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
-        let (size, margin) = self.fits;
+        let (size, surface) = self.fits;
+        let margin = surface.margin();
+        let theme = match surface {
+            Surface::Window(backing) => backing.theme(cx.global::<Theme>()),
+            _ => cx.global::<Theme>().clone(),
+        };
         let opened = self.opened;
         let menu = self
             .menus
@@ -2149,19 +2201,47 @@ impl Render for MenuWindow {
             });
         }
         let menus = self.menus.clone();
-        div()
+        let backing = match surface {
+            Surface::Window(backing) => Some(backing),
+            _ => None,
+        };
+        let see_through = backing.is_some_and(|backing| backing != Backing::Solid);
+        if see_through {
+            // Where a compositor blurs behind the window, it follows the menu's shape.
+            window.set_client_corner_radii(gpui::Corners::all(WINDOW_CORNER));
+        }
+        let all = div()
+            .relative()
             .size_full()
             .p(margin)
             .font_family(goosic_gpui_kit::UI_FONT)
             .text_color(theme.colors.text_primary)
-            .when(margin == px(0.), |all| all.bg(theme.colors.background))
-            .children(menu.map(|menu| {
-                menu.apart(self.owner, margin)
-                    .on_dismiss(move |window, cx| {
-                        let _ = menus
-                            .update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
+            .when_some(backing, |all, backing| {
+                all.bg(backing.tint(&theme))
+                    .when(see_through && cfg!(target_os = "linux"), |all| {
+                        all.rounded(WINDOW_CORNER)
                     })
-            }))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .border_1()
+                            .border_color(theme.colors.glass_border)
+                            .when(see_through || !cfg!(target_os = "linux"), |rim| {
+                                rim.rounded(WINDOW_CORNER)
+                            }),
+                    )
+            })
+            .children(menu.map(|menu| {
+                let menu = menu.apart(self.owner, margin);
+                if backing.is_some() { menu.bare() } else { menu }.on_dismiss(move |window, cx| {
+                    let _ =
+                        menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
+                })
+            }));
+        themed(theme, all)
     }
 }
 
@@ -2218,6 +2298,47 @@ mod tests {
         track.artist = format!("Artist {name}, Another artist");
         track.artist_id = Some(format!("UC_{name}"));
         track
+    }
+
+    #[test]
+    fn the_mini_players_menu_is_glass_or_blur_wherever_the_system_has_either() {
+        use Backing::{Blurred, Clear, Solid};
+        for (backing, system_glass, surface, margin, background) in [
+            (
+                Blurred,
+                true,
+                Surface::Glass,
+                SHADOW,
+                WindowBackgroundAppearance::Transparent,
+            ),
+            // With no room round the menu there is no second panel for the desktop to outline.
+            (
+                Blurred,
+                false,
+                Surface::Window(Blurred),
+                px(0.),
+                WindowBackgroundAppearance::Blurred,
+            ),
+            (
+                Clear,
+                false,
+                Surface::Drawn,
+                SHADOW,
+                WindowBackgroundAppearance::Transparent,
+            ),
+            (
+                Solid,
+                true,
+                Surface::Window(Solid),
+                px(0.),
+                WindowBackgroundAppearance::Opaque,
+            ),
+        ] {
+            let on = Surface::on(backing, system_glass);
+            assert_eq!(on, surface);
+            assert_eq!(on.margin(), margin);
+            assert_eq!(on.background(), background);
+        }
     }
 
     #[test]

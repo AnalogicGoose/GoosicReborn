@@ -12,9 +12,9 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{appear, arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, glass_surface, icon, set_see_through, song_has_focus, themed,
-    Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size, Slider, Space, Switch,
-    TextRole, Theme,
+    artwork, focus_navigation, glass_surface, hush_tooltips, icon, set_see_through, song_has_focus,
+    themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size, Slider, Space,
+    Switch, TextRole, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
 use goosic_shell_support::immersive;
@@ -871,7 +871,7 @@ impl MiniPlayer {
 /// How much of what is behind the window its own colour covers. The desktop is blurred where the
 /// system can do it, and then the text can be read with less of it covered.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Backing {
+pub enum Backing {
     Solid,
     /// The desktop shows through, blurred.
     Blurred,
@@ -880,7 +880,7 @@ enum Backing {
 }
 
 impl Backing {
-    fn of(window: &Window, theme: &Theme) -> Self {
+    pub fn of(window: &Window, theme: &Theme) -> Self {
         // Nothing mixes the windows of an X11 desktop with no compositor. GPUI leaves the frame to
         // the desktop there, and that is how to tell.
         let mixed = !cfg!(target_os = "linux")
@@ -897,7 +897,7 @@ impl Backing {
     /// What lies between the desktop and the card. The old Mac card let about half of the desktop
     /// through (`assets/release-showcase/mac-mini-player.jpg`). A tint darker, or lighter, than the
     /// app's own page does that and still leaves the text its contrast over a white or black one.
-    fn tint(self, theme: &Theme) -> Hsla {
+    pub fn tint(self, theme: &Theme) -> Hsla {
         let covers = match self {
             Backing::Solid => return theme.colors.background,
             _ if theme.increase_contrast => 0.92,
@@ -908,7 +908,7 @@ impl Backing {
         Hsla::from(gpui::rgb(tint)).opacity(covers)
     }
 
-    fn appearance(self) -> WindowBackgroundAppearance {
+    pub fn appearance(self) -> WindowBackgroundAppearance {
         match self {
             Backing::Solid => WindowBackgroundAppearance::Opaque,
             // Asked for everywhere: a compositor that cannot do it leaves the window clear.
@@ -918,7 +918,7 @@ impl Backing {
 
     /// The window's colours over this backing. Grey text goes grey on grey over a desktop, so
     /// what stands back is the text's own colour, thinned, as the Mac's vibrancy has it.
-    fn theme(self, theme: &Theme) -> Theme {
+    pub fn theme(self, theme: &Theme) -> Theme {
         let mut theme = theme.clone();
         if self != Backing::Solid {
             let colors = &mut theme.colors;
@@ -965,13 +965,8 @@ fn round(glass: Glass, theme: &Theme, button: IconButton) -> gpui::Div {
 }
 
 /// Whether glass is the system's own, which can lie over the desktop as well as over a page.
-fn system_glass() -> bool {
+pub fn system_glass() -> bool {
     gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether the desktop shows through the mini player's card, or can.
-pub fn shows_through(window: &Window, theme: &Theme) -> bool {
-    Backing::of(window, theme) != Backing::Solid
 }
 
 /// The same slider on the cover, where the capsule has only the window's buttons beside it.
@@ -1106,6 +1101,7 @@ impl Render for MiniPlayer {
         // The keyboard finds the controls without a pointer.
         let bare = large && (self.player.read(cx).song.is_none() || self.cover.failed());
         let menu = self.menus.read(cx).is_open();
+        hush_tooltips(window, menu, cx);
         let shows = room.is_some()
             || self.hovered
             || self.volume_open

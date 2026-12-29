@@ -503,7 +503,9 @@ impl WindowsWindow {
         );
 
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+            // GOOSIC-SPIKE: a style of zero is an overlapped window, which has a caption, and its edge
+            // showed as a dark line over a see-through pop-up.
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP)
         } else {
             let mut dwstyle = WS_SYSMENU;
 
@@ -589,6 +591,7 @@ impl WindowsWindow {
         configure_dwm_dark_mode(hwnd, appearance);
         if params.kind == WindowKind::PopUp {
             hide_dwm_border(hwnd, windows_build_number);
+            round_dwm_corners(hwnd, windows_build_number);
         }
         this.state.border_offset.update(hwnd)?;
         let placement =
@@ -1681,6 +1684,23 @@ fn hide_dwm_border(hwnd: HWND, windows_build_number: u32) {
             DWMWA_BORDER_COLOR,
             &color as *const _ as *const _,
             std::mem::size_of_val(&color) as u32,
+        )
+        .log_err();
+    }
+}
+
+/// GOOSIC-SPIKE: Windows 11 rounds and shades a window without a frame only when asked.
+fn round_dwm_corners(hwnd: HWND, windows_build_number: u32) {
+    if windows_build_number < 22000 {
+        return;
+    }
+    let corner = DWMWCP_ROUND;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
         )
         .log_err();
     }
