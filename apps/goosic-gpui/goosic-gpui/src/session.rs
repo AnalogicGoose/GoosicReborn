@@ -502,6 +502,9 @@ impl Session {
             Choice::ListeningRoom => self.open_listening_room(cx),
             #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.quit(cx),
+            // It is already open, and the main window would ask this session for it while the
+            // session is busy here.
+            Choice::Shortcut(Shortcut::MiniPlayer) => {}
             Choice::Shortcut(pressed) => {
                 if let Some(main) = &self.main {
                     let ok = main.update(cx, |shell, window, cx| {
@@ -824,18 +827,7 @@ impl Session {
             let pressed = press.0;
             let session = session.clone();
             // The window that heard the key is busy with it until this returns.
-            cx.defer(move |cx| {
-                let _ = session.update(cx, |session, cx| {
-                    if let Some(main) = &session.main {
-                        let _ = main.update(cx, |shell, window, cx| {
-                            if pressed.shows_the_window() {
-                                crate::mac::bring_back(window, cx);
-                            }
-                            shell.press(pressed, window, cx);
-                        });
-                    }
-                });
-            });
+            cx.defer(move |cx| press_in_main(&session, pressed, cx));
         });
 
         let mut slept = crate::mac::watch_sleep();
@@ -905,6 +897,22 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
         window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     }
+}
+
+/// Does what the menu bar asks in the main window. The session is let go of first: the window asks
+/// it back for some of these, such as the mini player, and it cannot be updated twice at once.
+#[cfg(any(target_os = "macos", test))]
+fn press_in_main(session: &gpui::WeakEntity<Session>, pressed: Shortcut, cx: &mut App) {
+    let Ok(Some(main)) = session.read_with(cx, |session, _| session.main) else {
+        return;
+    };
+    let _ = main.update(cx, |shell, window, cx| {
+        #[cfg(target_os = "macos")]
+        if pressed.shows_the_window() {
+            crate::mac::bring_back(window, cx);
+        }
+        shell.press(pressed, window, cx);
+    });
 }
 
 #[cfg(test)]
@@ -1481,6 +1489,30 @@ mod tests {
                 .unwrap();
             cx.run_until_parked();
         }
+    }
+
+    /// Both ways to it held the session while the main window asked the session for the mini
+    /// player, which closed the app (issue #624).
+    #[gpui::test]
+    fn the_mini_player_shortcut_opens_one_mini_player_from_anywhere(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::Explicit));
+        let session = start(cx);
+        session.update(cx, |s, cx| s.open_or_focus_main(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        // The Mac's menu bar, and its key.
+        let weak = session.downgrade();
+        cx.update(|cx| press_in_main(&weak, Shortcut::MiniPlayer, cx));
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.mini.is_some()));
+        assert_eq!(cx.windows().len(), 2);
+
+        // The same key heard by the mini player itself.
+        let again = Choice::Shortcut(Shortcut::MiniPlayer);
+        session.update(cx, |s, cx| s.choose_from_mini(again, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
     }
 
     // A synthetic acknowledged sample is not proof that WebKit produces audio while hidden.

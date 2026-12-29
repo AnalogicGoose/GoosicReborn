@@ -105,12 +105,27 @@ impl GraphicsRenderer {
         self.renderer.forget_shown();
     }
 
+    /// Whether the other windows must be told to let go of the lost device too.
+    pub(crate) fn is_first_to_find_loss(&self) -> bool {
+        self.renderer.is_first_to_find_loss()
+    }
+
+    /// Whether there is still no device to draw with, so that building a scene is pointless.
+    pub(crate) fn device_lost(&self) -> bool {
+        self.renderer.device_lost()
+    }
+
     /// Rebuilds the renderer when its device is lost. Returns whether it was lost, in which case
     /// the scene at hand must not be drawn: its pictures went with the device, or the driver is
     /// not back yet. The next frame has to be a forced one, which tries again if need be.
     pub(crate) fn recover_if_lost(&mut self) -> bool {
         if !self.renderer.device_lost() {
             return false;
+        }
+        if let Some(composition) = &mut self.composition {
+            if let Err(err) = composition.release_content() {
+                log::warn!("the lost swapchain could not be let go: {err:#}");
+            }
         }
         let window = self.window.clone();
         if let Err(err) = self.renderer.recover(&window) {
@@ -196,6 +211,13 @@ impl Composition {
 
     fn visual(&self) -> std::ptr::NonNull<std::ffi::c_void> {
         std::ptr::NonNull::new(self.visual.as_raw()).expect("a COM object is never null")
+    }
+
+    /// Lets go of the swapchain, which would keep a lost device alive.
+    fn release_content(&mut self) -> Result<()> {
+        // SAFETY: the visual lives as long as `self`; no content is always allowed.
+        unsafe { self.visual.SetContent(None) }.context("clearing the DirectComposition visual")?;
+        self.commit()
     }
 
     /// wgpu gives the visual a new swapchain when the surface is first configured and after a lost
