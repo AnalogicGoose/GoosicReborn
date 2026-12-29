@@ -12,7 +12,6 @@
 
 use gpui::{px, rgb, rgba, FontWeight, Global, Hsla, Pixels};
 
-
 /// The theme every component reads, set once with `cx.set_global` and replaced when the system
 /// appearance or an accessibility setting changes.
 #[derive(Clone, Debug)]

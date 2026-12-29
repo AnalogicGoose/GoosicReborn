@@ -132,7 +132,10 @@ fn glass_params(
         sidebar_page: None,
         opacity: built.opacity,
     };
-    (params, surface.solid_radius().unwrap_or_default().max(px(radius)))
+    (
+        params,
+        surface.solid_radius().unwrap_or_default().max(px(radius)),
+    )
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
@@ -241,9 +244,17 @@ mod tests {
             slider: 0.5,
             contrast: false,
         };
-        for surface in [Glass::PlayerPill, Glass::PlayerStacked, Glass::Search, Glass::Card] {
+        for surface in [
+            Glass::PlayerPill,
+            Glass::PlayerStacked,
+            Glass::Search,
+            Glass::Card,
+        ] {
             let (_, radius) = glass_params(surface, &look, size(px(300.), px(20.)), 1.);
-            assert!(radius >= surface.solid_radius().unwrap(), "{surface:?}: {radius:?}");
+            assert!(
+                radius >= surface.solid_radius().unwrap(),
+                "{surface:?}: {radius:?}"
+            );
         }
     }
 }
