@@ -197,7 +197,8 @@ impl ShellState {
         page.title = "Listen Later".into();
         page.tracks = tracks;
         page.shelves = shelves.into_iter().collect();
-        page
+        // Hidden songs stay on the list, and return when the setting is turned off.
+        self.shown(page)
     }
 
     fn redraw_later(&mut self) {
@@ -284,6 +285,22 @@ mod tests {
         again.take_snapshot(AccountsSnapshot::default());
         again.read_later();
         assert_eq!(again.later(), state.later());
+    }
+
+    #[test]
+    fn explicit_songs_are_hidden_from_the_page_but_stay_on_the_list() {
+        let (mut state, _folder) = guest();
+        let Item::Song(mut explicit) = song("aaaaaaaaaaa") else {
+            unreachable!()
+        };
+        explicit.explicit = true;
+        state.toggle_later(Item::Song(explicit));
+        state.toggle_later(song("bbbbbbbbbbb"));
+        for (hidden, shown) in [(true, 1), (false, 2)] {
+            state.settings = Some(crate::state::settings_hiding_explicit(hidden));
+            assert_eq!(state.later_page().tracks.len(), shown);
+            assert_eq!(state.later().items().len(), 2);
+        }
     }
 
     #[test]
