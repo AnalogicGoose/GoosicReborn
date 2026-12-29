@@ -138,7 +138,7 @@ impl Session {
             failure(request, Code::InvalidCommand);
             return;
         }
-        *slot = dirs::data_local_dir().and_then(|base| {
+        *slot = crate::storage::base().and_then(|base| {
             let stage = Stage::begin(&base).ok()?;
             let browser = open_window(target, proxy, &stage, LOGIN)?;
             let now = Instant::now();
