@@ -105,6 +105,11 @@ impl Clock {
         (self.from, self.rate) = motion::reanchor(predicted, position, !running);
         (self.at, self.frozen) = (now, !running);
     }
+
+    /// Waits where the song is while an advertisement plays, whose samples carry its own time.
+    fn hold(&mut self, now: Instant) {
+        self.hear(self.seconds(now), false, now);
+    }
 }
 
 /// Everything a row's height depends on.
@@ -199,10 +204,13 @@ impl LyricsView {
     ) -> Self {
         let heard = cx.observe(&player, |view, player, cx| {
             let player = player.read(cx);
-            let running = player.is_playing()
-                && !player.is_loading()
-                && !player.progress.is_some_and(|now| now.advertisement);
-            view.clock.hear(player.position(), running, Instant::now());
+            let now = Instant::now();
+            if player.progress.is_some_and(|last| last.advertisement) {
+                view.clock.hold(now);
+            } else {
+                let running = player.is_playing() && !player.is_loading();
+                view.clock.hear(player.position(), running, now);
+            }
             cx.notify();
         });
         let changed = cx.observe(&state, |_, _, cx| cx.notify());
@@ -775,6 +783,7 @@ impl Render for LyricsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::Progress;
 
     fn boundary(at_ms: i64) -> LyricsDocument {
         LyricsDocument {
@@ -823,10 +832,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn stalled_lyrics_stay_on_the_last_reachable_row_without_a_timer(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    /// A song with a line at ten seconds and another just past eleven, and its player.
+    fn song_with_lyrics(cx: &mut gpui::TestAppContext) -> (Entity<ShellState>, Entity<Player>) {
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
             goosic_gpui_kit::init(cx);
@@ -859,6 +866,43 @@ mod tests {
             state.lyrics.video_id = Some("fixture".into());
             state.lyrics.words = Words::Found(document.into());
         });
+        (state, player)
+    }
+
+    #[gpui::test]
+    fn lyrics_wait_for_the_song_while_an_advertisement_plays(cx: &mut gpui::TestAppContext) {
+        let (state, player) = song_with_lyrics(cx);
+        let heard = player.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
+        let mut report = |position, advertisement| {
+            heard.update(cx, |player, cx| {
+                let mut progress = Progress::at("playing", position);
+                progress.advertisement = advertisement;
+                player.progress = Some(progress);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                (view.clock.from, view.clock.frozen, view.active)
+            })
+        };
+        // The advertisement passes the first line's time before the song has begun.
+        for position in [0.5, 10.5, 12.] {
+            assert_eq!(report(position, true), (0., true, None));
+        }
+        assert_eq!(report(0.5, false).2, None);
+        assert_eq!(report(10., false).2, Some(0));
+        // One in the middle leaves the words where the song stopped.
+        let (at, frozen, active) = report(2., true);
+        assert!(at >= 10. && frozen && active == Some(0));
+        assert_eq!(report(3., true), (at, true, Some(0)));
+    }
+
+    #[gpui::test]
+    fn stalled_lyrics_stay_on_the_last_reachable_row_without_a_timer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, player) = song_with_lyrics(cx);
         let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
         view.update(cx, |view, cx| {
             // One second of clock motion is allowed; the second row is one millisecond beyond it.
