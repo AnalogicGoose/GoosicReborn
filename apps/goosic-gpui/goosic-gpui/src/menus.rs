@@ -5,11 +5,12 @@
 //! in the same place. Each window holds one [`Menus`].
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use goosic_gpui::state::{PageRow, Place, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
-use goosic_gpui_kit::{themed, Icon, Menu, MenuItem, Radius, Theme};
+use goosic_gpui_kit::{glass_surface_rounded, themed, Glass, Icon, Menu, MenuItem, Radius, Theme};
 use goosic_shell_support::catalog::{Card, CardAction, Track};
 use goosic_shell_support::listen_later::Item;
 use goosic_shell_support::navigation::EntityReference;
@@ -18,12 +19,13 @@ use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use goosic_shell_support::track_order::TrackOrder;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
 use gpui::{
-    canvas, div, prelude::*, px, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Div, Entity,
-    FocusHandle, HitboxBehavior, LongPressEvent, MouseButton, Pixels, Point, Subscription,
-    TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions,
+    canvas, div, img, prelude::*, px, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Div,
+    Entity, FocusHandle, HitboxBehavior, LongPressEvent, MouseButton, Pixels, Point, RenderImage,
+    Subscription, TouchPhase, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
 
+use crate::desktop::{Desktop, LINGERS};
 use crate::dialog::Ask;
 use crate::mini_player::{Backing, Form};
 use crate::page::{Choice, OnChoose};
@@ -361,6 +363,8 @@ pub struct Menus {
     apart: Option<Apart>,
     /// The system would not open one, and the menu is drawn in the mini player's window.
     inside: bool,
+    /// The screen from before the mini player's menu opened, for its glass.
+    desktop: Option<Desktop>,
     _state: Subscription,
 }
 
@@ -492,6 +496,7 @@ impl Menus {
             focus: None,
             apart: None,
             inside: false,
+            desktop: None,
             _state: changed,
         }
     }
@@ -580,13 +585,31 @@ impl Menus {
         }) else {
             return;
         };
-        let surface = Surface::of(window, &theme);
-        let margin = surface.margin();
+        let mut surface = Surface::of(window, &theme);
         let owner = window.window_handle();
         let screen = window.display(cx);
         let room = screen.as_ref().map(|screen| screen.visible_bounds());
         let corner = window.bounds().origin + open.at;
         let menu = placed(corner, open.above, size, room);
+        let mut under = None;
+        if surface == Surface::Window(Backing::Blurred) {
+            let scale = window.scale_factor();
+            if let Some(desktop) = self.desktop.as_mut().filter(|desktop| desktop.holds()) {
+                desktop.stay();
+            } else {
+                self.desktop = screen
+                    .as_ref()
+                    .and_then(|screen| Desktop::see(screen.bounds(), scale));
+            }
+            under = self
+                .desktop
+                .as_ref()
+                .and_then(|desktop| desktop.under(menu, scale));
+            if under.is_some() {
+                surface = Surface::Spark;
+            }
+        }
+        let margin = surface.margin();
         let bounds = menu.dilate(margin);
         let of = self.opened;
         // Wayland places a window only beside another. Everywhere else it has a place of its own.
@@ -622,9 +645,13 @@ impl Menus {
                     ..Default::default()
                 };
                 let shown = menus.clone();
+                let under = under.clone();
                 let opening = cx.update(|_, cx| {
                     cx.open_window(options, move |window, cx| {
-                        cx.new(|cx| MenuWindow::new(shown, owner, of, (size, surface), window, cx))
+                        cx.new(|cx| {
+                            let fits = (size, surface);
+                            MenuWindow::new(shown, owner, of, fits, under, window, cx)
+                        })
                     })
                 });
                 let Ok(opening) = opening else { return };
@@ -666,12 +693,30 @@ impl Menus {
         }
     }
 
+    /// The next menu looks at the screen again, unless it opens at once. The picture is let go of.
+    fn leave_desktop(&mut self, cx: &mut Context<Self>) {
+        let Some(desktop) = &mut self.desktop else {
+            return;
+        };
+        desktop.leave();
+        cx.spawn(async move |menus, cx| {
+            cx.background_executor().timer(LINGERS).await;
+            let _ = menus.update(cx, |menus, _| {
+                if !menus.desktop.as_ref().is_some_and(Desktop::holds) {
+                    menus.desktop = None;
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Closes the mini player's menu for a press outside it, and says whether one was open.
     pub fn leave(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inside || self.open.is_none() {
             return false;
         }
         self.close_apart(cx);
+        self.leave_desktop(cx);
         (self.open, self.next, self.focus) = (None, None, None);
         // One that is still opening is not for this any more.
         self.opened += 1;
@@ -744,8 +789,11 @@ impl Menus {
                 self.opened += 1;
                 self.open_apart(window, cx);
             }
-        } else if let Some(focus) = self.focus.take().filter(|_| kept) {
-            window.focus(&focus, cx);
+        } else {
+            self.leave_desktop(cx);
+            if let Some(focus) = self.focus.take().filter(|_| kept) {
+                window.focus(&focus, cx);
+            }
         }
         cx.notify();
     }
@@ -2052,6 +2100,9 @@ fn placed(
 enum Surface {
     /// The system's own glass, which takes in the desktop, with room round it for its shadow.
     Glass,
+    /// SparkGlass over a picture of the screen beneath the menu. The window is exactly the menu, and
+    /// the system rounds and shades it.
+    Spark,
     /// The window is exactly the menu, tinted as the mini player's card is, over the desktop the
     /// system blurs. The system rounds and shades the window.
     Window(Backing),
@@ -2078,13 +2129,14 @@ impl Surface {
 
     fn margin(self) -> Pixels {
         match self {
-            Surface::Window(_) => px(0.),
+            Surface::Spark | Surface::Window(_) => px(0.),
             Surface::Glass | Surface::Drawn => SHADOW,
         }
     }
 
     fn background(self) -> WindowBackgroundAppearance {
         match self {
+            Surface::Spark => WindowBackgroundAppearance::Opaque,
             Surface::Window(backing) => backing.appearance(),
             Surface::Glass | Surface::Drawn => WindowBackgroundAppearance::Transparent,
         }
@@ -2106,6 +2158,8 @@ pub struct MenuWindow {
     opened: usize,
     /// How large the menu was when the window was made for it, and what it is drawn on.
     fits: (gpui::Size<Pixels>, Surface),
+    /// The screen beneath it, for [`Surface::Spark`].
+    under: Option<Arc<RenderImage>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -2115,6 +2169,7 @@ impl MenuWindow {
         owner: AnyWindowHandle,
         opened: usize,
         fits: (gpui::Size<Pixels>, Surface),
+        under: Option<Arc<RenderImage>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -2146,6 +2201,7 @@ impl MenuWindow {
             owner,
             opened,
             fits,
+            under,
             _subscriptions: subscriptions,
         }
     }
@@ -2234,9 +2290,18 @@ impl Render for MenuWindow {
                             }),
                     )
             })
+            .children(self.under.clone().map(|under| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(img(under).size_full())
+                    .child(glass_surface_rounded(Glass::Card, WINDOW_CORNER, &theme))
+            }))
             .children(menu.map(|menu| {
                 let menu = menu.apart(self.owner, margin);
-                if backing.is_some() { menu.bare() } else { menu }.on_dismiss(move |window, cx| {
+                if margin == px(0.) { menu.bare() } else { menu }.on_dismiss(move |window, cx| {
                     let _ =
                         menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
                 })
@@ -2339,6 +2404,12 @@ mod tests {
             assert_eq!(on.margin(), margin);
             assert_eq!(on.background(), background);
         }
+        // With a picture of the desktop, the blur gives way to SparkGlass in the same window.
+        assert_eq!(Surface::Spark.margin(), px(0.));
+        assert_eq!(
+            Surface::Spark.background(),
+            WindowBackgroundAppearance::Opaque
+        );
     }
 
     #[test]
