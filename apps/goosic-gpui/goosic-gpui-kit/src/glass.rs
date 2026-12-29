@@ -127,6 +127,7 @@ fn glass_params(
         ambient_reflection: built.ambient_reflection,
         interaction: built.interaction,
         detail: built.detail,
+        softness: built.softness,
         tone: built.tone.uniforms(),
         button: matches!(surface, Glass::Capsule | Glass::Control),
         sidebar_page: None,

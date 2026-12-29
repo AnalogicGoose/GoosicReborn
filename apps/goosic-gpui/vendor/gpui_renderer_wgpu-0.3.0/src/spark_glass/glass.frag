@@ -14,6 +14,7 @@ varying vec2 v_px;
 
 uniform sampler2D u_scene;      // escena + cristales anteriores, resolución completa
 uniform sampler2D u_scene_blur; // stack acumulado a media resolución, sigma = frost / 2
+uniform sampler2D u_scene_soft; // el fondo tan suave como un panel muestra su detalle
 uniform sampler2D u_stack_mask; // cobertura y transición interna con frost
 uniform vec2 u_resolution;
 
@@ -128,12 +129,24 @@ const float REGULAR_RIM_GAIN = 0.97;
 // RIM_REFLECT_REACH px beyond the edge along the normal.
 const vec2 REGULAR_RIM_CHROMA = vec2(1.8, 1.95);   // (Light, Dark)
 const float RIM_REFLECT_REACH = 32.0;
-// Native Regular bends the frosted layer less than the fine detail: across
-// the control it sits at FROST_LENS_SCALE of the detail's displacement and
-// fades to none over the outer FROST_LENS_EDGE px.
-const float FROST_LENS_SCALE = 0.4;
-const float FROST_LENS_EDGE = 4.0;
-const float FROST_LENS_FOLD = 0.5;
+// How far the glass bends the detail beneath it, `d` px from its edge at the calibration scale:
+// LENS.x * size * pow(1 - d / LENS.y, LENS.z) / (1 + LENS.w * d). `size` and, below LENS_FULL_SIDE
+// points, the reach LENS.y grow with the narrow side. Fitted to macOS 27.3.1 over backdrops that
+// brighten by one level a pixel, for sides of 32 to 300 points.
+const vec4 LENS = vec4(99.0, 40.2, 1.35, 0.0786);
+const vec2 LENS_FULL_SIDE = vec2(58.6, 86.0);           // (Clear, Regular)
+const vec2 CLEAR_LENS_SIZE = vec2(0.487, 0.0102);       // at 44 points, and for each point more
+const vec2 REGULAR_LENS_SIZE = vec2(0.342, 0.0100);
+// From 58 to 66 points, Regular also starts to lean toward the middle of the surface.
+const float LENS_LEAN = 0.46;
+const vec2 LEAN_SIDE = vec2(58.0, 66.0);
+// The frost hardly bends, at any size: px at the edge, easing to none over the bezel.
+const float FROST_LENS = 5.0;
+// Regular shows the detail that is lighter than its frost in Light, and darker in Dark. Of the
+// other kind it shows this much.
+const float WEAK_DETAIL = 0.28;
+// Detail is sharp up to the first of these sides, in points, and soft from the second.
+const vec2 SOFT_SIDE = vec2(68.0, 92.0);
 const float CLEAR_RIM_CHROMA = 0.2;
 
 // Dark ring just outside the edge, strongest at the rounded ends, fitted per
@@ -358,10 +371,19 @@ vec3 sample_soft(vec2 px, vec2 offset) {
 
 // How much of a panel a surface is, by its narrow side in points: none up to `from`, all at `full`.
 const float CONTROL_SIDE = 64.0;
-const vec2 DETAIL_SIDE = vec2(60.0, 104.0);
 float panel_share(float from, float full) {
     float side = 0.5 * min(u_size.x, u_size.y) / calibration_scale();
     return clamp((side - from) / max(full - from, 1.0), 0.0, 1.0);
+}
+
+// How far the detail beneath the glass moves, by the distance from the edge (see `LENS`).
+float lens(float d) {
+    float side = 0.5 * min(u_size.x, u_size.y) / calibration_scale();
+    vec2 growth = mix(CLEAR_LENS_SIZE, REGULAR_LENS_SIZE, regular_amount());
+    float full_side = mix(LENS_FULL_SIDE.x, LENS_FULL_SIDE.y, regular_amount());
+    float reach = LENS.y * min(side / full_side, 1.0);
+    return LENS.x * clamp(growth.x + growth.y * (side - 44.0), 0.05, 1.0)
+        * pow(max(1.0 - d / reach, 0.0), LENS.z) / (1.0 + LENS.w * d);
 }
 
 // Sizes are compared at the calibration scale, like the compact factor in
@@ -448,12 +470,6 @@ vec3 encode_srgb(vec3 l) {
 // T = c0 + c1 l + c2 l^2 + chroma (c3 + c4 l). The host gives one for a control and one for a panel,
 // because Apple's change with the slider and the system's contrast (src/tone.rs). c0 to c3 are
 // u_control_tone and u_panel_tone; u_tone_ends holds both c4 and the size at which a panel's applies.
-// Regular glass also adapts to what it hides. busy is the luma gap between
-// the sharp and the frosted backdrop at the pixel; the tinted colour moves by
-// busy * (x + y * tinted), lighter in Light and darker in Dark.
-const float ADAPT_SHARE = 0.3;
-const vec2 CONTROL_ADAPT_LIGHT = vec2(0.0295, 0.0864);
-const vec2 CONTROL_ADAPT_DARK = vec2(-0.0709, -0.1500);
 
 vec3 srgb_to_p3(vec3 c) {
     return encode_srgb(SRGB_TO_P3 * decode_srgb(c));
@@ -540,9 +556,6 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float bezel = max(min(u_depth * 1.07, min(half_size.x, half_size.y)), 1.0);
     float t = clamp(dist / bezel, 0.0, 1.0);
 
-    // The 380x88 control and 640x498 panel use the same 30px optical
-    // depth. Normalise by the unclipped depth so HiDPI scaling cancels
-    // out and a long toolbar behaves like a short pill of equal height.
     float scale = calibration_scale();
     float compact = compact_amount();
 
@@ -550,33 +563,32 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float stack_response = smoothstep(0.0, 1.0, glass_below_coverage);
     float reg_amt = regular_amount();
 
-    // Displacement measured along the normals of the native capsule.
-    // Regular returns to the undistorted backdrop sooner than Clear.
-    float panel_fold = mix(-0.22, 1.0, smoothstep(0.0, max(1.0, min(5.5, bezel * 0.22)), dist));
-    // Clear panels bend the backdrop far harder than Regular ones: native
-    // samples about 100 px inward at the edge, easing to nothing at the
-    // bezel depth, without the outward fold.
-    float clear_panel_lens = 1.6343 * pow(1.0 - t, 0.7635) / (1.0 + 3.1538 * t);
-    float panel_lens = mix(clear_panel_lens, 0.92 * pow(1.0 - t, 1.65) * panel_fold, reg_amt);
-    float reach = mix(0.94, 0.68, reg_amt);
-    float control_lens = mix(0.75, 0.58, reg_amt)
-        * pow(max(1.0 - t / reach, 0.0), mix(1.35, 1.56, reg_amt))
-        / (1.0 + mix(2.52, 3.11, reg_amt) * t);
-    vec2 offset = -n2 * (u_refraction * bezel * mix(panel_lens, control_lens, compact));
+    // `u_refraction` is 2 for Goosic's glass, for which the lens was measured.
+    vec2 middle = p / half_size;
+    float lean = LENS_LEAN * reg_amt * panel_share(LEAN_SIDE.x, LEAN_SIDE.y);
+    vec2 toward = normalize(n2 + lean * (middle - n2 * dot(middle, n2)) + vec2(0.0, 1e-6));
+    vec2 offset = -toward * (lens(dist / scale) * scale * u_refraction * 0.5);
+    vec2 frost_offset = -n2 * (FROST_LENS * (1.0 - t) * scale);
 
     vec3 soft = sample_soft(v_px, offset);
-    float frost_bend = mix(1.0, mix(-FROST_LENS_FOLD, FROST_LENS_SCALE,
-        smoothstep(0.0, FROST_LENS_EDGE * scale, dist)), reg_amt * compact);
-    vec3 blurred = sample_blurred_additive(v_px, offset * frost_bend, stack_response);
+    float softened = reg_amt * panel_share(SOFT_SIDE.x, SOFT_SIDE.y);
+    if (softened > 0.0) {
+        vec3 softer = texture2D(u_scene_soft, screen_uv(v_px + offset)).rgb;
+        soft = mix(soft, softer, softened);
+    }
+    // Clear glass has a frost only toward the tinted end of the slider.
+    float frosted = max(reg_amt, smoothstep(2.0, 10.0, u_frost / scale));
+    vec3 blurred = sample_blurred_additive(v_px, mix(offset, frost_offset, frosted), stack_response);
     float effective_frost = u_frost * (1.0 + stack_response);
     float frost = clamp(effective_frost / 2.0, 0.0, 1.0);
 
-    // The frost alone loses the fine structure native glass keeps. Its share
-    // of the softened backdrop grows as the surface shrinks; Clear keeps a
-    // fixed share. Glass seen through glass stays diffuse.
-    float panel_detail = panel_share(DETAIL_SIDE.x, DETAIL_SIDE.y);
-    float soft_share = clamp(u_detail * (1.0 - reg_amt * panel_detail), 0.0, 1.0) * (1.0 - stack_response);
-    vec3 col = mix(soft, blurred, frost * (1.0 - soft_share));
+    // The frost alone loses the fine structure native glass keeps, so a share of the softened
+    // backdrop shows through. Glass seen through glass stays diffuse.
+    vec3 finer = soft - blurred;
+    vec3 favoured = step(0.0, finer * mix(1.0, -1.0, u_tint_mode));
+    float other = mix(u_detail, WEAK_DETAIL * pow(u_detail, 2.5), reg_amt);
+    vec3 share = mix(vec3(other), vec3(u_detail), favoured) * (1.0 - stack_response);
+    vec3 col = blurred + finer * mix(vec3(1.0), share, frost);
 
     float local_busyness = clamp(length(soft - blurred) * 2.0, 0.0, 1.0) * u_adaptive_response;
 
@@ -609,12 +621,6 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     vec3 gain = mix(clear_gain, regular_gain, reg_amt);
     float shade = body_shading(p, half_size, d, nr, ca, sa) * mix(1.0, BODY_DARK_SCALE, u_tint_mode);
     tinted *= 1.0 - reg_amt * compact * shade;
-    float busy = abs(dot(soft - blurred, LUMA_709)) * (1.0 - stack_response);
-    // Only detail that shows is adapted to: all along the slider in Light, up to its middle in Dark.
-    busy *= mix(pow(soft_share / ADAPT_SHARE, 0.65), min(soft_share / ADAPT_SHARE, 1.0), u_tint_mode);
-    vec2 adapt = mix(CONTROL_ADAPT_LIGHT, CONTROL_ADAPT_DARK, u_tint_mode);
-    tinted = clamp(tinted + reg_amt * busy * (adapt.x + adapt.y * tinted), 0.0, 1.0);
-
     float strength = light_scale * (1.0 + 0.25 * local_busyness);
     col = p3_to_srgb_ext(tinted + g_light_scale * strength * gain * (line + glow));
 

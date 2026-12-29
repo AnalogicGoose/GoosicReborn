@@ -1282,7 +1282,7 @@ impl From<PaintSurface> for Primitive {
 }
 
 /// GOOSIC-SPIKE: the SparkGlass material for one surface, in SparkGlass's own units. Lengths
-/// (`depth`, `frost`) are device pixels, as SparkGlass's calibration expects. GPUI does not
+/// (`depth`, `frost`, `softness`) are device pixels, as SparkGlass's calibration expects. GPUI does not
 /// interpret these; the renderer hands them to SparkGlass's shader unchanged. `detail` is Goosic's
 /// own: it scales the share of the sharp backdrop kept under the frost, 1 for SparkGlass's own.
 /// With `sidebar_page` set, the surface is Goosic's sidebar material over a page of that sRGB
@@ -1309,6 +1309,8 @@ pub struct GlassParams {
     pub ambient_reflection: f32,
     pub interaction: f32,
     pub detail: f32,
+    /// How softly that detail shows: the sigma of a Gaussian. At 0 the shader softens it by itself.
+    pub softness: f32,
     /// What becomes of the colours beneath the glass: `spark_glass::Tone::uniforms`.
     pub tone: [[f32; 4]; 3],
     /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
