@@ -1,9 +1,10 @@
 //! The way back to something, as a circle of glass that opens into a small menu.
 //!
-//! One surface is both, so what the listener presses is what opens: it draws up off its place like
-//! a drop, clears what stands beside it, and only then spreads. It never lies over that neighbour,
-//! because AppKit draws glass that overlaps glass in another layer, and a view that changes layer
-//! is seen to blink.
+//! One surface is both, so what the listener presses is what opens. It is a drop of its neighbour's
+//! glass: it is drawn out of it, held by a neck that thins and snaps, and it opens the same way,
+//! joining the neighbour again before it rises off it and spreads. Going back it does all that in
+//! reverse. The neighbour paints the drop, through a [`GlassJoin`], because two glasses cannot run
+//! into each other.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
@@ -16,11 +17,11 @@ use gpui::{
 use crate::components::{
     draw_glyph, focus_ring, focus_state, picture, text, Artwork, Glyph, OnClick,
 };
-use crate::glass::glass_surface_rounded;
+use crate::glass::GlassJoin;
 use crate::icons::Icon;
 use crate::motion::{appear, follow, hover_fill, touched};
-use crate::overlay::tooltip;
-use crate::tokens::{Glass, Motion, Radius, Space, TextRole, Theme};
+use crate::overlay::label_above;
+use crate::tokens::{Motion, Radius, Space, TextRole, Theme};
 
 /// Opens or closes it.
 type OnOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -37,11 +38,23 @@ const MENU_HEIGHT: f32 = EDGE * 2. + RETURN_ROW + 2. + STAY_ROW;
 const MENU_RADIUS: f32 = 26.;
 /// How much narrower the drop is halfway up.
 const WAIST: f32 = 6.;
+/// How far it and its neighbour reach for each other while they are one.
+const MELT: f32 = 58.;
+/// How much of its size the neck takes from it.
+const PINCH: f32 = 0.2;
 
 /// The part of `at` between `from` and `to`, eased at both ends.
 fn stage(at: f32, from: f32, to: f32) -> f32 {
     let part = ((at - from) / (to - from)).clamp(0., 1.);
     part * part * (3. - 2. * part)
+}
+
+/// The room it moves in. See the builder of the same names.
+#[derive(Clone, Copy, Debug)]
+struct Room {
+    from: Point<f32>,
+    clear: f32,
+    widest: f32,
 }
 
 /// Where the glass is, from the bottom left corner of the circle's place, upwards.
@@ -52,42 +65,57 @@ struct Shape {
     width: f32,
     height: f32,
     radius: f32,
+    /// How far it and its neighbour reach for each other: see [`GlassJoin::drop`].
+    melt: f32,
 }
 
 /// `shown` is how far the circle has come out of its neighbour, `open` how far it is into being a
-/// menu, `clear` how far up the menu stands and `swell` how large the pointer has made the circle.
-/// Both springs run past their ends, and the glass gives with them.
-fn shape(shown: f32, open: f32, clear: f32, widest: f32, swell: f32) -> Shape {
+/// menu and `swell` how large the pointer has made the circle. Both springs run past their ends,
+/// and the glass gives with them.
+///
+/// The two are one liquid only on the way. Lying inside its neighbour a drop that melts would swell
+/// the edge, and at rest the two are apart.
+fn shape(shown: f32, open: f32, room: Room, swell: f32) -> Shape {
     let shown = shown.max(0.);
     if open <= 0. {
+        // The neck takes glass from the circle, which fills out again once it has let go.
+        let drawn = stage(shown, 0.25, 0.8) * (1. - stage(shown, 0.86, 1.));
+        // While they still overlap, only as much as fills the notch between two round ends. More
+        // would stand up from the edge as a hump.
+        let half = CIRCLE / 2.;
+        let apart = (room.from.x.hypot(room.from.y) * shown / 2.).min(half);
+        let notch = half - (half * half - apart * apart).sqrt();
+        let melt = (notch * 3.2).min(MELT);
         // Falling back into place it is pressed a little flat.
-        let side = CIRCLE * shown * swell * (1. + open * 0.8);
-        let grown = CIRCLE * shown;
+        let side = CIRCLE * swell * (1. + open * 0.8) * (1. - PINCH * drawn);
+        let inset = (CIRCLE - side) / 2.;
         return Shape {
-            // It comes out of the neighbour on its right, and swells about its middle.
-            left: CIRCLE - grown + (grown - side) / 2.,
-            bottom: (CIRCLE - side) / 2.,
+            left: room.from.x * (1. - shown) + inset,
+            bottom: inset - room.from.y * (1. - shown),
             width: side,
             height: side,
             radius: side / 2.,
+            melt: melt * (1. - stage(shown, 0.84, 1.)),
         };
     }
     // The top leads and the foot follows, which is what draws the drop out.
-    let bottom = clear * stage(open, 0., 0.45);
-    let top = CIRCLE + (clear + MENU_HEIGHT - CIRCLE) * stage(open, 0., 0.55);
+    let bottom = room.clear * stage(open, 0.06, 0.55);
+    let top = CIRCLE + (room.clear + MENU_HEIGHT - CIRCLE) * stage(open, 0., 0.62);
     let over = (open - 1.).max(0.);
     let height = top - bottom + over * 40.;
-    let rising = stage(open, 0., 0.5);
+    let rising = stage(open, 0., 0.56);
     let waist = WAIST * 4. * rising * (1. - rising);
-    let spread = ((open - 0.36) / 0.64).max(0.);
-    let width = (CIRCLE + (widest - CIRCLE) * spread - waist).min(widest + 12.);
-    let round = stage(open, 0.3, 1.);
+    let spread = ((open - 0.42) / (1. - 0.42)).max(0.);
+    let width = (CIRCLE + (room.widest - CIRCLE) * spread - waist).min(room.widest + 12.);
+    let round = stage(open, 0.36, 1.);
     Shape {
         left: waist / 2.,
         bottom,
         width,
         height,
         radius: (CIRCLE / 2. + (MENU_RADIUS - CIRCLE / 2.) * round).min(width.min(height) / 2.),
+        // It reaches back for its neighbour, is drawn up out of it, and lets go before it spreads.
+        melt: MELT * stage(open, 0., 0.16) * (1. - stage(open, 0.34, 0.56)),
     }
 }
 
@@ -176,8 +204,10 @@ pub struct ReturnMenu {
     shown: f32,
     open: f32,
     opened: bool,
+    from: Point<Pixels>,
     clear: Pixels,
     widest: Pixels,
+    join: GlassJoin,
     on_open: OnOpen,
     on_return: OnClick,
     on_stay: OnClick,
@@ -206,8 +236,10 @@ impl ReturnMenu {
             shown: 1.,
             open: 0.,
             opened: false,
+            from: point(Self::CIRCLE + Self::GAP, px(0.)),
             clear: px(0.),
             widest: Self::WIDEST,
+            join: GlassJoin::default(),
             on_open: Rc::new(on_open),
             on_return: Rc::new(on_return),
             on_stay: Rc::new(on_stay),
@@ -225,6 +257,18 @@ impl ReturnMenu {
     /// Whether it is to be open, wherever it is on the way there.
     pub fn opened(mut self, opened: bool) -> Self {
         self.opened = opened;
+        self
+    }
+
+    /// What it shares with the glass it comes out of, which is given the same.
+    pub fn joined(mut self, join: &GlassJoin) -> Self {
+        self.join = join.clone();
+        self
+    }
+
+    /// Where in its neighbour it comes from, to the right of its place and down.
+    pub fn comes_from(mut self, from: Point<Pixels>) -> Self {
+        self.from = from;
         self
     }
 
@@ -292,9 +336,12 @@ impl RenderOnce for ReturnMenu {
         let Self { shown, open, .. } = self;
         let resting = (1. - open.abs()).clamp(0., 1.);
         let swell = (1. + 0.05 * touch.hover * resting) * touch.scale(0.88);
-        let widest = f32::from(self.widest);
-        let clear = f32::from(self.clear);
-        let at = shape(shown, open, clear, widest, swell);
+        let room = Room {
+            from: self.from.map(f32::from),
+            clear: f32::from(self.clear),
+            widest: f32::from(self.widest),
+        };
+        let at = shape(shown, open, room, swell);
         // The cover shrinks with the circle and keeps its size in the menu.
         let scale = if open <= 0. { at.width / CIRCLE } else { 1. };
         let cover = px(COVER * scale);
@@ -419,9 +466,10 @@ impl RenderOnce for ReturnMenu {
             .w(px(at.width))
             .h(px(at.height))
             .rounded(radius)
-            .opacity((shown * 3.).clamp(0., 1.))
+            // What it holds comes up as it leaves what its neighbour holds.
+            .opacity(stage(shown, 0.3, 0.75))
             .occlude()
-            .child(glass_surface_rounded(Glass::PlayerPill, radius, &theme))
+            .child(self.join.drop(radius, px(at.melt), &theme))
             .children(menu)
             .child(
                 // Over the row it belongs to, and pressed through.
@@ -453,27 +501,33 @@ impl RenderOnce for ReturnMenu {
                     }),
             )
             .when(closed, |glass| {
-                glass.child(
-                    div()
-                        .id(self.id)
-                        .debug_selector(|| "way-back".into())
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .aria_expanded(false)
-                        .tooltip(tooltip(self.title))
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .track_focus(&circle_focus)
-                        .child(watch)
-                        .on_click(move |_, window, cx| on_open(true, window, cx))
-                        .when(circle_ring, |circle| {
-                            circle.child(focus_ring(&theme, radius))
-                        }),
-                )
+                // Beside the pointer, as a tooltip is, it would lie over the neighbour's buttons.
+                let named = touch.hover * resting;
+                let above = (named > 0.)
+                    .then(|| label_above(self.title, ReturnMenu::GAP, self.widest, window, cx));
+                glass
+                    .children(above.map(|above| above.opacity(named)))
+                    .child(
+                        div()
+                            .id(self.id)
+                            .debug_selector(|| "way-back".into())
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .aria_expanded(false)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded(radius)
+                            .cursor_pointer()
+                            .track_focus(&circle_focus)
+                            .child(watch)
+                            .on_click(move |_, window, cx| on_open(true, window, cx))
+                            // Round a drop that is still held by its neck it would cut through the glass.
+                            .when(circle_ring && open < 0.05 && at.melt <= 0., |circle| {
+                                circle.child(focus_ring(&theme, radius))
+                            }),
+                    )
             })
             .when(
                 !theme.performance && !theme.reduce_transparency && !theme.reduce_motion,
@@ -481,7 +535,9 @@ impl RenderOnce for ReturnMenu {
                     let lit = glints
                         .into_iter()
                         .filter(|light| *light > 0. && *light < 1.);
-                    glass.children(lit.map(|light| glint(light, at.radius, gpui::white())))
+                    // A rim that runs into its neighbour's has none of its own to light.
+                    let light = gpui::white().opacity((1. - at.melt / 20.).max(0.));
+                    glass.children(lit.map(|at_run| glint(at_run, at.radius, light)))
                 },
             )
     }
@@ -491,35 +547,72 @@ impl RenderOnce for ReturnMenu {
 mod tests {
     use super::*;
 
-    const CLEAR: f32 = 72.;
-    const WIDEST: f32 = 300.;
+    const ROOM: Room = Room {
+        from: Point { x: 72., y: 0. },
+        clear: 72.,
+        widest: 300.,
+    };
 
     fn along() -> impl Iterator<Item = Shape> {
-        (-10..=110).map(|step| shape(1., step as f32 / 100., CLEAR, WIDEST, 1.))
+        (-10..=110).map(|step| shape(1., step as f32 / 100., ROOM, 1.))
     }
 
     #[test]
     fn it_rests_as_a_circle_and_opens_as_the_menu() {
-        let circle = shape(1., 0., CLEAR, WIDEST, 1.);
+        let circle = shape(1., 0., ROOM, 1.);
         assert_eq!((circle.left, circle.bottom), (0., 0.));
         assert_eq!((circle.width, circle.height), (CIRCLE, CIRCLE));
         assert_eq!(circle.radius, CIRCLE / 2.);
-        let menu = shape(1., 1., CLEAR, WIDEST, 1.);
-        assert_eq!((menu.left, menu.bottom), (0., CLEAR));
-        assert_eq!((menu.width, menu.height), (WIDEST, MENU_HEIGHT));
+        let menu = shape(1., 1., ROOM, 1.);
+        assert_eq!((menu.left, menu.bottom), (0., ROOM.clear));
+        assert_eq!((menu.width, menu.height), (ROOM.widest, MENU_HEIGHT));
+    }
+
+    /// Between it and a neighbour whose left end is as round as it is.
+    fn gap(at: Shape) -> f32 {
+        let end = point(
+            CIRCLE + f32::from(ReturnMenu::GAP) + CIRCLE / 2.,
+            CIRCLE / 2.,
+        );
+        let near = at.radius;
+        let x = end.x.min(at.left + at.width - near).max(at.left + near);
+        let y = end
+            .y
+            .min(at.bottom + at.height - near)
+            .max(at.bottom + near);
+        (end.x - x).hypot(end.y - y) - near - CIRCLE / 2.
     }
 
     #[test]
-    fn it_never_lies_over_what_stands_beside_it() {
-        let gap = f32::from(ReturnMenu::GAP);
-        for at in along() {
-            let beside = at.bottom < CIRCLE;
-            assert!(!beside || at.left + at.width < CIRCLE + gap, "{at:?}");
+    fn it_is_drawn_out_of_its_neighbour_and_lets_go() {
+        // Inside, it is the neighbour's own end and leaves the edge as it was.
+        let inside = shape(0., 0., ROOM, 1.);
+        assert_eq!((inside.left, inside.width, inside.melt), (72., CIRCLE, 0.));
+        // Clear of the neighbour a neck still holds it, and it snaps once.
+        let joined = |at: Shape| gap(at) < at.melt / 2.;
+        let out: Vec<_> = (0..=110)
+            .map(|step| shape(step as f32 / 100., 0., ROOM, 1.))
+            .filter(|at| gap(*at) > 0.)
+            .collect();
+        assert!(out.iter().filter(|at| joined(**at)).count() >= 5);
+        assert_eq!(
+            out.windows(2)
+                .filter(|at| joined(at[0]) != joined(at[1]))
+                .count(),
+            1
+        );
+        // At rest they are two, whether it is a circle or a menu.
+        for open in [0., 1.] {
+            assert_eq!(shape(1., open, ROOM, 1.).melt, 0.);
         }
-        for shown in 0..=108 {
-            let at = shape(shown as f32 / 100., 0., CLEAR, WIDEST, 1.05);
-            assert!(at.left + at.width < CIRCLE + gap, "{at:?}");
-        }
+    }
+
+    #[test]
+    fn it_opens_out_of_its_neighbour_too() {
+        let joined: Vec<_> = along().map(|at| gap(at) < at.melt / 2.).collect();
+        assert!(joined.iter().filter(|joined| **joined).count() >= 15);
+        let changes = joined.windows(2).filter(|at| at[0] != at[1]).count();
+        assert_eq!(changes, 2, "{joined:?}");
     }
 
     #[test]

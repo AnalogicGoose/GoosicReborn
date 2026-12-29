@@ -595,8 +595,8 @@ impl Motion {
             Self::Shelf => (380, Curve::Spring(0.)),
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
-            Self::Drop => (520, Curve::Spring(0.3)),
-            Self::Morph => (520, Curve::Spring(0.28)),
+            Self::Drop => (880, Curve::Spring(0.3)),
+            Self::Morph => (700, Curve::Spring(0.28)),
             Self::Glint => (900, Curve::EaseInOut),
         }
     }

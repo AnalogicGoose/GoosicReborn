@@ -8,11 +8,13 @@
 //! asks: the content stays readable and nothing shows through. In Performance mode it is a tint
 //! that lets a little through, which costs no more than any other rectangle.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{
-    canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, BoxShadow, Corners,
-    GlassParams, Global, Pixels, Size, Window, WindowId,
+    canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, Bounds, BoxShadow,
+    Corners, GlassDrop, GlassParams, Global, Hsla, Pixels, Size, Window, WindowId,
 };
 use spark_glass::Look;
 
@@ -131,6 +133,7 @@ fn glass_params(
         tone: built.tone.uniforms(),
         button: matches!(surface, Glass::Capsule | Glass::Control),
         sidebar_page: None,
+        joins: false,
         opacity: built.opacity,
     };
     (
@@ -140,15 +143,74 @@ fn glass_params(
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
-    glass_with(surface, None, theme)
+    glass_with(surface, None, None, theme)
 }
 
 /// The same with a corner of its own, for a surface that fills a window the system rounds.
 pub fn glass_surface_rounded(surface: Glass, corner: Pixels, theme: &Theme) -> AnyElement {
-    glass_with(surface, Some(corner), theme)
+    glass_with(surface, Some(corner), None, theme)
 }
 
-fn glass_with(surface: Glass, corner: Option<Pixels>, theme: &Theme) -> AnyElement {
+/// A drop of glass that comes out of a surface: where it is, how round, and how far the two reach
+/// for each other. The surface and its drop each hold it. What paints is the surface, both at once,
+/// because two glasses cannot run into each other.
+#[derive(Clone, Default)]
+pub struct GlassJoin(Rc<Cell<Option<(Bounds<Pixels>, Pixels, Pixels)>>>);
+
+impl GlassJoin {
+    /// The drop, filling the element this is put in. Like [`glass_surface`], it goes first.
+    ///
+    /// While the gap between the two is under half of `melt` a neck joins them.
+    pub fn drop(&self, corner: Pixels, melt: Pixels, theme: &Theme) -> AnyElement {
+        if theme.reduce_transparency || theme.performance {
+            return glass_surface_rounded(Glass::PlayerPill, corner, theme);
+        }
+        let place = self.0.clone();
+        let fill = theme.colors.glass_solid;
+        let plain = fill.opacity(Glass::PlayerPill.plain_opacity());
+        let rim = theme.colors.glass_border;
+        canvas(
+            // Every element is placed before any is painted, so the surface finds it.
+            move |bounds, _, _| place.set(Some((bounds, corner, melt))),
+            move |bounds, _, window, cx| {
+                if is_see_through(window, cx) {
+                    paint_plain(bounds, corner, plain, rim, window);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+}
+
+/// [`glass_surface`] for a surface that a drop comes out of.
+pub fn glass_surface_joined(surface: Glass, join: &GlassJoin, theme: &Theme) -> AnyElement {
+    glass_with(surface, None, Some(join.clone()), theme)
+}
+
+/// The tint a surface is where the desktop shows through the window.
+fn paint_plain(bounds: Bounds<Pixels>, round: Pixels, fill: Hsla, rim: Hsla, window: &mut Window) {
+    let corners = Corners::all(round);
+    let shadow = BoxShadow {
+        color: gpui::black().opacity(0.24),
+        offset: point(px(0.), px(4.)),
+        blur_radius: px(16.),
+        spread_radius: px(0.),
+        inset: false,
+    };
+    window.paint_drop_shadows(bounds, corners, &[shadow]);
+    window.paint_quad(quad(bounds, corners, fill, px(1.), rim, BorderStyle::Solid));
+}
+
+fn glass_with(
+    surface: Glass,
+    corner: Option<Pixels>,
+    join: Option<GlassJoin>,
+    theme: &Theme,
+) -> AnyElement {
     if theme.reduce_transparency || theme.performance {
         let mut fill = theme.colors.glass_solid;
         if !theme.reduce_transparency {
@@ -190,30 +252,24 @@ fn glass_with(surface: Glass, corner: Option<Pixels>, theme: &Theme) -> AnyEleme
         move |bounds, _, window, cx| {
             if !button && is_see_through(window, cx) {
                 let round = design_radius.unwrap_or(bounds.size.height / 2.);
-                let corners = Corners::all(round);
-                let shadow = BoxShadow {
-                    color: gpui::black().opacity(0.24),
-                    offset: point(px(0.), px(4.)),
-                    blur_radius: px(16.),
-                    spread_radius: px(0.),
-                    inset: false,
-                };
-                window.paint_drop_shadows(bounds, corners, &[shadow]);
-                window.paint_quad(quad(
-                    bounds,
-                    corners,
-                    plain,
-                    px(1.),
-                    rim,
-                    BorderStyle::Solid,
-                ));
+                paint_plain(bounds, round, plain, rim, window);
                 return;
             }
-            let (params, radius) = glass_params(surface, &look, bounds.size, window.scale_factor());
+            let scale = window.scale_factor();
+            let (mut params, radius) = glass_params(surface, &look, bounds.size, scale);
+            params.joins = join.is_some();
+            let drop = join.as_ref().and_then(|join| join.0.get());
+            let drop = drop.map(|(shape, corner_radius, melt)| GlassDrop {
+                shape,
+                corner_radius,
+                // A circle's corners are plain arcs, and a card's are not.
+                smoothing: glass_params(surface, &look, shape.size, scale).0.smoothing,
+                melt,
+            });
             let radius = corner.unwrap_or(radius).max(px(0.5));
             // A development switch for measuring the shell without its glass pass.
             if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_none() {
-                window.paint_glass(bounds, radius, params);
+                window.paint_joined_glass(bounds, radius, params, drop);
             }
         },
     )

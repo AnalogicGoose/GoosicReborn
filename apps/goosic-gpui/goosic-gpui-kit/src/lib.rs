@@ -49,7 +49,9 @@ pub use components::{
     artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Face, Glyph, Heading,
     IconButton, ListRow, OnChange, OnClick, Person, Shelf, Slider, Switch, TextLink, Tile,
 };
-pub use glass::{glass_surface, glass_surface_rounded, set_see_through};
+pub use glass::{
+    glass_surface, glass_surface_joined, glass_surface_rounded, set_see_through, GlassJoin,
+};
 pub use icons::{icon, Assets, Icon};
 pub use keys::{focus_navigation, focus_region, init, song_has_focus};
 pub use overlay::{hush_tooltips, tooltip, Menu, MenuItem, Popover, Toast};

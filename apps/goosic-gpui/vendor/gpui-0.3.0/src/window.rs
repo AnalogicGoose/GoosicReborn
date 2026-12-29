@@ -5505,7 +5505,18 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radius: Pixels,
+        params: crate::GlassParams,
+    ) {
+        self.paint_joined_glass(bounds, corner_radius, params, None);
+    }
+
+    /// GOOSIC-SPIKE: the same with a second shape that melts into the first.
+    pub fn paint_joined_glass(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radius: Pixels,
         mut params: crate::GlassParams,
+        drop: Option<crate::GlassDrop<Pixels>>,
     ) {
         self.invalidator.debug_assert_paint();
         // GOOSIC-SPIKE: glass fades with the element that draws it.
@@ -5532,6 +5543,13 @@ impl Window {
             ));
             return;
         }
+        // It moves, so it is not snapped to the pixels: it would tremble.
+        let drop = drop.map(|drop| crate::GlassDrop {
+            shape: drop.shape.scale(scale),
+            corner_radius: drop.corner_radius.scale(scale),
+            smoothing: drop.smoothing,
+            melt: drop.melt.scale(scale),
+        });
         // With the platform's glass there is no other: this renderer's own is never started.
         if native {
             let window = Bounds {
@@ -5545,6 +5563,7 @@ impl Window {
                 shape,
                 corner_radius: corner_radius.scale(self.scale_factor()),
                 params,
+                drop,
                 native: true,
             };
             self.next_frame.scene.insert_primitive(glass);
@@ -5557,11 +5576,12 @@ impl Window {
         } else {
             ScaledPixels(crate::GLASS_MARGIN)
         };
+        let covered = drop.map_or(shape, |drop| shape.union(&drop.shape));
         let outer = Bounds {
-            origin: point(shape.origin.x - margin, shape.origin.y - margin),
+            origin: point(covered.origin.x - margin, covered.origin.y - margin),
             size: size(
-                shape.size.width + margin + margin,
-                shape.size.height + margin + margin,
+                covered.size.width + margin + margin,
+                covered.size.height + margin + margin,
             ),
         };
         let glass = crate::PaintGlass {
@@ -5571,6 +5591,7 @@ impl Window {
             shape,
             corner_radius: corner_radius.scale(self.scale_factor()),
             params,
+            drop,
             native: false,
         };
         self.next_frame.scene.insert_primitive(glass);

@@ -9,8 +9,8 @@ use goosic_gpui::state::{Place, ShellState, WayBackText};
 use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
     focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Button,
-    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ReturnMenu, ScrollView,
-    Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    ButtonStyle, Glass, GlassJoin, Heading, Icon, IconButton, Motion, Popover, Radius, ReturnMenu,
+    ScrollView, Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -2299,6 +2299,11 @@ impl Shell {
             } else {
                 px(0.)
             })
+            .comes_from(if beside {
+                gpui::point(ReturnMenu::CIRCLE + ReturnMenu::GAP, px(0.))
+            } else {
+                gpui::point(px(0.), ReturnMenu::CIRCLE + Space::M)
+            })
         });
         (menu, room)
     }
@@ -2307,6 +2312,7 @@ impl Shell {
     fn player_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let available = self.placement.available();
         let (way_back, room) = self.way_back(window, cx);
+        let join = GlassJoin::default();
         // The player stays in the middle for as long as the circle has room there, then gives way.
         let player = (available - room).min(Size::PLAYER_MAX_WIDTH);
         let left = ((available - player) / 2.).max(room);
@@ -2333,10 +2339,12 @@ impl Shell {
                         volume_open: self.volume_open.clone(),
                         panel: self.panel,
                         choose: Self::chooser(cx),
+                        join: join.clone(),
                     }),
             )
-            // After the player, whose glass keeps its place among the window's when this comes.
+            // After the player, whose glass it is a drop of.
             .children(way_back.map(|menu| {
+                let menu = menu.joined(&join);
                 div()
                     .absolute()
                     .left(circle)
@@ -5668,6 +5676,12 @@ mod tests {
             } else {
                 assert_eq!(circle.left(), player.left(), "{width}");
             }
+            // Its name comes up over it, and leaves the player's buttons free.
+            cx.simulate_mouse_move(circle.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let name = cx.debug_bounds("label-above").unwrap();
+            assert!(name.bottom() < circle.top(), "{width}: {name:?}");
+            assert!(!name.intersects(&player), "{width}: {name:?} {player:?}");
             click_on(cx, "way-back");
             let choice = cx.debug_bounds("way-back-stay").unwrap();
             assert!(
