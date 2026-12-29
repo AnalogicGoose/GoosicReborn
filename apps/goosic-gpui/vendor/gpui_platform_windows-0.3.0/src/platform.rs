@@ -1249,10 +1249,10 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED => self.handle_gpui_events(msg, wparam, lparam),
+            // GOOSIC-SPIKE: with wgpu too, whose windows use it to let go of a lost device.
+            WM_GPUI_FORCE_UPDATE_WINDOW => self.handle_gpui_events(msg, wparam, lparam),
             #[cfg(feature = "d3d11")]
-            WM_GPUI_FORCE_UPDATE_WINDOW | WM_GPUI_GPU_DEVICE_LOST => {
-                self.handle_gpui_events(msg, wparam, lparam)
-            }
+            WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => Some(1),
@@ -1272,7 +1272,6 @@ impl WindowsPlatformInner {
             return None;
         }
         match message {
-            #[cfg(feature = "d3d11")]
             WM_GPUI_FORCE_UPDATE_WINDOW => {
                 self.broadcast_recovery_message(message, lparam);
                 Some(0)
@@ -1469,7 +1468,6 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
-    #[cfg(feature = "d3d11")]
     fn broadcast_recovery_message(&self, message: u32, lparam: LPARAM) {
         let Some(windows) = self.raw_window_handles.upgrade() else {
             return;
