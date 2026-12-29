@@ -1,6 +1,25 @@
 {
   "items": [
     {
+      "build": 50007,
+      "channel": "experimental",
+      "downloads": {
+        "linux-x86_64": {
+          "name": "Goosic-0.5.0-beta.7-linux-x86_64.AppImage",
+          "sha256": "38162c7c878fe5a9f5472215be6b07e90e0cd5cb9a8a32bcf3307a88356459cb",
+          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.7/Goosic-0.5.0-beta.7-linux-x86_64.AppImage"
+        },
+        "windows-x64": {
+          "name": "Goosic-0.5.0-beta.7-windows-x64-setup.exe",
+          "sha256": "307f2322846ebec1113f11a903dbec271c9108585493f8faf1017e70962ab486",
+          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.5.0-beta.7/Goosic-0.5.0-beta.7-windows-x64-setup.exe"
+        }
+      },
+      "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.7",
+      "title": "0.5.0 beta 7",
+      "version": "0.5.0-beta.7"
+    },
+    {
       "build": 50006,
       "channel": "experimental",
       "downloads": {
@@ -198,25 +217,6 @@
       "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.5",
       "title": "0.4.8 beta 5",
       "version": "0.4.8-beta.5"
-    },
-    {
-      "build": 40804,
-      "channel": "experimental",
-      "downloads": {
-        "linux-x86_64": {
-          "name": "Goosic-0.4.8-beta.4-linux-x86_64.flatpak",
-          "sha256": "54af830b470830ebb735205098dee6d8bf296cf063834f4788b8fbf9b8e4432b",
-          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.4/Goosic-0.4.8-beta.4-linux-x86_64.flatpak"
-        },
-        "windows-x64": {
-          "name": "Goosic-0.4.8-beta.4-windows-x64-setup.exe",
-          "sha256": "3853fed676ae88822644833ed3c0730ad9461d2ead03d59bc04049b06dbc042e",
-          "url": "https://github.com/AnalogicGoose/GoosicReborn/releases/download/v0.4.8-beta.4/Goosic-0.4.8-beta.4-windows-x64-setup.exe"
-        }
-      },
-      "page": "https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.4.8-beta.4",
-      "title": "0.4.8 beta 4",
-      "version": "0.4.8-beta.4"
     },
     {
       "build": 40799,
