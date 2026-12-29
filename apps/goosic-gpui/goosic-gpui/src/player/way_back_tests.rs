@@ -54,3 +54,19 @@ fn an_advertisement_is_never_left_by_going_back(cx: &mut gpui::TestAppContext) {
         assert!(s.go_back_to_queue().is_none());
     });
 }
+
+#[gpui::test]
+fn trying_a_song_that_cannot_play_keeps_the_way_back(cx: &mut gpui::TestAppContext) {
+    let (state, _player) = playing_one(cx);
+    state.update(cx, |s, _| {
+        s.enqueue(song("abcdefghijk"), false);
+        s.play_from_shelf(song("ccccccccccc"));
+        let waiting = s.way_back();
+        assert!(waiting.is_some());
+        let mut gone = song("ddddddddddd");
+        gone.unavailable = true;
+        s.play_from_shelf(gone);
+        assert_eq!(s.current_track().unwrap().video_id, "ccccccccccc");
+        assert_eq!(s.way_back(), waiting);
+    });
+}
