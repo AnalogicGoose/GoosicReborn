@@ -9,6 +9,13 @@ public sealed class LyricsPositionTests
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void LyricsThatArriveDuringAnAdvertisementWaitAtTheStart()
+    {
+        Assert.Equal(0.0, LyricsPosition.ForLoaded(12, true));
+        Assert.Equal(12.0, LyricsPosition.ForLoaded(12, false));
+    }
+
+    [Fact]
     public void WithoutASeekTheReportedPositionIsFollowed()
     {
         Assert.Equal(42.0, LyricsPosition.Choose(42, null, false, Now));
