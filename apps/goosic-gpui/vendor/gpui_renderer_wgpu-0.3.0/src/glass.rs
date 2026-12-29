@@ -584,6 +584,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         tone,
         button: _,
         sidebar_page,
+        joins: _,
         opacity,
     } = glass.params;
     let (clip, shape) = (glass.content_mask.bounds, glass.shape);
@@ -622,8 +623,13 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         page[1],
         page[2],
     ];
+    let drop = glass.drop.map_or([0.; 7], |drop| {
+        let (at, size) = (drop.shape.origin, drop.shape.size);
+        let (radius, melt) = (drop.corner_radius.0, drop.melt.0);
+        [at.x.0, at.y.0, size.width.0, size.height.0, radius, drop.smoothing, melt]
+    });
     let flags = [glass.order, dark_tint.into(), sidebar_page.is_some().into()];
-    let measures = measures.into_iter().chain(tone.into_iter().flatten());
+    let measures = measures.into_iter().chain(tone.into_iter().flatten()).chain(drop);
     measures.map(f32::to_bits).chain(flags).collect()
 }
 
@@ -712,9 +718,9 @@ impl GlassRenderer {
     /// Prepares for a frame with `glass_count` surfaces.
     pub(crate) fn begin_frame(&mut self, size: Size<DevicePixels>, glass_count: usize) {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
-        // At most thirteen a surface: two four-draw blurs (backdrop and mask, or a sidebar's near
-        // and glow), the three draws of the soft copy, the glass and its mask.
-        let needed = (glass_count as u64 * 13).max(13);
+        // At most fourteen a surface: two four-draw blurs (backdrop and mask, or a sidebar's near
+        // and glow), the three draws of the soft copy, the glass, its mask and its drop's.
+        let needed = (glass_count as u64 * 14).max(14);
         if needed > self.slots {
             self.slots = needed.next_power_of_two();
             self.uniforms = Self::uniform_buffer(&self.device, self.slots);
@@ -917,7 +923,7 @@ impl GlassRenderer {
     pub(crate) fn groups(glasses: &[PaintGlass]) -> Vec<Vec<&PaintGlass>> {
         let mut groups: Vec<(Vec<&PaintGlass>, Vec<Region>)> = Vec::new();
         for glass in glasses {
-            let region = Region::around(&glass.shape).grown(GLASS_MARGIN, GLASS_MARGIN);
+            let region = Region::around(&glass.covered()).grown(GLASS_MARGIN, GLASS_MARGIN);
             match groups.iter_mut().find(|(group, regions)| {
                 alike(group[0], glass) && !meets(region, regions)
             }) {
@@ -949,7 +955,7 @@ impl GlassRenderer {
 
     fn reach(glass: &PaintGlass, (width, height): (f32, f32)) -> Option<Reach> {
         let clip = Region::around(&glass.content_mask.bounds).within(width, height);
-        let shape = Region::around(&glass.shape);
+        let shape = Region::around(&glass.covered());
         let painted = shape.grown(GLASS_MARGIN, GLASS_MARGIN).and(clip);
         let region = shape
             .and(clip.grown(READS_BEYOND, READS_BEYOND))
@@ -1068,7 +1074,23 @@ impl GlassRenderer {
             };
             let masks: Vec<_> = kept
                 .iter()
-                .map(|(glass, reach)| self.mask_draw(size, glass, reach.painted))
+                .flat_map(|(glass, reach)| {
+                    // What lies over the neck between a glass and its drop is over glass near by.
+                    let drop = glass.drop.map(|drop| PaintGlass {
+                        shape: drop.shape,
+                        corner_radius: drop.corner_radius,
+                        params: GlassParams {
+                            smoothing: drop.smoothing,
+                            ..glass.params
+                        },
+                        drop: None,
+                        ..**glass
+                    });
+                    [Some(**glass), drop].map(|shape| {
+                        shape.map(|shape| self.mask_draw(size, &shape, reach.painted))
+                    })
+                })
+                .flatten()
                 .collect();
             let mask = targets.mask(&self.device, self.format);
             Self::run(encoder, &self.mask, &mask.mask.view, load, &masks);
@@ -1178,8 +1200,18 @@ impl GlassRenderer {
             .set("u_control_tone", &params.tone[0])
             .set("u_panel_tone", &params.tone[1])
             .set("u_tone_ends", &params.tone[2])
-            .set("u_opacity", &[params.opacity])
-            .set("u_merge", &[0.0]);
+            .set("u_opacity", &[params.opacity]);
+        if let Some(drop) = glass.drop {
+            let center = drop.shape.center();
+            let size = drop.shape.size;
+            uniforms
+                .set("u_merge", &[1.])
+                .set("u_merge_center", &[center.x.0, center.y.0])
+                .set("u_merge_size", &[size.width.0, size.height.0])
+                .set("u_merge_radius", &[drop.corner_radius.0])
+                .set("u_merge_smoothing", &[drop.smoothing])
+                .set("u_merge_melt", &[drop.melt.0]);
+        }
         let bytes = uniforms.bytes;
         let at = self.write_slot(&bytes);
         let mask = match &targets.mask {
@@ -1208,13 +1240,9 @@ fn meets(region: Region, others: &[Region]) -> bool {
 fn placement(glass: &PaintGlass) -> ([f32; 4], [f32; 2], [f32; 2]) {
     let (x, y) = (glass.shape.origin.x.0, glass.shape.origin.y.0);
     let (w, h) = (glass.shape.size.width.0, glass.shape.size.height.0);
+    let [x0, y0, x1, y1] = Region::around(&glass.covered()).grown(GLASS_MARGIN, GLASS_MARGIN).0;
     (
-        [
-            x - GLASS_MARGIN,
-            y - GLASS_MARGIN,
-            w + 2.0 * GLASS_MARGIN,
-            h + 2.0 * GLASS_MARGIN,
-        ],
+        [x0, y0, x1 - x0, y1 - y0],
         [x + w * 0.5, y + h * 0.5],
         [w, h],
     )
@@ -1274,6 +1302,7 @@ mod tests {
                 frost: 10.,
                 ..Default::default()
             },
+            drop: None,
             native: false,
         };
         let a = make(0.);

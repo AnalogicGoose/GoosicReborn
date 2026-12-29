@@ -417,13 +417,16 @@ remain honest about partial data, including a '+' where completeness is unknown.
 pages append with their real cursor rather than presenting the first page as the whole list.
 
 Playing something new never costs the listener the queue they had. In GPUI, when a choice replaces
-a queue, the old one waits as a small glass chip over the player's left end: **Back to** and where
-the queue came from, then the song and how far into it they were. One press brings the whole queue
+a queue, the old one waits in a small circle of glass at the player's left end, with the old song's
+cover in it. A press opens the circle into a menu over the player: **Back to** and where the queue
+came from, then the song and how far into it they were, and under it **Stay with this queue**. The
+player keeps the middle of the window while the circle fits beside it, and gives way where it does
+not; where the player is stacked, the circle stands above its left end. Going back brings the whole queue
 back, in its order, with its radio, at that moment in the song. It works whatever was playing,
 because the listener should not have to know the difference between a radio and an album, and
 nobody has to announce beforehand that they are only trying a song. Songs tried one after another
-all lead back to the same first queue. The chip leaves when it is dismissed or when a fourth song of
-the new queue starts, since by then that is what they are listening to. Choosing another row of
+all lead back to the same first queue. The circle leaves when they stay or when a fourth song of the
+new queue starts, since by then that is what they are listening to. Choosing another row of
 the list already playing replaces nothing. Going back waits for an advertisement like any other
 change of song, and the way back is forgotten when the account changes or Goosic quits. The rule is
 `WayBack` in `goosic-shell-support`.
@@ -1094,12 +1097,21 @@ table above reads:
 - **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
   springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
   panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
-  lyrics follow the Mac's per-row spring. Text cannot be blurred here, so a distant lyric line is
-  drawn a few times around its place to soften it, and the sung line's glow is made the same way;
-  each word lifts and a held word's letters swell and glow in turn, as on the Mac
-  (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
-  moves only while its song plays in the active window. Nothing asks for a frame once it has
-  settled, and reduced motion settles at once.
+  lyrics follow the Mac's per-row spring. The way back is one drop of the player's glass
+  (`return_menu.rs`). It stretches the player's end, is held by a neck that thins, and snaps free.
+  Opening, it moves as iOS's own buttons do when they open into a menu, measured frame by frame. It
+  gathers into a drop, leaves the player on another neck, and grows both ways as it rises, round
+  until it lands. It arrives a little high and a tenth too large and settles once, glass and rows as
+  one piece. Closing, the rows go first. At rest the two are apart. The player paints both
+  (`GlassJoin`), because two glasses drawn apart cannot run into each other. A light runs once
+  around its rim when it arrives, is pointed at or opens. Its name comes up above it, clear of the
+  player's buttons. No system bends an app's own drawing in its glass, so what the drop holds is
+  bent, softened and faded towards its edge by the kit, the same on all three (`lens.rs`). Text
+  cannot be blurred here, so a distant lyric line is drawn a few times around its place to soften
+  it, and the sung line's glow is made the same way; each word lifts and a held word's letters swell
+  and glow in turn, as on the Mac (`lyrics_motion`). The column fades towards its ends a line at a
+  time. The full player's artwork moves only while its song plays in the active window. Nothing asks
+  for a frame once it has settled, and reduced motion settles at once.
 - **Performance mode:** a three-option segmented control (`Auto`, `Off`, `On`) in Settings › General on every system, defaulting to `Auto` (follows the system Low Power Mode on macOS; active on battery, off on AC or desktop machines without a battery on Windows/Linux). Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent opaque; 60 for a round control or a control over artwork), with the same shape and hairline and no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in half as many steps, and go without the softening and the glow. The full player's colours hold still. While Performance mode is active, the `Liquid Glass` slider is hidden from Settings › General. On macOS the `Reduce transparency` switch remains editable, so its separate accessibility preference survives changes in system Low Power Mode; on Windows/Linux it remains hidden when Performance mode is active (system-level Reduce Transparency still applies). Layout, controls and page motion do not change; Reduce Motion is a separate choice. It takes over WinUI's Efficiency mode, whose setting is brought over on the first start.
 - **Reduce transparency:** replaces glass with solid surfaces for readability. While active (either by the app switch or the system setting), the `Liquid Glass` slider is hidden from Settings › General.
 - **Graphics:** on computers with more than one physical GPU, Settings › General offers a segmented control with `Auto` (prefers discrete graphics while plugged in and integrated graphics on battery, falling back safely if a surface cannot be configured) followed by each detected hardware GPU. It is hidden on single-GPU machines and on Apple Silicon Macs, which keep the renderer’s platform default without a separate adapter discovery scan. GPU choice takes effect on restart; changing power sources does not switch the running renderer.

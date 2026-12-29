@@ -7,8 +7,8 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, follow, touched};
 use goosic_gpui_kit::{
-    artwork, glass_surface, icon, tooltip, Artwork, Glass, Icon, IconButton, Motion, Radius, Size,
-    Slider, Space, TextRole, Theme, Timeline,
+    artwork, glass_surface, glass_surface_joined, icon, tooltip, Artwork, Glass, GlassJoin, Icon,
+    IconButton, Motion, Radius, Size, Slider, Space, TextRole, Theme, Timeline,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::RepeatMode;
@@ -270,6 +270,8 @@ pub struct PlayerBar {
     /// What the panel beside the page shows.
     pub panel: Option<Panel>,
     pub choose: OnChoose,
+    /// The drop that comes out of its glass.
+    pub join: GlassJoin,
 }
 
 impl RenderOnce for PlayerBar {
@@ -525,12 +527,13 @@ impl RenderOnce for PlayerBar {
             } else {
                 Radius::PLAYER
             })
-            .child(glass_surface(
+            .child(glass_surface_joined(
                 if stacked {
                     Glass::PlayerStacked
                 } else {
                     Glass::PlayerPill
                 },
+                &self.join,
                 &theme,
             ));
         if stacked {

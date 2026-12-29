@@ -34,6 +34,7 @@ pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
 pub use quick::Kept;
+pub use way_back::WayBackText;
 
 #[derive(Default)]
 pub enum UpdateStatus {
