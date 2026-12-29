@@ -115,7 +115,7 @@ impl ShellState {
         }
         self.quick.looking = false;
         let Some(page) = page else { return };
-        let page = PageView::from_wire(&page);
+        let page = self.shown(PageView::from_wire(&page));
         let shelved = page.shelves.into_iter().flat_map(|shelf| shelf.cards);
         let shelved = shelved.filter_map(|card| card.track().cloned());
         let mut songs: Vec<Track> = Vec::new();
@@ -214,6 +214,21 @@ mod tests {
         // Opening it again starts afresh.
         state.prepare_quick_search();
         assert!(state.quick_songs("slow").is_empty());
+    }
+
+    #[test]
+    fn explicit_songs_stay_out_when_they_are_hidden() {
+        for hidden in [false, true] {
+            let mut state = ShellState::default();
+            state.settings = Some(crate::state::settings_hiding_explicit(hidden));
+            state.quick_search("slow");
+            let mut page = found(&["a", "b"]).unwrap();
+            page.tracks[0].explicit = true;
+            state.quick_answered(state.quick.ticket, Some(page));
+            let songs = state.quick_songs("slow");
+            assert_eq!(songs.len(), if hidden { 1 } else { 2 });
+            assert_eq!(songs.last().unwrap().video_id, "b");
+        }
     }
 
     #[test]
