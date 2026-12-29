@@ -1,15 +1,21 @@
 <!-- channel: experimental -->
 # Goosic 0.5.0 beta 7
 
-A graphics reset no longer closes Goosic.
+Two ways Goosic could close on its own, fixed.
 
-Beta 7 is beta 6 with one fix in the app, for Windows. Everything new in [beta 5](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.5) and the Windows sign-in fix from [beta 6](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.6) are here too.
+Beta 7 is beta 6 with two fixes in the app. Everything new in [beta 5](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.5) and the Windows sign-in fix from [beta 6](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.6) are here too.
 
 ## Windows: Goosic stays open
 
 The graphics driver restarts. Goosic should carry on.
 
 Windows sometimes restarts the graphics driver while apps are running. Beta 6 closed when that happened on one laptop. Goosic now rebuilds its picture without the step that failed, and tries again until the graphics card is back.
+
+## The mini player opens from the keyboard
+
+Press the shortcut. Get the mini player.
+
+On a Mac, opening the mini player with ⌥⌘M or from the Window menu closed Goosic instead. It now opens as it should. Pressing the same shortcut inside the mini player, on any system, had the same fault, and now leaves it open.
 
 ## What still needs hands-on testing
 
