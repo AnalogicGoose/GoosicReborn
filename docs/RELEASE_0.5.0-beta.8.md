@@ -82,7 +82,7 @@ When Windows restarts the graphics driver, Goosic now rebuilds its picture inste
 
 ## What still needs hands-on testing
 
-Automated tests pass on macOS, Windows and Linux, but most of this has not been used by hand. Dragging pins, sorting the Library and the Premium badge need a try with a signed-in account. This is also the first Mac version built with Xcode 27, so signing in and playing a song on a Mac matter most. If you go back to an earlier beta, it cannot read your Listen Later list.
+Automated tests pass on macOS, Windows and Linux, but most of this has not been used by hand. Dragging pins, sorting the Library and the Premium badge need a try with a signed-in account. This is also the first Mac version built with Xcode 27, so signing in and playing a song on a Mac matter most. If you go back to an earlier beta, it cannot read your Listen Later list, and some settings return to their defaults.
 
 On Windows, the glass of the mini player's More menu shows the screen as it was when the menu opened, so it does not follow what moves behind it. It has not been tried on a second display or at another display scale.
 

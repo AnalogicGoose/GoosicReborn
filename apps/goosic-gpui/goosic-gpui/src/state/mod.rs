@@ -245,6 +245,17 @@ impl ShellState {
     }
 }
 
+/// Settings as they come, but for the choice to hide explicit songs.
+#[cfg(test)]
+pub(crate) fn settings_hiding_explicit(hidden: bool) -> SettingsSnapshot {
+    serde_json::from_value(serde_json::json!({
+        "theme":"system","volume":1.0,"muted":false,"autoplay":true,
+        "lastRoute":"home","queueVisible":false,"shuffle":false,"repeatMode":"off",
+        "importedFromLegacy":false,"legacyAvailable":false,"hideExplicit":hidden
+    }))
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     mod account;
