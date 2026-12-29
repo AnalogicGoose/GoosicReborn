@@ -1158,7 +1158,17 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   it. Below 820 points of window width it floats over the page instead and stops above the player,
   whose buttons close it.
 - **Full player:** dark in either appearance. GPUI cannot mask a picture, so the cover's
-  dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
+  dissolving edges are drawn into a copy of it once for each song. The cover's own
+  colors carry on past those edges, out of focus, and lose their light slowly towards the lyrics or
+  Up Next and towards the controls. They do so around a rounded square and not along a line: it
+  begins near the cover's middle, a little above it towards the controls, and ends a little way into
+  the words, and the corners go first. Towards the controls a color grows stronger as it loses its
+  light, so that a pale cover carries on in its own color and not in grey. White has none and does
+  turn grey, because the song's name has to be read there.
+  The leading edge has nothing beside it to read and stays lit. All of this is part of the field of
+  colors, because a separate shade over it would have an edge of its own. Under the controls the
+  field is as dark as the part of the cover that carries on there. White words are
+  held to a contrast of 3 from their first letter on. Below 860 points of window width
   the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
   leaves it.
 - **Mini player, small card:** the Mac's 320 by 154 card in a window of its own that keeps above the others.
