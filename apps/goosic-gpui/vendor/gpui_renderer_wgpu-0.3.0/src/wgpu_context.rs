@@ -205,6 +205,27 @@ pub fn hardware_gpus() -> Vec<HardwareGpu> {
     gpus
 }
 
+/// GOOSIC-SPIKE: upstream only enables Vulkan and GL because only Linux uses this renderer.
+/// Metal (macOS) and DX12 (Windows) let one renderer serve every shell.
+#[cfg(not(target_family = "wasm"))]
+const ALL_BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN
+    .union(wgpu::Backends::GL)
+    .union(wgpu::Backends::METAL)
+    .union(wgpu::Backends::DX12);
+
+/// GOOSIC-SPIKE: the backends to look at after a device is lost. Windows leaves out OpenGL:
+/// wgpu starts it with the instance, and `glow` panics when the driver that was just reset has no
+/// working context yet, which ended the app. Any other backend fails with an error, and the next
+/// frame tries again. A window that was drawing with OpenGL has nothing else, so it keeps it.
+#[cfg(not(target_family = "wasm"))]
+pub fn recovery_backends(lost: Option<WgpuBackend>, windows: bool) -> wgpu::Backends {
+    if windows && lost != Some(WgpuBackend::Native(wgpu::Backend::Gl)) {
+        ALL_BACKENDS.difference(wgpu::Backends::GL)
+    } else {
+        ALL_BACKENDS
+    }
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -567,13 +588,26 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        Self::instance_with(ALL_BACKENDS, display)
+    }
+
+    /// GOOSIC-SPIKE: the instance a lost device is rebuilt on. `lost` is the backend that device
+    /// used, when it is still known. See [`recovery_backends`].
+    #[cfg(not(target_family = "wasm"))]
+    pub fn recovery_instance(
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+        lost: Option<WgpuBackend>,
+    ) -> wgpu::Instance {
+        Self::instance_with(recovery_backends(lost, cfg!(target_os = "windows")), display)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn instance_with(
+        backends: wgpu::Backends,
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    ) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            // GOOSIC-SPIKE: upstream only enables Vulkan and GL because only Linux uses this
-            // renderer. Metal (macOS) and DX12 (Windows) let one renderer serve every shell.
-            backends: wgpu::Backends::VULKAN
-                | wgpu::Backends::GL
-                | wgpu::Backends::METAL
-                | wgpu::Backends::DX12,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),

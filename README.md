@@ -14,7 +14,7 @@
   <a href="https://github.com/AnalogicGoose/GoosicReborn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AnalogicGoose/GoosicReborn/ci.yml?branch=main&amp;label=CI&amp;style=flat&amp;labelColor=1D1D1F" alt="CI Status" /></a>
   <a href="https://github.com/AnalogicGoose/GoosicReborn/releases/latest"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?label=stable&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Stable Release" /></a>
   <a href="https://github.com/AnalogicGoose/GoosicReborn/releases"><img src="https://img.shields.io/github/v/release/AnalogicGoose/GoosicReborn?include_prereleases&amp;label=experimental&amp;style=flat&amp;labelColor=1D1D1F&amp;color=0071E3" alt="Latest Experimental Release" /></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20(exp)-0071E3?style=flat&labelColor=1D1D1F" alt="Platforms: macOS, Windows, Linux experimental" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-0071E3?style=flat&labelColor=1D1D1F" alt="Platforms: macOS, Windows, Linux" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0071E3?style=flat&labelColor=1D1D1F" alt="License: GPL-3.0" /></a>
 </p>
 
@@ -69,20 +69,20 @@
 
 **[Download the latest release](https://github.com/AnalogicGoose/GoosicReborn/releases/latest)** &middot; **[Browse all releases](https://github.com/AnalogicGoose/GoosicReborn/releases)**
 
-- **Latest stable:** **0.4.9** (macOS and Windows) &#x2014; the Christmas Update: a greeting once a year, on top of the mini player, the recovery for songs that stall and the steadier lyrics of 0.4.8.
-- **Latest experimental:** **[0.5.0 beta 6](docs/RELEASE_0.5.0-beta.6.md)** (macOS, Windows, and Linux) &#x2014; play a one-song Detour and return to your queue, pin albums and artists, and switch between large artwork and a compact mini player.
+- **Latest stable:** **[0.5.0](docs/RELEASE_0.5.0.md)** (macOS, Windows, and Linux) &#x2014; one new app on all three systems, with color from the artwork, pins in the sidebar and songs that recover when they stall.
+- **Latest experimental:** none newer than 0.5.0 right now. Copies on the Experimental channel are offered 0.5.0 too.
 
 | Platform | Status | What to download |
 | :--- | :--- | :--- |
 | **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Stable | Universal macOS ZIP |
 | **Windows** (x64 &middot; Windows 10 1809+) | Stable | Setup executable or portable ZIP |
-| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental only | AppImage in [0.5.0 beta 6](https://github.com/AnalogicGoose/GoosicReborn/releases/tag/v0.5.0-beta.6) (not in stable releases yet) |
+| **Linux** (x86_64 &middot; glibc 2.35+) | Stable | AppImage |
 
-To run the experimental Linux AppImage:
+To run the Linux AppImage:
 
 ```sh
-chmod +x Goosic-0.5.0-beta.6-linux-x86_64.AppImage
-./Goosic-0.5.0-beta.6-linux-x86_64.AppImage
+chmod +x Goosic-0.5.0-linux-x86_64.AppImage
+./Goosic-0.5.0-linux-x86_64.AppImage
 ```
 
 <details>
@@ -112,7 +112,7 @@ chmod +x Goosic-0.5.0-beta.6-linux-x86_64.AppImage
   <tr>
     <td width="50%" valign="top">
       <h3>Desktop controls</h3>
-      <p>Since 0.5.0 beta 1, one GPUI interface brings the same player, search and queue controls to all three desktops. Stable 0.4.9 still uses SwiftUI and AppKit on macOS and WinUI 3 on Windows.</p>
+      <p>One GPUI interface brings the same player, search and queue controls to all three desktops. Releases up to 0.4.9 used SwiftUI and AppKit on macOS and WinUI 3 on Windows.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Live Catalog &amp; Instant Search</h3>
@@ -132,7 +132,7 @@ chmod +x Goosic-0.5.0-beta.6-linux-x86_64.AppImage
   <tr>
     <td width="50%" valign="top">
       <h3>System Media &amp; Discord Status</h3>
-      <p>macOS Now Playing and media keys. On Windows and Linux, the 0.5.0 betas offer only the web player's own media controls. Includes stay-paused-on-wake protection and opt-in Discord Rich Presence with automatic reconnect.</p>
+      <p>macOS Now Playing and media keys. On Windows and Linux, Goosic offers only the web player's own media controls. Includes stay-paused-on-wake protection and opt-in Discord Rich Presence with automatic reconnect.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Isolated Accounts &amp; Zero Telemetry</h3>
@@ -152,7 +152,7 @@ chmod +x Goosic-0.5.0-beta.6-linux-x86_64.AppImage
 ## Architecture
 
 The [GPUI desktop app](apps/goosic-gpui) shares one Rust interface across macOS,
-Windows and Linux, and ships since 0.5.0 beta 1. Stable 0.4.9 still uses the
+Windows and Linux, and is the stable app since 0.5.0. Releases up to 0.4.9 used
 platform-specific interfaces.
 
 The shell starts two private child processes. It asks `goosic-service` for
@@ -226,7 +226,7 @@ See the [migration plan](docs/GPUI_SHELL_PLAN.md) and [macOS platform notes](app
 
 ### The earlier native apps
 
-SwiftUI on macOS and WinUI on Windows are what stable 0.4.x releases ship, and receive fixes only.
+SwiftUI on macOS and WinUI on Windows are what the 0.4.x releases shipped, and receive fixes only.
 The GTK app on Linux is superseded. Its commands below require the [Linux branch](https://github.com/AnalogicGoose/GoosicReborn/tree/platform/linux), which contains `apps/goosic-linux`.
 
 | Environment | Requirements |

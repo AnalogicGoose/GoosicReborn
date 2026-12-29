@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.5.0-beta.6',
+    [ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d{1,2})?$')][string]$Version = '0.5.0',
     [switch]$SkipPublish,
     [ValidateSet('winui', 'gpui')][string]$Shell = 'gpui'
 )
