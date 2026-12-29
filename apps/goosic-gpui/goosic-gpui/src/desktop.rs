@@ -2,12 +2,15 @@
 //!
 //! SparkGlass bends the page beneath it, and a window cannot read the desktop. On Windows the
 //! screen can be asked for as it is when the menu opens, and the menu's window draws that under its
-//! glass. The picture stays in memory, is never written or sent anywhere, and goes with the menu.
+//! glass. [`Live`] then keeps that picture as the screen is, for as long as the menu is open, with
+//! SparkGlass's reader. Pictures stay in memory, are never written or sent anywhere, and go with the
+//! menu.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Pixels, RenderImage};
+use futures::channel::mpsc::Receiver;
+use gpui::{Bounds, Pixels, RenderImage, Window};
 use image::RgbaImage;
 
 /// The system takes a moment to take a closed menu off the screen. One that opens within it uses
@@ -75,9 +78,75 @@ fn pixels(bounds: Bounds<Pixels>, scale: f32) -> ((i32, i32), (u32, u32)) {
     )
 }
 
+/// The part of the screen beneath a window as it changes. Reading stops when it is dropped.
+pub struct Live {
+    #[cfg(windows)]
+    _feed: spark_glass::DesktopFeed,
+}
+
+impl Live {
+    /// Follows what `window`, which covers `bounds`, lies over, or `None` where the system does not
+    /// show it to an app. A picture comes whenever it looks different, and what comes ends when the
+    /// screen can no longer be read.
+    pub fn follow(window: &Window, bounds: Bounds<Pixels>) -> Option<(Self, Pictures)> {
+        system::follow(window, pixels(bounds, window.scale_factor()))
+    }
+}
+
+/// The newest picture that has not been drawn. A window slower than the screen skips the others.
+pub struct Pictures {
+    newest: Newest,
+    told: Receiver<()>,
+}
+
+type Newest = Arc<std::sync::Mutex<Option<RgbaImage>>>;
+
+impl Pictures {
+    #[cfg(any(windows, test))]
+    fn new() -> (impl FnMut(Option<RgbaImage>) + Send + 'static, Self) {
+        let (tell, told) = futures::channel::mpsc::channel(0);
+        let newest = Newest::default();
+        let slot = newest.clone();
+        let mut tell = Some(tell);
+        let put = move |picture: Option<RgbaImage>| {
+            if picture.is_none() {
+                tell = None;
+            } else if let Some(tell) = &mut tell {
+                *slot.lock().unwrap_or_else(|held| held.into_inner()) = picture;
+                // Full: it has been told already, and will find this one.
+                let _ = tell.try_send(());
+            }
+        };
+        (put, Self { newest, told })
+    }
+
+    pub async fn next(&mut self) -> Option<Arc<RenderImage>> {
+        use futures::StreamExt;
+        loop {
+            self.told.next().await?;
+            let picture = self
+                .newest
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .take();
+            if let Some(picture) = picture {
+                let frame = image::Frame::new(picture);
+                return Some(Arc::new(RenderImage::new(vec![frame])));
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
 mod system {
     pub fn capture(_: (i32, i32), _: (u32, u32)) -> Option<image::RgbaImage> {
+        None
+    }
+
+    pub fn follow(
+        _: &gpui::Window,
+        _: ((i32, i32), (u32, u32)),
+    ) -> Option<(super::Live, super::Pictures)> {
         None
     }
 }
@@ -85,6 +154,45 @@ mod system {
 #[cfg(windows)]
 mod system {
     use std::ffi::c_void;
+
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use spark_glass::{exclude_window, DesktopEvent, DesktopFeed, DesktopRegion};
+
+    use super::{Live, Pictures};
+
+    pub fn follow(
+        window: &gpui::Window,
+        ((x, y), (width, height)): ((i32, i32), (u32, u32)),
+    ) -> Option<(Live, Pictures)> {
+        let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
+        let RawWindowHandle::Win32(handle) = handle else {
+            return None;
+        };
+        // Or the menu would see itself through its own glass.
+        if !exclude_window(handle.hwnd.get(), true) {
+            return None;
+        }
+        let region = DesktopRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        let (mut put, pictures) = Pictures::new();
+        let feed = DesktopFeed::open(region, move |event| match event {
+            DesktopEvent::Picture(picture) => {
+                let of = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra);
+                if of.is_some() {
+                    put(of);
+                }
+            }
+            DesktopEvent::Ended => put(None),
+        });
+        let feed = feed
+            .inspect_err(|error| log::info!("the menu's glass keeps its first picture: {error}"))
+            .ok()?;
+        Some((Live { _feed: feed }, pictures))
+    }
 
     const SRCCOPY: u32 = 0x00CC_0020;
 
@@ -208,6 +316,22 @@ mod tests {
         assert_eq!(part.get_pixel(0, 0).0, [30, 30, 0, 255]);
         assert!(desktop.part(at(-210., 40.), 1.5).is_none());
         assert!(desktop.part(at(-10., 40.), 1.5).is_none());
+    }
+
+    #[test]
+    fn a_slow_window_gets_the_newest_picture_and_hears_the_end() {
+        use futures::executor::block_on;
+        let of = |shade| Some(RgbaImage::from_pixel(1, 1, image::Rgba([shade, 0, 0, 255])));
+        let (mut put, mut pictures) = Pictures::new();
+        [1, 2, 3].into_iter().for_each(|shade| put(of(shade)));
+        let shown = block_on(pictures.next()).unwrap();
+        assert_eq!(shown.as_bytes(0).unwrap()[0], 3);
+        put(of(4));
+        put(None);
+        put(of(5));
+        let shown = block_on(pictures.next()).unwrap();
+        assert_eq!(shown.as_bytes(0).unwrap()[0], 4);
+        assert!(block_on(pictures.next()).is_none());
     }
 
     #[cfg(windows)]

@@ -25,7 +25,7 @@ use gpui::{
     WindowHandle, WindowKind, WindowOptions,
 };
 
-use crate::desktop::{Desktop, LINGERS};
+use crate::desktop::{Desktop, Live, LINGERS};
 use crate::dialog::Ask;
 use crate::mini_player::{Backing, Form};
 use crate::page::{cover, Choice, OnChoose};
@@ -2182,6 +2182,8 @@ pub struct MenuWindow {
     fits: (gpui::Size<Pixels>, Surface),
     /// The screen beneath it, for [`Surface::Spark`].
     under: Option<Arc<RenderImage>>,
+    /// Keeps that as the screen is while the menu is open.
+    live: Option<Live>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -2218,14 +2220,48 @@ impl MenuWindow {
                 },
             ),
         ];
+        let live = (fits.1 == Surface::Spark)
+            .then(|| Live::follow(window, Bounds::new(window.bounds().origin, fits.0)))
+            .flatten()
+            .map(|(live, mut pictures)| {
+                cx.spawn_in(window, async move |menu, cx| {
+                    while let Some(picture) = pictures.next().await {
+                        let shown = menu.update_in(cx, |menu, window, cx| {
+                            menu.lies_over(picture, window, cx);
+                        });
+                        if shown.is_err() {
+                            return;
+                        }
+                    }
+                    // The screen cannot be read any more, and the last picture stays.
+                    let _ = menu.update(cx, |menu, _| menu.live = None);
+                })
+                .detach();
+                live
+            });
         Self {
             menus,
             owner,
             opened,
             fits,
             under,
+            live,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The screen beneath the menu looks different now.
+    fn lies_over(
+        &mut self,
+        picture: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(before) = self.under.replace(picture) {
+            // GPUI keeps a drawn picture on the graphics card until it is told otherwise.
+            cx.drop_image(before, Some(window));
+        }
+        cx.notify();
     }
 
     /// Asks something of the menus in the mini player's window.
