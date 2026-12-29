@@ -45,8 +45,8 @@ pub mod tokens;
 pub mod track_row;
 
 pub use components::{
-    artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Glyph, Heading, IconButton,
-    ListRow, OnChange, OnClick, Shelf, Slider, Switch, TextLink, Tile,
+    artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Face, Glyph, Heading,
+    IconButton, ListRow, OnChange, OnClick, Person, Shelf, Slider, Switch, TextLink, Tile,
 };
 pub use glass::{glass_surface, set_see_through};
 pub use icons::{icon, Assets, Icon};
