@@ -62,4 +62,4 @@ pub use timeline::Timeline;
 pub use tokens::{
     Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme, DISPLAY_FONT, UI_FONT,
 };
-pub use track_row::{explicit_badge, Lead, TrackRow};
+pub use track_row::{explicit_badge, Lead, TrackRow, UNAVAILABLE_OPACITY};

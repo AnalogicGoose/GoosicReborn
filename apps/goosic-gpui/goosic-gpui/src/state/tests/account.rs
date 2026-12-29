@@ -61,6 +61,7 @@ fn song(name: &str) -> CatalogItem {
         thumbnail: None,
         video_id: Some(name.into()),
         explicit: false,
+        unavailable: false,
         color: None,
     }
 }
@@ -274,6 +275,28 @@ fn a_membership_is_the_answer_to_what_was_asked_and_goes_with_its_account() {
     state.take_orders();
     state.account_changed(Some(snapshot(2, false)));
     assert_eq!(state.library.premium, None);
+}
+
+#[test]
+fn an_advertisement_notes_the_players_session_beside_the_accounts() {
+    let advertised = || Event::Advertised {
+        generation: 1,
+        signed_in: Some(false),
+        premium: None,
+    };
+    let (mut state, _) = signed_in();
+    state.library.premium = Some(true);
+    state.hear(advertised());
+    assert_eq!(
+        state.library.advertisement_note.as_deref(),
+        Some(
+            "advertisement on an account: player signed in: no, player Premium: not said, \
+             account Premium: yes, session ended: no"
+        )
+    );
+    let mut guest = ShellState::default();
+    guest.hear(advertised());
+    assert_eq!(guest.library.advertisement_note, None);
 }
 
 #[test]

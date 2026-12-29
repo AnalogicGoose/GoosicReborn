@@ -208,6 +208,7 @@ pub(crate) fn track_from_json(value: &Value) -> Option<Track> {
             .get("explicit")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        unavailable: false,
         thumbnail: text("thumbnail").filter(|url| artwork::is_allowed(url)),
     })
 }
@@ -234,6 +235,7 @@ mod tests {
             duration: String::new(),
             video_id: vid(id),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

@@ -160,6 +160,7 @@ mod tests {
             duration: String::new(),
             video_id: "abcdefghijk".into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: Some("https://example.test/a.jpg".into()),
         }

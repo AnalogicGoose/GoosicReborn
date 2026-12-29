@@ -115,6 +115,8 @@ pub struct Library {
     pub playlists_are: Playlists,
     /// Whether the account has Premium; nothing until its page has said so clearly.
     pub premium: Option<bool>,
+    /// The last line logged about an advertisement on this account.
+    pub(super) advertisement_note: Option<String>,
     ratings: HashMap<String, Rating>,
     saved: HashMap<String, bool>,
     subscriptions: HashMap<String, bool>,

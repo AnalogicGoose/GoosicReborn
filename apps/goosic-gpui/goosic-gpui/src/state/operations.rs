@@ -84,7 +84,7 @@ impl ShellState {
     }
     /// A whole list after the playing song, in its own order.
     pub fn enqueue_next(&mut self, tracks: Vec<Track>) {
-        let count = tracks.len();
+        let count = tracks.iter().filter(|track| !track.unavailable).count();
         let said = self.orders.len();
         for track in tracks.into_iter().rev() {
             self.enqueue(track, true);
@@ -95,6 +95,9 @@ impl ShellState {
             at += 1;
             at <= said || !matches!(order, Order::Say(_))
         });
+        if count == 0 {
+            return self.say("Nothing here can be played.");
+        }
         let count = goosic_shell_support::player_text::song_count(count, false);
         self.say(format!("Playing {count} next."));
     }

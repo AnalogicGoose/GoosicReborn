@@ -25,7 +25,10 @@ pub enum Order {
 }
 
 pub(super) fn queued(track: &Track) -> QueueTrack {
-    QueueTrack::new(track.video_id.clone(), track.title.clone())
+    QueueTrack {
+        unavailable: track.unavailable,
+        ..QueueTrack::new(track.video_id.clone(), track.title.clone())
+    }
 }
 
 impl ShellState {

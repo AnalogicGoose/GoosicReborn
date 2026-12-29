@@ -515,6 +515,13 @@ around it. An album's cover does not stay on the page of an artist opened from i
 fade out while the artist loads. With no picture the page is the default colour alone. The field is opaque, so reduced
 transparency changes nothing here, and increased contrast darkens it.
 
+YouTube Music keeps a song it has disabled in a playlist, greyed out, because removing it would
+change the listener's list without asking. Goosic lists it for the same reason. In GPUI its row is
+dimmed, its cover carries a mark in place of Play, and it says that the song is not available.
+Choosing it says so again and leaves the music that is playing alone. Playing or shuffling the
+list, Play Next, Add to Queue and radio all pass over it; the shared queue engine decides that, so
+no screen can put such a song in the queue.
+
 Owned-playlist operations expose create, rename, description, privacy, remove/reorder songs,
 add to playlist and deletion according to actual capability and account state. Destructive,
 unrecoverable deletion is confirmed. Reversible queue edits can offer Undo. An unimplemented
@@ -836,7 +843,9 @@ More menu, so both are left out of Music's design.
 
 Always-on-top behavior is a native capability, not a recreated fake titlebar. Window close,
 tray/background and explicit quit follow documented platform preferences; presentation changes
-must not accidentally stop or restart playback.
+must not accidentally stop or restart playback. The account menu ends with Settings on every
+system and never holds Quit: next to Settings it was pressed by mistake and ended the music. Quit is
+in the menu bar on macOS, and in the tray menu and Settings on Windows and Linux.
 
 ## Settings, feedback and loading
 

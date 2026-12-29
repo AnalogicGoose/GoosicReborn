@@ -1365,6 +1365,7 @@ mod tests {
             duration: String::new(),
             video_id: name.into(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         }

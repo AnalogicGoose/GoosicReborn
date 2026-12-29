@@ -487,6 +487,17 @@ pub(crate) fn page(
         .on_change(|on, _, cx| keep(cx, |kept| kept.close_to_tray = on)),
         theme,
     ));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let quit = choose.clone();
+        general.push(row(
+            "Quit Goosic",
+            Some("Stop the music and close Goosic, whatever closing the window does."),
+            Button::new("quit", "Quit")
+                .on_click(move |_, window, cx| quit(Choice::Quit, window, cx)),
+            theme,
+        ));
+    }
     general.extend([row(
         "Updates",
         Some(if channel == "experimental" {

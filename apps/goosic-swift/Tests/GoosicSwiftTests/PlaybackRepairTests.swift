@@ -160,7 +160,9 @@ final class PlaybackJavaScriptTests: XCTestCase {
         let answer = js.evaluateScript("""
         (() => {
           const row = id => ({ playlistPanelVideoRenderer: {videoId: id, title: {simpleText: id}} });
-          const panel = {contents: [row('aaaaaaaaaaa'), row('bbbbbbbbbbb'),
+          const off = row('ddddddddddd');
+          off.playlistPanelVideoRenderer.unplayableText = {simpleText: 'Song unavailable'};
+          const panel = {contents: [row('aaaaaaaaaaa'), off, row('bbbbbbbbbbb'),
             {playlistPanelVideoWrapperRenderer: {primaryRenderer: row('ccccccccccc')}},
             row('bbbbbbbbbbb')], continuations: [{nextContinuationData:{continuation:'owned'}}]};
           return JSON.stringify(GoosicPersonalCatalog.parseRadio({
