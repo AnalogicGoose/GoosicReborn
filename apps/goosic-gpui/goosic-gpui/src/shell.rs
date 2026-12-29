@@ -5,12 +5,12 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use goosic_gpui::state::{Place, ShellState};
+use goosic_gpui::state::{Place, ShellState, WayBackText};
 use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
     focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Button,
-    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ScrollView, Segmented,
-    Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    ButtonStyle, Glass, Heading, Icon, IconButton, Motion, Popover, Radius, ReturnMenu, ScrollView,
+    Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -93,6 +93,10 @@ pub struct Shell {
     docked: bool,
     expanded: bool,
     volume_open: Entity<bool>,
+    /// Whether the circle beside the player is open, and what it last led back to: it still shows
+    /// that while it leaves.
+    way_back_open: Entity<bool>,
+    way_back_last: Option<WayBackText>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
     lyrics: Entity<LyricsView>,
@@ -207,6 +211,12 @@ impl Render for Layer {
     }
 }
 
+/// Whether the way back has room at the player's left. Where the player would have to stack its
+/// buttons to make some, it stands over the player's left end instead.
+fn way_back_stands_beside(available: Pixels) -> bool {
+    !Size::player_stacks(available - ReturnMenu::CIRCLE - ReturnMenu::GAP)
+}
+
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
 /// docking width, which restores that side's default.
 /// TODO(contract C2): the shared window layout rule, with the side panel, replaces this.
@@ -230,6 +240,7 @@ impl Shell {
         };
         let shown = state.read(cx).route.clone();
         let volume_open = cx.new(|_| false);
+        let way_back_open = cx.new(|_| false);
         let search = cx.new(|cx| Search::new(state.clone(), cx));
         let choose: page::OnChoose = {
             let shell = cx.entity().downgrade();
@@ -276,6 +287,7 @@ impl Shell {
                 shell.say(notice.0.clone(), cx);
             }),
             cx.observe(&volume_open, |_, _, cx| cx.notify()),
+            cx.observe(&way_back_open, |_, _, cx| cx.notify()),
             cx.subscribe_in(&find, window, |shell, field, event, window, cx| {
                 let typed = match event {
                     TextFieldEvent::Changed(text) => text.to_string(),
@@ -360,6 +372,8 @@ impl Shell {
             docked,
             expanded: docked,
             volume_open,
+            way_back_open,
+            way_back_last: None,
             panel: None,
             queue,
             lyrics,
@@ -904,6 +918,7 @@ impl Shell {
         }
         self.full_open = true;
         self.volume_open.update(cx, |open, _| *open = false);
+        self.way_back_open.update(cx, |open, _| *open = false);
         self.take_focus(window, cx);
         cx.notify();
     }
@@ -2142,10 +2157,6 @@ impl Shell {
                 .child(themed(theme.clone(), bar))
         });
 
-        let way_back = self
-            .way_back(&theme, window, cx)
-            .filter(|_| adjusting.is_none());
-
         // Back stands after the button that expands the rail.
         let beside_menu =
             (sidebar::rail_button(window) + Size::MIN_HIT_TARGET + Space::S) * (1. - docked);
@@ -2209,82 +2220,133 @@ impl Shell {
                 )
             })
             .children(about)
-            .children(way_back)
             .children(adjusting)
             .into_any_element()
     }
 
-    /// The queue the last choice replaced, waiting over the player's left end. A notice takes the
-    /// middle, so the two only meet in a narrow window.
+    /// The queue the last choice replaced, waiting in a circle at the player's left. Also how much
+    /// of the player's room it takes.
     fn way_back(
-        &self,
-        theme: &Theme,
-        window: &Window,
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        let text = self.state.read(cx).way_back()?;
+    ) -> (Option<ReturnMenu>, Pixels) {
         let available = self.placement.available();
-        // The player is centered in what is available, and the chip starts where it does.
-        let player = available.min(Size::PLAYER_MAX_WIDTH);
-        let beside = (available - player) / 2.;
-        let art = crate::page::track_cover_source(
-            text.thumbnail.as_deref(),
-            false,
-            Size::ROW_ARTWORK,
-            window.scale_factor(),
-        );
-        let chip = goosic_gpui_kit::components::ReturnChip::new(
-            "way-back",
-            text.title,
-            text.detail,
-            art,
-            cx.listener(|shell, _, _, cx| {
-                shell
-                    .player
-                    .update(cx, |player, cx| player.go_back_to_queue(cx));
-            }),
-            cx.listener(|shell, _, _, cx| {
-                shell.state.update(cx, |state, cx| {
-                    state.forget_way_back();
+        let beside = way_back_stands_beside(available);
+        // Where it would stand over the player, the background's own bar has the place.
+        let hidden = !beside && self.backgrounds.read(cx).adjusting();
+        let waiting = self.state.read(cx).way_back().filter(|_| !hidden);
+        let waits = waiting.is_some();
+        if waits {
+            self.way_back_last = waiting;
+        } else if *self.way_back_open.read(cx) {
+            // The next one that waits comes closed.
+            self.way_back_open.update(cx, |open, _| *open = false);
+        }
+        let opened = *self.way_back_open.read(cx);
+        let up = |on: bool| if on { 1. } else { 0. };
+        let open = follow("way-back-opens", up(opened), Motion::Morph, window, cx);
+        // Left open, it is a circle again before it goes.
+        let shown = up(waits || open > 0.15);
+        let shown = follow("way-back-comes", shown, Motion::Drop, window, cx);
+        if shown <= 0. && !waits {
+            self.way_back_last = None;
+        }
+        let room = if beside {
+            (ReturnMenu::CIRCLE + ReturnMenu::GAP) * shown.clamp(0., 1.)
+        } else {
+            px(0.)
+        };
+        let menu = self.way_back_last.clone().map(|text| {
+            let art = crate::page::track_cover_source(
+                text.thumbnail.as_deref(),
+                false,
+                Size::ROW_ARTWORK,
+                window.scale_factor(),
+            );
+            let opens = self.way_back_open.clone();
+            ReturnMenu::new(
+                "way-back",
+                text.title,
+                text.detail,
+                art,
+                move |open, _, cx| {
+                    opens.update(cx, |now, cx| {
+                        *now = open;
+                        cx.notify();
+                    })
+                },
+                cx.listener(|shell, _, _, cx| {
+                    shell.way_back_open.update(cx, |open, _| *open = false);
+                    shell
+                        .player
+                        .update(cx, |player, cx| player.go_back_to_queue(cx));
                     cx.notify();
-                });
-            }),
-        );
-        let above = Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::M;
-        Some(
-            div()
-                .absolute()
-                .bottom(above)
-                .left(self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE + beside)
-                .w(player)
-                .flex()
-                .child(
-                    div()
-                        .debug_selector(|| "way-back".into())
-                        .max_w(player.min(px(380.)))
-                        .child(themed(theme.clone(), chip)),
-                ),
-        )
+                }),
+                cx.listener(|shell, _, _, cx| {
+                    shell.way_back_open.update(cx, |open, _| *open = false);
+                    shell.state.update(cx, |state, cx| {
+                        state.forget_way_back();
+                        cx.notify();
+                    });
+                }),
+            )
+            .at(shown, open)
+            .opened(opened)
+            .within(available)
+            .clears(if beside {
+                Size::PLAYER_HEIGHT + ReturnMenu::GAP
+            } else {
+                px(0.)
+            })
+        });
+        (menu, room)
     }
 
-    /// The player, over the page.
-    fn player_bar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The player, over the page, and the way back beside it.
+    fn player_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let available = self.placement.available();
+        let (way_back, room) = self.way_back(window, cx);
+        // The player stays in the middle for as long as the circle has room there, then gives way.
+        let player = (available - room).min(Size::PLAYER_MAX_WIDTH);
+        let left = ((available - player) / 2.).max(room);
+        let beside = way_back_stands_beside(available);
+        let circle = if beside {
+            left - ReturnMenu::CIRCLE - ReturnMenu::GAP
+        } else {
+            left
+        };
         focus_region(div().id("player-region"), 2)
             .absolute()
             .bottom(Size::PLAYER_BOTTOM_CLEARANCE)
             .left(self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE)
             .w(available)
-            .flex()
-            .justify_center()
-            .child(PlayerBar {
-                player: self.player.clone(),
-                state: self.state.clone(),
-                available,
-                volume_open: self.volume_open.clone(),
-                panel: self.panel,
-                choose: Self::chooser(cx),
-            })
+            .child(
+                div()
+                    .debug_selector(|| "player-place".into())
+                    .ml(left)
+                    .w(player)
+                    .child(PlayerBar {
+                        player: self.player.clone(),
+                        state: self.state.clone(),
+                        available,
+                        volume_open: self.volume_open.clone(),
+                        panel: self.panel,
+                        choose: Self::chooser(cx),
+                    }),
+            )
+            // After the player, whose glass keeps its place among the window's when this comes.
+            .children(way_back.map(|menu| {
+                div()
+                    .absolute()
+                    .left(circle)
+                    .bottom(if beside {
+                        px(0.)
+                    } else {
+                        Size::player_height(available) + Space::M
+                    })
+                    .child(menu)
+            }))
             .into_any_element()
     }
 
@@ -5483,6 +5545,137 @@ mod tests {
             state.read_with(cx, |s, _| (s.route.clone(), s.queue())),
             before
         );
+    }
+
+    /// The window with one queue left for another, and a way back to it.
+    fn left_a_queue(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(816.)));
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        state.update(cx, |state, cx| {
+            state.play_page(false);
+            let other = state.page.as_ref().unwrap().tracks[1].clone();
+            state.play_from_shelf(other);
+            assert!(state.way_back().is_some());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn press_key(cx: &mut VisualTestContext, key: &'static str) {
+        cx.simulate_keystrokes(key);
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    fn click_on(cx: &mut VisualTestContext, name: &'static str) {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_way_back_is_a_circle_that_opens_and_closes(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        let waits = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.state.read(cx).way_back().is_some())
+        };
+        let circle = cx.debug_bounds("way-back").unwrap();
+        assert_eq!(circle.size, gpui::size(px(64.), px(64.)));
+        assert!(cx.debug_bounds("way-back-return").is_none());
+
+        // It opens above the player, and Escape puts it back with the queue still waiting.
+        click_on(cx, "way-back");
+        let player = cx.debug_bounds("player-place").unwrap();
+        assert!(cx.debug_bounds("way-back").is_none());
+        assert!(cx.debug_bounds("way-back-stay").unwrap().bottom() < player.top());
+        press_key(cx, "escape");
+        assert!(cx.debug_bounds("way-back").is_some() && waits(cx));
+
+        // The keyboard is back on the circle, and opens it onto the first choice.
+        press_key(cx, "enter");
+        assert!(cx.debug_bounds("way-back-return").is_some());
+        press_key(cx, "down");
+        press_key(cx, "enter");
+        assert!(!waits(cx), "stayed");
+        assert!(cx.debug_bounds("way-back").is_none());
+        assert!(cx.debug_bounds("way-back-return").is_none());
+    }
+
+    #[gpui::test]
+    fn escape_is_heard_while_the_circle_is_still_opening(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        let moves = |on: bool, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let mut theme = cx.global::<Theme>().clone();
+                theme.reduce_motion = !on;
+                cx.set_global(theme);
+                window.refresh();
+            });
+            cx.run_until_parked();
+        };
+        moves(true, cx);
+        click_on(cx, "way-back");
+        assert!(shell.read_with(cx, |shell, cx| *shell.way_back_open.read(cx)));
+        press_key(cx, "escape");
+        moves(false, cx);
+        assert!(!shell.read_with(cx, |shell, cx| *shell.way_back_open.read(cx)));
+        assert!(cx.debug_bounds("way-back").is_some());
+    }
+
+    #[gpui::test]
+    fn the_way_back_returns_to_the_old_queue(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        click_on(cx, "way-back");
+        click_on(cx, "way-back-return");
+        shell.read_with(cx, |shell, cx| {
+            let state = shell.state.read(cx);
+            assert!(state.way_back().is_none());
+            assert_eq!(state.current_track().unwrap().video_id, "one");
+        });
+        assert!(cx.debug_bounds("way-back").is_none());
+    }
+
+    #[gpui::test]
+    fn the_player_gives_way_to_the_circle_and_is_never_covered(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        for (width, height) in [
+            (1600., 900.),
+            (1280., 816.),
+            (1010., 700.),
+            (740., 700.),
+            (600., 700.),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let player = cx.debug_bounds("player-place").unwrap();
+            let circle = cx.debug_bounds("way-back").unwrap();
+            let available = shell.read_with(cx, |shell, _| shell.placement.available());
+            assert!(
+                !circle.intersects(&player),
+                "{width}: {circle:?} {player:?}"
+            );
+            assert_eq!(
+                player.size.height,
+                Size::player_height(available),
+                "{width}"
+            );
+            if way_back_stands_beside(available) {
+                assert_eq!(circle.right() + ReturnMenu::GAP, player.left(), "{width}");
+                assert_eq!(circle.center().y, player.center().y, "{width}");
+            } else {
+                assert_eq!(circle.left(), player.left(), "{width}");
+            }
+            click_on(cx, "way-back");
+            let choice = cx.debug_bounds("way-back-stay").unwrap();
+            assert!(
+                !choice.intersects(&player),
+                "{width}: {choice:?} {player:?}"
+            );
+            press_key(cx, "escape");
+        }
     }
 
     #[gpui::test]

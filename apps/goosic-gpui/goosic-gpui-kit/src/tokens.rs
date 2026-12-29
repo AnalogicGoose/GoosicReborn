@@ -531,6 +531,12 @@ pub enum Motion {
     Bloom,
     /// A pick rises into its place, on the card and in the list beside it, or moves to another.
     Settle,
+    /// The circle beside the player comes out of it, and goes back in.
+    Drop,
+    /// That circle opens into its menu, and closes.
+    Morph,
+    /// A light runs along the rim of its glass.
+    Glint,
 }
 
 enum Curve {
@@ -541,7 +547,7 @@ enum Curve {
 }
 
 impl Motion {
-    pub const ALL: [Motion; 20] = [
+    pub const ALL: [Motion; 23] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -562,6 +568,9 @@ impl Motion {
         Self::Shelf,
         Self::Bloom,
         Self::Settle,
+        Self::Drop,
+        Self::Morph,
+        Self::Glint,
     ];
 
     fn shape(self) -> (u64, Curve) {
@@ -586,6 +595,9 @@ impl Motion {
             Self::Shelf => (380, Curve::Spring(0.)),
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
+            Self::Drop => (520, Curve::Spring(0.3)),
+            Self::Morph => (520, Curve::Spring(0.28)),
+            Self::Glint => (900, Curve::EaseInOut),
         }
     }
 
