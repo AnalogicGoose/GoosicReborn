@@ -559,10 +559,9 @@ float body_shading(vec2 p, vec2 half_size, float d, vec2 nr, float ca, float sa)
 // light the whole chord. main() sets this to the light's coverage over the
 // fill's, so the light ends up weighted by its own coverage.
 float g_light_scale = 1.0;
-// Distance to the outline the fill follows, set by main().
-float g_outline = 0.0;
 
-vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
+// `outline` is the distance to the outline the fill follows.
+vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
     float dist = max(-sd, 0.0);
     float bezel = max(min(u_depth * 1.07, min(half_size.x, half_size.y)), 1.0);
     float t = clamp(dist / bezel, 0.0, 1.0);
@@ -615,7 +614,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float facing = abs(nr.y);
     // Measured from the true outline: the superellipse's own distance is short on a corner's
     // diagonal, which would widen the line there.
-    float d = max(-g_outline, 0.0) / scale;
+    float d = max(-outline, 0.0) / scale;
     float x = clamp((d - (RIM_LINE_WIDTH - RIM_LINE_SOFT)) / (2.0 * RIM_LINE_SOFT), 0.0, 1.0);
     float corner = continuous_corner();
     float corner_falloff = mix(RIM_CORNER_FALLOFF.x, RIM_CORNER_FALLOFF.y,
@@ -666,7 +665,6 @@ void main() {
     float sd = merged_sd_shape(p, half_size, u_radius);
     float chord = join_chord(p, half_size, u_radius);
     float sd_fill = sd + corner_fix(p, half_size, u_radius, u_smoothing);
-    g_outline = sd_fill;
     float sd_edge = sd_fill + JOIN_CHORD_DEPTH * chord;
     float coverage = hard_coverage(sd_edge);
     g_light_scale = coverage > 0.0 ? hard_coverage(sd_fill + chord) / coverage : 1.0;
@@ -688,7 +686,7 @@ void main() {
     vec2 nr = vec2(cos(angle) * n2.x + sin(angle) * n2.y, -sin(angle) * n2.x + cos(angle) * n2.y);
     vec3 col = backdrop;
     if (coverage > 0.0) {
-        col = mix(backdrop, layer_glass(p, half_size, sd, n2), coverage);
+        col = mix(backdrop, layer_glass(p, half_size, sd, sd_fill, n2), coverage);
     }
     col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_opacity);
