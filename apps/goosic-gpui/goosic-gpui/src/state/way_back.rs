@@ -55,8 +55,8 @@ impl ShellState {
 
     /// Lets the old queue go once the new one has played for long enough.
     pub(super) fn settle_way_back(&mut self) {
-        if let Some(waiting) = &self.way_back {
-            if !self.queue.way_back_waits(&waiting.way) {
+        if let Some(waiting) = &mut self.way_back {
+            if !self.queue.way_back_waits(&mut waiting.way) {
                 self.way_back = None;
             }
         }
