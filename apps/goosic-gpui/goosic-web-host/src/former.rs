@@ -48,7 +48,7 @@ pub const COOKIES: &str = "cookies.sqlite";
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn gtk_folders() -> Vec<PathBuf> {
     const FLATPAK: &str = ".var/app/io.github.analogicgoose.Goosic/data/goosic/profiles";
-    let own = dirs::data_local_dir().map(|base| base.join("goosic/profiles"));
+    let own = crate::storage::base().map(|base| base.join("goosic/profiles"));
     let flatpak = dirs::home_dir().map(|home| home.join(FLATPAK));
     flatpak.into_iter().chain(own).collect()
 }

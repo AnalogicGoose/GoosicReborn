@@ -62,6 +62,33 @@ that full version-freeze stamp; the release workflow tests it in full (see
 [RELEASING.md](RELEASING.md#why-a-release-is-fast)). A full run is always available through
 manual dispatch.
 
+### Checks on the owner's own computers
+
+GitHub's Mac runners are few, and a pull request could wait half an hour for one to run checks that
+take a fast Mac a few minutes. So macOS and Windows are checked on the owner's own computers
+whenever those are on, and GitHub does Linux:
+
+```sh
+sh tools/local-check.sh                      # for a pull request into development
+sh tools/local-check.sh --base release/0.5   # for one into a release branch
+```
+
+Run it on a Mac for macOS and in Git Bash on Windows for Windows, **before** pushing the branch. It
+merges the commit into its base just as GitHub will, runs that system's CI commands on the result in
+a worktree of its own, `../GoosicReborn-localcheck`, and pushes a tag with that tree's hash,
+`ci-local-macos/` or `ci-local-windows/`. CI looks for the tags first and leaves out each system that
+has one. When the base moves on, the merged tree is a different one and the stamp no longer counts,
+exactly as with `ci-passed/`; check again, or let GitHub do it. With no stamp nothing changes: every
+system runs on GitHub, so a computer that is off never blocks anybody. A check for `development`
+skips the retired native shells and is stamped `ci-local-gpui-macos/` or `ci-local-gpui-windows/`,
+which no other base accepts. If a run had already started when the stamp arrived, re-run all its jobs.
+
+These computers are deliberately not GitHub self-hosted runners. The repository is public, and a
+runner takes its work from GitHub, so a stranger's pull request could end up running on the
+owner's machine. Here nothing listens: a person or an assistant on that computer starts the check,
+on a commit of this repository, and never on a fork's. The tests get a home folder of their own, so
+they cannot reach the owner's Goosic settings or sign-ins.
+
 The default branch writes shared build caches and runs weekly to refresh them. Feature
 branches and pull requests restore those caches. Scheduled and manually dispatched builds
 ignore passing-tree tags so the scheduled run can refresh the caches.

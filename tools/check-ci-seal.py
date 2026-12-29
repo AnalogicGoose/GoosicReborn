@@ -8,7 +8,8 @@ import json
 import os
 import sys
 
-FLAGS = ("RUST", "SWIFT", "LINUX", "WINDOWS", "GPUI", "GPUI_DEVELOPMENT")
+FLAGS = ("RUST", "SWIFT", "LINUX", "WINDOWS", "GPUI", "GPUI_DEVELOPMENT",
+         "MACOS_LOCAL", "WINDOWS_LOCAL")
 ADVISORY = "Rust (windows-latest)"
 WINDOWS_TEST = "Run cargo test --workspace"
 OS_NAMES = ("ubuntu-latest", "macos-latest", "windows-latest")
@@ -42,6 +43,13 @@ def expected_jobs(flags):
         names.update(f"Shell (GPUI, {os_name})" for os_name in OS_NAMES)
     if flags["LINUX"] == "true":
         names.update(("Shell (Linux, GTK 4, Rust)", "Shell (Linux, Flatpak)"))
+    # A system the owner's own computer stamped for this exact tree has no jobs here.
+    for flag, runner, shell in (
+        ("MACOS_LOCAL", "macos-latest", "Shell (macOS, AppKit)"),
+        ("WINDOWS_LOCAL", "windows-latest", "Shell (Windows, WinUI)"),
+    ):
+        if flags[flag] == "true":
+            names -= {f"Rust ({runner})", f"Shell (GPUI, {runner})", shell}
     return names
 
 
