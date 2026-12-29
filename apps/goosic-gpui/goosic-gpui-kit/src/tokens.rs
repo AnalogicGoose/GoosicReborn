@@ -596,7 +596,8 @@ impl Motion {
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
             Self::Drop => (880, Curve::Spring(0.3)),
-            Self::Morph => (700, Curve::Spring(0.28)),
+            // Apple: a bounce shows from 0.3 and is too much for a control past 0.4.
+            Self::Morph => (700, Curve::Spring(0.38)),
             Self::Glint => (900, Curve::EaseInOut),
         }
     }

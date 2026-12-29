@@ -42,6 +42,10 @@ const WAIST: f32 = 6.;
 const MELT: f32 = 58.;
 /// How much of its size the neck takes from it.
 const PINCH: f32 = 0.2;
+/// How far past its place and its size the menu springs before it falls back: up, taller, wider.
+const LIFT: f32 = 90.;
+const STRETCH: f32 = 110.;
+const OVERSPREAD: f32 = 16.;
 
 /// The part of `at` between `from` and `to`, eased at both ends.
 fn stage(at: f32, from: f32, to: f32) -> f32 {
@@ -99,14 +103,23 @@ fn shape(shown: f32, open: f32, room: Room, swell: f32) -> Shape {
         };
     }
     // The top leads and the foot follows, which is what draws the drop out.
-    let bottom = room.clear * stage(open, 0.06, 0.55);
+    let foot = room.clear * stage(open, 0.06, 0.55);
     let top = CIRCLE + (room.clear + MENU_HEIGHT - CIRCLE) * stage(open, 0., 0.62);
-    let over = (open - 1.).max(0.);
-    let height = top - bottom + over * 40.;
+    // What the spring runs past its end carries the whole menu with it. It had come to rest upwards,
+    // so it starts gently, while the spread is still on its way and only slows.
+    let past = (open - 1.).max(0.);
+    let over = past * past / (past + 0.02);
+    let bottom = foot + over * LIFT;
+    let height = top - foot + over * STRETCH;
     let rising = stage(open, 0., 0.56);
     let waist = WAIST * 4. * rising * (1. - rising);
     let spread = ((open - 0.42) / (1. - 0.42)).max(0.);
-    let width = (CIRCLE + (room.widest - CIRCLE) * spread - waist).min(room.widest + 12.);
+    let spread = CIRCLE + (room.widest - CIRCLE) * spread;
+    let width = if past > 0. {
+        room.widest + OVERSPREAD * (1. - ((room.widest - spread) / OVERSPREAD).exp())
+    } else {
+        spread - waist
+    };
     let round = stage(open, 0.36, 1.);
     Shape {
         left: waist / 2.,
@@ -613,6 +626,31 @@ mod tests {
         assert!(joined.iter().filter(|joined| **joined).count() >= 15);
         let changes = joined.windows(2).filter(|at| at[0] != at[1]).count();
         assert_eq!(changes, 2, "{joined:?}");
+    }
+
+    #[test]
+    fn it_springs_past_the_menu_once_and_falls_back() {
+        let menu = shape(1., 1., ROOM, 1.);
+        let ms = Motion::Morph.settles().as_millis() as u64;
+        let tops: Vec<_> = (0..ms)
+            .step_by(4)
+            .filter_map(|at| Motion::Morph.progress(std::time::Duration::from_millis(at)))
+            .map(|open| shape(1., open, ROOM, 1.))
+            .collect();
+        let most = |of: fn(&Shape) -> f32| tops.iter().map(of).fold(0., f32::max);
+        // Enough to be seen, and not so much that it is a toy.
+        let up = most(|at| at.bottom + at.height) - menu.bottom - menu.height;
+        assert!((8. ..18.).contains(&up), "{up}");
+        let wider = most(|at| at.width) - menu.width;
+        assert!((8. ..OVERSPREAD).contains(&wider), "{wider}");
+        // It never comes down onto its neighbour, and it ends where it belongs.
+        assert!(tops
+            .iter()
+            .filter(|at| at.width > menu.width)
+            .all(|at| at.bottom >= menu.bottom));
+        let last = tops.last().unwrap();
+        assert!((last.width - menu.width).abs() < 1.5, "{last:?}");
+        assert!((last.height - menu.height).abs() < 0.5, "{last:?}");
     }
 
     #[test]

@@ -1100,7 +1100,7 @@ table above reads:
   lyrics follow the Mac's per-row spring. The way back is one drop of the
   player's glass (`return_menu.rs`). It stretches the player's end, is held by a neck that thins,
   and snaps free. Opening, it melts into the player again, rises off it on another neck and spreads
-  into the menu, a little past its size and back. Going back does the same in reverse, and at rest
+  into the menu, which springs past its place and size, once, and falls back. Going back does the same in reverse, and at rest
   the two are apart. The player paints both (`GlassJoin`), because two glasses drawn apart cannot
   run into each other. A light runs once around its rim when it arrives, is pointed at or opens.
   Its name comes up above it, clear of the player's buttons. Text cannot be blurred here, so a distant lyric line is
