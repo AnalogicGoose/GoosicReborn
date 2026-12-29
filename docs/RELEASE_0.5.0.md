@@ -57,7 +57,7 @@ If you rely on any of these, stay on 0.4.9 for now.
 
 ## What still needs a live check
 
-The automated tests pass on macOS, Windows and Linux. The app was looked at by hand on a Mac during the betas, and parts of earlier betas on a Windows 11 laptop. The final beta's downloads were not opened on Windows, and playback was not tested in the build that was checked. Updating to the new app was rehearsed from 0.4.8 beta 7 with test accounts, not from 0.4.9. Intel Macs, Macs older than macOS 26, screen readers and more than one display have not been tried.
+The automated tests pass on macOS, Windows and Linux. The app was looked at by hand on a Mac during the betas, and parts of earlier betas on a Windows 11 laptop. In the final beta, the Mac download was opened and kept running, and one person used it on a Windows 11 laptop without trouble. Beta 5 could lose a finished Google sign-in on Windows. Beta 6 fixed that and an automated Windows test covers it, but the PC where it first failed has not tried the fix yet. Updating to the new app was rehearsed from 0.4.8 beta 7 with test accounts, not from 0.4.9. Intel Macs, Macs older than macOS 26, screen readers and more than one display have not been tried.
 
 ## Downloads and installation
 
