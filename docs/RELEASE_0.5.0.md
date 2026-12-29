@@ -2,7 +2,7 @@
 
 One Goosic, on every desktop. Now stable on Mac and Windows, and for the first time on Linux.
 
-0.5.0 is the app from 0.5.0 beta 6, unchanged. Copies on Stable are offered it through the usual update prompt. It replaces the separate Mac and Windows apps that 0.4.9 shipped.
+0.5.0 is the app from 0.5.0 beta 7, unchanged. Copies on Stable are offered it through the usual update prompt. It replaces the separate Mac and Windows apps that 0.4.9 shipped.
 
 ## A new app, everywhere
 
@@ -57,7 +57,7 @@ If you rely on any of these, stay on 0.4.9 for now.
 
 ## What still needs a live check
 
-The automated tests pass on macOS, Windows and Linux. The app was looked at by hand on a Mac during the betas, and parts of earlier betas on a Windows 11 laptop. In the final beta, the Mac download was opened and kept running, and one person used it on a Windows 11 laptop without trouble. Beta 5 could lose a finished Google sign-in on Windows. Beta 6 fixed that and an automated Windows test covers it, but the PC where it first failed has not tried the fix yet. Updating to the new app was rehearsed from 0.4.8 beta 7 with test accounts, not from 0.4.9. Intel Macs, Macs older than macOS 26, screen readers and more than one display have not been tried.
+The automated tests pass on macOS, Windows and Linux. The app was looked at by hand on a Mac during the betas, and parts of earlier betas on a Windows 11 laptop. Signing in with Google, restarting and playing a song were tried in beta 6 on a Windows 11 laptop. The PC where a Windows sign-in first failed has not tried the fix. Updating to the new app was rehearsed from 0.4.8 beta 7 with test accounts, not from 0.4.9. Intel Macs, Macs older than macOS 26, screen readers and more than one display have not been tried.
 
 ## Downloads and installation
 
