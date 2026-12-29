@@ -1077,6 +1077,8 @@ table above reads:
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
+  What scrolls under the band has faded out before it reaches the buttons there, whatever the page
+  stands on: its plain colour, the song's artwork, a photo, or an album's or artist's own colours.
 - **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
   drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
   button that scrolls with the page is a translucent fill with a hairline, whatever its width and
@@ -1184,7 +1186,10 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   slider, the keyboard and the menu's Mute change the sound.
 - **Mini player, menu:** More and a right click open the menu in a window of its own, which may
   reach past the player's edges and stays on the screen. Escape, a press elsewhere, or leaving
-  Goosic closes it. Where a desktop gives it no such window it opens inside the player.
+  Goosic closes it. Where a desktop gives it no such window it opens inside the player. On Windows
+  its glass follows the desktop beneath it while it is open. The pictures stay in memory and go with
+  the menu. The menu stays in ordinary screenshots, but a recorder that uses Desktop Duplication
+  does not see it.
 - **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
   the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
   Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could
