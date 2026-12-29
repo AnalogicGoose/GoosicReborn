@@ -64,8 +64,9 @@ struct PendingUpload {
 }
 
 struct WgpuAtlasTextures {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
+    /// GOOSIC-SPIKE: `None` between a lost device and the one that replaces it. See
+    /// [`WgpuAtlas::release_device`].
+    gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
     max_texture_size: u32,
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
@@ -94,8 +95,7 @@ impl WgpuAtlas {
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         let state = AtlasState::new(WgpuAtlasTextures {
-            device,
-            queue,
+            gpu: Some((device, queue)),
             max_texture_size,
             color_texture_format,
             storage: WgpuAtlasStorage::default(),
@@ -139,11 +139,10 @@ impl WgpuAtlas {
     pub fn schedule_reclaim_poll(&self) {
         let (device, queue, reclaim_poll) = {
             let lock = self.state.lock();
-            (
-                Arc::clone(&lock.backend.device),
-                Arc::clone(&lock.backend.queue),
-                Arc::clone(&lock.backend.reclaim_poll),
-            )
+            let Some((device, queue)) = lock.backend.gpu.clone() else {
+                return;
+            };
+            (device, queue, Arc::clone(&lock.backend.reclaim_poll))
         };
         Self::schedule_reclaim_poll_with(device, queue, reclaim_poll);
     }
@@ -264,10 +263,19 @@ impl WgpuAtlas {
     /// Handles device lost by clearing all textures and cached tiles.
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
+        self.release_device();
+        let mut lock = self.state.lock();
+        lock.backend.gpu = Some((context.device.clone(), context.queue.clone()));
+        lock.backend.color_texture_format = context.color_texture_format();
+    }
+
+    /// GOOSIC-SPIKE: lets go of a lost device and everything made on it, before a new one is asked
+    /// for. Direct3D 12 has one device per adapter in a process: while anything still holds the
+    /// removed one, asking again gives it back, and no adapter can be used. Until
+    /// `handle_device_lost`, a new tile is refused.
+    pub fn release_device(&self) {
         self.state.lock().clear(|textures| {
-            textures.device = context.device.clone();
-            textures.queue = context.queue.clone();
-            textures.color_texture_format = context.color_texture_format();
+            textures.gpu = None;
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
             textures.dropped_textures = false;
@@ -296,13 +304,11 @@ impl PlatformAtlas for WgpuAtlas {
             let dropped_before = lock.backend.dropped_texture_count;
             lock.remove(key);
             (lock.backend.dropped_texture_count != dropped_before).then(|| {
-                (
-                    Arc::clone(&lock.backend.device),
-                    Arc::clone(&lock.backend.queue),
-                    Arc::clone(&lock.backend.reclaim_poll),
-                )
+                let (device, queue) = lock.backend.gpu.clone()?;
+                Some((device, queue, Arc::clone(&lock.backend.reclaim_poll)))
             })
-        };
+        }
+        .flatten();
         #[cfg(target_family = "wasm")]
         self.state.lock().remove(key);
         #[cfg(not(target_family = "wasm"))]
@@ -322,13 +328,11 @@ impl PlatformAtlas for WgpuAtlas {
             let dropped_before = lock.backend.dropped_texture_count;
             lock.remove_where(predicate);
             (lock.backend.dropped_texture_count != dropped_before).then(|| {
-                (
-                    Arc::clone(&lock.backend.device),
-                    Arc::clone(&lock.backend.queue),
-                    Arc::clone(&lock.backend.reclaim_poll),
-                )
+                let (device, queue) = lock.backend.gpu.clone()?;
+                Some((device, queue, Arc::clone(&lock.backend.reclaim_poll)))
             })
-        };
+        }
+        .flatten();
         #[cfg(target_family = "wasm")]
         self.state.lock().remove_where(predicate);
         #[cfg(not(target_family = "wasm"))]
@@ -423,7 +427,7 @@ impl WgpuAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind, dedicated, is_image);
+        let texture = self.push_texture(size, texture_kind, dedicated, is_image)?;
         texture.allocate(size)
     }
 
@@ -433,7 +437,8 @@ impl WgpuAtlasTextures {
         kind: AtlasTextureKind,
         dedicated: bool,
         is_image: bool,
-    ) -> &mut WgpuAtlasTexture {
+    ) -> Option<&mut WgpuAtlasTexture> {
+        let (device, _) = self.gpu.as_ref()?;
         let max_texture_size = self.max_texture_size as i32;
         let max_atlas_size = Size {
             width: DevicePixels(max_texture_size),
@@ -457,7 +462,7 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
                 width: size.width.0 as u32,
@@ -502,14 +507,12 @@ impl WgpuAtlasTextures {
                 .textures
                 .get_mut(ix)
                 .and_then(|t| t.as_mut())
-                .expect("texture must exist")
         } else {
             texture_list.textures.push(Some(atlas_texture));
             texture_list
                 .textures
                 .last_mut()
                 .and_then(|t| t.as_mut())
-                .expect("texture must exist")
         }
     }
 
@@ -534,13 +537,17 @@ impl WgpuAtlasTextures {
         if !self.pending_uploads.is_empty() {
             self.revision += 1;
         }
+        let Some((_, queue)) = &self.gpu else {
+            self.pending_uploads.clear();
+            return;
+        };
         for ((id, _), upload) in self.pending_uploads.drain() {
             let Some(texture) = self.storage.get(id) else {
                 continue;
             };
             let bytes_per_pixel = texture.bytes_per_pixel();
 
-            self.queue.write_texture(
+            queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture.texture,
                     mip_level: 0,

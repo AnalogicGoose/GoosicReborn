@@ -1376,6 +1376,26 @@ impl WindowsWindowInner {
         None
     }
 
+    /// GOOSIC-SPIKE: rebuilds this window's renderer after a lost device. The first window to find
+    /// the loss has every other one do the same, hidden ones too, which would not paint by
+    /// themselves: Direct3D 12 gives no new device while one of them holds the old.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn recover_if_lost(&self) -> bool {
+        let mut renderer = self.state.renderer.borrow_mut();
+        if renderer.is_first_to_find_loss() {
+            unsafe {
+                PostMessageW(
+                    Some(self.platform_window_handle),
+                    WM_GPUI_FORCE_UPDATE_WINDOW,
+                    WPARAM(self.validation_number),
+                    LPARAM(0),
+                )
+            }
+            .log_err();
+        }
+        renderer.recover_if_lost()
+    }
+
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
@@ -1392,6 +1412,18 @@ impl WindowsWindowInner {
             self.state.draw_coordinator.demand.ask();
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
+        };
+        // GOOSIC-SPIKE: a lost device is rebuilt before the scene, whose pictures need one.
+        #[cfg(feature = "wgpu")]
+        let force_render = {
+            let recovered = self.recover_if_lost();
+            if recovered && self.state.renderer.borrow().device_lost() {
+                self.state.force_render_pending.set(true);
+                self.state.draw_coordinator.demand.ask();
+                unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+                return Some(0);
+            }
+            force_render || recovered
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
