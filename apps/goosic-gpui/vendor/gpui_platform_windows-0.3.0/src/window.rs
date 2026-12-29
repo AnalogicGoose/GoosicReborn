@@ -1081,7 +1081,7 @@ impl PlatformWindow for WindowsWindow {
         // GOOSIC-SPIKE: a scene from before the loss names pictures that are gone, so it is built
         // again rather than drawn, and a failed recovery is tried again without waiting for input.
         #[cfg(feature = "wgpu")]
-        if self.state.renderer.borrow_mut().recover_if_lost() {
+        if self.inner.recover_if_lost() {
             self.state.force_render_pending.set(true);
             self.state.draw_coordinator.demand.ask();
             return;
