@@ -18,6 +18,7 @@ use raw_window_handle::{
 use windows::{
     core::{w, Interface},
     Win32::{
+        Foundation::HWND,
         Graphics::Direct3D12::ID3D12Device5,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
@@ -55,9 +56,8 @@ fn config() -> WgpuSurfaceConfig {
     }
 }
 
-#[test]
-fn a_removed_device_is_rebuilt_without_a_panic() {
-    // SAFETY: a plain window of a system class, used and destroyed on this thread.
+fn a_window() -> (HWND, TestWindow) {
+    // SAFETY: a plain window of a system class, used and destroyed on the test's thread.
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -76,11 +76,21 @@ fn a_removed_device_is_rebuilt_without_a_panic() {
     }
     .expect("a window");
     let window = TestWindow(NonZeroIsize::new(hwnd.0 as isize).expect("a window handle"));
+    (hwnd, window)
+}
+
+#[test]
+fn a_removed_device_is_rebuilt_without_a_panic() {
+    let (hwnd, window) = a_window();
+    let (other_hwnd, other_window) = a_window();
 
     let context: GpuContext = Rc::new(RefCell::new(None));
     let mut renderer = WgpuRenderer::new(Rc::clone(&context), &window, config(), None)
         .expect("a renderer on whatever adapter this machine has");
     renderer.draw(&Scene::default());
+    let mut other = WgpuRenderer::new(Rc::clone(&context), &other_window, config(), None)
+        .expect("a second window on the same device, as the mini player is");
+    other.draw(&Scene::default());
     assert!(!renderer.device_lost());
 
     {
@@ -115,10 +125,15 @@ fn a_removed_device_is_rebuilt_without_a_panic() {
         "the renderer saw that the device is gone"
     );
 
-    // With a graphics card this succeeds; without one it says so, and the window tries again.
-    match renderer.recover(&window) {
-        Ok(()) => assert!(!renderer.device_lost()),
-        Err(error) => println!("no card to recover on: {error:#}"),
+    // With a graphics card this succeeds, at the latest once both windows have let go of the lost
+    // device; without one it says so, and the windows try again.
+    assert!(renderer.is_first_to_find_loss());
+    for (renderer, window) in [(&mut renderer, &window), (&mut other, &other_window)] {
+        match renderer.recover(window) {
+            Ok(()) => assert!(!renderer.device_lost()),
+            Err(error) => println!("no card to recover on: {error:#}"),
+        }
+        assert!(!renderer.is_first_to_find_loss());
     }
 
     if context.borrow().is_none() {
@@ -137,7 +152,10 @@ fn a_removed_device_is_rebuilt_without_a_panic() {
     }
 
     drop(renderer);
+    drop(other);
     drop(context);
-    // SAFETY: made above, on this thread.
-    unsafe { DestroyWindow(hwnd) }.expect("the window is closed");
+    for hwnd in [hwnd, other_hwnd] {
+        // SAFETY: made above, on this thread.
+        unsafe { DestroyWindow(hwnd) }.expect("the window is closed");
+    }
 }

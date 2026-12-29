@@ -2571,6 +2571,19 @@ impl WgpuRenderer {
         self.device_errors.device_lost()
     }
 
+    /// GOOSIC-SPIKE: whether this is the first window to find the shared device lost. The others
+    /// still hold it then, and must let go before Direct3D 12 can give a new one.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn is_first_to_find_loss(&self) -> bool {
+        self.device_lost()
+            && self.context.as_ref().is_some_and(|context| {
+                context
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|context| context.device_lost())
+            })
+    }
+
     /// Returns true if a redraw is needed because GPU state was cleared.
     /// Calling this method clears the flag.
     pub fn needs_redraw(&mut self) -> bool {
@@ -2617,6 +2630,7 @@ impl WgpuRenderer {
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
+            self.atlas.release_device();
             let lost_backend = gpu_context.borrow_mut().take().map(|ctx| ctx.backend());
 
             // Wait briefly for the GPU driver to stabilize, then try to
