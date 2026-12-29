@@ -26,7 +26,7 @@ use gpui::{
 
 use crate::dialog::Ask;
 use crate::mini_player::Form;
-use crate::page::{Choice, OnChoose};
+use crate::page::{cover, Choice, OnChoose};
 use crate::player::Player;
 use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
@@ -575,7 +575,9 @@ impl Menus {
         self.refresh_open(cx);
         let theme = cx.global::<Theme>().clone();
         let Some((open, size)) = self.open.as_ref().and_then(|open| {
-            let size = self.build(open, cx)?.size(window, &theme);
+            let size = self
+                .build(open, window.scale_factor(), cx)?
+                .size(window, &theme);
             Some((open, size))
         }) else {
             return;
@@ -1487,7 +1489,7 @@ impl Menus {
         ))
     }
 
-    fn account(&self, menu: Menu, cx: &Context<Self>) -> Menu {
+    fn account(&self, menu: Menu, scale: f32, cx: &Context<Self>) -> Menu {
         let state = self.state.read(cx);
         let busy = state.account_busy();
         let active = state.account().cloned();
@@ -1515,7 +1517,12 @@ impl Menus {
                         gpui::SharedString::from(format!("account-{id}")),
                         account.display_name.clone(),
                     )
-                    .icon(if on { Icon::Check } else { Icon::Account })
+                    .picture(cover(
+                        account.avatar_url.as_deref(),
+                        MenuItem::PICTURE,
+                        scale,
+                    ))
+                    .checked(on)
                     .disabled(busy)
                     .on_click({
                         let act = asks(&self.state, move |state| {
@@ -1779,7 +1786,7 @@ impl Menus {
         menu
     }
 
-    fn build(&self, open: &Open, cx: &Context<Self>) -> Option<Menu> {
+    fn build(&self, open: &Open, scale: f32, cx: &Context<Self>) -> Option<Menu> {
         let menu = |id: &'static str, label: &str| Menu::new(id, label.to_owned());
         // Losing (or gaining) a confirmed scope can remove or shift the account rows
         // under an existing keyboard highlight. Replace the entire song menu with a
@@ -1853,7 +1860,7 @@ impl Menus {
             Kind::TrackNavigation(track) => {
                 self.navigation(menu("track-navigation-menu", &track.title), track, cx)
             }
-            Kind::Account => self.account(menu("account-menu", "Account"), cx),
+            Kind::Account => self.account(menu("account-menu", "Account"), scale, cx),
             Kind::Manage(id) => self.manage(menu("manage-menu", "Account"), id, cx)?,
             Kind::AddTo(track) => {
                 // A first listing or recovery changes the number of status rows. A
@@ -2004,13 +2011,14 @@ impl Menus {
 }
 
 impl Render for Menus {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_open(cx);
+        let scale = window.scale_factor();
         let menus = cx.entity().downgrade();
         let opened = self.opened;
         let here = self.open.as_ref().filter(|_| !self.mini || self.inside);
         let built = here.and_then(|open| {
-            let menu = self.build(open, cx)?;
+            let menu = self.build(open, scale, cx)?;
             let menu = menu.anchor(open.at).track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
@@ -2123,6 +2131,7 @@ impl MenuWindow {
 
 impl Render for MenuWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
         let theme = cx.global::<Theme>().clone();
         let (size, margin) = self.fits;
         let opened = self.opened;
@@ -2133,7 +2142,7 @@ impl Render for MenuWindow {
                     return None;
                 }
                 menus.refresh_open(cx);
-                let menu = menus.build(menus.open.as_ref()?, cx)?;
+                let menu = menus.build(menus.open.as_ref()?, scale, cx)?;
                 Some(menu.track_focus(&menus.keyboard))
             })
             .ok()
@@ -2334,6 +2343,55 @@ mod tests {
         cx.simulate_keystrokes("up enter");
         cx.run_until_parked();
         assert_eq!(*settings.borrow(), [true]);
+    }
+
+    #[gpui::test]
+    fn each_saved_account_shows_its_own_picture(cx: &mut TestAppContext) {
+        std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let account = |id: &str, name: &str, picture: Option<&str>| AccountSummary {
+            id: id.into(),
+            webkit_profile_id: id.into(),
+            display_name: name.into(),
+            email: None,
+            channel: None,
+            avatar_url: picture.map(str::to_owned),
+        };
+        let state = cx.new(|_| {
+            let mut state = ShellState::default();
+            state.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some("a".into()),
+                accounts: vec![
+                    account("a", "Ada", Some("https://yt3.ggpht.com/ada=s88")),
+                    account("b", "Grace", Some("https://yt3.ggpht.com/grace=s88")),
+                    account("c", "Joan", None),
+                ],
+            });
+            state.accounts_failed = false;
+            state
+        });
+        let player = cx.new(|cx| Player::new(None, state.clone(), cx));
+        let choose: OnChoose = Rc::new(|_, _, _| {});
+        let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(state, player, choose, cx));
+        menus.update_in(cx, |menus, window, cx| {
+            menus.open(Kind::Account, point(px(9.), px(9.)), false, window, cx);
+        });
+        cx.run_until_parked();
+        for shown in [
+            "picture-Ada",
+            "picture-Grace",
+            "initial-Joan",
+            "checked-Ada",
+        ] {
+            assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+        }
+        for absent in ["initial-Ada", "picture-Joan", "checked-Grace"] {
+            assert!(cx.debug_bounds(absent).is_none(), "{absent}");
+        }
     }
 
     /// The last thing asked of the web host.

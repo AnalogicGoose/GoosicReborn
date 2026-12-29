@@ -978,6 +978,37 @@ pub fn artwork(art: Artwork, size: Pixels, round: bool, theme: &Theme) -> gpui::
     picture(art, (size, size), radius, theme)
 }
 
+/// Someone's round picture, or the initial of their name until there is one.
+pub fn portrait(art: Artwork, name: &str, size: Pixels, theme: &Theme) -> gpui::AnyElement {
+    if !matches!(art, Artwork::Empty) {
+        return artwork(art, size, true, theme);
+    }
+    let role = if size < Size::AVATAR {
+        TextRole::CardSubtitle
+    } else {
+        TextRole::PlayerTitle
+    };
+    div()
+        .size(size)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.colors.text_secondary.opacity(0.3))
+        .child(
+            text(role, theme)
+                .text_color(theme.colors.text_primary)
+                .child(
+                    name.chars()
+                        .next()
+                        .map(|first| first.to_uppercase().to_string())
+                        .unwrap_or_default(),
+                ),
+        )
+        .into_any_element()
+}
+
 /// The same at any size and corner, for a wide video, a small row or a page's large cover.
 pub fn picture(
     art: Artwork,
@@ -2017,27 +2048,12 @@ impl RenderOnce for AccountRow {
         let (focus, ring) = focus_state(&self.id, window, cx);
         let hover = theme.colors.fill_hover;
         let id = self.id.clone();
-        let picture = match self.picture {
-            Some(picture) => artwork(picture, Size::AVATAR, true, &theme),
-            None => div()
-                .size(Size::AVATAR)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.colors.text_secondary.opacity(0.3))
-                .child(
-                    text(TextRole::PlayerTitle, &theme).child(
-                        self.name
-                            .chars()
-                            .next()
-                            .map(|first| first.to_uppercase().to_string())
-                            .unwrap_or_default(),
-                    ),
-                )
-                .into_any_element(),
-        };
+        let picture = portrait(
+            self.picture.unwrap_or(Artwork::Empty),
+            &self.name,
+            Size::AVATAR,
+            &theme,
+        );
         div()
             .id(self.id)
             .role(Role::Button)

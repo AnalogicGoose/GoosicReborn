@@ -14,9 +14,10 @@ use gpui::{
     SharedString, Size as GpuiSize, Window,
 };
 
-use crate::components::{draw_glyph, focus_ring, text, Glyph};
+use crate::components::{draw_glyph, focus_ring, portrait, text, Artwork, Glyph};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
+use crate::icons::Icon;
 use crate::motion::{appear, hover_fill};
 use crate::tokens::{Glass, Motion, Radius, Size, Space, TextRole, Theme};
 
@@ -212,6 +213,8 @@ pub struct MenuItem {
     id: ElementId,
     label: SharedString,
     icon: Option<Glyph>,
+    picture: Option<Artwork>,
+    checked: bool,
     shortcut: Option<SharedString>,
     disabled: bool,
     destructive: bool,
@@ -220,11 +223,16 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    /// How large a [`MenuItem::picture`] is drawn, for the size to ask for.
+    pub const PICTURE: Pixels = MENU_ICON;
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             icon: None,
+            picture: None,
+            checked: false,
             shortcut: None,
             disabled: false,
             destructive: false,
@@ -243,6 +251,18 @@ impl MenuItem {
     /// Drawn before the label; every item has one, or a menu reads as ragged.
     pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Someone's round picture in the icon's place, or the initial of the label while there is none.
+    pub fn picture(mut self, picture: Artwork) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
+    /// Marks the one in use with a tick at the trailing edge.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
 
@@ -285,6 +305,9 @@ pub struct Menu {
 
 /// How high a row of a menu is, and a line between two groups with the space round it.
 const MENU_ROW: Pixels = px(32.);
+/// The column its icons share, which is also how large a picture there is.
+const MENU_ICON: Pixels = px(20.);
+const MENU_TICK: Pixels = px(14.);
 const MENU_LINE: Pixels = px(1.);
 const MENU_NARROWEST: Pixels = px(200.);
 const MENU_ROW_WIDEST: Pixels = px(320.);
@@ -348,9 +371,14 @@ impl Menu {
                     let shortcut = item.shortcut.as_ref().map_or(px(0.), |shortcut| {
                         Space::S + measure(shortcut, TextRole::Secondary)
                     });
+                    let tick = if item.checked {
+                        Space::S + MENU_TICK
+                    } else {
+                        px(0.)
+                    };
                     let words = measure(&item.label, TextRole::Body);
                     // The last point keeps rounding from cutting a name short.
-                    width = width.max(px(20.) + Space::S * 3. + words + shortcut + px(1.));
+                    width = width.max(MENU_ICON + Space::S * 3. + words + shortcut + tick + px(1.));
                 }
             }
         }
@@ -467,6 +495,7 @@ impl RenderOnce for Menu {
                 .aria_label(item.label.clone())
                 .aria_position_in_set(position + 1)
                 .aria_size_of_set(size_of_set)
+                .when(item.checked, |row| row.aria_selected(true))
                 .flex()
                 .items_center()
                 .gap(Space::S)
@@ -487,13 +516,24 @@ impl RenderOnce for Menu {
             if !item.disabled {
                 row = row.child(hover_fill(&row_id, Radius::ROW, theme.colors.fill_hover));
             }
+            let name = item.label.clone();
             row = row
                 .child(
                     div()
-                        .w(px(20.))
+                        .w(MENU_ICON)
                         .flex_none()
                         .text_color(fg)
-                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg))),
+                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg)))
+                        .children(item.picture.map(|art| {
+                            let kind = match art {
+                                Artwork::Empty => "initial",
+                                _ => "picture",
+                            };
+                            let name = item.label.clone();
+                            div()
+                                .debug_selector(move || format!("{kind}-{name}"))
+                                .child(portrait(art, &item.label, MENU_ICON, &theme))
+                        })),
                 )
                 .child(
                     text(TextRole::Body, &theme)
@@ -506,7 +546,15 @@ impl RenderOnce for Menu {
                 .children(
                     item.shortcut
                         .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
-                );
+                )
+                .when(item.checked, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("checked-{name}"))
+                            .child(draw_glyph(Icon::Check.into(), MENU_TICK, fg)),
+                    )
+                });
             row = if item.disabled {
                 row.aria_disabled(true)
                     .aria_description("Unavailable")

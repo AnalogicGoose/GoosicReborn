@@ -312,6 +312,11 @@ nothing when neither can be told. The answer is asked each time an account becom
 saved, and is not shown for a guest or an ended session. The GPUI shell has this; the SwiftUI and
 WinUI apps do not.
 
+In the account menu each saved account is shown by its own round picture, or by the initial of its
+name until Goosic has one, never by a generic person, which stands for the guest. The account in use
+keeps its picture and is marked by a tick at the end of its row. The GPUI shell has this; the SwiftUI
+and WinUI apps do not.
+
 Sign-in uses the platform's isolated account profile with visible loading, failure and retry
 states. An empty indefinite login window is not an acceptable state. Browser, passkey and
 session-transfer limitations must be stated accurately; opening a system browser does not
