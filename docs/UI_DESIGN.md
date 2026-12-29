@@ -1085,7 +1085,9 @@ table above reads:
   and flickered; SparkGlass has no such fault, and follows so that a page looks the same on every
   system. SparkGlass follows AppKit's glass at every position of the Liquid Glass slider, in light,
   dark and increased contrast; what it looks like is changed in the SparkGlass repository, never
-  here. The button that appears on a cover under the pointer is white on a dark disc in either
+  here. In a window that is not the active one the light goes off the glass and a thin dark outline
+  is left, at once and without a fade, as AppKit's does. A menu with a window of its own and the
+  mini player it belongs to keep their light together. The sidebar does not change yet. The button that appears on a cover under the pointer is white on a dark disc in either
   theme, because that fill cannot be seen on every cover.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.

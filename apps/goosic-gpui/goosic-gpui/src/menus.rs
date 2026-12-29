@@ -2196,6 +2196,7 @@ impl MenuWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         goosic_gpui_kit::set_see_through(window, fits.1 == Surface::Drawn, cx);
+        goosic_gpui_kit::keep_glass_lit(window, true, cx);
         let gone =
             |_: &mut Self, window: &mut Window, _: &mut Context<Self>| window.remove_window();
         let subscriptions = [
