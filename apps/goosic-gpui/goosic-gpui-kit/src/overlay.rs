@@ -14,9 +14,10 @@ use gpui::{
     SharedString, Size as GpuiSize, Window,
 };
 
-use crate::components::{draw_glyph, focus_ring, text, Glyph};
+use crate::components::{draw_glyph, focus_ring, text, Artwork, Face, Glyph};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
+use crate::icons::Icon;
 use crate::motion::{appear, hover_fill};
 use crate::tokens::{Glass, Motion, Radius, Size, Space, TextRole, Theme};
 
@@ -212,6 +213,9 @@ pub struct MenuItem {
     id: ElementId,
     label: SharedString,
     icon: Option<Glyph>,
+    face: Option<Face>,
+    detail: SharedString,
+    checked: bool,
     shortcut: Option<SharedString>,
     disabled: bool,
     destructive: bool,
@@ -220,11 +224,17 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    /// How large a [`MenuItem::picture`] is drawn, for the size to ask for.
+    pub const PICTURE: Pixels = MENU_FACE;
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             icon: None,
+            face: None,
+            detail: SharedString::default(),
+            checked: false,
             shortcut: None,
             disabled: false,
             destructive: false,
@@ -243,6 +253,39 @@ impl MenuItem {
     /// Drawn before the label; every item has one, or a menu reads as ragged.
     pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Someone's round picture in the icon's place, or the initial of the label while there is none.
+    pub fn picture(mut self, picture: Artwork) -> Self {
+        self.face = Some(Face::Picture(picture));
+        self
+    }
+
+    /// An icon in a circle as large as a picture, for a row that stands beside people's.
+    pub fn round_icon(mut self, icon: impl Into<Glyph>) -> Self {
+        self.icon = None;
+        self.face = Some(Face::Icon(icon.into()));
+        self
+    }
+
+    /// A second line under the label of a row that has a picture.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    fn height(&self) -> Pixels {
+        if self.face.is_some() {
+            MENU_FACE_ROW
+        } else {
+            MENU_ROW
+        }
+    }
+
+    /// Marks the one in use with a tick at the trailing edge.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
 
@@ -285,6 +328,13 @@ pub struct Menu {
 
 /// How high a row of a menu is, and a line between two groups with the space round it.
 const MENU_ROW: Pixels = px(32.);
+/// The column its icons share.
+const MENU_ICON: Pixels = px(20.);
+/// How large a person's picture is, and the row it is in. With one, every row's column is as wide.
+const MENU_FACE: Pixels = px(32.);
+const MENU_FACE_ROW: Pixels = px(46.);
+const MENU_FACES_NARROWEST: Pixels = px(270.);
+const MENU_TICK: Pixels = px(14.);
 const MENU_LINE: Pixels = px(1.);
 const MENU_NARROWEST: Pixels = px(200.);
 const MENU_ROW_WIDEST: Pixels = px(320.);
@@ -344,18 +394,48 @@ impl Menu {
             match entry {
                 MenuEntry::Separator => height += MENU_LINE + Space::XS * 2.,
                 MenuEntry::Item(item) => {
-                    height += MENU_ROW;
+                    height += item.height();
                     let shortcut = item.shortcut.as_ref().map_or(px(0.), |shortcut| {
                         Space::S + measure(shortcut, TextRole::Secondary)
                     });
-                    let words = measure(&item.label, TextRole::Body);
+                    let tick = if item.checked {
+                        Space::S + MENU_TICK
+                    } else {
+                        px(0.)
+                    };
+                    let words = measure(&item.label, TextRole::Body)
+                        .max(measure(&item.detail, TextRole::Secondary));
                     // The last point keeps rounding from cutting a name short.
-                    width = width.max(px(20.) + Space::S * 3. + words + shortcut + px(1.));
+                    width =
+                        width.max(self.column() + Space::S * 3. + words + shortcut + tick + px(1.));
                 }
             }
         }
         let width = width.min(MENU_ROW_WIDEST) + Space::XS * 2.;
-        gpui::size(width.max(MENU_NARROWEST), height)
+        gpui::size(width.max(self.narrowest()), height)
+    }
+
+    fn faces(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item(item) if item.face.is_some()))
+    }
+
+    /// How wide the space before the labels is, so that they all start on one line.
+    fn column(&self) -> Pixels {
+        if self.faces() {
+            MENU_FACE
+        } else {
+            MENU_ICON
+        }
+    }
+
+    fn narrowest(&self) -> Pixels {
+        if self.faces() {
+            MENU_FACES_NARROWEST
+        } else {
+            MENU_NARROWEST
+        }
     }
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
@@ -394,6 +474,7 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let (column, narrowest) = (self.column(), self.narrowest());
         let state = overlay_state(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
@@ -460,6 +541,7 @@ impl RenderOnce for Menu {
             // but don't depict or report that disabled row as the active action.
             let highlighted = !item.disabled && highlight == Some(position);
             let row_id = item.id.clone();
+            let height = item.height();
             let mut row = div()
                 .id(item.id)
                 .relative()
@@ -467,13 +549,18 @@ impl RenderOnce for Menu {
                 .aria_label(item.label.clone())
                 .aria_position_in_set(position + 1)
                 .aria_size_of_set(size_of_set)
+                .when(item.checked, |row| row.aria_selected(true))
                 .flex()
                 .items_center()
                 .gap(Space::S)
-                .h(MENU_ROW)
+                .h(height)
                 .px(Space::S)
                 .rounded(Radius::ROW)
+                .when(item.checked, |row| row.bg(theme.colors.fill))
                 .when(highlighted, |row| row.bg(theme.colors.fill_hover));
+            if !item.detail.is_empty() {
+                row = row.aria_description(item.detail.clone());
+            }
             if let Some(shortcut) = &item.shortcut {
                 row = row.aria_keyshortcuts(shortcut.clone());
             }
@@ -487,26 +574,58 @@ impl RenderOnce for Menu {
             if !item.disabled {
                 row = row.child(hover_fill(&row_id, Radius::ROW, theme.colors.fill_hover));
             }
+            let name = item.label.clone();
             row = row
                 .child(
                     div()
-                        .w(px(20.))
+                        .w(column)
+                        .flex()
+                        .justify_center()
                         .flex_none()
                         .text_color(fg)
-                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg))),
+                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg)))
+                        .children(item.face.map(|face| {
+                            let kind = match face {
+                                Face::Picture(Artwork::Empty) => "initial",
+                                Face::Picture(_) => "picture",
+                                Face::Icon(_) => "icon",
+                            };
+                            let name = item.label.clone();
+                            div()
+                                .debug_selector(move || format!("{kind}-{name}"))
+                                .child(face.draw(&item.label, MENU_FACE, &theme))
+                        })),
                 )
                 .child(
-                    text(TextRole::Body, &theme)
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(fg)
-                        .child(item.label),
+                        .child(
+                            text(TextRole::Body, &theme)
+                                .truncate()
+                                .text_color(fg)
+                                .child(item.label),
+                        )
+                        .when(!item.detail.is_empty(), |lines| {
+                            lines.child(
+                                text(TextRole::Secondary, &theme)
+                                    .truncate()
+                                    .child(item.detail),
+                            )
+                        }),
                 )
                 .children(
                     item.shortcut
                         .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
-                );
+                )
+                .when(item.checked, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("checked-{name}"))
+                            .child(draw_glyph(Icon::Check.into(), MENU_TICK, fg)),
+                    )
+                });
             row = if item.disabled {
                 row.aria_disabled(true)
                     .aria_description("Unavailable")
@@ -535,7 +654,7 @@ impl RenderOnce for Menu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(MENU_NARROWEST)
+            .min_w(narrowest)
             .when(self.apart.is_some(), |list| list.w_full())
             .p(Space::XS)
             .rounded(Radius::POPOVER)

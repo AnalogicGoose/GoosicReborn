@@ -425,6 +425,9 @@ impl Shell {
                     shell.choose(Choice::Menu(Kind::Account, at, true), window, cx)
                 });
             }
+            Ok("who") => cx.defer_in(window, |shell, window, cx| {
+                shell.choose(Choice::Ask(Ask::Who), window, cx)
+            }),
             Ok("sidebar") => shell.expanded = !docked,
             Ok("queue") => shell.panel = Some(Panel::UpNext),
             Ok("lyrics") => shell.panel = Some(Panel::Lyrics),
@@ -488,6 +491,12 @@ impl Shell {
                 }
             });
         }
+        // Decided once, as Goosic opens: a window that comes back from the tray, or the setting
+        // being turned on, does not ask.
+        if !cx.has_global::<AskWho>() {
+            let wanted = crate::preferences::Preferences::get(cx).ask_who;
+            cx.set_global(AskWho(wanted));
+        }
         cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
         shell
     }
@@ -502,10 +511,24 @@ impl Shell {
         if crate::christmas::wish(cx) {
             return self.open_dialog(Ask::Christmas, window, cx);
         }
+        if self.who_waits(cx) {
+            cx.set_global(AskWho(false));
+            // With no account saved there is nobody to choose between.
+            let state = self.state.read(cx);
+            if state.accounts.iter().any(|all| !all.accounts.is_empty()) {
+                return self.open_dialog(Ask::Who, window, cx);
+            }
+        }
         if let Some(news) = crate::announcements::Notices::waiting(cx) {
             crate::announcements::Notices::seen(&news.id, cx);
             self.open_dialog(Ask::Announcement(Box::new(news)), window, cx);
         }
+    }
+
+    /// Whether to ask who is listening, now that it is known who there is.
+    fn who_waits(&self, cx: &gpui::App) -> bool {
+        cx.try_global::<AskWho>().is_some_and(|ask| ask.0)
+            && self.state.read(cx).account_metadata_available()
     }
 
     #[cfg(test)]
@@ -2358,6 +2381,11 @@ impl Shell {
     }
 }
 
+/// Goosic has opened and has yet to ask who is listening.
+struct AskWho(bool);
+
+impl gpui::Global for AskWho {}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(not(target_os = "macos"))]
@@ -2370,7 +2398,9 @@ impl Render for Shell {
                 }
             });
         }
-        if self.dialog.is_none() && crate::announcements::Notices::waiting(cx).is_some() {
+        if self.dialog.is_none()
+            && (self.who_waits(cx) || crate::announcements::Notices::waiting(cx).is_some())
+        {
             cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
         }
         let theme = cx.global::<Theme>().clone();
@@ -2705,6 +2735,88 @@ mod tests {
         });
         turn_to(&shell, "first", &["one", "two"], cx);
         (shell, cx)
+    }
+
+    fn two_accounts() -> goosic_protocol::AccountsSnapshot {
+        let account = |id: &str, name: &str| goosic_protocol::AccountSummary {
+            id: id.into(),
+            webkit_profile_id: id.into(),
+            display_name: name.into(),
+            email: None,
+            channel: None,
+            avatar_url: None,
+        };
+        goosic_protocol::AccountsSnapshot {
+            epoch: 1,
+            active_account_id: Some("a".into()),
+            accounts: vec![account("a", "Ada"), account("b", "Grace")],
+        }
+    }
+
+    fn asking_who(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        shell.read_with(cx, |shell, cx| {
+            let dialog = shell.dialog.as_ref();
+            dialog.is_some_and(|dialog| matches!(dialog.read(cx).ask(), Ask::Who))
+        })
+    }
+
+    #[gpui::test]
+    fn who_is_listening_is_asked_once_as_goosic_opens_when_wanted(cx: &mut TestAppContext) {
+        for (wanted, saved) in [(false, true), (true, false), (true, true)] {
+            let (shell, cx) = open(cx);
+            cx.update(|_, cx| cx.set_global(AskWho(wanted)));
+            let learn = |known: bool, cx: &mut VisualTestContext| {
+                shell.update(cx, |shell, cx| {
+                    shell.dialog = None;
+                    shell.state.update(cx, |state, cx| {
+                        state.accounts = known.then(|| match saved {
+                            true => two_accounts(),
+                            false => Default::default(),
+                        });
+                        state.accounts_failed = false;
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            };
+            learn(false, cx);
+            assert!(!asking_who(&shell, cx), "before the accounts are known");
+            learn(true, cx);
+            assert_eq!(asking_who(&shell, cx), wanted && saved);
+            if wanted && saved {
+                for shown in ["person-Ada", "person-Grace", "person-Guest"] {
+                    assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+                }
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert!(!asking_who(&shell, cx), "asked only once");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn choosing_who_is_listening_changes_the_account(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.state.update(cx, |state, _| {
+                state.accounts = Some(two_accounts());
+                state.accounts_failed = false;
+            });
+            shell.open_dialog(Ask::Who, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(asking_who(&shell, cx));
+        let at = cx.debug_bounds("person-Grace").unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        assert!(!asking_who(&shell, cx));
+        // There is no service here to change it, so what is heard is that it was asked.
+        let notice = shell.read_with(cx, |shell, _| shell.notice.clone());
+        assert_eq!(
+            notice.as_deref(),
+            Some("Goosic couldn't switch accounts. Try again.")
+        );
     }
 
     #[gpui::test]

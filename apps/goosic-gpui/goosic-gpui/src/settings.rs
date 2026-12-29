@@ -739,6 +739,31 @@ pub(crate) fn page(
                 .into_any_element()
         })
         .collect();
+    if known && !accounts.is_empty() {
+        let open = choose.clone();
+        accounts.push(row(
+            "Who's listening?",
+            Some("Choose an account by its picture."),
+            Button::new("choose-account", "Choose…")
+                .disabled(busy)
+                .on_click(move |_, window, cx| {
+                    open(Choice::Ask(crate::dialog::Ask::Who), window, cx)
+                }),
+            theme,
+        ));
+    }
+    accounts.push(row(
+        "Ask who's listening when Goosic opens",
+        Some("Choose an account each time, once you have saved one."),
+        Switch::new(
+            "ask-who",
+            "Ask who's listening when Goosic opens",
+            preferences.ask_who,
+        )
+        .bare()
+        .on_change(|on, _, cx| keep(cx, |kept| kept.ask_who = on)),
+        theme,
+    ));
     let add = entity.clone();
     if !known {
         accounts.push(row(
