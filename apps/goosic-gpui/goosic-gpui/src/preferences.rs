@@ -139,6 +139,8 @@ pub struct Preferences {
     /// Announcements are shown as cards.
     #[serde(default = "default_announcements")]
     pub announcements: bool,
+    /// "Who's listening?" is asked each time Goosic opens.
+    pub ask_who: bool,
     /// The announcements already shown, newest last.
     pub seen_announcements: Vec<String>,
 }
@@ -167,6 +169,7 @@ impl Default for Preferences {
             last_seen_version: None,
             greeted_christmas: None,
             announcements: default_announcements(),
+            ask_who: false,
             seen_announcements: Vec::new(),
         }
     }
@@ -564,6 +567,7 @@ mod tests {
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),
                 announcements: true,
+                ask_who: false,
                 seen_announcements: Vec::new(),
             }
         );

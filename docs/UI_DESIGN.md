@@ -312,6 +312,18 @@ nothing when neither can be told. The answer is asked each time an account becom
 saved, and is not shown for a guest or an ended session. The GPUI shell has this; the SwiftUI and
 WinUI apps do not.
 
+The account menu is for a quick change. Every saved account is a tall row with its own round picture,
+or the initial of its name until Goosic has one. The guest is a row of the same kind with the generic
+person, which stands for nobody else, and Add Account… follows. The one in use says so under its name
+and has a tick at the end of its row. Under a line come Sign Out, which names the account it means,
+and Settings, which stays last.
+
+"Who's listening?" is for choosing at leisure: the same people as large pictures in a dialog, with a
+ring round the one in use. It opens from Accounts in Settings, never from the account row. A setting
+there, off by default, also asks it once each time Goosic opens, when an account is saved. It waits for
+What's New and the greeting, does not ask again when a hidden window comes back, and closing it keeps
+the account in use. The GPUI shell has both; the SwiftUI and WinUI apps have neither.
+
 Sign-in uses the platform's isolated account profile with visible loading, failure and retry
 states. An empty indefinite login window is not an acceptable state. Browser, passkey and
 session-transfer limitations must be stated accurately; opening a system browser does not

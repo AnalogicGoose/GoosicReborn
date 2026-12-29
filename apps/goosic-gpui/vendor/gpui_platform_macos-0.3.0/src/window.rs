@@ -1313,6 +1313,9 @@ impl MacWindow {
                     if kind == WindowKind::Floating {
                         // Let the window float keep above normal windows.
                         let _: () = msg_send![native_window, setLevel: NSFloatingWindowLevel];
+                        // GOOSIC-SPIKE: a panel leaves the screen by default while another app is in
+                        // front, which is when the mini player is wanted.
+                        let _: () = msg_send![native_window, setHidesOnDeactivate: Bool::NO];
                         // GOOSIC-SPIKE: follow the pointer while another window has the keyboard, as
                         // a normal window does. Without the tracking area the mini player showed its
                         // controls only after a first click had made it the key window.
