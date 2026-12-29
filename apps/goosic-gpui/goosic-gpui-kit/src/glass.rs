@@ -140,6 +140,15 @@ fn glass_params(
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
+    glass_with(surface, None, theme)
+}
+
+/// The same with a corner of its own, for a surface that fills a window the system rounds.
+pub fn glass_surface_rounded(surface: Glass, corner: Pixels, theme: &Theme) -> AnyElement {
+    glass_with(surface, Some(corner), theme)
+}
+
+fn glass_with(surface: Glass, corner: Option<Pixels>, theme: &Theme) -> AnyElement {
     if theme.reduce_transparency || theme.performance {
         let mut fill = theme.colors.glass_solid;
         if !theme.reduce_transparency {
@@ -155,7 +164,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
             .bg(fill)
             .border_1()
             .border_color(theme.colors.glass_border);
-        return match surface.solid_radius() {
+        return match corner.or(surface.solid_radius()) {
             Some(radius) => solid.rounded(radius),
             None => solid.rounded_full(),
         }
@@ -167,7 +176,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
     ) {
         return sidebar_surface(surface, theme);
     }
-    let design_radius = surface.solid_radius();
+    let design_radius = corner.or(surface.solid_radius());
     let look = Look {
         dark: theme.dark,
         slider: theme.glass_tint,
@@ -201,6 +210,7 @@ pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
                 return;
             }
             let (params, radius) = glass_params(surface, &look, bounds.size, window.scale_factor());
+            let radius = corner.unwrap_or(radius).max(px(0.5));
             // A development switch for measuring the shell without its glass pass.
             if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_none() {
                 window.paint_glass(bounds, radius, params);

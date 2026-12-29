@@ -22,6 +22,7 @@ mod bleed;
 mod carry;
 mod christmas;
 mod covers;
+mod desktop;
 mod dialog;
 mod discord;
 mod files;
