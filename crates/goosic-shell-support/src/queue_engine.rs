@@ -19,8 +19,8 @@
 //! hold the same song twice, and the one asked for is the one with that id. A shell keeps its own
 //! rich track objects keyed by those ids; the engine needs only each song's video id and title.
 
-mod detour;
-pub use detour::DetourMark;
+mod way_back;
+pub use way_back::{WayBack, WAY_BACK_SONGS};
 
 use std::collections::{HashSet, VecDeque};
 
@@ -47,6 +47,9 @@ pub struct QueueTrack {
     pub video_id: String,
     #[serde(default)]
     pub title: String,
+    /// YouTube Music has disabled the song. It never enters the queue, not even when chosen.
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 impl QueueTrack {
@@ -54,7 +57,12 @@ impl QueueTrack {
         Self {
             video_id: video_id.into(),
             title: title.into(),
+            unavailable: false,
         }
+    }
+
+    fn unavailable_notice(&self) -> String {
+        format!("“{}” isn’t available on YouTube Music.", self.title)
     }
 }
 
@@ -77,6 +85,8 @@ pub enum LaunchSurface {
     Album,
     Playlist,
     LikedMusic,
+    /// The listener's own Listen Later list.
+    ListenLater,
     /// An artist page's songs, or its Play button.
     Artist,
     Search,
@@ -95,6 +105,7 @@ pub fn launch_kind_for(surface: LaunchSurface) -> LaunchKind {
         LaunchSurface::Album
         | LaunchSurface::Playlist
         | LaunchSurface::LikedMusic
+        | LaunchSurface::ListenLater
         | LaunchSurface::Artist
         | LaunchSurface::Queue => LaunchKind::Ordered,
         LaunchSurface::Search | LaunchSurface::Shelf => LaunchKind::Station,
@@ -293,108 +304,6 @@ pub struct Snapshot {
     pub revision: u64,
 }
 
-/// A session-local, one-shot permutation of an ordered queue. Pins mean that an
-/// entry retains its exact upcoming slot; they are not permanent track preferences.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedShuffleDraft {
-    revision: u64,
-    current: usize,
-    original: Vec<u64>,
-    pins: HashSet<u64>,
-    seed: u64,
-    preview: Option<Vec<u64>>,
-}
-
-impl PinnedShuffleDraft {
-    /// A running station may append tracks, and the ordinary shuffle owns its
-    /// unshuffled order. Leave both modes alone in this one-shot editor.
-    pub fn available(queue: &Snapshot) -> bool {
-        !queue.shuffle
-            && !queue.radio
-            && !queue.radio_loading
-            && queue.current.is_some_and(|current| {
-                current < queue.entries.len() && queue.entries.len() - current - 1 >= 2
-            })
-    }
-
-    pub fn new(queue: &Snapshot, seed: u64) -> Option<Self> {
-        if !Self::available(queue) {
-            return None;
-        }
-        Some(Self {
-            revision: queue.revision,
-            current: queue.current?,
-            original: queue.entries.clone(),
-            pins: HashSet::new(),
-            seed,
-            preview: None,
-        })
-    }
-
-    /// Advancing to another entry may leave the revision unchanged. Check the
-    /// playing slot as well as the revision and the full identity/order of entries.
-    pub fn matches(&self, queue: &Snapshot) -> bool {
-        Self::available(queue)
-            && queue.revision == self.revision
-            && queue.current == Some(self.current)
-            && queue.entries == self.original
-    }
-
-    pub fn is_pinned(&self, entry: u64) -> bool {
-        self.pins.contains(&entry)
-    }
-
-    pub fn can_pin(&self, entry: u64) -> bool {
-        self.preview.is_none() && self.original[self.current + 1..].contains(&entry)
-    }
-
-    pub fn toggle_pin(&mut self, entry: u64) {
-        if self.can_pin(entry) && !self.pins.remove(&entry) {
-            self.pins.insert(entry);
-        }
-    }
-
-    pub fn can_preview(&self) -> bool {
-        self.preview.is_none() && self.original.len() - self.current - 1 - self.pins.len() >= 2
-    }
-
-    /// A seeded Fisher–Yates permutation of just the unlocked upcoming slots.
-    /// No engine command, preference or playback effect occurs while previewing.
-    pub fn make_preview(&mut self) {
-        if !self.can_preview() {
-            return;
-        }
-        let slots: Vec<usize> = (self.current + 1..self.original.len())
-            .filter(|index| !self.pins.contains(&self.original[*index]))
-            .collect();
-        let mut order = self.original.clone();
-        // Use the engine's seeded random generator without mutating the live queue.
-        let mut random = QueueEngine::with_seed(self.seed.max(1));
-        for i in (1..slots.len()).rev() {
-            let j = random.random_below(i + 1);
-            order.swap(slots[i], slots[j]);
-        }
-        // A preview is useful only if it changes the order. With two or more
-        // different entry identities, a single swap guarantees that.
-        if order == self.original {
-            order.swap(slots[0], slots[1]);
-        }
-        self.preview = Some(order);
-    }
-
-    pub fn preview(&self) -> Option<&[u64]> {
-        self.preview.as_deref()
-    }
-
-    /// Apply exactly what was previewed, not a new random order. The caller
-    /// checks this against the current snapshot in the same state transaction
-    /// that dispatches Reorder.
-    pub fn reorder_for(&self, queue: &Snapshot) -> Option<Vec<u64>> {
-        self.matches(queue).then_some(())?;
-        self.preview.clone()
-    }
-}
-
 /// What one command produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -484,6 +393,9 @@ pub struct QueueEngine {
     current: Option<usize>,
     /// Upcoming entries in the order they were queued, kept while shuffle is on.
     unshuffled: Option<Vec<u64>>,
+    /// Entries the listener moved up or asked to hear next. Those that lead what is upcoming keep
+    /// their places when shuffle is turned on or off.
+    placed: HashSet<u64>,
     source_title: Option<String>,
     source_key: Option<String>,
     shuffle: bool,
@@ -529,6 +441,7 @@ impl QueueEngine {
             entries: Vec::new(),
             current: None,
             unshuffled: None,
+            placed: HashSet::new(),
             source_title: None,
             source_key: None,
             shuffle: false,
@@ -746,6 +659,11 @@ impl QueueEngine {
         self.cleared_on_purpose
     }
 
+    /// The official player would not play it this session.
+    pub fn is_refused(&self, video_id: &str) -> bool {
+        self.refused.contains(video_id)
+    }
+
     /// The track behind an entry id.
     pub fn track(&self, entry: u64) -> Option<&QueueTrack> {
         self.entries
@@ -768,6 +686,11 @@ impl QueueEngine {
         shuffle: Option<bool>,
     ) {
         let start = start.filter(|index| *index < tracks.len());
+        // A song YouTube Music has disabled cannot start, so choosing it changes nothing.
+        if let Some(chosen) = start.map(|index| &tracks[index]).filter(|t| t.unavailable) {
+            out.notice(&chosen.unavailable_notice());
+            return;
+        }
         // Each track keeps its index in the command's list: the shell resolves `Added.input`
         // against that list, so a station started from the third row must say 2, not 0.
         let candidates: Vec<(usize, QueueTrack)> = match (kind, start) {
@@ -787,7 +710,10 @@ impl QueueEngine {
         let mut kept: Vec<(usize, QueueTrack)> = Vec::with_capacity(candidates.len());
         for (input, track) in candidates {
             let chosen = Some(input) == start;
-            if track.video_id.is_empty() || (!chosen && self.refused.contains(&track.video_id)) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || (!chosen && self.refused.contains(&track.video_id))
+            {
                 continue;
             }
             kept.push((input, track));
@@ -804,6 +730,7 @@ impl QueueEngine {
         self.unshuffled = None;
         self.cleared = None;
         self.cleared_on_purpose = false;
+        self.placed.clear();
         self.entries.clear();
 
         let mut first = None;
@@ -874,7 +801,10 @@ impl QueueEngine {
         }
         let mut position = None;
         for (input, track) in tracks.into_iter().enumerate() {
-            if track.video_id.is_empty() || self.refused.contains(&track.video_id) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || self.refused.contains(&track.video_id)
+            {
                 continue;
             }
             // The first row kept at or after the saved position is where the listener was: the
@@ -1142,7 +1072,10 @@ impl QueueEngine {
             .collect();
         let previous_len = self.entries.len();
         for (input, track) in tracks.into_iter().enumerate() {
-            if track.video_id.is_empty() || !seen.insert(track.video_id.clone()) {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || !seen.insert(track.video_id.clone())
+            {
                 continue;
             }
             let id = self.allocate();
@@ -1220,6 +1153,10 @@ impl QueueEngine {
             out.notice("That row does not carry a playable track.");
             return;
         }
+        if track.unavailable {
+            out.notice(&track.unavailable_notice());
+            return;
+        }
         let Some(current) = self.current else {
             // With nothing playing there is nothing to queue behind, so the song simply plays.
             self.launch(
@@ -1236,6 +1173,7 @@ impl QueueEngine {
         let title = track.title.clone();
         let id = self.allocate();
         if next {
+            self.placed.insert(id);
             self.entries.insert(current + 1, Entry { id, track });
         } else {
             self.entries.push(Entry { id, track });
@@ -1271,6 +1209,7 @@ impl QueueEngine {
             return;
         }
         self.entries.remove(index);
+        self.placed.remove(&entry);
         if let Some(current) = self.current.as_mut() {
             if index < *current {
                 *current -= 1;
@@ -1285,10 +1224,20 @@ impl QueueEngine {
     fn reorder(&mut self, order: Vec<u64>) {
         let mut wanted = order.clone();
         wanted.sort_unstable();
-        let mut have: Vec<u64> = self.entries.iter().map(|entry| entry.id).collect();
+        let before: Vec<u64> = self.entries.iter().map(|entry| entry.id).collect();
+        let mut have = before.clone();
         have.sort_unstable();
-        if wanted != have || order.iter().copied().eq(self.entries.iter().map(|e| e.id)) {
+        if wanted != have || order == before {
             return;
+        }
+        match moved(&before, &order) {
+            Some((entry, true)) => {
+                self.placed.insert(entry);
+            }
+            Some((entry, false)) => {
+                self.placed.remove(&entry);
+            }
+            None => {}
         }
         let playing = self.current_entry().map(|entry| entry.id);
         let mut entries = std::mem::take(&mut self.entries);
@@ -1358,8 +1307,8 @@ impl QueueEngine {
     fn toggle_shuffle(&mut self, out: &mut Output) {
         if self.shuffle {
             // Put the upcoming entries back in the order they were queued.
-            if let (Some(order), Some(current)) = (self.unshuffled.take(), self.current) {
-                let upcoming: Vec<Entry> = self.entries.split_off(current + 1);
+            if let (Some(order), Some(from)) = (self.unshuffled.take(), self.after_placed()) {
+                let upcoming: Vec<Entry> = self.entries.split_off(from);
                 let mut restored: Vec<Entry> = order
                     .iter()
                     .filter_map(|id| upcoming.iter().find(|entry| entry.id == *id).cloned())
@@ -1377,9 +1326,11 @@ impl QueueEngine {
             self.shuffle = false;
         } else {
             self.shuffle = true;
-            // Only what is after the playing song is shuffled; what already played stays put.
-            let from = self.current.map_or(0, |current| current + 1);
-            self.unshuffled = Some(self.entries[from..].iter().map(|entry| entry.id).collect());
+            // Only what is after the playing song is shuffled; what already played stays put, and
+            // so do the songs the listener asked to hear first.
+            let after = self.current.map_or(0, |current| current + 1);
+            self.unshuffled = Some(self.entries[after..].iter().map(|entry| entry.id).collect());
+            let from = self.after_placed().unwrap_or(after);
             if self.entries.len() > from + 1 {
                 self.shuffle_slice_from(from);
                 self.revision += 1;
@@ -1388,8 +1339,18 @@ impl QueueEngine {
         out.effects.push(self.save_preferences());
     }
 
+    /// Where what is upcoming stops being the listener's own choice of what plays first.
+    fn after_placed(&self) -> Option<usize> {
+        let after = self.current? + 1;
+        let leading = self.entries[after..]
+            .iter()
+            .take_while(|entry| self.placed.contains(&entry.id));
+        Some(after + leading.count())
+    }
+
     fn reset(&mut self) {
         self.entries.clear();
+        self.placed.clear();
         self.current = None;
         self.unshuffled = None;
         self.source_title = None;
@@ -1498,6 +1459,18 @@ enum Move {
     Play(usize),
     Restart,
     NeedMore,
+}
+
+/// The one entry a move took to another place, and whether it went up. `None` when more than one
+/// moved. Two neighbours that changed places count as the lower one moving up.
+fn moved(before: &[u64], after: &[u64]) -> Option<(u64, bool)> {
+    let at = before.iter().zip(after).position(|(a, b)| a != b)?;
+    let without = |list: &[u64], entry: u64| -> Vec<u64> {
+        list.iter().copied().filter(|id| *id != entry).collect()
+    };
+    [(after[at], true), (before[at], false)]
+        .into_iter()
+        .find(|(entry, _)| without(before, *entry) == without(after, *entry))
 }
 
 /// Where Next, Previous or a natural end goes.

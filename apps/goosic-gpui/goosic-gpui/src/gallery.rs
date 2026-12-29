@@ -3,8 +3,8 @@
 
 use goosic_gpui_kit::{
     glass_surface, icon, Artwork, Button, ButtonStyle, Card, Glass, Heading, Icon, IconButton,
-    ListRow, Menu, MenuItem, Popover, ScrollView, Segmented, Shelf, Slider, Switch, TextField,
-    Theme, Toast,
+    Lead, ListRow, Menu, MenuItem, Popover, ScrollView, Segmented, Shelf, Slider, Switch,
+    TextField, Theme, Toast, TrackRow,
 };
 use gpui::{
     div, img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size, App, Bounds,
@@ -278,9 +278,29 @@ impl Render for Gallery {
                 .position(i + 1, 4)
                 .on_click(|_, _, _| {})
             }));
+        // The middle song is one YouTube Music lists and will not play.
+        let songs = div()
+            .flex()
+            .flex_col()
+            .w(px(520.))
+            .children((0..3).map(|i| {
+                let cover = art(gradients[i].0, gradients[i].1, gradients[i].2);
+                TrackRow::new(
+                    SharedString::from(format!("track-{i}")),
+                    format!("Song title {}", i + 1),
+                    Lead::Cover(cover),
+                    |_, _, _| {},
+                )
+                .detail("Artist name")
+                .album("Album")
+                .duration("3:21")
+                .unavailable(i == 1)
+                .position(i + 1, 3)
+            }));
         let content = section("h-content", "Shelf and rows")
             .child(shelf)
-            .child(rows);
+            .child(rows)
+            .child(songs);
 
         let glass = section("h-glass", "Glass")
             .child(

@@ -63,6 +63,7 @@ mod tests {
             album_id: None,
             duration: String::new(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: Some("https://example.invalid/never-shared".into()),
         }

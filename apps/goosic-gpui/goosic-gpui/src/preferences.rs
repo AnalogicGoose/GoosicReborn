@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::full_player::FullPane;
 use crate::lyric_text_size::LyricTextSize;
-use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
 use goosic_shell_support::{sidebar_pins::SidebarPins, sidebar_visibility::SidebarVisibility};
 use gpui::{App, Global};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -74,7 +74,15 @@ pub enum GpuChoice {
     Device { vendor_id: u32, device_id: u32 },
 }
 
+fn default_announcements() -> bool {
+    true
+}
+
 fn default_close_to_tray() -> bool {
+    true
+}
+
+fn default_photo_background() -> bool {
     true
 }
 
@@ -88,10 +96,12 @@ pub struct Preferences {
     pub recent_searches: Vec<String>,
     pub hidden_sidebar_items: SidebarVisibility,
     pub sidebar_playlist_pins: SidebarPins,
-    /// Presentation only. Missing or unrecognized values return to Standard.
-    pub workspace_layout: WorkspaceLayout,
-    /// Full Player's opening pane only; Default preserves the previous session-local behavior.
-    pub full_player_start: FullPlayerStart,
+    /// The Library is by title, rather than as the service has it.
+    pub library_by_title: bool,
+    /// What the full player was left showing. The name before it was a setting's, whose Artwork
+    /// and Lyrics still say how the listener wants it.
+    #[serde(alias = "fullPlayerStart")]
+    pub full_player_pane: FullPane,
     /// On-device lyric sizing for all presentations. Does not change app or system text.
     pub lyric_text_size: LyricTextSize,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
@@ -109,15 +119,30 @@ pub struct Preferences {
     /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
-    /// The mini player is a large cover with its controls over it, and not the small card.
+    /// The mini player's width and height when it was last sized, which decide its form too.
+    /// Without a pane under it, which is not there when it opens.
+    pub mini_size: Option<(f32, f32)>,
+    /// Whether an earlier version showed the large cover, for a size nobody has chosen yet.
     #[serde(default = "default_mini_large_artwork")]
     pub mini_large_artwork: bool,
+    /// The listener's photo is behind the pages, when there is one.
+    #[serde(default = "default_photo_background")]
+    pub photo_background: bool,
+    /// How far the photo is dimmed. Nothing until the slider is moved: the photo decides.
+    pub photo_dim: Option<f32>,
     /// Frame only personal browsing photos; missing or invalid values preserve the old Fill.
     pub photo_framing: crate::backgrounds::PhotoFraming,
     /// The last packaged version whose What's New dialog the listener has seen.
     pub last_seen_version: Option<String>,
     /// The last year whose Christmas greeting opened by itself.
     pub greeted_christmas: Option<i32>,
+    /// Announcements are shown as cards.
+    #[serde(default = "default_announcements")]
+    pub announcements: bool,
+    /// "Who's listening?" is asked each time Goosic opens.
+    pub ask_who: bool,
+    /// The announcements already shown, newest last.
+    pub seen_announcements: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -126,8 +151,8 @@ impl Default for Preferences {
             recent_searches: Vec::new(),
             hidden_sidebar_items: Default::default(),
             sidebar_playlist_pins: Default::default(),
-            workspace_layout: WorkspaceLayout::Standard,
-            full_player_start: FullPlayerStart::LastView,
+            library_by_title: false,
+            full_player_pane: FullPane::Lyrics,
             lyric_text_size: LyricTextSize::Standard,
             glass_tint: None,
             reduce_transparency: false,
@@ -136,10 +161,16 @@ impl Default for Preferences {
             debug_mode: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
+            mini_size: None,
             mini_large_artwork: default_mini_large_artwork(),
+            photo_background: default_photo_background(),
+            photo_dim: None,
             photo_framing: Default::default(),
             last_seen_version: None,
             greeted_christmas: None,
+            announcements: default_announcements(),
+            ask_who: false,
+            seen_announcements: Vec::new(),
         }
     }
 }
@@ -307,6 +338,22 @@ mod tests {
     }
 
     #[test]
+    fn the_full_player_takes_over_the_opening_view_an_earlier_version_kept() {
+        for (old, pane) in [
+            ("lastView", FullPane::Lyrics),
+            ("artwork", FullPane::Artwork),
+            ("lyrics", FullPane::Lyrics),
+        ] {
+            let kept = format!(r#"{{"debugMode":true,"fullPlayerStart":"{old}"}}"#);
+            let read = Preferences::read(kept.as_bytes());
+            assert_eq!(read.full_player_pane, pane);
+            assert!(read.debug_mode);
+            let saved = serde_json::to_vec(&read).unwrap();
+            assert_eq!(Preferences::read(&saved), read);
+        }
+    }
+
+    #[test]
     fn lyric_text_size_is_local_durable_and_unknown_values_leave_other_settings_alone() {
         for old in [
             r#"{"debugMode":true}"#,
@@ -438,8 +485,8 @@ mod tests {
         let path = folder.join("shell.json");
         let kept = Preferences {
             recent_searches: vec!["one".into(), "two".into()],
-            workspace_layout: WorkspaceLayout::Compact,
-            full_player_start: FullPlayerStart::Lyrics,
+            library_by_title: true,
+            full_player_pane: FullPane::UpNext,
             glass_tint: Some(0.25),
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
@@ -467,8 +514,8 @@ mod tests {
         std::fs::write(&path, br#"{"debugMode":true}"#).unwrap();
         let legacy = Preferences::load(Some(&path));
         assert!(legacy.debug_mode && legacy.close_to_tray);
-        assert_eq!(legacy.workspace_layout, WorkspaceLayout::Standard);
-        assert_eq!(legacy.full_player_start, FullPlayerStart::LastView);
+        assert!(!legacy.library_by_title);
+        assert_eq!(legacy.full_player_pane, FullPane::Lyrics);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(Preferences::load(Some(&path)), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -502,8 +549,8 @@ mod tests {
                 recent_searches: vec!["one".into()],
                 hidden_sidebar_items: Default::default(),
                 sidebar_playlist_pins: Default::default(),
-                workspace_layout: WorkspaceLayout::Standard,
-                full_player_start: FullPlayerStart::LastView,
+                library_by_title: false,
+                full_player_pane: FullPane::Lyrics,
                 lyric_text_size: LyricTextSize::Standard,
                 glass_tint: Some(0.25),
                 reduce_transparency: true,
@@ -512,10 +559,16 @@ mod tests {
                 debug_mode: true,
                 discord_status: true,
                 close_to_tray: false,
+                mini_size: None,
                 mini_large_artwork: true,
+                photo_background: true,
+                photo_dim: None,
                 photo_framing: crate::backgrounds::PhotoFraming::Fill,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),
+                announcements: true,
+                ask_who: false,
+                seen_announcements: Vec::new(),
             }
         );
         assert_eq!(bad_mode.performance_mode, PerformanceMode::Auto);
@@ -523,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_layout_and_pinned_gpu_survive_legacy_performance_migration() {
+    fn a_pinned_gpu_survives_legacy_performance_migration() {
         let folder = std::env::temp_dir().join(format!("goosic-gpui-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("shell.json");
@@ -534,11 +587,10 @@ mod tests {
             (serde_json::json!("Auto"), "auto", PerformanceMode::Auto),
         ] {
             let original = serde_json::json!({
-                "workspaceLayout":"compact", "performanceMode":legacy, "graphics":gpu
+                "performanceMode":legacy, "graphics":gpu
             });
             std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
             let prefs = Preferences::load(Some(&path));
-            assert_eq!(prefs.workspace_layout, WorkspaceLayout::Compact);
             assert_eq!(prefs.performance_mode, mode);
             assert_eq!(
                 prefs.graphics,
@@ -550,7 +602,6 @@ mod tests {
             prefs.save(Some(&path));
             crate::files::finish();
             let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(saved["workspaceLayout"], "compact");
             assert_eq!(saved["performanceMode"], canonical);
             assert_eq!(saved["graphics"], gpu);
             assert_eq!(Preferences::load(Some(&path)), prefs);
@@ -559,12 +610,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_layout_preserves_pinned_gpu_and_explicit_performance_choice() {
+    fn a_removed_layout_preserves_pinned_gpu_and_explicit_performance_choice() {
         let prefs = Preferences::read(
-            br#"{"workspaceLayout":"future","performanceMode":false,
+            br#"{"workspaceLayout":"compact","performanceMode":false,
                  "graphics":{"mode":"device","vendorId":32902,"deviceId":1234}}"#,
         );
-        assert_eq!(prefs.workspace_layout, WorkspaceLayout::Standard);
         assert_eq!(prefs.performance_mode, PerformanceMode::Off);
         assert_eq!(
             prefs.graphics,

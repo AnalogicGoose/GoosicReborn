@@ -17,6 +17,7 @@ fn song(name: &str) -> CatalogItem {
         thumbnail: None,
         video_id: Some(name.into()),
         explicit: false,
+        unavailable: false,
         color: None,
     }
 }
@@ -64,24 +65,15 @@ fn upcoming(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
-fn visible_queue_rows_preserve_occurrences_and_never_fall_through_a_preview() {
+fn visible_queue_rows_preserve_occurrences() {
     let mut state = album(&["a", "a", "c"]);
     state.play_from_page(1);
     let order = state.queue().entries;
-    let preview = [order[2], order[0], u64::MAX];
-    for candidate in [
-        None,
-        Some(&preview[..]),
-        Some(&preview[..1]),
-        Some(&preview[..0]),
-    ] {
-        let order = candidate.unwrap_or(&order);
-        for index in (0..=order.len()).chain(std::iter::once(usize::MAX)) {
-            let old = order
-                .get(index)
-                .and_then(|&id| Some((id, state.queue_track(id)?, order.len())));
-            assert_eq!(state.queue_row(index, candidate), old);
-        }
+    for index in (0..=order.len()).chain(std::iter::once(usize::MAX)) {
+        let row = order
+            .get(index)
+            .and_then(|&id| Some((id, state.queue_track(id)?, order.len())));
+        assert_eq!(state.queue_row(index), row);
     }
 }
 
@@ -230,6 +222,27 @@ fn a_refused_song_is_named_and_passed_over() {
 }
 
 #[test]
+fn a_song_youtube_music_disabled_is_not_played_from_its_page() {
+    let mut state = album(&["a", "b", "c"]);
+    state.page.as_mut().unwrap().tracks[1].unavailable = true;
+    state.play_from_page(1);
+    let orders = state.take_orders();
+    assert!(matches!(&orders[..], [Order::Say(text)] if text.contains("“B”")));
+    assert!(state.current_track().is_none());
+
+    state.play_from_page(0);
+    assert_eq!(upcoming(&state), ["c"]);
+    let songs = state.page.as_ref().unwrap().tracks.clone();
+    state.take_orders();
+    state.enqueue_next(songs[1..2].to_vec());
+    assert_eq!(upcoming(&state), ["c"]);
+    assert_eq!(
+        state.take_orders(),
+        [Order::Say("Nothing here can be played.".into())]
+    );
+}
+
+#[test]
 fn cleared_songs_come_back_whole_while_undo_is_offered() {
     let mut state = album(&["a", "b", "c"]);
     state.play_from_page(0);
@@ -301,21 +314,26 @@ fn undo_does_not_resurrect_entries_whose_metadata_was_discarded() {
 }
 
 #[test]
-fn a_pin_shuffle_preview_applies_once_without_a_play_order() {
-    use goosic_shell_support::queue_engine::PinnedShuffleDraft;
-    let mut state = album(&["a", "b", "c", "d"]);
-    state.play_from_page(0);
-    state.take_orders();
-    let before = state.queue();
-    let mut draft = PinnedShuffleDraft::new(&before, 19).unwrap();
-    draft.toggle_pin(before.entries[3]);
-    draft.make_preview();
-    let expected = draft.preview().unwrap().to_vec();
-    assert!(state.apply_pinned_shuffle(&draft));
-    assert_eq!(state.queue().entries, expected);
-    assert_eq!(state.current_track().unwrap().video_id, "a");
-    assert!(played(&mut state).is_empty());
-    assert!(!state.apply_pinned_shuffle(&draft));
-    assert_eq!(state.queue().entries, expected);
-    assert!(played(&mut state).is_empty());
+fn a_looked_up_album_fills_the_song_that_came_without_one() {
+    let mut state = ShellState::default();
+    let track = Track::from_catalog(&song("a")).unwrap();
+    let mut found = song("a");
+    found.album = Some("First Light".into());
+    found.album_id = Some("MPREb_first".into());
+    assert!(state.with_album(&track).album_id.is_none());
+
+    let page = CatalogPage {
+        tracks: vec![found],
+        ..Default::default()
+    };
+    state.apply_reply(Reply::Album("a".into(), Some(page)));
+    let filled = state.with_album(&track);
+    assert_eq!(filled.album_id.as_deref(), Some("MPREb_first"));
+    assert_eq!(filled.album, "First Light");
+
+    // A song on no album stays without one, and a failed lookup changes nothing.
+    state.apply_reply(Reply::Album("a".into(), Some(CatalogPage::default())));
+    assert!(state.with_album(&track).album_id.is_none());
+    state.apply_reply(Reply::Album("a".into(), None));
+    assert!(state.with_album(&track).album_id.is_none());
 }

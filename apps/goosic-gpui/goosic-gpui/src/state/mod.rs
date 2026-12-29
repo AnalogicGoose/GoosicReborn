@@ -3,6 +3,7 @@
 //! An order to play is never a lease: the player asks Rust for one first.
 //! Source locations in operations.rs refer to Goosic.Windows/ViewModels at 52e26a1.
 use goosic_protocol::{AccountsSnapshot, PlaybackState, SettingsSnapshot};
+use goosic_shell_support::announcements::SwitchedOff;
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::SearchFilter;
 use goosic_shell_support::track_order::TrackOrder;
@@ -12,8 +13,8 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 mod accounts;
-mod detour;
 mod library;
+mod listen_later;
 mod lyrics;
 mod navigation;
 mod operations;
@@ -21,7 +22,10 @@ mod pins;
 mod place;
 mod playing;
 mod preferences;
+mod quick;
 mod snapshots;
+mod way_back;
+pub use listen_later::later_item;
 
 pub use library::{
     Heard, Library, PlaylistIntent, Playlists, Portrait, PortraitScope, LIKED_MUSIC,
@@ -29,6 +33,7 @@ pub use library::{
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
+pub use quick::Kept;
 
 #[derive(Default)]
 pub enum UpdateStatus {
@@ -62,15 +67,24 @@ pub struct ShellState {
     search_query: String,
     search_filter: Option<SearchFilter>,
     queue: QueueEngine,
-    detour: Option<detour::Detour>,
+    way_back: Option<way_back::Waiting>,
+    later: listen_later::Later,
+    quick: quick::Quick,
+    /// What was played lately, the newest first.
+    heard: Vec<Track>,
     /// The song behind each of the queue's entries.
     entries: HashMap<u64, Track>,
+    /// The albums looked up for songs that came without one, by video id: the album's id and
+    /// name, or `None` while it is being asked for and for a song that is on no album.
+    albums: HashMap<String, Option<(String, String)>>,
     orders: Vec<Order>,
     /// The page is playing an advertisement, by the player's last acknowledged sample.
     pub advertisement: bool,
     /// Populated only from a service acknowledgement, never from an optimistic click.
     pub player: Option<PlaybackState>,
     pub lyrics: Lyrics,
+    /// Features left off for now by a published switch.
+    switched_off: SwitchedOff,
     pub settings: Option<SettingsSnapshot>,
     pub update: UpdateStatus,
 

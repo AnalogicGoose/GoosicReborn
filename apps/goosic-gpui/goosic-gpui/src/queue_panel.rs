@@ -3,22 +3,27 @@
 
 mod find_matches;
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    icon, Button, Icon, IconButton, ListRow, Size, Space, TextField, TextFieldEvent, TextRole,
-    Theme,
+    icon, Button, Icon, IconButton, ListRow, Radius, Size, Space, TextField, TextFieldEvent,
+    TextRole, Theme,
 };
-use goosic_shell_support::queue::UNDO_WINDOW_SECONDS;
-use goosic_shell_support::queue_engine::{PinnedShuffleDraft, Snapshot};
+use goosic_shell_support::queue::{PlayNext, UNDO_WINDOW_SECONDS};
+use goosic_shell_support::queue_engine::Snapshot;
 use gpui::{
-    div, prelude::*, px, uniform_list, Context, Entity, ScrollStrategy, SharedString,
+    div, prelude::*, px, uniform_list, Context, Entity, Keystroke, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window,
 };
 
 use crate::menus::{with_menu, From, Kind};
 use crate::page::{track_cover, OnChoose};
+
+/// The panel's side margin. The header, its buttons, every row fill and the lines between rows
+/// keep to it, so that a highlight never reaches past what stands above it (UI_DESIGN.md).
+const MARGIN: gpui::Pixels = px(18.);
 
 /// A song on its way to another place in the queue, and what follows the pointer meanwhile.
 #[derive(Clone)]
@@ -76,9 +81,13 @@ pub struct QueuePanel {
     /// In the full player: larger, with a line between songs and a handle to drag each by.
     immersive: bool,
     scroll: UniformListScrollHandle,
-    shuffle_draft: Option<PinnedShuffleDraft>,
-    shuffle_changed: bool,
     find: Option<Find>,
+    /// The row the pointer is on, which shows its buttons.
+    pointed: Option<u64>,
+    /// The rows in view, as the list was last drawn.
+    visible: Range<usize>,
+    /// Which way the playing song lies, once it is scrolled out of view.
+    away: Option<Icon>,
     /// A one-frame reveal requested by a successful row action; only this panel scrolls.
     reveal: Option<(u64, u64)>,
 }
@@ -90,9 +99,10 @@ impl QueuePanel {
             choose,
             immersive: false,
             scroll: UniformListScrollHandle::new(),
-            shuffle_draft: None,
-            shuffle_changed: false,
             find: None,
+            pointed: None,
+            visible: 0..0,
+            away: None,
             reveal: None,
         }
     }
@@ -109,25 +119,63 @@ impl QueuePanel {
         }
     }
 
-    fn can_reveal_current(&self, queue: &Snapshot, cx: &gpui::App) -> bool {
-        queue.entries.len() > 1
-            && queue
-                .current
-                .is_some_and(|at| queue.entries.get(at).is_some())
-            && self.find.is_none()
-            && self.shuffle_draft.is_none()
-            && !self.state.read(cx).changing_account()
-    }
-
     fn reveal_current(&mut self, cx: &mut Context<Self>) {
-        // Re-read at activation rather than bookmarking an old row index.
         let queue = self.state.read(cx).queue();
-        if !self.can_reveal_current(&queue, cx) {
-            return;
-        }
         if let Some(entry) = queue.current.and_then(|at| queue.entries.get(at)) {
             self.reveal_entry(*entry, cx);
         }
+    }
+
+    /// Looks at what the list has just drawn: the way back is offered only while the playing song
+    /// is out of view.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let away = self
+            .state
+            .read(cx)
+            .queue_controls()
+            .current
+            .and_then(|at| match at {
+                at if self.visible.is_empty() || self.visible.contains(&at) => None,
+                at if at < self.visible.start => Some(Icon::ChevronUp),
+                _ => Some(Icon::ChevronDown),
+            });
+        if self.away != away {
+            self.away = away;
+            cx.notify();
+        }
+    }
+
+    /// Typing while the list is open finds a song in it. Says whether the key was taken.
+    pub fn typed(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = &key.modifiers;
+        let text = key.key_char.as_deref().filter(|text| {
+            !text.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        });
+        let Some(text) = text else {
+            return false;
+        };
+        if held.control || held.platform || held.function || self.typing(window, cx) {
+            return false;
+        }
+        if self.find.is_none() {
+            self.open_find(window, cx);
+        }
+        let Some(find) = &self.find else {
+            return false;
+        };
+        let field = find.field.clone();
+        window.focus(&field.read(cx).focus_handle(), cx);
+        field.update(cx, |field, cx| {
+            field.set_text(format!("{}{text}", field.text()), cx)
+        });
+        cx.notify();
+        true
+    }
+
+    fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|find| find.field.read(cx).focus_handle().is_focused(window))
     }
 
     pub(crate) fn reveal_entry(&mut self, entry: u64, cx: &mut Context<Self>) {
@@ -147,12 +195,9 @@ impl QueuePanel {
         cx.notify();
     }
 
-    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.is_some() {
-            self.close_find(window, cx);
-            return;
-        }
-        if self.shuffle_draft.is_some() || self.state.read(cx).changing_account() {
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if state.changing_account() || state.queue_controls().len == 0 {
             return;
         }
         let opener = window.focused(cx);
@@ -280,6 +325,20 @@ impl QueuePanel {
                                             }),
                                         ),
                                     ),
+                                )
+                                .child(
+                                    div().debug_selector(|| "queue-find-close".into()).child(
+                                        IconButton::new(
+                                            "queue-find-close",
+                                            Icon::Close,
+                                            "Close find in queue",
+                                        )
+                                        .on_click(
+                                            cx.listener(|panel, _, window, cx| {
+                                                panel.close_find(window, cx)
+                                            }),
+                                        ),
+                                    ),
                                 ),
                         ),
                 )
@@ -326,53 +385,9 @@ impl QueuePanel {
         .detach();
     }
 
-    fn begin_shuffle(&mut self, cx: &mut Context<Self>) {
-        self.find = None;
-        let queue = self.state.read(cx).queue();
-        let seed = goosic_shell_support::playback::random_index(usize::MAX) as u64;
-        self.shuffle_draft = PinnedShuffleDraft::new(&queue, seed);
-        self.shuffle_changed = false;
-        cx.notify();
-    }
-
-    fn pin(&mut self, entry: u64, cx: &mut Context<Self>) {
-        let queue = self.state.read(cx).queue();
-        if let Some(draft) = &mut self.shuffle_draft {
-            if draft.matches(&queue) {
-                draft.toggle_pin(entry);
-            }
-        }
-        cx.notify();
-    }
-
-    fn preview_shuffle(&mut self, cx: &mut Context<Self>) {
-        let queue = self.state.read(cx).queue();
-        if let Some(draft) = &mut self.shuffle_draft {
-            if draft.matches(&queue) {
-                draft.make_preview();
-            }
-        }
-        cx.notify();
-    }
-
-    fn apply_shuffle(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.shuffle_draft.take() {
-            self.shuffle_changed = !self.state.update(cx, |state, cx| {
-                let applied = state.apply_pinned_shuffle(&draft);
-                cx.notify();
-                applied
-            });
-        }
-        cx.notify();
-    }
-
     fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.state.read(cx);
-        let preview = self
-            .shuffle_draft
-            .as_ref()
-            .and_then(PinnedShuffleDraft::preview);
-        let Some((entry, track, row_count)) = state.queue_row(index, preview) else {
+        let Some((entry, track, row_count)) = state.queue_row(index) else {
             return div().into_any_element();
         };
         let queue = state.queue_controls();
@@ -386,36 +401,32 @@ impl QueuePanel {
         if !self.immersive {
             row = row.small();
         }
-        // The editor is explicitly a selection/preview surface, not a
-        // playback surface. Neither a pin click nor a preview row can start music.
-        if let Some(draft) = &self.shuffle_draft {
-            let pinned = draft.is_pinned(entry);
-            row = row.selected(current || pinned);
-            if draft.can_pin(entry) {
-                row = row
-                    .trailing(if pinned { "Pinned" } else { "Pin" })
-                    .on_click(cx.listener(move |panel, _, _, cx| panel.pin(entry, cx)));
-            } else if pinned {
-                row = row.trailing("Pinned");
-            } else if current {
-                row = row.trailing_icon(Icon::VolumeHigh);
-            } else {
-                row = row.trailing(track.duration.clone());
-            }
-            return div()
-                .id(("queue-item", entry))
-                .debug_selector(move || format!("pin-shuffle-row-{entry}"))
-                .w_full()
-                .px(px(10.))
-                .py(if self.immersive { px(2.) } else { px(6.) })
-                .child(row)
-                .into_any_element();
-        }
         row = row.song().on_click(cx.listener(move |panel, _, _, cx| {
             panel.ask(cx, |state| state.jump_to(entry));
         }));
+        let pointed = self.pointed == Some(entry) && !cx.has_active_drag();
+        if pointed && !current {
+            if PlayNext::capture(&state.queue(), entry).is_some() {
+                row = row.action(
+                    Icon::Next,
+                    "Play Next",
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.ask(cx, |state| state.play_entry_next(entry));
+                    }),
+                );
+            }
+            row = row.action(
+                Icon::Close,
+                "Remove from Up Next",
+                cx.listener(move |panel, _, _, cx| {
+                    panel.ask(cx, |state| state.remove_from_queue(entry));
+                }),
+            );
+        }
         row = if current {
             row.trailing_icon(Icon::VolumeHigh)
+        } else if pointed && !self.immersive {
+            row
         } else if self.immersive {
             row.trailing_icon(Icon::Reorder)
         } else {
@@ -431,6 +442,7 @@ impl QueuePanel {
             title: track.title.clone().into(),
         };
         let over = cx.global::<Theme>().colors.fill_strong;
+        let group = SharedString::from(format!("queue-line-{entry}"));
         div()
             .id(("queue-item", entry))
             .when(current, |item| {
@@ -438,39 +450,30 @@ impl QueuePanel {
             })
             .relative()
             .w_full()
-            .px(px(10.))
+            .px(MARGIN)
             .py(if self.immersive { px(2.) } else { px(6.) })
             .when(self.immersive && index + 1 < queue.len, |item| {
                 item.child(
                     div()
                         .absolute()
                         .bottom_0()
-                        .left(px(10.) + Space::S * 2. + Size::ROW_ARTWORK)
-                        .right(px(18.))
+                        .left(MARGIN + Space::S * 2. + Size::ROW_ARTWORK)
+                        .right(MARGIN)
                         .h(px(1.))
                         .bg(cx.global::<Theme>().colors.hairline),
                 )
             })
-            // The find marker is not the playback selection. The actual current song
-            // alone keeps its speaker glyph and selected accessibility state.
-            .when(found, |item| {
-                item.bg(cx.global::<Theme>().colors.fill_strong).child(
-                    div()
-                        .debug_selector(|| "queue-found-marker".into())
-                        .absolute()
-                        .left(px(3.))
-                        .top(px(7.))
-                        .bottom(px(7.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(cx.global::<Theme>().colors.accent),
-                )
-            })
+            .on_hover(cx.listener(move |panel, over: &bool, _, cx| {
+                let left = panel.pointed == Some(entry);
+                if *over || left {
+                    panel.pointed = over.then_some(entry);
+                    cx.notify();
+                }
+            }))
             .on_drag(dragged, |dragged, _, _, cx| {
                 let dragged = dragged.clone();
                 cx.new(|_| dragged)
             })
-            .drag_over::<Dragged>(move |row, _, _, _| row.bg(over))
             .on_drop(cx.listener(move |panel, dragged: &Dragged, _, cx| {
                 panel.ask(cx, |state| state.move_in_queue(dragged.entry, index));
             }))
@@ -490,14 +493,37 @@ impl QueuePanel {
                     cx.stop_propagation();
                 }),
             )
-            .child(with_menu(
-                row,
-                Kind::Song(
-                    Box::new(track.clone()),
-                    From::Queue(entry, Some(cx.entity().downgrade())),
-                ),
-                &self.choose,
-            ))
+            // The whole line, gaps included, takes a drop. Its fills are the row's shape.
+            .group(group.clone())
+            .child(
+                div()
+                    .relative()
+                    .rounded(Radius::ROW)
+                    // The find marker is not the playback selection. The actual current song
+                    // alone keeps its speaker glyph and selected accessibility state.
+                    .when(found, |fill| {
+                        fill.bg(cx.global::<Theme>().colors.fill_strong).child(
+                            div()
+                                .debug_selector(|| "queue-found-marker".into())
+                                .absolute()
+                                .left(px(2.))
+                                .top(Space::S)
+                                .bottom(Space::S)
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(cx.global::<Theme>().colors.accent),
+                        )
+                    })
+                    .group_drag_over::<Dragged>(group, move |fill| fill.bg(over))
+                    .child(with_menu(
+                        row,
+                        Kind::Song(
+                            Box::new(track.clone()),
+                            From::Queue(entry, Some(cx.entity().downgrade())),
+                        ),
+                        &self.choose,
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -514,22 +540,11 @@ impl Render for QueuePanel {
         let undo = queue
             .undo_deadline
             .is_some_and(|deadline| queue_now(cx) < deadline);
-        if self
-            .shuffle_draft
-            .as_ref()
-            .is_some_and(|draft| !draft.matches(&queue))
-        {
-            self.shuffle_draft = None;
-            self.shuffle_changed = true;
-        }
         self.refresh_find(&queue, cx);
         // Keep the menu's entry-keyed focus alive during the very next virtualization pass.
         // Run after Find's refresh so its older match does not override this explicit reveal.
         if let Some((entry, revision)) = self.reveal.take() {
-            if queue.revision == revision
-                && self.shuffle_draft.is_none()
-                && !self.state.read(cx).changing_account()
-            {
+            if queue.revision == revision && !self.state.read(cx).changing_account() {
                 if let Some(index) = queue.entries.iter().position(|id| *id == entry) {
                     self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                 }
@@ -603,7 +618,8 @@ impl Render for QueuePanel {
             uniform_list(
                 "queue-list",
                 count,
-                cx.processor(move |panel, range: std::ops::Range<usize>, _, cx| {
+                cx.processor(move |panel, range: Range<usize>, _, cx| {
+                    panel.visible = range.clone();
                     range
                         .map(|index| panel.row(index, scale, cx))
                         .collect::<Vec<_>>()
@@ -615,6 +631,31 @@ impl Render for QueuePanel {
             .pb(Space::L)
             .into_any_element()
         };
+        let plain = goosic_gpui_kit::ButtonStyle::Plain;
+        let back = self
+            .away
+            .filter(|_| count > 0 && self.find.is_none())
+            .map(|way| {
+                div().debug_selector(|| "show-current-song".into()).child(
+                    IconButton::new("show-current-song", way, "Show the playing song")
+                        .on_click(cx.listener(|panel, _, _, cx| panel.reveal_current(cx))),
+                )
+            });
+        let clear = if undo {
+            Some(
+                Button::new("undo-clear", "Undo").on_click(cx.listener(|panel, _, _, cx| {
+                    let now = queue_now(cx);
+                    panel.ask(cx, |state| state.undo_clear(now));
+                })),
+            )
+        } else {
+            queue.can_clear.then(|| {
+                Button::new("clear-queue", "Clear")
+                    .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx)))
+            })
+        }
+        .map(|button| button.style(plain));
+        let panel = cx.entity().downgrade();
         div()
             .size_full()
             .flex()
@@ -625,100 +666,55 @@ impl Render for QueuePanel {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .px(px(18.))
+                    .px(MARGIN)
                     .pb(Space::S)
                     .gap(Space::S)
                     .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().id("queue-title").role(gpui::Role::Heading)
-                                .aria_level(2).aria_label("Up Next").text_size(title.size)
-                                .line_height(title.line_height).font_weight(title.weight).child("Up Next"))
-                            .child(div().flex().items_center()
-                                .when(self.can_reveal_current(&queue, cx), |actions| actions.child(
-                                    div().debug_selector(|| "show-current-song".into()).child(
-                                        Button::new("show-current-song", "Show current song")
-                                            .style(goosic_gpui_kit::ButtonStyle::Plain)
-                                            .on_click(cx.listener(|panel, _, _, cx| panel.reveal_current(cx))))))
-                                .when(count > 0 && self.shuffle_draft.is_none() && !self.state.read(cx).changing_account(), |actions| {
-                                    let open = self.find.is_some();
-                                    actions.child(div().debug_selector(|| "toggle-queue-find".into()).child(
-                                        IconButton::new("toggle-queue-find", if open { Icon::Close } else { Icon::Search },
-                                            if open { "Close find in queue" } else { "Find in queue" })
-                                            .selected(open).on_click(cx.listener(|panel, _, window, cx| panel.toggle_find(window, cx)))))
-                                })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            // As tall with a button as without, so that nothing under it moves.
+                            .min_h(Size::MIN_HIT_TARGET)
+                            .child(
+                                div()
+                                    .id("queue-title")
+                                    .role(gpui::Role::Heading)
+                                    .aria_level(2)
+                                    .aria_label("Up Next")
+                                    .text_size(title.size)
+                                    .line_height(title.line_height)
+                                    .font_weight(title.weight)
+                                    .child("Up Next"),
+                            )
+                            .child(div().flex().items_center().children(back).children(clear)),
                     )
                     .children(self.find_controls(&theme, cx))
                     // Where the queue came from, then how much is left.
                     .when(count > 0, |header| {
-                        header
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(14.))
-                                    .text_color(small.color)
-                                    .truncate()
-                                    .child(queue.up_next_text.clone()),
-                            )
-                            .when(self.shuffle_changed, |header| {
-                                header.child(div().text_size(small.size).text_color(small.color)
-                                    .child("Queue changed. Start a new shuffle preview."))
-                            })
-                            .when_some(self.shuffle_draft.as_ref(), |header, draft| {
-                                let previewing = draft.preview().is_some();
-                                header
-                                    .child(div().text_size(small.size).text_color(small.color)
-                                        .child(if previewing {
-                                            "Preview • Music continues in the original order until applied."
-                                        } else {
-                                            "Select upcoming songs to keep in their slots."
-                                        }))
-                                    .child(div().flex().gap(Space::S)
-                                        .child(div().debug_selector(|| "pinned-shuffle-primary".into()).child(if previewing {
-                                            Button::new("apply-pinned-shuffle", "Apply")
-                                                .on_click(cx.listener(|panel, _, _, cx| panel.apply_shuffle(cx)))
-                                        } else {
-                                            Button::new("preview-pinned-shuffle", "Preview")
-                                                .disabled(!draft.can_preview())
-                                                .on_click(cx.listener(|panel, _, _, cx| panel.preview_shuffle(cx)))
-                                        }))
-                                        .child(div().debug_selector(|| "pinned-shuffle-cancel".into())
-                                            .child(Button::new("cancel-pinned-shuffle", "Cancel")
-                                            .on_click(cx.listener(|panel, _, _, cx| {
-                                                panel.shuffle_draft = None;
-                                                cx.notify();
-                                            })))))
-                            })
-                            .when(self.shuffle_draft.is_none(), |header| {
-                                header.child(
-                                div()
-                                    .flex()
-                                    .gap(Space::S)
-                                    .child(
-                                        Button::new("clear-queue", "Clear Up Next")
-                                            .disabled(!queue.can_clear)
-                                            .on_click(
-                                                cx.listener(|panel, _, _, cx| panel.clear(cx)),
-                                            ),
-                                    )
-                                    .when(undo, |actions| {
-                                        actions.child(Button::new("undo-clear", "Undo").on_click(
-                                            cx.listener(|panel, _, _, cx| {
-                                                let now = queue_now(cx);
-                                                panel.ask(cx, |state| state.undo_clear(now));
-                                            }),
-                                        ))
-                                    }),
-                                )
-                                .when(PinnedShuffleDraft::available(&queue), |header| {
-                                    header.child(div().debug_selector(|| "pin-and-shuffle".into())
-                                        .child(Button::new("pin-and-shuffle", "Pin & Shuffle")
-                                        .icon(Icon::Shuffle)
-                                        .on_click(cx.listener(|panel, _, _, cx| panel.begin_shuffle(cx)))))
-                                })
-                            })
+                        header.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(small.color)
+                                .truncate()
+                                .child(queue.up_next_text.clone()),
+                        )
                     }),
             )
             .child(list)
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        // A window ignores a change made while it draws, so it waits for the end.
+                        cx.defer(move |cx| {
+                            let _ = panel.update(cx, |panel, cx| panel.look(cx));
+                        });
+                    },
+                )
+                .absolute(),
+            )
     }
 }
 
@@ -735,6 +731,99 @@ mod tests {
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    fn type_a_letter(panel: &Entity<QueuePanel>, letter: &'static str, cx: &mut VisualTestContext) {
+        let key = Keystroke {
+            key_char: Some(letter.into()),
+            ..Keystroke::parse(letter).unwrap()
+        };
+        assert!(panel.update_in(cx, |panel, window, cx| panel.typed(&key, window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn pointing_at_a_song_offers_to_play_it_next_or_take_it_out(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for id in ["a", "b", "c", "d"] {
+                state.enqueue(song(id), false);
+            }
+            state.take_orders();
+        });
+        let before = state.read_with(cx, |state, _| state.queue().entries);
+        let (_, cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        cx.simulate_resize(size(px(320.), px(610.)));
+        cx.run_until_parked();
+        let row = |cx: &mut VisualTestContext, at: f32| {
+            let first = cx.debug_bounds("queue-current-entry").unwrap();
+            gpui::point(first.center().x, first.center().y + first.size.height * at)
+        };
+        let labels = |cx: &mut VisualTestContext| {
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            (
+                json.contains("Play Next"),
+                json.contains("Remove from Up Next"),
+            )
+        };
+        cx.simulate_accessibility_activation();
+        for (at, offered) in [
+            (0., (false, false)),
+            (1., (false, true)),
+            (3., (true, true)),
+        ] {
+            let to = row(cx, at);
+            cx.simulate_mouse_move(to, None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(labels(cx), offered, "row {at}");
+        }
+        // The last button takes the song out; the one before it plays it next.
+        let last = row(cx, 3.);
+        let play = gpui::point(px(320.) - MARGIN - Space::S - px(42.), last.y);
+        cx.simulate_click(play, Modifiers::none());
+        cx.run_until_parked();
+        let wanted = vec![before[0], before[3], before[1], before[2]];
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            wanted
+        );
+        let remove = gpui::point(px(320.) - MARGIN - Space::S - px(14.), row(cx, 1.).y);
+        cx.simulate_mouse_move(remove, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_click(remove, Modifiers::none());
+        cx.run_until_parked();
+        state.update(cx, |state, _| {
+            assert_eq!(state.queue().entries, [before[0], before[1], before[2]]);
+            assert!(!state
+                .take_orders()
+                .iter()
+                .any(|order| matches!(order, goosic_gpui::state::Order::Play(_))));
+        });
+    }
+
+    fn song(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            video_id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            duration: "3:00".into(),
+            explicit: false,
+            unavailable: false,
+            is_video: false,
+            thumbnail: None,
+        }
     }
 
     #[gpui::test]
@@ -769,6 +858,7 @@ mod tests {
                         album_id: None,
                         duration: String::new(),
                         explicit: false,
+                        unavailable: false,
                         is_video: false,
                         thumbnail: None,
                     },
@@ -836,6 +926,7 @@ mod tests {
                         album_id: None,
                         duration: String::new(),
                         explicit: false,
+                        unavailable: false,
                         is_video: false,
                         thumbnail: None,
                     },
@@ -850,8 +941,8 @@ mod tests {
         cx.simulate_resize(size(px(320.), px(610.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("queue-found-marker").is_none());
-        press(cx, "toggle-queue-find");
-        cx.simulate_keystrokes("q u i e t space a r c h");
+        type_a_letter(&view, "q", cx);
+        cx.simulate_keystrokes("u i e t space a r c h");
         cx.run_until_parked();
         let current = |cx: &mut VisualTestContext| {
             view.read_with(cx, |v, _| v.find.as_ref().and_then(|f| f.matches.current()))
@@ -870,7 +961,7 @@ mod tests {
         );
         press(cx, "queue-find-prev");
         assert_eq!(current(cx), Some((20, before.entries[20])));
-        press(cx, "toggle-queue-find");
+        press(cx, "queue-find-close");
         assert!(view.read_with(cx, |v, _| v.find.is_none()));
         assert!(cx.debug_bounds("queue-found-marker").is_none());
         assert_eq!(
@@ -920,6 +1011,7 @@ mod tests {
                         album_id: None,
                         duration: String::new(),
                         explicit: false,
+                        unavailable: false,
                         is_video: false,
                         thumbnail: None,
                     },
@@ -934,121 +1026,35 @@ mod tests {
         // Narrow mini-player panel: the new action shares the existing header.
         cx.simulate_resize(size(px(280.), px(510.)));
         cx.run_until_parked();
-        let show = cx.debug_bounds("show-current-song").unwrap();
-        let find = cx.debug_bounds("toggle-queue-find").unwrap();
-        for bounds in [show, find] {
-            assert!(bounds.origin.x >= px(0.));
-            assert!(bounds.origin.x + bounds.size.width <= px(280.));
-            assert!(bounds.size.width >= Size::MIN_HIT_TARGET);
-        }
-        assert!(show.origin.x + show.size.width <= find.origin.x);
         assert!(cx.debug_bounds("queue-current-entry").is_some());
-        press(cx, "toggle-queue-find");
-        assert!(cx.debug_bounds("show-current-song").is_none());
-        cx.simulate_keystrokes("q u i e t");
+        assert!(
+            cx.debug_bounds("show-current-song").is_none(),
+            "no way back while the song is in view"
+        );
+        type_a_letter(&panel, "q", cx);
+        cx.simulate_keystrokes("u i e t");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("queue-current-entry").is_none());
-        press(cx, "toggle-queue-find");
+        assert!(cx.debug_bounds("show-current-song").is_none());
+        press(cx, "queue-find-close");
+        let show = cx.debug_bounds("show-current-song").unwrap();
+        assert!(show.origin.x >= px(0.) && show.right() <= px(280.));
+        assert!(show.size.width >= Size::MIN_HIT_TARGET);
         // Mouse and keyboard both return to the selected occurrence, not the other identical song.
         press(cx, "show-current-song");
         assert!(cx.debug_bounds("queue-current-entry").is_some());
-        let focus = cx.update(|window, app| window.focused(app).unwrap());
+        assert!(cx.debug_bounds("show-current-song").is_none());
         panel.update(cx, |panel, cx| {
             panel.reveal_entry(*before.entries.last().unwrap(), cx)
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("queue-current-entry").is_none());
-        assert!(cx.update(|window, _| focus.is_focused(window)));
-        cx.simulate_keystrokes("enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("queue-current-entry").is_some());
-        press(cx, "pin-and-shuffle");
-        assert!(cx.debug_bounds("show-current-song").is_none());
-        press(cx, "pinned-shuffle-cancel");
         assert!(cx.debug_bounds("show-current-song").is_some());
         state.update(cx, |state, _| {
             assert_eq!(state.queue(), before);
             assert!(state.take_orders().is_empty());
         });
-    }
-
-    #[gpui::test]
-    fn preview_and_apply_from_up_next_do_not_choose_a_song(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            goosic_gpui_kit::init(cx);
-            let mut theme = Theme::new(true);
-            theme.reduce_motion = true;
-            cx.set_global(theme);
-        });
-        let state = cx.new(|_| ShellState::default());
-        state.update(cx, |state, _| {
-            for id in ["alpha", "bravo", "charlie", "delta", "echo"] {
-                state.enqueue(
-                    Track {
-                        id: id.into(),
-                        video_id: id.into(),
-                        title: id.into(),
-                        subtitle: String::new(),
-                        artist: String::new(),
-                        artist_id: None,
-                        album: String::new(),
-                        album_id: None,
-                        duration: "3:00".into(),
-                        explicit: false,
-                        is_video: false,
-                        thumbnail: None,
-                    },
-                    false,
-                );
-            }
-            state.take_orders();
-        });
-        let before = state.read_with(cx, |state, _| state.queue());
-        let (panel, cx) =
-            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
-        cx.simulate_resize(size(px(320.), px(600.)));
-        cx.run_until_parked();
-        press(cx, "pin-and-shuffle");
-        press(cx, "pin-shuffle-row-2");
-        assert!(panel.read_with(cx, |panel, _| panel
-            .shuffle_draft
-            .as_ref()
-            .unwrap()
-            .is_pinned(2)));
-        press(cx, "pinned-shuffle-primary");
-        let preview = panel.read_with(cx, |panel, _| {
-            panel
-                .shuffle_draft
-                .as_ref()
-                .unwrap()
-                .preview()
-                .unwrap()
-                .to_vec()
-        });
-        assert_eq!(state.read_with(cx, |state, _| state.queue()), before);
-        press(cx, "pinned-shuffle-primary");
-        assert_eq!(
-            state.read_with(cx, |state, _| state.queue().entries),
-            preview
-        );
-        assert_eq!(preview[1], before.entries[1]);
-        state.update(cx, |state, _| {
-            assert!(!state
-                .take_orders()
-                .iter()
-                .any(|order| matches!(order, goosic_gpui::state::Order::Play(_))));
-        });
-        press(cx, "pin-and-shuffle");
-        press(cx, "pinned-shuffle-cancel");
-        assert!(panel.read_with(cx, |panel, _| panel.shuffle_draft.is_none()));
-        assert_eq!(
-            state.read_with(cx, |state, _| state.queue().entries),
-            preview
-        );
     }
 }

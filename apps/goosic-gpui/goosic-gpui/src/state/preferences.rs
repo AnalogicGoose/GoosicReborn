@@ -187,10 +187,7 @@ impl ShellState {
         if !self.can_save_queue() {
             return None;
         }
-        // Choosing Keep changes the persisted selection even when the visible entry does not.
-        let entry = self
-            .detour_checkpoint_entry()
-            .or_else(|| self.queue.current_entry_id());
+        let entry = self.queue.current_entry_id();
         // Autoplay-on lifts a deliberate Clear without changing the queue's
         // content revision (or invalidating Undo). It still needs writing.
         Some((
@@ -206,11 +203,6 @@ impl ShellState {
     pub fn queue_to_save(&self) -> Option<Option<String>> {
         if !self.can_save_queue() {
             return None;
-        }
-        if let Some(checkpoint) = self.detour_checkpoint() {
-            // Unknown profile: do not replace the checkpoint. A verified scope persists its
-            // original queue and never the temporary song, even if Goosic quits.
-            return checkpoint.map(Some);
         }
         let tracks: Vec<_> = self
             .queue
@@ -239,7 +231,9 @@ const LIKED: &str = "liked";
 fn remembered(place: &Place) -> Option<String> {
     match place {
         Place::Route(Route::Search | Route::Settings) => None,
-        Place::Route(_) | Place::Library(_) | Place::History => Some(place.key()),
+        Place::Route(_) | Place::Library(_) | Place::History | Place::ListenLater => {
+            Some(place.key())
+        }
         _ if place.is_liked_music() => Some(LIKED.into()),
         _ => None,
     }
@@ -296,6 +290,7 @@ mod tests {
         .collect();
         pages.extend(Section::ALL.map(Place::Library));
         pages.push(Place::History);
+        pages.push(Place::ListenLater);
         pages.push(liked_music_place());
         for page in pages {
             let kept = remembered(&page).expect("a sidebar page is remembered");

@@ -7,7 +7,7 @@ use goosic_shell_support::queue_engine::LaunchSurface;
 const SEPARATOR: char = '\u{1f}';
 
 /// One of the library's lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Playlists,
     Albums,
@@ -61,6 +61,8 @@ pub enum Place {
     Library(Section),
     /// What the account listened to.
     History,
+    /// What the listener kept to hear later, on this device.
+    ListenLater,
     /// What a submitted search found. The Search page before one is its `Route`.
     Search {
         query: String,
@@ -80,6 +82,7 @@ impl Place {
             Place::Library(Section::Playlists) => Route::Library.raw_value().into(),
             Place::Library(section) => ["library", section.label()].join(&SEPARATOR.to_string()),
             Place::History => "history".into(),
+            Place::ListenLater => "listen-later".into(),
             Place::Search { query, filter } => {
                 let query = query.replace(SEPARATOR, " ");
                 ["search", filter.protocol_name(), &query].join(&SEPARATOR.to_string())
@@ -105,6 +108,9 @@ impl Place {
         }
         if key == "history" {
             return Some(Place::History);
+        }
+        if key == "listen-later" {
+            return Some(Place::ListenLater);
         }
         if let Some(section) = key.strip_prefix("library\u{1f}") {
             return Section::from_label(section).map(Place::Library);
@@ -147,7 +153,7 @@ impl Place {
                 };
                 return Some(("catalog.search", request));
             }
-            Place::Library(_) | Place::History => return None,
+            Place::Library(_) | Place::History | Place::ListenLater => return None,
             // Liked Music is a playlist only its account can open.
             _ if self.is_liked_music() => return None,
             Place::Route(route) => ("catalog.browse", route.catalog_route()?.into()),
@@ -176,6 +182,7 @@ impl Place {
                 EntityReference::Category(_) => LaunchSurface::Shelf,
             },
             Place::Search { .. } => LaunchSurface::Search,
+            Place::ListenLater => LaunchSurface::ListenLater,
             Place::Route(_) | Place::Library(_) | Place::History => LaunchSurface::Shelf,
         }
     }
@@ -195,7 +202,9 @@ mod tests {
             let place = Place::Library(section);
             assert_eq!(Place::parse(&place.key()), Some(place));
         }
-        assert_eq!(Place::parse(&Place::History.key()), Some(Place::History));
+        for place in [Place::History, Place::ListenLater] {
+            assert_eq!(Place::parse(&place.key()), Some(place));
+        }
         for filter in SearchFilter::ALL {
             let place = Place::Search {
                 query: "who are you?".into(),

@@ -65,6 +65,13 @@ pub fn page_theme(window: &Theme, tint: Hsla) -> Theme {
     theme
 }
 
+/// A page over the listener's own photo, which is busier than a cover's colours.
+pub fn photo_theme(window: &Theme, tint: Hsla) -> Theme {
+    let mut theme = page_theme(window, tint);
+    theme.colors.text_secondary = gpui::white().opacity(0.8);
+    theme
+}
+
 /// How much of the picture still shows once `scrolled` of the hero has gone: it starts dissolving
 /// at a third and is gone with the hero's foot.
 pub fn visibility(scrolled: Pixels, height: Pixels) -> f32 {

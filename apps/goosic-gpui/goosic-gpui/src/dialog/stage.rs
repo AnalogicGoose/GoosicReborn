@@ -41,6 +41,7 @@ pub(super) fn make(bleed: &mut Bleed, place: Place, kept: f32, window: &mut Wind
             height: units(place.size.height),
         },
         continues: units(place.sheet.height) * 0.6,
+        words_x: None,
         controls_y: f64::MIN,
         strength,
         seconds: 0.,

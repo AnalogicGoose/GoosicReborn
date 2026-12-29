@@ -475,6 +475,11 @@ impl SongPlace {
         !self.in_advertisement && resume_position(self.position).is_some()
     }
 
+    /// The place to go back to, when there is one.
+    pub fn kept(&self) -> Option<f64> {
+        self.is_kept().then_some(self.position)
+    }
+
     /// The song is being loaded again: where it starts. That is its beginning if an advertisement
     /// was cut short, because going on from the song's place could pass over it.
     pub fn load(&mut self) -> f64 {

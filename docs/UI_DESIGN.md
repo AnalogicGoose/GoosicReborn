@@ -116,66 +116,60 @@ Existing platform deviations belong in the audit rather than becoming silent new
 | Main player art / glyph hit canvas | 34 art; 30–34 control canvas | Compact visuals with usable native hit targets |
 | Search field maximum width | 620 | Centered pill with adequate space for a query |
 | Default macOS window minimum | 920 by 680 | A platform baseline, not a cross-platform minimum |
-| Mini player | 320 by 154 at rest; 280 to 480 wide on macOS; at least 360 tall with Lyrics or Up Next | Music's mini player: a card that grows downward for a pane |
+| Mini player | 320 by 154 at rest; 280 to 480 wide on macOS; at least 360 tall with Lyrics or Up Next. In GPUI its shape follows its size | Music's mini player: a card that grows downward for a pane |
 
 Use platform accessibility sizing when it requires more space. Do not shrink text, hit targets
 or glyphs to preserve an arbitrary reference width. Window resize can select a persistent
 compact arrangement; opening a temporary control must not select a different arrangement.
 
-## Quick Actions
+## Quick Search
 
-In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens a small, centered
-command palette. The player's More menu also offers Quick Actions. Type a command name or its
-platform shortcut to find it. When a command has a shortcut, the palette displays the key
-combination and gives screen readers its spoken name. It does not search the catalog or capture
-keys outside the app. The current page, queue and audio stay intact while the palette is open. Up and Down (or Tab and Shift-Tab)
-move the highlighted available command, Return runs it, and Escape closes the palette and restores
-the original focus. A single visible polite live status names the actual highlighted command
-or explains why nothing can run; the text field keeps its keyboard focus for typing.
-Mouse clicks choose the same command. The palette uses the shared card
-material and neutral selection, with no new playback or account permissions. Timer choices use
-the same mutually exclusive timed/end-of-song/cancel behavior as the player menu.
+In the GPUI shell, Command-K on macOS or Control-K on Windows and Linux opens one box that finds
+songs, what is in the library, pages and commands. The player's More menu offers it too. Return, or
+a press, plays a song, opens a page or runs a command, and closes the box. While it is open the
+page, queue and audio stay as they are.
+
+Empty, it leads with the songs played last, then the commands. With something typed, what the words
+name comes first: a typed sleep timer, the library's playlists, albums and artists, pages, and
+commands. These are known at once, so songs arriving a moment later never take the place of a row
+the listener is about to choose. Songs follow, then **Search for** the words on the Search page, then
+commands the words only touch on. Songs come from the public catalog, anonymously, once the typing
+rests for a quarter of a second. "sleep 25", "sleep in 25 minutes" and "sleep 2 hours" set a timer
+of any length up to twelve hours. The rules are `goosic_shell_support::quick_search`.
+
+A command shows its key combination, gives screen readers its spoken name, and is also found by
+typing that combination. Up and Down (or Tab and Shift-Tab) move the choice and Escape closes the box
+and restores the original focus. The line under the results says what Return does; it is a polite
+live status, and the field keeps its keyboard focus for typing. The box hangs from a fixed height, so
+the field does not move as results come and go. It uses the shared card material and neutral
+selection, with no new playback or account permissions. Timers keep the same mutually exclusive
+timed/end-of-song/cancel behavior as the player menu.
 **Find on this page** goes to the local Library or playlist filter only when that field exists
 in the current view; it is distinct from **Search music** and is unavailable in Full Player.
-If that view changes while the palette is open, the previously highlighted Find cannot fall
-through to another action: deliberately choose a new action or reopen the palette.
+If that view changes while the box is open, the previously highlighted Find cannot fall
+through to another action: deliberately choose a new action or reopen the box.
 Invoking local Find returns the page to its search controls.
 
-## Curated workspaces (GPUI)
+## What the full player opens to (GPUI)
 
-Standard preserves the existing responsive composition. Compact starts with the same
-keyboard-accessible sidebar rail and fits 128-point square/circular covers instead of
-158-point covers on ordinary browsing shelves and grids. Video and mixed-media shelves,
-album/artist/playlist details, text roles, song rows, all player controls, and the sidebar's
-target sizes stay unchanged. The library can still expand the sidebar manually, and Lyrics
-or Up Next remain available. Both workspaces share the same window, route, queue, panel and
-playback authority. Changing the setting never resizes or replaces the OS window; the
-existing docking breakpoint still handles native resizing. The preference is stored locally
-and Standard is the migration default. Shelf arrows use three cards of their actual density.
+The full player opens the way it was left: the cover alone, the lyrics or Up Next. It is kept on
+this device, so it holds after a restart too, and there is no setting and no command for it because
+closing the player already says how the listener likes it. Until it has been changed once, it opens
+with the lyrics. A song with no published words shows its cover, without changing what is kept, and
+the next song that has words shows them again. The separate player window has a view of its own and
+does not change this one. An earlier version's **Full Player opens to** setting is read once, as the
+way it was left.
 
-Separately, **Full Player opens to** in Settings chooses how that listening surface opens.
-Default keeps its current pane for the session, just as before. Artwork opens with the whole
-cover and transport centered; Lyrics opens the existing responsive lyric pane. Either allows
-manual changes after opening. Quick Actions offers **Focus on artwork** and **Focus on lyrics**
-when a song is present; they select rather than toggle, from the browser or the Full Player,
-without changing the saved opening choice. A song with no published words falls back to artwork;
-with Lyrics selected, the next song's available words return. These are views of the same
-player, not different queues, playback sessions or windows.
+How many covers fit across a page follows from the window's width alone. There is no layout to
+choose.
 
 ## Navigation and account placement
 
 The leading navigation presents Search and Home first, followed by Discover, Library and
 Playlists groups. Discover contains Explore, Charts, Moods & genres and New releases.
-Library exposes Liked Music, Artists, Albums and History. Playlists contains All
+Library exposes Liked Music, Artists, Albums and History, and in GPUI Listen Later. Playlists contains All
 Playlists and account playlist entries with their artwork. Account identity and account actions
-anchor the bottom of navigation. The GPUI account menu also exposes Listening Inbox, a small
-local dialog for explicitly kept YouTube Music song, album and playlist links and the listener's
-own labels and notes. The song and collection context menus can prefill only an eligible link;
-they do not keep catalog titles, artwork or any other catalog data. Manual paste is also available.
-Saving or removing a link changes neither the playback queue nor the online library. Opening a
-saved link explicitly hands it to the default browser, whose sign-in is independent. The inbox is
-separate per confirmed WebView profile; when the account is uncertain or changes, the dialog hides
-its data and must be reopened. Renewing or removing a profile erases its old local inbox. Where Settings opens differs by platform: Windows keeps it as
+anchor the bottom of navigation. Where Settings opens differs by platform: Windows keeps it as
 the last navigation destination, while on macOS it is not a navigation row and opens from the
 account menu and the app menu's Settings command.
 
@@ -256,19 +250,27 @@ the list of hideable destinations for every shell. Adoption on macOS and GTK rem
 
 In the GPUI shell, the pencil in expanded navigation and Settings › General › Sidebar open
 the same inline editor. Its nine switches change the expanded list and the compact rail together;
-hiding a shortcut never closes its page. Search, Home and Settings remain available. More and
-context menus on a public album or artist, or a playlist the listener owns, offer **Pin to sidebar**.
-One **Pins** group below Home holds up to 30 mixed items in the chosen order; use Move up, Move down
-or Unpin in the editor without dragging. The expanded rows identify both title and type, and the
+hiding a shortcut never closes its page. Search, Home and Settings remain available.
+
+Pinning is done by dragging. An album, an artist or a playlist the listener owns goes from any page
+onto the sidebar: on a pin it takes that pin's place, and anywhere else in the list it goes last.
+A pin is dragged up and down to reorder it, and let go over a page it is unpinned, which its label
+says before the button is released. Escape gives a drag up. The list lights where a drop would
+count, and a drop that cannot count says why. A song, album or playlist dropped on **Listen Later**
+is kept there. Without dragging, More and context menus offer **Pin to sidebar**, and Move up, Move
+down and Unpin are in the editor.
+
+One **Pins** group below Home holds up to 30 mixed items in the chosen order. The expanded rows identify both title and type, and the
 rail uses the corresponding glyph and a type-specific tooltip.
 
-Pins belong to the confirmed signed-in profile on this device. Only typed IDs, order and the
-listener-selected public album/artist display titles are kept; no artwork URLs are stored. Owned
+Pins belong to the confirmed signed-in profile on this device. Only typed IDs, order and, for a
+chosen public album or artist, its title and the address of its public cover are kept, so each pin
+shows its cover. One pinned before covers were kept shows its type's glyph. Owned
 playlist titles and existing cover shortcuts come only from the current known library. If a saved
 playlist is unavailable, the editor retains its generic **Unavailable playlist** row for local move
 or removal (no stale name or ID displayed), but the rail and expanded navigation omit it; the pin
-still counts toward the limit until removed. Public pins need no owned-playlist fetch, new artwork
-request, or background lookup. Uncertain account status hides the pins, switching accounts does
+still counts toward the limit until removed. Public pins need no owned-playlist fetch or
+background lookup. Uncertain account status hides the pins, switching accounts does
 not mix them, and removing a profile drops its pins. These shortcuts do not edit the YouTube Music
 library, start music, or subscribe or save an item. Song pins are not part of this GPUI feature.
 
@@ -280,6 +282,12 @@ Selection uses a restrained rounded row highlight and readable emphasis. Disting
 navigation from hover and keyboard focus. The navigation list may scroll while its account
 footer remains available; their materials form one continuous region. Avoid an unrelated opaque
 footer patch, an unlabeled duplicate navigation control, or accidental toolbar overflow.
+
+A row's fill, whether it marks the playing song, the pointer, a drop or a Find match, keeps to the
+edges of the heading and controls above it, and the row's artwork and text sit inset inside the
+fill. Apple asks for aligned elements because people read what is aligned as related and what is
+indented as subordinate, so a highlight that reaches past its heading looks misplaced. The sidebar
+is the exception: its selection extends past the group headings, as Apple's own sidebars do.
 
 Detail navigation has Back at the content's leading edge and relevant Share and More actions
 at its trailing edge. A route and an opened album, playlist or artist remain distinct states.
@@ -297,6 +305,24 @@ Expired account content must not masquerade as a live personal feed. Show an act
 Again state, keep guest and personal caches distinct, and preserve the playback authority's
 account-switch rules. Premium or advertisement behavior must reflect the active renderer
 session; do not imply entitlement from a saved avatar or account name.
+
+The account row at the foot of the sidebar names the account over what it has: a Premium badge
+when the account's own page confirms Premium, "Free account" when it confirms there is none, and
+nothing when neither can be told. The answer is asked each time an account becomes active, is never
+saved, and is not shown for a guest or an ended session. The GPUI shell has this; the SwiftUI and
+WinUI apps do not.
+
+The account menu is for a quick change. Every saved account is a tall row with its own round picture,
+or the initial of its name until Goosic has one. The guest is a row of the same kind with the generic
+person, which stands for nobody else, and Add Account… follows. The one in use says so under its name
+and has a tick at the end of its row. Under a line come Sign Out, which names the account it means,
+and Settings, which stays last.
+
+"Who's listening?" is for choosing at leisure: the same people as large pictures in a dialog, with a
+ring round the one in use. It opens from Accounts in Settings, never from the account row. A setting
+there, off by default, also asks it once each time Goosic opens, when an account is saved. It waits for
+What's New and the greeting, does not ask again when a hidden window comes back, and closing it keeps
+the account in use. The GPUI shell has both; the SwiftUI and WinUI apps have neither.
 
 Sign-in uses the platform's isolated account profile with visible loading, failure and retry
 states. An empty indefinite login window is not an acceptable state. Browser, passkey and
@@ -342,55 +368,42 @@ transition must not replace the menu's destinations or submit the old dialog int
 account. The listener reopens the action after that transition. Existing playlist ownership is
 checked again at activation, and the same-account operation still uses the current playlist ID.
 
-Browsing Backgrounds (GPUI) offers Artwork (the existing setting), Solid and Your Photo.
-The photo picker accepts a still local JPEG/PNG only; a bounded, metadata-free derivative and
-its appearance-specific tonal treatments are prepared off-thread. Preview, Apply and Cancel
-are separate actions. Applying retains only the derived image on this device; Reset removes
-it and returns to Artwork. A failed import, save or reset never replaces the current photo.
-No custom photo belongs behind Settings, an album, playlist, artist, full player or mini
-player, even while their artwork loads. High contrast, reduced transparency and Performance
-use the ordinary solid browsing canvas instead. A static photo changes no playback behavior,
-requests no network resource, and adds no animation loop. With a photo saved or in preview,
-**Photo framing** chooses how all personal browsing and song photos appear on this device.
-**Fill** keeps the original center crop; **Fit** centers the whole picture without stretching,
-using the page background around it. Both the preview and browsing use that choice, without
-rewriting the saved picture or changing any official artwork.
+The browsing background (GPUI) is changed on the page it changes. Home carries a **Background**
+button beside its title, and it opens a small glass bar above the player with Artwork, Solid and
+Photo; a photo adds Fill and Fit, a Dim slider, Change and Remove. Every choice shows on the real
+page at once, so there is no preview to apply or cancel: Done, Escape or leaving the browsing
+pages only puts the bar away. A picture dropped anywhere on the window becomes the background and
+opens the same bar. Settings has one row, which leads to Home with the bar open, because a
+background cannot be judged from a page that does not show it.
 
-Photo for current song is a separate opt-in choice: the binding is the acknowledged recording
-and confirmed canonical WebView UUID (not the account-list slot, which can be re-used on
-renewal), never a title match or an optimistic queue entry. The acknowledged sample must
-separately match the active account, with known metadata and the host ready, not refreshing,
-switching or expired. No old slot-keyed photos migrate into a new identity. A guest profile is
-separate from every signed-in profile. The private derivative uses only hashed identifiers
-in the application settings folder, does not replace actual artwork, and takes precedence
-over the general browsing background only while the matching song is confirmed. Preview
-is canceled when the song or profile changes; an already requested save is serialized
-to its original binding. Ads, uncertain/expired sessions and pending playback suppress it.
-The profile stores at most 32 still photos and 64 MiB; no photo is silently evicted. Remove
-Photo returns to the ordinary browsing background, and an explicit confirmation removes all
-managed copies for that profile without touching originals. A separate, explicitly confirmed
-device-level removal also clears guest and former account copies in the managed namespace
-without inspecting sign-ins, following links, or touching the general browsing photo. Both
-photo editors cancel their uncommitted preview when Settings is left or the Mac main window is
-put away. The empty app-owned photo-store lock is held exclusively on the worker for every
-managed read, save, reset and removal, so a second Goosic process cannot touch a live
-staged derivative. A busy, unsafe or unavailable lock refuses the operation and reports
-an error; the lock itself is never removed and there is no polling loop. The same
-static-image and accessibility constraints apply. Native platform visual and picker acceptance is still required:
+There is one photo for the app. Photos bound to single songs existed in the 0.5 betas and were
+removed: they were a second, competing kind of background that nobody could predict, and Goosic
+deletes its own copies of them at launch without touching the originals or following links.
 
-- On each desktop, use an invented local test image, not a downloaded album cover. Open
-  and cancel the native picker, preview, leave Settings while a new page is loading, or
-  put away the Mac main window. No uncommitted choice may reappear; Apply and reopening
-  should retain exactly that choice. Check the original file hash is unchanged.
-- Check dark and light appearance, increased contrast, reduced transparency, Performance
-  and reduced motion. The custom layer must disappear for the three solid-canvas modes;
-  no photo should introduce an animation loop. Check the screenshot's actual text
-  contrast, not just the baked pixel floor.
-- Try a long mixed-direction title, keyboard navigation, a screen reader and 100%/150%/200%
-  display scale where supported. The two workspace choices must preserve full control
-  target sizes and prevent clipped labels, and the personal-photo controls must distinguish
-  removal for this profile from removal across the device.
-- Resize across the sidebar breakpoint, change Standard/Compact with one page open, and
+The photo is a still local JPEG or PNG. Goosic keeps a bounded copy without metadata on this
+device, prepared off-thread, and an import that fails leaves the current background as it was.
+The copy is kept at full brightness and dimmed as it is drawn. The first dimming is chosen from how
+bright the picture is, so that white text reads over it, and the listener may then move it either
+way. **Fill** keeps a center crop; **Fit** shows the whole picture without stretching. Choosing
+Artwork or Solid puts the photo aside rather than deleting it; only Remove deletes the copy.
+
+Text over a photo uses the dark appearance whatever the system appearance is, as pages over
+artwork do. No photo belongs behind Settings, an album, playlist, artist, full player or mini
+player, even while their artwork loads. High contrast and reduced transparency use the ordinary
+solid canvas instead. Performance mode keeps the photo, because a still picture costs nothing to
+hold on screen. A photo changes no playback behavior, requests no network resource and adds no
+animation loop. Native platform visual, drop and picker acceptance is still required:
+
+- On each desktop, use an invented local test image, not a downloaded album cover. Choose it
+  with the native picker, cancel the picker once, and drop it on the window from the system's file
+  manager. Reopening Goosic keeps the photo, its framing and its dimming. Check the original
+  file hash is unchanged.
+- Check dark and light appearance, increased contrast, reduced transparency, Performance and
+  reduced motion. The photo must disappear for increased contrast and reduced transparency, and
+  introduce no animation loop. Check the screenshot's actual text contrast at the first dimming.
+- Try keyboard navigation, a screen reader and 100%/150%/200% display scale where supported. The
+  background bar must wrap rather than clip at the narrowest window.
+- Resize across the sidebar breakpoint with one page open, and
   verify existing queue, route, panel and player identity. Video cards and detail heroes
   remain unchanged. Per-song tests use acknowledged synthetic samples; they don't imply
   a live service playback or native multi-monitor pass.
@@ -403,25 +416,46 @@ belong to collection browsing and must not silently change the playback queue. S
 remain honest about partial data, including a '+' where completeness is unknown. Continuation
 pages append with their real cursor rather than presenting the first page as the whole list.
 
+Playing something new never costs the listener the queue they had. In GPUI, when a choice replaces
+a queue, the old one waits as a small glass chip over the player's left end: **Back to** and where
+the queue came from, then the song and how far into it they were. One press brings the whole queue
+back, in its order, with its radio, at that moment in the song. It works whatever was playing,
+because the listener should not have to know the difference between a radio and an album, and
+nobody has to announce beforehand that they are only trying a song. Songs tried one after another
+all lead back to the same first queue. The chip leaves when it is dismissed or when a fourth song of
+the new queue starts, since by then that is what they are listening to. Choosing another row of
+the list already playing replaces nothing. Going back waits for an advertisement like any other
+change of song, and the way back is forgotten when the account changes or Goosic quits. The rule is
+`WayBack` in `goosic-shell-support`.
+
+**Listen Later** (GPUI) keeps something for another time in one press. Pointing at a song, an album
+or a playlist shows a clock, on its row or over its cover; pressing it saves, and a check in its
+place takes it out again. The same action is in the menu of each, which is how the keyboard reaches
+it. Nothing is asked: the title, artist and cover are already known. The list is a page in the
+sidebar under Library, for a guest as well, with the newest first and Play all, and everything on it
+plays or opens in Goosic. Songs play in the list's order, because the listener made it.
+
+A song leaves the list when it has played to its end, and an album or playlist when its last song
+has. Skipping a song, or one the player refuses, is not hearing it. The notice that says something
+left offers **Undo**, which puts it back where it was. The list stays on this device, one for each
+profile, at most 500 long, and signing an account out erases that account's. Lists from the
+Listening Inbox it replaced are read once, with the listener's labels and notes as titles and
+artists. The rules are `goosic_shell_support::listen_later`.
+
 In a loaded, signed-in Library section, **Find in Library** (Command-Shift-F on macOS or Control-Alt-F
 on Windows and Linux) filters the visible labels of items already loaded in that section.
 Each result opens the original item. If more items are available, **Load more items** fetches
 the next page at the listener's request while the filter is active. Switching sections or
-profiles clears the query. Beside Find, **Title A–Z** sorts those loaded cards without changing
-service order, playback or what each card opens. When more pages are available it reads
-**Loaded titles A–Z**. **Library order** restores the original sequence. Like Find, sorting
-resets on a section or profile change.
-Opening a filtered or sorted Library card and immediately choosing Back restores that section’s
-query and order. This temporary return point belongs to the same signed-in session. A new visit,
-a different navigation path or an account change starts clean; no list of results is saved.
-
-In GPUI, Album Spine is a quiet read-only strip just above an album’s track list. Segments follow
-the album’s own order and represent duration only when the full album and every length are known.
-A text label identifies the confirmed track; an approximate album-end time appears only while the
-queue exactly matches that complete ordered album, with repeat and shuffle off. Partial lists or
-unknown durations use equal-sized segments and a clear explanation. At narrow widths or for very
-long albums, retain text and the keyboard-accessible track rows instead of squeezing the strip.
-There is no extra playback action or scrubber in the strip.
+profiles clears the query. Beside
+Find, one **Sort** button names the order and changes it: **Library Order**, as the service has it, or
+**Title A–Z**. The choice is kept on this device for every section and profile. It sorts the whole
+section and not only what has loaded, because the first title can be on the last page: while the
+rest is read, the page shows what it has in order and says how many that is, and if some of it
+cannot be read it says that only the first of them are sorted. Sorting never changes the service's
+order, playback or what a card opens.
+Opening a card from a filtered Library section and immediately choosing Back restores the
+query. This temporary return point belongs to the same signed-in session. A new visit, a
+different navigation path or an account change starts clean; no list of results is saved.
 
 In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
 fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
@@ -467,8 +501,8 @@ upstream's audience line under it when there is one. Under those sit three round
 in the middle that plays the top songs in order and pauses them when they are already playing,
 and Subscribe to the right, filled when the account follows the artist and shown only with an
 account; without one its place stays empty so Play remains centred. The artist toolbar has
-More for both guests and confirmed signed-in listeners. Its existing actions include Copy Link,
-Save to Listening Inbox when that scope is available, and Start Radio from the first loaded
+More for both guests and confirmed signed-in listeners. Its existing actions include Copy Link
+and Start Radio from the first loaded
 song when there is one. It never duplicates the hero's Subscribe button or implies a separate
 artist-specific Mix endpoint. A "Top Songs" heading and the shelves follow.
 
@@ -492,6 +526,13 @@ dissolves, and the colours let go of it as it does. A portrait keeps its circle,
 around it. An album's cover does not stay on the page of an artist opened from it: only its colours
 fade out while the artist loads. With no picture the page is the default colour alone. The field is opaque, so reduced
 transparency changes nothing here, and increased contrast darkens it.
+
+YouTube Music keeps a song it has disabled in a playlist, greyed out, because removing it would
+change the listener's list without asking. Goosic lists it for the same reason. In GPUI its row is
+dimmed, its cover carries a mark in place of Play, and it says that the song is not available.
+Choosing it says so again and leaves the music that is playing alone. Playing or shuffling the
+list, Play Next, Add to Queue and radio all pass over it; the shared queue engine decides that, so
+no screen can put such a song in the queue.
 
 Owned-playlist operations expose create, rename, description, privacy, remove/reorder songs,
 add to playlist and deletion according to actual capability and account state. Destructive,
@@ -594,22 +635,20 @@ platform. A drag stays smooth under the pointer: the knob follows the hand, the 
 at a bounded rate, and the player's own report of its volume never pulls the knob back while it
 is held.
 
-## Listening Room (GPUI)
+## One player outside the main window (GPUI)
 
-Open **Player → More → Listening Room** to put the current artwork and track on another
-display while keeping the main window for browsing. Move or maximize the regular window;
-opening it again focuses the same one. Previous, Play/Pause and Next request actions from the
-existing player and queue. Closing the room never stops playback. Native close, fullscreen
-and keyboard-focusable controls remain available; the main window keeps its usual quit/tray rules. A short,
-wide room puts the artwork beside the title and transport instead of shrinking it above the buttons.
-Narrower and taller rooms keep the centered stack.
+The mini player is one window whose shape follows its size, so nobody has to know the name of a
+mode or look for its switch. Drag a corner: under 240 tall it is the small card, above that it is
+the cover, and from 860 by 480 it is the cover beside the lyrics, which is the full player in this
+window and what to put on a second screen. The changes happen while the corner moves and never
+touch playback. A pane opened under the card or the cover does not change which of them it is.
 
-Show a recording only after a sample is accepted for the current account and playback lease.
-Hide artwork, artist and controls during ads, rejected or unconfirmed playback, or an unknown
-profile. A different profile never takes over an open room automatically: open it again from
-More to show that profile. A click rendered for an earlier recording or profile does nothing.
-There is no clock, animation, polling loop, private library browser, wake lock, cast session,
-or extra playback owner. Use the system accessibility settings and preserve rectangular artwork.
+It opens at the size it was left, without the pane, and never larger than the screen has room
+for. Until someone sizes it, it opens as the 320-point cover. More offers **Small Card**, **Large
+Cover** and **Cover and Lyrics** for the keyboard and for anyone who would rather not drag; the
+last opens the window again in the middle of the screen, because grown from a corner part of it
+would be off. The large shape has two buttons in its corner, one that fills the screen and one
+that goes back to the cover. There is no separate Listening Room.
 
 ## Lyrics, queue, full player and mini player
 
@@ -629,13 +668,16 @@ across restart, without changing the global Autoplay preference or restoring Und
 Explicitly enabling Autoplay again, undoing the clear, or starting/queuing something new
 lifts that suppression. Progress reports do not reorder visible rows.
 
-In GPUI, an ordered queue with at least two upcoming songs offers **Pin & Shuffle**. The
-editor lets listeners mark exact upcoming slots, previews the order of unlocked songs, and
-applies only that preview. Neither selecting a pin nor inspecting the preview plays a song.
-The current track and played history stay put. A changed queue or playing entry invalidates
-the draft; Cancel leaves it untouched. The editor is not offered during ordinary shuffle or
-radio, and the pins disappear when the one-shot edit ends. All three GPUI presentations use
-the same panel and rule.
+In GPUI the songs are the page. Up Next opens on the playing song, with what was already heard above
+it, and its heading holds only **Clear**, which becomes Undo for as long as that is possible.
+Pointing at an upcoming song shows **Play Next** and **Remove from Up Next** in place of its length;
+dragging still moves it, and the keyboard finds both in the row's menu. All three GPUI presentations
+use the same panel.
+
+Songs the listener moved to the top, or asked to hear next, stay there when shuffle is turned on or
+off: only what follows them changes order. A song moved somewhere further down is shuffled with the
+rest. The rule is the shared queue engine's, so every shell follows it. It is why there is no
+separate mode for keeping songs in place while shuffling.
 
 In the GPUI player presentations, an empty Up Next centers its icon and explanatory text
 within the available pane below its own heading. The enclosing inspector or mini/full player
@@ -644,19 +686,19 @@ inset and remains readable in the short expanded mini player. Lyrics loading, mi
 failure messages likewise center in their own pane, keeping the existing **Try Again** action
 visible and reachable when a lookup fails.
 
-In Up Next, **Find in queue** searches song titles and artists. **Previous match** and
-**Next match** scroll to matching entries without selecting a new song, playing it, or
-reordering the queue. Two copies of the same song remain separate matches. The query is
-local to the panel, is not saved, and clears when the account changes.
-When a listener is exploring a queue, **Show current song** returns the panel to the selected
-occurrence without starting music or changing its order. The action is unavailable during Find
-or the Pin & Shuffle editor; manual scrolling never enables automatic follow.
+Typing while Up Next is open finds a song in it by title and artist; there is no button for it, and
+Space still pauses. **Previous match** and **Next match** scroll to matching entries without
+selecting a new song, playing it, or reordering the queue. Two copies of the same song remain
+separate matches. The query is local to the panel, is not saved, and clears when the account changes.
+Once the playing song is scrolled out of view, a small arrow in the heading points towards it and
+returns the panel to that occurrence without starting music or changing the order. It is not shown
+while the song is in view or during a search; manual scrolling never enables automatic follow.
 
-On a later row of an ordered queue, **Move to Play Next** brings that exact occurrence
+On a later row of the queue, **Move to Play Next** brings that exact occurrence
 directly behind the playing song. Right-click the row (or press Shift+F10 on the focused
 row), then choose the command. It doesn't add a copy, start playback, or change history.
-It isn't offered on the current, played or already-next row, during shuffle, radio, a
-detour, repeat-one or end-of-song sleep. A changed queue, playing song or account makes
+It isn't offered on the current, played or already-next row, or during repeat-one or
+end-of-song sleep. A changed queue, playing song or account makes
 an open command stale; reopen the row's menu instead.
 The queue panel that opened the menu reveals the moved row so keyboard focus stays on
 that occurrence even when it moved beyond the visible part of the list.
@@ -672,10 +714,11 @@ engine restores through `Command::Restore`. Every shell does this: the GTK shell
 `$XDG_DATA_HOME/goosic/queue.json`, macOS in `Application Support/Goosic/queue.json` and Windows
 in `%LOCALAPPDATA%\Goosic\queue.json`. Play on a restored queue starts the song it is on.
 
-GPUI Settings → General → **Lyrics text size** offers Standard, Large and Extra Large.
-Standard keeps the existing lyric sizes. The other choices enlarge only the lyrics, including
-in the sidebar, mini player and full player. Lines rewrap to the column; changing size does
-not start playback, resume following after a manual scroll, or change source timing.
+In GPUI an **Aa** button in the corner of the lyrics changes their size, where the change can be
+seen: Standard, Large, Extra Large, and round to Standard again. It is there only when there are
+words. It enlarges only the lyrics, and the size is the same in the side panel, the player window and
+the full player. Lines rewrap to the column; changing size does not start playback, resume following
+after a manual scroll, or change source timing.
 
 Synced lyrics emphasize the active line and retain context above and below. Autoscroll follows
 that line without resetting the entire lyric view on each clock sample; user exploration must
@@ -689,8 +732,8 @@ is suspended, without permanently displacing the lyric viewport. Keyboard-focuse
 lines stay readable, and increased contrast removes blur and edge fades. Unsynced lyrics stay
 sharp. Resume does not start another playback session. The active line can use a subtle glow and
 lift, while contextual blur increases with distance. Word highlighting requires real timestamps supplied by a source, including LRCLIB Lyricsfile.
-Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. Local timing
-import never changes audio or playback authority. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
+Line-only lyrics highlight the whole active line; never estimate singing timing. Reduced motion uses static emphasis. The GPUI
+shell offers no local timing import. See [LYRICS_TIMING.md](LYRICS_TIMING.md) for
 the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
@@ -751,6 +794,10 @@ near those edges visible. A single dark side or a pair of letterbox bars keeps t
 On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
 continue for a full player column beyond the artwork, losing detail close to the edge so that
 stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
+In the GPUI shell the two sides of the cover look alike: the light beside its leading edge is kept
+as far beside its trailing one, and returns to the readable limit before the words. A colourful
+cover does not fade at its foot. It carries on under the name and timeline, out of focus and no
+lighter than white words can be read on, the way an artist's banner carries on down its page.
 The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
 30 frames per second during playback. The native SwiftUI player mirrors the edges once per
 cover and moves the colours beneath them.
@@ -808,15 +855,20 @@ More menu, so both are left out of Music's design.
 
 Always-on-top behavior is a native capability, not a recreated fake titlebar. Window close,
 tray/background and explicit quit follow documented platform preferences; presentation changes
-must not accidentally stop or restart playback.
+must not accidentally stop or restart playback. The account menu ends with Settings on every
+system and never holds Quit: next to Settings it was pressed by mistake and ended the music. Quit is
+in the menu bar on macOS, and in the tray menu and Settings on Windows and Linux.
 
 ## Settings, feedback and loading
 
-In the GPUI Personal settings group, Taste Card opens a private session-only draft that fills
-itself. The card is the largest thing in the dialog and is redrawn as picks change, so there is no
-separate preview step. Wide windows put it beside the picks it is made from; narrow ones put it
-above them, with its actions at its side, and nothing is left out. An Image and Text switch under
-the card chooses the form, and the one prominent button saves or copies the form that shows.
+**Share my taste** on Liked Music and History opens the Taste Card, next to the music it is made
+from and only while there is some; Settings has no row for it. It is a private session-only draft
+that fills itself, so what opens is a finished card. The card is the largest thing in the dialog and
+is redrawn as picks change, so there is no separate preview step. Wide windows put it beside the
+picks it is made from; narrow ones put it above them, with its actions at its side, and nothing is
+left out. **Copy Image** is the prominent button, with Save Image and Copy Text under it. Goosic posts
+nothing anywhere and says so there. On Linux GPUI's clipboard offers other apps nothing but text, so
+Save Image is the prominent button and Copy Image is left out rather than failing.
 
 The card is made from the active account's own Liked Music and History, read afresh as the dialog
 opens. YouTube Music gives neither how often something was played nor when, only the newest likes
@@ -828,7 +880,8 @@ come after songs. The dialog says which lists the card was made from. If one fai
 seconds longer than the other, the card is filled from the one there is; a late list adds to what
 can be swapped in and never rearranges a card already on screen.
 
-Each pick Goosic found has Swap, which puts the next of their music in its place, an artist for an
+Pressing the picture of a pick Goosic found swaps it, which the picture shows under the pointer and
+under keyboard focus and a line above the list says. It puts the next of their music in its place, an artist for an
 artist, and comes round to the first again. Add Another brings the next pick. Adding by link is the
 second way: a public YouTube Music song or artist reference with the listener's own words, open at
 once only when there is no music to fill the card from. A guest, an empty library and a failed read
@@ -914,7 +967,7 @@ have short specific messages and an actionable recovery where one exists. Do not
 WebView errors, protocol codes, bridge tokens or stack traces in normal product flows; technical
 detail belongs in Debug Mode and safe logs.
 
-Notices float above the player without covering its controls. Important errors and expiring
+Notices float above the player, centred over it rather than over the window, without covering its controls. A song with no line under its title keeps the row's height and stands its title in the middle. Important errors and expiring
 sessions are perceivable without relying on a disappearing animation. Do not show success
 before a confirmed mutation, turn an advertisement into an unexplained playback failure, or
 use saved content to imply a successful refresh.
@@ -930,7 +983,11 @@ and system/app reduced motion and Efficiency mode disable added transitions.
 
 The 03:15:05 recording is the corrected motion authority, inspected as 71 uncropped frames at
 30 fps. The selected sidebar indicator stretches toward the destination, then its trailing
-edge catches up and contracts; it is not a fixed-height line translating between tabs. The
+edge catches up and contracts; it is not a fixed-height line translating between tabs. A
+segmented picker is different: its lift slides to the chosen segment in one piece on a short,
+lightly sprung curve (340 ms), as the Mac's own picker does, and the words brighten with it. The
+library's lists change under that picker without a page entrance: the new list starts at 35%
+opacity, never from nothing, and settles over 280 ms with a 10-point rise. The
 observed transition occupies about 0.47–0.80 seconds. The page title remains stationary while
 section headings and individual content items rise and become visible, with smaller starting
 offsets for headings than for cards and rows. The content entrance occupies roughly
@@ -1026,7 +1083,9 @@ table above reads:
   whichever of the two draws the glass. AppKit's stands between layers of the window, and with some
   of it in the page the player's changed layers as songs passed beneath it, was put up anew each time
   and flickered; SparkGlass has no such fault, and follows so that a page looks the same on every
-  system. The button that appears on a cover under the pointer is white on a dark disc in either
+  system. SparkGlass follows AppKit's glass at every position of the Liquid Glass slider, in light,
+  dark and increased contrast; what it looks like is changed in the SparkGlass repository, never
+  here. The button that appears on a cover under the pointer is white on a dark disc in either
   theme, because that fill cannot be seen on every cover.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
@@ -1100,9 +1159,20 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
   and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
   desktop that frames the window itself keeps its own buttons.
-- **Mini player, large artwork:** how the mini player opens, until Hide Large Artwork in its menu
-  brings back the 320 by 154 card. The choice is kept, and Show Large Artwork undoes it. At rest the
-  window is the cover alone, 320 by 320. Pointing at it melts the cover's foot out of focus under
+- **Mini player's More menu:** it has a window of its own, so it can reach past the mini player's
+  edge, and it is the only panel there: nothing outlines the space round it. Drawn glass bends what
+  is beneath it in the same window, so this menu has to be given the desktop. macOS 26 and later give
+  it AppKit's Liquid Glass. On Windows it is SparkGlass, as every other menu is, over a picture of
+  the screen taken as the menu opens. The picture stays in memory, is never written or sent, and is
+  let go of when the menu closes, so what moves beneath the menu stands still in its glass. Where
+  the picture cannot be had, and on older macOS and KDE Plasma on Wayland, the system blurs the
+  desktop under the same tint as the small card. In both the window is exactly the menu's size, with
+  the system's own corner and shadow. Other Linux desktops with a compositor cannot blur, so the
+  menu is nearly solid there. It is solid with Reduce transparency or Performance mode on. The mini
+  player shows no tooltips while its menu is open.
+- **Mini player, large artwork:** how the mini player first opens, and what it is between the
+  card and the full player's shape; see "One player outside the main window". At rest the
+  window is the cover alone, 320 by 320 until it is sized. Pointing at it melts the cover's foot out of focus under
   the title, timeline and transport, and Goosic's moving artwork colours come up over it, as in the
   full player. The melted parts are held to a light of 112 of 255, whatever the cover, so white
   words and buttons can be read on them. Lyrics and Up Next open under the cover, on the same

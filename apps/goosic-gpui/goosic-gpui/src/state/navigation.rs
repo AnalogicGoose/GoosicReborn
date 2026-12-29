@@ -127,6 +127,15 @@ impl ShellState {
             self.finish_page(ticket, Some(CatalogPage::default()));
             return Ok(());
         }
+        if place == Place::ListenLater {
+            // On this device, so there is nothing to wait for.
+            let ticket = self.begin_page(route, direction);
+            if self.finish_page(ticket, Some(CatalogPage::default())) {
+                let page = self.later_page();
+                self.put_page(page, Vec::new(), play);
+            }
+            return Ok(());
+        }
         if direction == Direction::Continue {
             return self.read_more(route);
         }

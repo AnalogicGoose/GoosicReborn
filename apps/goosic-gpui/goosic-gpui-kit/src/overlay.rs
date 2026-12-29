@@ -6,17 +6,19 @@
 //! Dismissal is the screen's decision: the component reports a mouse down outside it or Escape
 //! through `on_dismiss` and never closes itself, because only the screen owns whether it is open.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyView, AnyWindowHandle, App, Context,
-    ElementId, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render, Role,
-    SharedString, Size as GpuiSize, Window,
+    ElementId, Entity, FocusHandle, Global, IntoElement, MouseDownEvent, Pixels, Point, Render,
+    Role, SharedString, Size as GpuiSize, Window, WindowId,
 };
 
-use crate::components::{draw_glyph, focus_ring, text, Glyph};
+use crate::components::{draw_glyph, focus_ring, text, Artwork, Face, Glyph};
 use crate::components::{Button, ButtonStyle, OnClick};
 use crate::glass::glass_surface;
+use crate::icons::Icon;
 use crate::motion::{appear, hover_fill};
 use crate::tokens::{Glass, Motion, Radius, Size, Space, TextRole, Theme};
 
@@ -212,6 +214,9 @@ pub struct MenuItem {
     id: ElementId,
     label: SharedString,
     icon: Option<Glyph>,
+    face: Option<Face>,
+    detail: SharedString,
+    checked: bool,
     shortcut: Option<SharedString>,
     disabled: bool,
     destructive: bool,
@@ -220,11 +225,17 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    /// How large a [`MenuItem::picture`] is drawn, for the size to ask for.
+    pub const PICTURE: Pixels = MENU_FACE;
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             icon: None,
+            face: None,
+            detail: SharedString::default(),
+            checked: false,
             shortcut: None,
             disabled: false,
             destructive: false,
@@ -243,6 +254,39 @@ impl MenuItem {
     /// Drawn before the label; every item has one, or a menu reads as ragged.
     pub fn icon(mut self, icon: impl Into<Glyph>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Someone's round picture in the icon's place, or the initial of the label while there is none.
+    pub fn picture(mut self, picture: Artwork) -> Self {
+        self.face = Some(Face::Picture(picture));
+        self
+    }
+
+    /// An icon in a circle as large as a picture, for a row that stands beside people's.
+    pub fn round_icon(mut self, icon: impl Into<Glyph>) -> Self {
+        self.icon = None;
+        self.face = Some(Face::Icon(icon.into()));
+        self
+    }
+
+    /// A second line under the label of a row that has a picture.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    fn height(&self) -> Pixels {
+        if self.face.is_some() {
+            MENU_FACE_ROW
+        } else {
+            MENU_ROW
+        }
+    }
+
+    /// Marks the one in use with a tick at the trailing edge.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
 
@@ -281,10 +325,19 @@ pub struct Menu {
     on_dismiss: Option<Callback>,
     /// The window it belongs to, when it has one of its own, and the room it leaves round itself.
     apart: Option<(AnyWindowHandle, Pixels)>,
+    /// Whether that window is the menu's surface, and the menu draws none.
+    bare: bool,
 }
 
 /// How high a row of a menu is, and a line between two groups with the space round it.
 const MENU_ROW: Pixels = px(32.);
+/// The column its icons share.
+const MENU_ICON: Pixels = px(20.);
+/// How large a person's picture is, and the row it is in. With one, every row's column is as wide.
+const MENU_FACE: Pixels = px(32.);
+const MENU_FACE_ROW: Pixels = px(46.);
+const MENU_FACES_NARROWEST: Pixels = px(270.);
+const MENU_TICK: Pixels = px(14.);
 const MENU_LINE: Pixels = px(1.);
 const MENU_NARROWEST: Pixels = px(200.);
 const MENU_ROW_WIDEST: Pixels = px(320.);
@@ -310,6 +363,7 @@ impl Menu {
             focus: None,
             on_dismiss: None,
             apart: None,
+            bare: false,
         }
     }
 
@@ -344,18 +398,55 @@ impl Menu {
             match entry {
                 MenuEntry::Separator => height += MENU_LINE + Space::XS * 2.,
                 MenuEntry::Item(item) => {
-                    height += MENU_ROW;
+                    height += item.height();
                     let shortcut = item.shortcut.as_ref().map_or(px(0.), |shortcut| {
                         Space::S + measure(shortcut, TextRole::Secondary)
                     });
-                    let words = measure(&item.label, TextRole::Body);
+                    let tick = if item.checked {
+                        Space::S + MENU_TICK
+                    } else {
+                        px(0.)
+                    };
+                    let words = measure(&item.label, TextRole::Body)
+                        .max(measure(&item.detail, TextRole::Secondary));
                     // The last point keeps rounding from cutting a name short.
-                    width = width.max(px(20.) + Space::S * 3. + words + shortcut + px(1.));
+                    width =
+                        width.max(self.column() + Space::S * 3. + words + shortcut + tick + px(1.));
                 }
             }
         }
         let width = width.min(MENU_ROW_WIDEST) + Space::XS * 2.;
-        gpui::size(width.max(MENU_NARROWEST), height)
+        gpui::size(width.max(self.narrowest()), height)
+    }
+
+    fn faces(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item(item) if item.face.is_some()))
+    }
+
+    /// How wide the space before the labels is, so that they all start on one line.
+    fn column(&self) -> Pixels {
+        if self.faces() {
+            MENU_FACE
+        } else {
+            MENU_ICON
+        }
+    }
+
+    fn narrowest(&self) -> Pixels {
+        if self.faces() {
+            MENU_FACES_NARROWEST
+        } else {
+            MENU_NARROWEST
+        }
+    }
+
+    /// The window it has to itself is its surface: it draws none, and stays where it is as it
+    /// fades in.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     pub fn anchor(mut self, anchor: Point<Pixels>) -> Self {
@@ -394,6 +485,7 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let (column, narrowest) = (self.column(), self.narrowest());
         let state = overlay_state(&self.id, self.focus, window, cx);
         let focus = state.read(cx).focus.clone();
         let highlight = state.read(cx).highlight;
@@ -408,7 +500,13 @@ impl RenderOnce for Menu {
         }
         let dismiss = self.on_dismiss;
         // It comes out of whatever opened it.
-        let from = if self.above { OPENS_FROM } else { -OPENS_FROM };
+        let from = if self.bare {
+            px(0.)
+        } else if self.above {
+            OPENS_FROM
+        } else {
+            -OPENS_FROM
+        };
         let room = self
             .apart
             .map_or(WINDOW_MARGIN + Space::XS, |(_, margin)| margin);
@@ -460,6 +558,7 @@ impl RenderOnce for Menu {
             // but don't depict or report that disabled row as the active action.
             let highlighted = !item.disabled && highlight == Some(position);
             let row_id = item.id.clone();
+            let height = item.height();
             let mut row = div()
                 .id(item.id)
                 .relative()
@@ -467,13 +566,18 @@ impl RenderOnce for Menu {
                 .aria_label(item.label.clone())
                 .aria_position_in_set(position + 1)
                 .aria_size_of_set(size_of_set)
+                .when(item.checked, |row| row.aria_selected(true))
                 .flex()
                 .items_center()
                 .gap(Space::S)
-                .h(MENU_ROW)
+                .h(height)
                 .px(Space::S)
                 .rounded(Radius::ROW)
+                .when(item.checked, |row| row.bg(theme.colors.fill))
                 .when(highlighted, |row| row.bg(theme.colors.fill_hover));
+            if !item.detail.is_empty() {
+                row = row.aria_description(item.detail.clone());
+            }
             if let Some(shortcut) = &item.shortcut {
                 row = row.aria_keyshortcuts(shortcut.clone());
             }
@@ -487,26 +591,58 @@ impl RenderOnce for Menu {
             if !item.disabled {
                 row = row.child(hover_fill(&row_id, Radius::ROW, theme.colors.fill_hover));
             }
+            let name = item.label.clone();
             row = row
                 .child(
                     div()
-                        .w(px(20.))
+                        .w(column)
+                        .flex()
+                        .justify_center()
                         .flex_none()
                         .text_color(fg)
-                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg))),
+                        .children(item.icon.map(|icon| draw_glyph(icon, px(16.), fg)))
+                        .children(item.face.map(|face| {
+                            let kind = match face {
+                                Face::Picture(Artwork::Empty) => "initial",
+                                Face::Picture(_) => "picture",
+                                Face::Icon(_) => "icon",
+                            };
+                            let name = item.label.clone();
+                            div()
+                                .debug_selector(move || format!("{kind}-{name}"))
+                                .child(face.draw(&item.label, MENU_FACE, &theme))
+                        })),
                 )
                 .child(
-                    text(TextRole::Body, &theme)
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(fg)
-                        .child(item.label),
+                        .child(
+                            text(TextRole::Body, &theme)
+                                .truncate()
+                                .text_color(fg)
+                                .child(item.label),
+                        )
+                        .when(!item.detail.is_empty(), |lines| {
+                            lines.child(
+                                text(TextRole::Secondary, &theme)
+                                    .truncate()
+                                    .child(item.detail),
+                            )
+                        }),
                 )
                 .children(
                     item.shortcut
                         .map(|shortcut| text(TextRole::Secondary, &theme).child(shortcut)),
-                );
+                )
+                .when(item.checked, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("checked-{name}"))
+                            .child(draw_glyph(Icon::Check.into(), MENU_TICK, fg)),
+                    )
+                });
             row = if item.disabled {
                 row.aria_disabled(true)
                     .aria_description("Unavailable")
@@ -535,14 +671,16 @@ impl RenderOnce for Menu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(MENU_NARROWEST)
+            .min_w(narrowest)
             .when(self.apart.is_some(), |list| list.w_full())
             .p(Space::XS)
             .rounded(Radius::POPOVER)
             .top(from * (1. - shown))
             .opacity(shown)
             .occlude()
-            .child(glass_surface(Glass::Card, &theme))
+            .when(!self.bare, |list| {
+                list.child(glass_surface(Glass::Card, &theme))
+            })
             // A long menu, such as the playlists a song can go to, scrolls inside its glass.
             .child(
                 div()
@@ -615,12 +753,47 @@ impl RenderOnce for Menu {
 
 // ── Tooltip ─────────────────────────────────────────────────────────────────────────────────
 
+/// The windows that show no tooltips for now.
+#[derive(Default)]
+struct Hushed(HashSet<WindowId>);
+
+impl Global for Hushed {}
+
+/// Keeps the tooltips of `window` away while `hushed`. A menu in a window of its own does not cover
+/// the button it came from as far as GPUI knows, so the button's name would come up beside it. The
+/// menu also took the pointer's moves, so once it is gone the pointer is looked for before they come
+/// back.
+pub fn hush_tooltips(window: &mut Window, hushed: bool, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if hushed == is_hushed(window, cx) {
+        return;
+    }
+    let windows = &mut cx.default_global::<Hushed>().0;
+    if hushed {
+        windows.insert(id);
+    } else {
+        window.defer(cx, move |window, cx| {
+            window.find_pointer(cx);
+            cx.default_global::<Hushed>().0.remove(&id);
+        });
+    }
+}
+
+fn is_hushed(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<Hushed>()
+        .is_some_and(|windows| windows.0.contains(&id))
+}
+
 struct TooltipView {
     text: SharedString,
 }
 
 impl Render for TooltipView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if is_hushed(window, cx) {
+            return div().into_any_element();
+        }
         let theme = cx.global::<Theme>().clone();
         text(TextRole::Secondary, &theme)
             .relative()
@@ -630,6 +803,7 @@ impl Render for TooltipView {
             .text_color(theme.colors.text_primary)
             .child(glass_surface(Glass::Card, &theme))
             .child(self.text.clone())
+            .into_any_element()
     }
 }
 
@@ -650,6 +824,7 @@ pub struct Toast {
     message: SharedString,
     action: Option<(SharedString, OnClick)>,
     shown: f32,
+    across: Option<(Pixels, Pixels)>,
 }
 
 impl Toast {
@@ -659,7 +834,14 @@ impl Toast {
             message: message.into(),
             action: None,
             shown: 1.,
+            across: None,
         }
+    }
+
+    /// Centres it over this span, as the player under it is, rather than over the window.
+    pub fn across(mut self, left: Pixels, width: Pixels) -> Self {
+        self.across = Some((left, width));
+        self
     }
 
     /// How far it has risen from the player, from 0 to 1.
@@ -706,8 +888,10 @@ impl RenderOnce for Toast {
             .absolute()
             .bottom(above_player - px(28.) * (1. - self.shown))
             .opacity(self.shown.clamp(0., 1.))
-            .left_0()
-            .right_0()
+            .map(|strip| match self.across {
+                Some((left, width)) => strip.left(left).w(width),
+                None => strip.left_0().right_0(),
+            })
             .flex()
             .justify_center()
             .child(bubble)
@@ -723,6 +907,50 @@ mod tests {
             width: px(w),
             height: px(h),
         }
+    }
+
+    #[gpui::test]
+    fn tooltips_are_kept_from_the_window_whose_menu_is_open_and_no_other(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let windows = [(); 2].map(|_| cx.add_empty_window().window_handle());
+        let mut hush = |hushed| {
+            windows[0]
+                .update(cx, |_, window, cx| hush_tooltips(window, hushed, cx))
+                .unwrap();
+            windows.map(|w| w.update(cx, |_, window, cx| is_hushed(window, cx)).unwrap())
+        };
+        assert_eq!(hush(true), [true, false]);
+        assert_eq!(hush(false), [false, false]);
+    }
+
+    struct Lit(bool);
+
+    impl Render for Lit {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("more")
+                    .absolute()
+                    .top(px(50.))
+                    .left(px(50.))
+                    .size(px(20.))
+                    .on_hover(cx.listener(|lit, over: &bool, _, _| lit.0 = *over)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_button_the_pointer_left_for_the_menu_is_not_lit_once_the_menu_is_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (lit, cx) = cx.add_window_view(|_, _| Lit(false));
+        cx.simulate_mouse_move(point(px(60.), px(60.)), None, gpui::Modifiers::default());
+        cx.update(|window, cx| hush_tooltips(window, true, cx));
+        assert!(lit.read_with(cx, |lit, _| lit.0));
+        // The menu's window has the moves. The test's system has the pointer in the corner.
+        cx.update(|window, cx| hush_tooltips(window, false, cx));
+        assert!(!lit.read_with(cx, |lit, _| lit.0));
     }
 
     #[test]

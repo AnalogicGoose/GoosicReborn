@@ -15,18 +15,19 @@ use goosic_gpui_kit::{
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, PathPromptOptions, Pixels,
-    ScrollHandle, SharedString, StyleRefinement, Subscription, WeakEntity, Window,
+    div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, Pixels, ScrollHandle,
+    SharedString, StyleRefinement, Subscription, WeakEntity, Window,
 };
 
 use crate::appearance;
 use crate::backdrop::{self, Backdrop};
 use crate::bleed::{Bleed, Cut};
+use crate::carry::{Carried, Landing};
 use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
-use crate::hero::{self as artist_hero, page_theme};
+use crate::hero::{self as artist_hero, page_theme, photo_theme};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{Kind, Menus};
 use crate::page::{self, Choice, Insets, Showing};
@@ -39,8 +40,8 @@ use crate::search::{self, Search};
 use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
-use crate::sidebar::{self, Destination, Form, Sidebar, Who};
-use crate::workspace_layout::{FullPlayerStart, WorkspaceLayout};
+use crate::sidebar::{self, edit_pins, Destination, Form, PinEdit, Sidebar, Who};
+use goosic_shell_support::sidebar_pins::{PinKey, PinScope, LIMIT};
 
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -48,8 +49,6 @@ const NOTICE: Duration = Duration::from_secs(4);
 const LOAD_AHEAD: Pixels = px(600.);
 /// How far one press of a key moves the song.
 const SKIP: f64 = 10.;
-/// The largest lyrics file that is read.
-const LYRICS_FILE_MAX: u64 = 2 * 1024 * 1024;
 
 /// What the panel beside the page shows, and the full and mini players' own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +85,6 @@ pub struct Shell {
     /// What the page was last built from.
     playing: Playing,
     /// Album pages only rebuild when their visible ordinal or minutes change.
-    album_spine_stamp: Option<(Option<usize>, Option<u64>)>,
     /// The page the scroll position belongs to.
     shown: String,
     /// The picture of the album, playlist or artist on screen.
@@ -94,7 +92,6 @@ pub struct Shell {
     about_open: bool,
     docked: bool,
     expanded: bool,
-    workspace_layout: WorkspaceLayout,
     volume_open: Entity<bool>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
@@ -110,7 +107,10 @@ pub struct Shell {
     last_panel: Panel,
     backdrop: Backdrop,
     backgrounds: Entity<crate::backgrounds::Backgrounds>,
-    song_photos: Entity<crate::backgrounds::Backgrounds>,
+    /// The file being dragged over the window, from outside Goosic.
+    dropping: Option<std::path::PathBuf>,
+    /// The pin being dragged over a page, which letting go of it there takes out of the sidebar.
+    unpinning: Option<(PinScope, PinKey, SharedString)>,
     /// Finds a song in the playlist on screen.
     find: Entity<TextField>,
     /// Memory only, scoped to one verified account and Library tab.
@@ -210,19 +210,14 @@ impl Render for Layer {
 /// What a resize does to the sidebar. The listener's choice holds until the window crosses the
 /// docking width, which restores that side's default.
 /// TODO(contract C2): the shared window layout rule, with the side panel, replaces this.
-fn after_resize(
-    width: Pixels,
-    was_docked: bool,
-    expanded: bool,
-    layout: WorkspaceLayout,
-) -> (bool, bool) {
+fn after_resize(width: Pixels, was_docked: bool, expanded: bool) -> (bool, bool) {
     let docked = width >= Size::SIDEBAR_DOCKS_FROM;
     (
         docked,
         if docked == was_docked {
             expanded
         } else {
-            layout.sidebar_default(docked)
+            docked
         },
     )
 }
@@ -251,8 +246,6 @@ impl Shell {
             cx.new(|cx| TextField::new(cx, "Find in Library", "Find in this section"));
         let library_find_scope = Self::library_scope(state.read(cx));
         let backgrounds = crate::backgrounds::Backgrounds::shared(cx);
-        let song_photos = crate::backgrounds::Backgrounds::song_shared(cx);
-        song_photos.update(cx, |photos, cx| photos.sync_song(&state, &player, cx));
 
         let system_dark = appearance::system_dark(window);
         let initial_settings = state.read(cx).settings.clone();
@@ -265,26 +258,16 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&backgrounds, |_, _, cx| cx.notify()),
-            cx.observe(&song_photos, |_, _, cx| cx.notify()),
             cx.observe_global::<crate::preferences::Kept>(|shell, cx| {
-                if shell.workspace_layout
-                    != crate::preferences::Preferences::get(cx).workspace_layout
-                {
-                    cx.notify();
-                }
+                let by_title = crate::preferences::Preferences::get(cx).library_by_title;
+                shell.sort_library(by_title, cx);
             }),
             cx.observe(&player, |shell, player, cx| {
-                shell
-                    .song_photos
-                    .update(cx, |photos, cx| photos.sync_song(&shell.state, &player, cx));
                 let playing = Playing::of(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
                     && shell.at(cx) == Route::Settings.raw_value();
-                let stamp = shell.album_spine(cx).map(|spine| spine.display_stamp());
-                let changed_spine = shell.album_spine_stamp != stamp;
-                shell.album_spine_stamp = stamp;
-                if shell.playing != playing || counted || changed_spine {
+                if shell.playing != playing || counted {
                     shell.playing = playing;
                     cx.notify();
                 }
@@ -335,6 +318,7 @@ impl Shell {
             cx.observe(&search, |_, _, cx| cx.notify()),
             #[cfg(not(target_os = "macos"))]
             cx.observe_global::<crate::updater::Updates>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::announcements::Notices>(|_, cx| cx.notify()),
             cx.observe_global::<crate::accessibility::System>(|shell, cx| shell.retheme(cx)),
             // Mac's native power observer updates the application theme even if only Mini is open.
             #[cfg(not(target_os = "macos"))]
@@ -361,7 +345,6 @@ impl Shell {
             cx.on_focus_lost(window, Self::focus_lost),
         ];
         let docked = window.viewport_size().width >= Size::SIDEBAR_DOCKS_FROM;
-        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bar_layer = Layer::new(Self::player_bar, Some(&player), cx);
@@ -371,13 +354,11 @@ impl Shell {
             state,
             player,
             playing,
-            album_spine_stamp: None,
             shown,
             art: Bleed::default(),
             about_open: false,
             docked,
-            expanded: workspace_layout.sidebar_default(docked),
-            workspace_layout,
+            expanded: docked,
             volume_open,
             panel: None,
             queue,
@@ -392,11 +373,14 @@ impl Shell {
             last_panel: Panel::Lyrics,
             backdrop: Backdrop::default(),
             backgrounds,
-            song_photos,
+            dropping: None,
+            unpinning: None,
             find,
             library_find,
             library_find_scope,
-            library_order: Default::default(),
+            library_order: crate::library_order::LibraryOrder::new(
+                crate::preferences::Preferences::get(cx).library_by_title,
+            ),
             library_return: None,
             system_dark,
             themed_by,
@@ -422,7 +406,8 @@ impl Shell {
         };
         #[cfg(target_os = "macos")]
         window.on_window_should_close(cx, |window, cx| {
-            crate::backgrounds::Backgrounds::dismiss_hidden_previews(cx);
+            crate::backgrounds::Backgrounds::shared(cx)
+                .update(cx, |view, cx| view.adjust(false, cx));
             crate::mac::put_away(window);
             false
         });
@@ -440,6 +425,9 @@ impl Shell {
                     shell.choose(Choice::Menu(Kind::Account, at, true), window, cx)
                 });
             }
+            Ok("who") => cx.defer_in(window, |shell, window, cx| {
+                shell.choose(Choice::Ask(Ask::Who), window, cx)
+            }),
             Ok("sidebar") => shell.expanded = !docked,
             Ok("queue") => shell.panel = Some(Panel::UpNext),
             Ok("lyrics") => shell.panel = Some(Panel::Lyrics),
@@ -503,6 +491,12 @@ impl Shell {
                 }
             });
         }
+        // Decided once, as Goosic opens: a window that comes back from the tray, or the setting
+        // being turned on, does not ask.
+        if !cx.has_global::<AskWho>() {
+            let wanted = crate::preferences::Preferences::get(cx).ask_who;
+            cx.set_global(AskWho(wanted));
+        }
         cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
         shell
     }
@@ -515,8 +509,26 @@ impl Shell {
             return;
         }
         if crate::christmas::wish(cx) {
-            self.open_dialog(Ask::Christmas, window, cx);
+            return self.open_dialog(Ask::Christmas, window, cx);
         }
+        if self.who_waits(cx) {
+            cx.set_global(AskWho(false));
+            // With no account saved there is nobody to choose between.
+            let state = self.state.read(cx);
+            if state.accounts.iter().any(|all| !all.accounts.is_empty()) {
+                return self.open_dialog(Ask::Who, window, cx);
+            }
+        }
+        if let Some(news) = crate::announcements::Notices::waiting(cx) {
+            crate::announcements::Notices::seen(&news.id, cx);
+            self.open_dialog(Ask::Announcement(Box::new(news)), window, cx);
+        }
+    }
+
+    /// Whether to ask who is listening, now that it is known who there is.
+    fn who_waits(&self, cx: &gpui::App) -> bool {
+        cx.try_global::<AskWho>().is_some_and(|ask| ask.0)
+            && self.state.read(cx).account_metadata_available()
     }
 
     #[cfg(test)]
@@ -554,7 +566,7 @@ impl Shell {
     fn open(&mut self, place: Place, remember: bool, keep_library: bool, cx: &mut Context<Self>) {
         let key = place.key();
         self.library_return = None;
-        if remember && keep_library && self.local_library_view(cx) {
+        if remember && keep_library && self.filters_library(cx) {
             let state = self.state.read(cx);
             if let Some(owner) = Self::library_visit(state).owner {
                 self.library_return = Some(crate::library_return::LibraryReturn::new(
@@ -563,7 +575,6 @@ impl Shell {
                     key.clone(),
                     state.history.len(),
                     self.library_find.read(cx).text().to_owned(),
-                    self.library_order.by_title(),
                 ));
             }
         }
@@ -592,15 +603,16 @@ impl Shell {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
-        self.song_photos.update(cx, |photos, cx| {
-            photos.sync_song(&self.state, &self.player, cx)
-        });
-        if self.shown == Route::Settings.raw_value() && self.at(cx) != Route::Settings.raw_value() {
-            // A requested new route already hides Settings, even if it has not loaded.
+        if self.state.read(cx).later_is_stale() {
+            self.state.update(cx, |state, cx| {
+                state.read_later();
+                cx.notify();
+            });
+        }
+        if !crate::backgrounds::browsing_route(&self.at(cx)) {
+            // The background can't be seen from here, so there is nothing to adjust.
             self.backgrounds
-                .update(cx, |backgrounds, cx| backgrounds.dismiss_preview(cx));
-            self.song_photos
-                .update(cx, |photos, cx| photos.dismiss_preview(cx));
+                .update(cx, |backgrounds, cx| backgrounds.adjust(false, cx));
         }
         let state = self.state.read(cx);
         let library_scope = Self::library_scope(state);
@@ -610,7 +622,6 @@ impl Shell {
             .map(|bookmark| bookmark.observe(&Self::library_visit(state)));
         if self.library_find_scope != library_scope {
             self.library_find_scope = library_scope;
-            self.library_order.set_by_title(false);
             self.library_find
                 .update(cx, |field, cx| field.set_text("", cx));
         }
@@ -621,7 +632,6 @@ impl Shell {
                     .take()
                     .filter(|_| library_scope.is_some())
                 {
-                    self.library_order.set_by_title(bookmark.by_title);
                     self.library_find
                         .update(cx, |field, cx| field.set_text(bookmark.query, cx));
                     self.sight.invalidate_measurements();
@@ -665,8 +675,10 @@ impl Shell {
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            let _ = state.load_more();
-            cx.notify();
+            // A page that cannot ask must not draw itself again to ask again.
+            if state.load_more().is_ok() || state.more_failed() {
+                cx.notify();
+            }
         });
     }
 
@@ -736,6 +748,7 @@ impl Shell {
                 self.about_open = true;
                 cx.notify();
             }
+            Choice::Background => self.adjust_background(window, cx),
             Choice::Toggle => self.player.update(cx, |player, cx| player.toggle(cx)),
             // What these ask of the player comes back as orders.
             Choice::Station(song) => self.ask(cx, |state| state.play_from_shelf(*song)),
@@ -752,16 +765,8 @@ impl Shell {
                     let _ = state.show_library_section(section);
                 });
             }
-            Choice::LibraryOrder(section, owner, by_title) => {
-                if self.library_find_scope == Some((section, owner))
-                    && self.can_find_library(cx)
-                    && self.library_order.by_title() != by_title
-                {
-                    self.library_order.set_by_title(by_title);
-                    self.sight.invalidate_measurements();
-                    self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    cx.notify();
-                }
+            Choice::LibraryByTitle(by_title) => {
+                crate::preferences::Preferences::change(cx, |kept| kept.library_by_title = by_title)
             }
             Choice::ClearLibraryFind => {
                 if self.can_find_library(cx) {
@@ -775,6 +780,7 @@ impl Shell {
                 }
             }
             Choice::Save(saved) => self.keep_page(saved, cx),
+            Choice::Later(item) => self.ask(cx, |state| state.toggle_later(*item)),
             Choice::Subscribe(on) => self.keep_page(on, cx),
             Choice::Lyrics => self.toggle_panel(Panel::Lyrics, cx),
             Choice::UpNext => self.toggle_panel(Panel::UpNext, cx),
@@ -786,15 +792,13 @@ impl Shell {
                 self.session
                     .update(cx, |session, cx| session.open_mini(Some(anchor), cx));
             }
-            Choice::ListeningRoom => self
-                .session
-                .update(cx, |session, cx| session.open_listening_room(cx)),
+            // Asked only in the mini player's window, which answers it.
+            Choice::MiniForm(_) => {}
             Choice::ShowMain => {}
             Choice::Settings => {
                 self.leave_full(window, cx);
                 self.go(Destination::Page(Route::Settings), window, cx)
             }
-            Choice::ImportLyrics => self.import_lyrics(cx),
             #[cfg(not(target_os = "macos"))]
             Choice::Quit => self.session.update(cx, |session, cx| session.quit(cx)),
             Choice::Shortcut(pressed) => self.press(pressed, window, cx),
@@ -895,20 +899,9 @@ impl Shell {
     }
 
     fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = crate::preferences::Preferences::get(cx).full_player_start;
-        self.enter_focused_full(start, window, cx);
-    }
-
-    fn enter_focused_full(
-        &mut self,
-        start: FullPlayerStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         if self.player.read(cx).song.is_none() {
             return self.say("Choose a song to start listening.".into(), cx);
         }
-        self.full.update(cx, |full, cx| full.select_view(start, cx));
         self.full_open = true;
         self.volume_open.update(cx, |open, _| *open = false);
         self.take_focus(window, cx);
@@ -920,51 +913,6 @@ impl Shell {
             self.take_focus(window, cx);
             cx.notify();
         }
-    }
-
-    /// Lyrics with times from a file, for the song that is playing now.
-    fn import_lyrics(&mut self, cx: &mut Context<Self>) {
-        let Some(song) = self.state.read(cx).current_track().cloned() else {
-            return;
-        };
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = cx
-                .background_executor()
-                .spawn(async move {
-                    let size = std::fs::metadata(&path).ok()?.len();
-                    let bytes = (size <= LYRICS_FILE_MAX).then(|| std::fs::read(&path).ok())??;
-                    serde_json::from_slice(&bytes).ok()
-                })
-                .await;
-            let _ = this.update(cx, |shell, cx| {
-                let Some(document) = read else {
-                    let problem = "Goosic couldn't read that file. Choose a timed lyrics JSON \
-                                   file smaller than 2 MB.";
-                    return shell.say(problem.into(), cx);
-                };
-                let used = shell.state.update(cx, |state, cx| {
-                    cx.notify();
-                    state.import_lyrics(&song.video_id, document)
-                });
-                if !used {
-                    let problem = "The song changed. Import lyrics for the current song.";
-                    shell.say(problem.into(), cx);
-                }
-            });
-        })
-        .detach();
     }
 
     fn local_find_scope(&self, cx: &gpui::App) -> Option<quick_actions::FindScope> {
@@ -983,15 +931,16 @@ impl Shell {
         let expected = local_find.clone();
         let shell = cx.entity().downgrade();
         let finish = Rc::new(
-            move |action: Option<quick_actions::Action>,
+            move |chosen: Option<quick_actions::Chosen>,
                   window: &mut Window,
                   cx: &mut gpui::App| {
                 let _ = shell.update(cx, |shell, cx| {
-                    let action = action.filter(|action| {
-                        *action != quick_actions::Action::Key(Shortcut::Find)
+                    let find = quick_actions::Action::Key(Shortcut::Find);
+                    let chosen = chosen.filter(|chosen| {
+                        *chosen != quick_actions::Chosen::Run(find)
                             || expected.is_some() && shell.local_find_scope(cx) == expected
                     });
-                    shell.finish_quick(action, window, cx);
+                    shell.finish_quick(chosen, window, cx);
                 });
             },
         );
@@ -1004,7 +953,7 @@ impl Shell {
 
     fn finish_quick(
         &mut self,
-        action: Option<quick_actions::Action>,
+        chosen: Option<quick_actions::Chosen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1017,13 +966,31 @@ impl Shell {
             self.take_focus(window, cx);
         }
         cx.notify();
+        let action = match chosen {
+            None => return,
+            Some(quick_actions::Chosen::Run(action)) => action,
+            Some(quick_actions::Chosen::Go(to)) => {
+                self.leave_full(window, cx);
+                return self.go(to, window, cx);
+            }
+            Some(quick_actions::Chosen::Open(entity, title)) => {
+                return self.choose(Choice::Open(entity, title), window, cx);
+            }
+            Some(quick_actions::Chosen::Play(song)) => {
+                return self.choose(Choice::Station(song), window, cx);
+            }
+            Some(quick_actions::Chosen::Search(query)) => {
+                self.leave_full(window, cx);
+                self.open_search(window, cx);
+                return self
+                    .search
+                    .update(cx, |search, cx| search.again(&query, cx));
+            }
+        };
         // Recheck the live model, then take the same path as the player's own menu and keys.
-        if let Some(action) =
-            action.filter(|a| a.available(&self.state.read(cx), &self.player.read(cx), cx))
-        {
+        if action.available(self.state.read(cx), self.player.read(cx), cx) {
             match action {
                 quick_actions::Action::Key(key) => self.press(key, window, cx),
-                quick_actions::Action::Focus(start) => self.enter_focused_full(start, window, cx),
                 quick_actions::Action::Sleep(sleep) => {
                     quick_actions::set_sleep(sleep, &self.state, &self.player, cx)
                 }
@@ -1153,10 +1120,24 @@ impl Shell {
             && self.library_find_scope == Self::library_scope(self.state.read(cx))
     }
 
-    fn local_library_view(&self, cx: &gpui::App) -> bool {
-        self.can_find_library(cx)
-            && (self.library_order.by_title()
-                || !self.library_find.read(cx).text().trim().is_empty())
+    /// Only some of the Library section on screen is shown.
+    fn filters_library(&self, cx: &gpui::App) -> bool {
+        self.can_find_library(cx) && !self.library_find.read(cx).text().trim().is_empty()
+    }
+
+    /// The Library section on screen is by title, which takes all of it.
+    fn sorts_library(&self, cx: &gpui::App) -> bool {
+        self.can_find_library(cx) && crate::preferences::Preferences::get(cx).library_by_title
+    }
+
+    fn sort_library(&mut self, by_title: bool, cx: &mut Context<Self>) {
+        if self.library_order.set_by_title(by_title) {
+            self.sight.invalidate_measurements();
+            if self.can_find_library(cx) {
+                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            cx.notify();
+        }
     }
 
     /// The page on screen is a playlist, whose songs can be found and sorted.
@@ -1181,6 +1162,9 @@ impl Shell {
             } else if self.expanded && !self.docked {
                 self.expanded = false;
                 cx.notify();
+            } else if self.backgrounds.read(cx).adjusting() {
+                self.backgrounds
+                    .update(cx, |backgrounds, cx| backgrounds.adjust(false, cx));
             } else {
                 return;
             }
@@ -1195,7 +1179,17 @@ impl Shell {
         let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
-            cx.stop_propagation();
+            return cx.stop_propagation();
+        }
+        let queue = if self.full_open {
+            self.full.read(cx).open_queue()
+        } else {
+            (self.panel == Some(Panel::UpNext)).then(|| self.queue.clone())
+        };
+        if let Some(queue) = queue.filter(|_| !field) {
+            if queue.update(cx, |queue, cx| queue.typed(key, window, cx)) {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -1227,6 +1221,195 @@ impl Shell {
     }
 
     /// The colour of a page drawn over its own picture's colours, if this is one.
+    /// The colour of the photo behind the page, while there is one.
+    fn photo_tint(&self, cx: &gpui::App) -> Option<gpui::Hsla> {
+        let backgrounds = self.backgrounds.read(cx);
+        let shown = backgrounds.shows(&self.at(cx), cx.global::<Theme>(), cx);
+        shown.then(|| backgrounds.tint(cx)).flatten()
+    }
+
+    /// The theme of what stands beside the page and lets it through.
+    fn beside_page(&self, theme: &Theme, cx: &gpui::App) -> Theme {
+        if let Some(tint) = self.art_tint(cx) {
+            page_theme(theme, tint)
+        } else if let Some(tint) = self.photo_tint(cx) {
+            photo_theme(theme, tint)
+        } else {
+            theme.clone()
+        }
+    }
+
+    /// Goes to a page the background is behind, and opens the bar that adjusts it.
+    fn adjust_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_open {
+            self.leave_full(window, cx);
+        }
+        if !crate::backgrounds::browsing_route(&self.at(cx)) {
+            self.go(Destination::Page(Route::Home), window, cx);
+        }
+        self.backgrounds
+            .update(cx, |view, cx| view.adjust(true, cx));
+    }
+
+    /// What letting go of a song, an album, an artist or a playlist on the sidebar does.
+    fn land(&mut self, carried: Carried, landing: Landing, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let said = match landing {
+            Landing::ListenLater => match carried.later {
+                Some(item) if !state.later().has(&item.key()) => {
+                    return self.ask(cx, |state| state.toggle_later(item));
+                }
+                Some(_) => "That’s already in Listen Later.",
+                None if carried.pinned => return,
+                None => "Listen Later keeps songs, albums and playlists.",
+            },
+            Landing::Pins(_) if carried.entity.is_none() => return,
+            Landing::Pins(at) => {
+                let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+                let owner = state.sidebar_pin_scope();
+                match carried
+                    .pin
+                    .filter(|(scope, _)| Some(scope) == owner.as_ref())
+                {
+                    None if owner.is_none() => "Sign in to pin things to the sidebar.",
+                    None => "That can’t be pinned to the sidebar.",
+                    Some((owner, pin)) => {
+                        let there = pins.contains_key(owner.profile, &pin.key);
+                        let foreign = matches!(&pin.key, PinKey::Playlist(id)
+                            if !crate::sidebar::own(state, id));
+                        if there && at.is_none() && !carried.pinned {
+                            "That’s already pinned."
+                        } else if !there && foreign {
+                            "Only your own playlists can be pinned."
+                        } else if !there && pins.list(owner.profile).len() >= LIMIT {
+                            "The sidebar is full. Drag a pin out to make room."
+                        } else {
+                            let edit = PinEdit::Place(pin, at);
+                            return edit_pins(&self.state, &owner, &edit, cx);
+                        }
+                    }
+                }
+            }
+        };
+        self.ask(cx, |state| state.say(said));
+    }
+
+    /// Follows a pin dragged out of the sidebar, and unpins it when it is let go.
+    fn pin_leaves(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // A drag given up with Escape has nothing to say here any more.
+        if !cx.has_active_drag() {
+            self.unpinning = None;
+        }
+        let edge = match self.placement.form {
+            Form::Rail => self.placement.reserved,
+            _ => Size::SIDEBAR_WIDTH + Size::SIDEBAR_INSET,
+        };
+        let shell = cx.entity().downgrade();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(
+                cx.listener(move |shell, drag: &gpui::DragMoveEvent<Carried>, _, cx| {
+                    let away = drag.event.position.x > edge;
+                    let carried = drag.drag(cx);
+                    let leaving = carried.pin.as_ref().filter(|_| carried.pinned && away).map(
+                        |(owner, pin)| (owner.clone(), pin.key.clone(), carried.title.clone()),
+                    );
+                    if leaving != shell.unpinning {
+                        shell.unpinning = leaving;
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(self.unpinning.is_some(), |over| {
+                over.child(gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Capture || !cx.has_active_drag() {
+                                return;
+                            }
+                            let _ = shell.update(cx, |shell, cx| {
+                                if let Some((owner, key, title)) = shell.unpinning.take() {
+                                    edit_pins(&shell.state, &owner, &PinEdit::Remove(key), cx);
+                                    let said = format!("{title} is no longer pinned.");
+                                    shell.ask(cx, |state| state.say(said));
+                                }
+                            });
+                        });
+                    },
+                ))
+            })
+    }
+
+    /// Lets a picture be dropped anywhere on the window. GPUI's own `on_drop` asks whether the
+    /// pointer is over the element, which it denies after a key was the last thing pressed, and a
+    /// file dragged in from another app does not change that. So the drag is followed here.
+    fn picture_drop(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.entity().downgrade();
+        let dropping = self.dropping.is_some();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_drag_move(cx.listener(
+                |shell, drag: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                    if shell.dialog.is_none() && shell.dropping.is_none() {
+                        shell.dropping = drag.drag(cx).paths().first().cloned();
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|shell, _, _, cx| {
+                shell.dropping = None;
+                cx.notify();
+            }))
+            .when(dropping, |over| {
+                over.flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(Space::M)
+                    .bg(gpui::black().opacity(0.6))
+                    .text_color(gpui::white())
+                    .child(
+                        goosic_gpui_kit::icon(Icon::Picture)
+                            .size(px(40.))
+                            .text_color(gpui::white()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Drop to use as your background"),
+                    )
+                    .child(gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(
+                                move |_: &gpui::MouseUpEvent, phase, window, cx| {
+                                    if phase != gpui::DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        if let Some(path) = shell.dropping.take() {
+                                            shell.adjust_background(window, cx);
+                                            shell
+                                                .backgrounds
+                                                .update(cx, |view, cx| view.take(path, cx));
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            );
+                        },
+                    ))
+            })
+    }
+
     fn art_tint(&self, cx: &gpui::App) -> Option<gpui::Hsla> {
         let Some(Place::Entity { entity, .. }) = Place::parse(&self.at(cx)) else {
             return None;
@@ -1294,56 +1477,12 @@ impl Shell {
         .collect()
     }
 
-    /// A read-only map from canonical album rows and the last accepted progress.
-    /// This is also called on player samples, but only on an album page and it only
-    /// invalidates the page when the displayed ordinal or minute actually changes.
-    fn album_spine(&self, cx: &gpui::App) -> Option<goosic_shell_support::album_spine::AlbumSpine> {
-        let state = self.state.read(cx);
-        let place = Place::parse(&state.route)?;
-        if !matches!(
-            place,
-            Place::Entity {
-                entity: EntityReference::Album(_),
-                ..
-            }
-        ) {
-            return None;
-        }
-        let page = state.page.as_ref()?;
-        let player = self.player.read(cx);
-        let queue = state.queue();
-        let ids: Vec<_> = queue
-            .entries
-            .iter()
-            .map(|entry| {
-                state
-                    .queue_track(*entry)
-                    .map(|track| track.video_id.as_str())
-            })
-            .collect();
-        let album_queue = goosic_shell_support::album_spine::AlbumQueue {
-            snapshot: &queue,
-            video_ids: &ids,
-            route: &state.route,
-        };
-        let mut media = player.snapshot(cx);
-        // The normal seek thumb is optimistic. Only use accepted sample position here.
-        if let Some(progress) = player.progress.as_ref() {
-            media.current_time = progress.position;
-        }
-        let confirmed =
-            !(player.problem.is_some() || state.account_busy() || state.session_expired);
-        Some(goosic_shell_support::album_spine::project(
-            &page.tracks,
-            !page.truncated && state.next_cursor.is_none() && page.all_tracks_id.is_none(),
-            Some(&album_queue),
-            confirmed.then_some(&media),
-        ))
-    }
-
     /// The page, with what floats over its top.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
+        // Over a photo, as over a cover's colours, the page is drawn light on dark.
+        let photo_tint = self.photo_tint(cx);
+        let theme = photo_tint.map_or_else(|| theme.clone(), |tint| photo_theme(&theme, tint));
         let Placement {
             docked,
             width,
@@ -1388,8 +1527,6 @@ impl Shell {
         let settings_page = if key == Route::Settings.raw_value() {
             settings::page(
                 &self.state,
-                &self.backgrounds,
-                &self.song_photos,
                 insets,
                 &choose,
                 &theme,
@@ -1423,13 +1560,8 @@ impl Shell {
                 player.artwork_request(),
             )
         };
-        let photos = if self.song_photos.read(cx).custom() {
-            self.song_photos.clone()
-        } else {
-            self.backgrounds.clone()
-        };
-        let custom_browsing = crate::backgrounds::browsing_route(&key) && photos.read(cx).custom();
-        // A custom photo is already a static appearance-specific RenderImage. Do not
+        let custom_browsing = photo_tint.is_some();
+        // The photo is already a static RenderImage. Do not
         // request a cover to hide behind it or schedule any extra animation.
         self.backdrop.show_browsing(
             scope.clone(),
@@ -1534,6 +1666,20 @@ impl Shell {
             &place,
             Some(Place::Search { .. } | Place::Route(Route::Search))
         );
+        let on_home = place == Some(Place::Route(Route::Home));
+        // Beside the music it is made from, for whoever has some.
+        let shares_taste = (place == Some(Place::History))
+            .then(|| crate::dialog::taste_card::scope(state))
+            .flatten()
+            .filter(|_| state.signed_in() && state.page.as_ref().is_some_and(|p| !p.is_empty()));
+        let plays_later = place == Some(Place::ListenLater)
+            && self
+                .state
+                .read(cx)
+                .later()
+                .items()
+                .iter()
+                .any(|item| matches!(item, goosic_shell_support::listen_later::Item::Song(_)));
         let on_landing = place == Some(Place::Route(Route::Search));
         let on_settings = place == Some(Place::Route(Route::Settings));
         // What only an account has, with no account to ask or one whose session has ended.
@@ -1574,12 +1720,10 @@ impl Shell {
             .song
             .as_ref()
             .map(|song| (song.video_id.as_str(), player.is_playing()));
-        let album_spine = self.album_spine(cx);
-        self.album_spine_stamp = album_spine.as_ref().map(|spine| spine.display_stamp());
         let library_tools = self
             .library_find_scope
             .filter(|_| self.can_find_library(cx))
-            .map(|(_, owner)| {
+            .map(|_| {
                 let cards = state
                     .page
                     .as_ref()
@@ -1588,7 +1732,7 @@ impl Shell {
                 page::LibraryTools {
                     field: &self.library_find,
                     query: self.library_find.read(cx).text(),
-                    owner,
+                    sorting: state.next_cursor.is_some() && !state.more_failed(),
                     sorted: self.library_order.positions(cards, |c| c.title.as_str()),
                 }
             });
@@ -1600,11 +1744,12 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: &rows,
-                album_spine: album_spine.as_ref(),
-                workspace_layout: self.workspace_layout,
                 sight: &self.sight,
+                taste: crate::dialog::taste_card::scope(state)
+                    .filter(|_| state.signed_in() && place.is_liked_music() && !page.is_empty()),
                 kept,
                 busy,
+                later: state.later(),
                 find,
                 library_tools,
                 pin_context: if settled {
@@ -1712,15 +1857,21 @@ impl Shell {
                     &page_theme,
                 )]
             }
-            _ if loading => page::loading(place.as_ref(), insets, width, self.workspace_layout),
+            _ if loading => page::loading(
+                place.as_ref(),
+                insets,
+                width,
+                &choose,
+            ),
             Some(showing) => {
                 let left = self.scroll.max_offset().y + self.scroll.offset().y;
-                wants_more = !self.local_library_view(cx)
+                // By title, the first of them can be on the last page.
+                wants_more = (self.sorts_library(cx)
+                    || (!self.filters_library(cx) && left < LOAD_AHEAD))
                     && state.next_cursor.is_some()
                     && !state.loading_more()
                     && !state.refreshing()
-                    && !state.more_failed()
-                    && left < LOAD_AHEAD;
+                    && !state.more_failed();
                 page::loaded(showing, &choose, &page_theme)
             }
             None if failed => {
@@ -1763,7 +1914,11 @@ impl Shell {
                 &page_theme,
             )],
         });
-        if self.local_library_view(cx) && state.next_cursor.is_some() && !state.more_failed() {
+        if self.filters_library(cx)
+            && !self.sorts_library(cx)
+            && state.next_cursor.is_some()
+            && !state.more_failed()
+        {
             let busy = state.loading_more() || state.refreshing();
             let expected = self.library_find_scope;
             let cursor = state.next_cursor.clone();
@@ -1783,7 +1938,7 @@ impl Shell {
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             let state = shell.state.read(cx);
                             if shell.library_find_scope == expected
-                                && shell.local_library_view(cx)
+                                && shell.filters_library(cx)
                                 && !state.loading_more()
                                 && !state.refreshing()
                                 && state.next_cursor == cursor
@@ -1835,7 +1990,7 @@ impl Shell {
         if wants_more {
             cx.defer_in(window, |shell, _, cx| {
                 let state = shell.state.read(cx);
-                if !shell.local_library_view(cx)
+                if (shell.sorts_library(cx) || !shell.filters_library(cx))
                     && !state.loading_more()
                     && state.loading().is_none()
                 {
@@ -1862,7 +2017,7 @@ impl Shell {
             .then(|| {
                 let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
                 if custom_browsing {
-                    photos.read(cx).layer(&theme, cx)
+                    self.backgrounds.read(cx).layer(cx)
                 } else {
                     self.backdrop.layer(tint)
                 }
@@ -1875,6 +2030,13 @@ impl Shell {
         };
         let names_itself =
             names_itself(is_artist, is_collection, failed, wants_account, on_landing);
+        // What a page keeps, such as how far each shelf has scrolled and whether it has arrived,
+        // is that page's own. The library's lists are one page with a picker, which has to outlive
+        // the switch to slide its lift and keep the keyboard.
+        let body_id: SharedString = match &place {
+            Some(Place::Library(_)) => "page-library".into(),
+            _ => format!("page-{key}").into(),
+        };
         let page = focus_region(div().id("page-region"), 1)
             .absolute()
             .top_0()
@@ -1888,9 +2050,7 @@ impl Shell {
                 div().size_full().child(
                     scroller.child(
                         div()
-                            // What a page keeps, such as how far each shelf has scrolled and whether
-                            // it has arrived, is that page's own.
-                            .id(SharedString::from(format!("page-{key}")))
+                            .id(body_id)
                             .flex()
                             .flex_col()
                             .gap(Space::SHELF_GAP)
@@ -1898,7 +2058,45 @@ impl Shell {
                                 page.child(
                                     div()
                                         .pl(insets.left)
+                                        .pr(insets.right)
+                                        .when(
+                                            on_home || plays_later || shares_taste.is_some(),
+                                            |heading| {
+                                                heading.flex().items_center().justify_between()
+                                            },
+                                        )
                                         .child(Heading::new("page-title", title.clone(), 1))
+                                        .when(on_home, |heading| {
+                                            heading.child(
+                                                Button::new("home-background", "Background")
+                                                    .icon(Icon::Picture)
+                                                    .style(ButtonStyle::Glass)
+                                                    .on_click(cx.listener(
+                                                        |shell, _, window, cx| {
+                                                            shell.adjust_background(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                        .when_some(shares_taste, |heading, owner| {
+                                            heading.child(page::share_taste(owner, &choose))
+                                        })
+                                        .when(plays_later, |heading| {
+                                            heading.child(
+                                                Button::new("play-later", "Play all")
+                                                    .icon(Icon::Play)
+                                                    .style(ButtonStyle::Glass)
+                                                    .on_click(cx.listener(
+                                                        |shell, _, window, cx| {
+                                                            shell.choose(
+                                                                Choice::PlayPage,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            )
+                                        })
                                         .when(on_search, |heading| {
                                             heading.child(
                                                 div()
@@ -1914,6 +2112,25 @@ impl Shell {
                     ),
                 ),
             ));
+
+        let available = self.placement.available();
+        let adjusting = self.backgrounds.read(cx).adjusting().then(|| {
+            let above = Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::M;
+            let bar =
+                crate::background_bar::bar(&self.state, &self.backgrounds, available, &theme, cx);
+            div()
+                .absolute()
+                .bottom(above)
+                .left(reserved + Size::PLAYER_SIDE_CLEARANCE)
+                .w(available)
+                .flex()
+                .justify_center()
+                .child(themed(theme.clone(), bar))
+        });
+
+        let way_back = self
+            .way_back(&theme, window, cx)
+            .filter(|_| adjusting.is_none());
 
         // Back stands after the button that expands the rail.
         let beside_menu =
@@ -1978,7 +2195,62 @@ impl Shell {
                 )
             })
             .children(about)
+            .children(way_back)
+            .children(adjusting)
             .into_any_element()
+    }
+
+    /// The queue the last choice replaced, waiting over the player's left end. A notice takes the
+    /// middle, so the two only meet in a narrow window.
+    fn way_back(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let text = self.state.read(cx).way_back()?;
+        let available = self.placement.available();
+        // The player is centered in what is available, and the chip starts where it does.
+        let player = available.min(Size::PLAYER_MAX_WIDTH);
+        let beside = (available - player) / 2.;
+        let art = crate::page::track_cover_source(
+            text.thumbnail.as_deref(),
+            false,
+            Size::ROW_ARTWORK,
+            window.scale_factor(),
+        );
+        let chip = goosic_gpui_kit::components::ReturnChip::new(
+            "way-back",
+            text.title,
+            text.detail,
+            art,
+            cx.listener(|shell, _, _, cx| {
+                shell
+                    .player
+                    .update(cx, |player, cx| player.go_back_to_queue(cx));
+            }),
+            cx.listener(|shell, _, _, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.forget_way_back();
+                    cx.notify();
+                });
+            }),
+        );
+        let above = Size::player_height(available) + Size::PLAYER_BOTTOM_CLEARANCE + Space::M;
+        Some(
+            div()
+                .absolute()
+                .bottom(above)
+                .left(self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE + beside)
+                .w(player)
+                .flex()
+                .child(
+                    div()
+                        .debug_selector(|| "way-back".into())
+                        .max_w(player.min(px(380.)))
+                        .child(themed(theme.clone(), chip)),
+                ),
+        )
     }
 
     /// The player, over the page.
@@ -2019,6 +2291,14 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
             })
         };
+        let on_land = {
+            let shell = shell.clone();
+            Rc::new(
+                move |carried, landing, _: &mut Window, cx: &mut gpui::App| {
+                    let _ = shell.update(cx, |shell, cx| shell.land(carried, landing, cx));
+                },
+            )
+        };
         let on_account = {
             let choose = choose.clone();
             // Clear of the row it belongs to, and opening upwards.
@@ -2044,9 +2324,7 @@ impl Shell {
 
         // Docked, it stands on the page's colours.
         let theme = cx.global::<Theme>().clone();
-        let docked_theme = self
-            .art_tint(cx)
-            .map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
+        let docked_theme = self.beside_page(&theme, cx);
         // The rail is there until a wider form has taken its place.
         let forms = [
             (Form::Rail, 1. - docked.max(floated)),
@@ -2073,6 +2351,7 @@ impl Shell {
                         ),
                         scale: window.scale_factor(),
                         on_open: on_open.clone(),
+                        on_land: on_land.clone(),
                         on_menu: on_menu.clone(),
                         on_account: on_account.clone(),
                     },
@@ -2102,6 +2381,11 @@ impl Shell {
     }
 }
 
+/// Goosic has opened and has yet to ask who is listening.
+struct AskWho(bool);
+
+impl gpui::Global for AskWho {}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(not(target_os = "macos"))]
@@ -2114,20 +2398,14 @@ impl Render for Shell {
                 }
             });
         }
+        if self.dialog.is_none()
+            && (self.who_waits(cx) || crate::announcements::Notices::waiting(cx).is_some())
+        {
+            cx.defer_in(window, |shell, window, cx| shell.greet(window, cx));
+        }
         let theme = cx.global::<Theme>().clone();
         let width = window.viewport_size().width;
-        let workspace_layout = crate::preferences::Preferences::get(cx).workspace_layout;
-        if workspace_layout != self.workspace_layout {
-            self.workspace_layout = workspace_layout;
-            self.docked = width >= Size::SIDEBAR_DOCKS_FROM;
-            self.expanded = workspace_layout.sidebar_default(self.docked);
-            // Preserve route, queue, panel and scroll handles. Only old measured
-            // card positions are stale when the density changes.
-            self.sight.invalidate_measurements();
-        } else {
-            (self.docked, self.expanded) =
-                after_resize(width, self.docked, self.expanded, workspace_layout);
-        }
+        (self.docked, self.expanded) = after_resize(width, self.docked, self.expanded);
         let form = match (self.docked, self.expanded) {
             (true, true) => Form::Docked,
             (false, true) => Form::Overlay,
@@ -2194,8 +2472,11 @@ impl Render for Shell {
             }
         };
         // What stands on the page's colours is drawn for them, as the page is.
-        let side_theme = self.art_tint(cx).filter(|_| !floats);
-        let side_theme = side_theme.map_or_else(|| theme.clone(), |tint| page_theme(&theme, tint));
+        let side_theme = if floats {
+            theme.clone()
+        } else {
+            self.beside_page(&theme, cx)
+        };
         let side = (side_open > 0.).then_some(self.last_panel).map(|panel| {
             let player = Size::player_height(available);
             let pick = choose.clone();
@@ -2311,12 +2592,32 @@ impl Render for Shell {
         .child(self.menus.clone())
         .children(self.quick.clone())
         .children(self.dialog.clone())
-        .children(
-            self.notice
-                .clone()
-                .filter(|_| noticed > 0.)
-                .map(|text| Toast::new("notice", text).shown(noticed)),
-        )
+        .children(self.notice.clone().filter(|_| noticed > 0.).map(|text| {
+            let undo = self.state.read(cx).can_undo_later(&text);
+            let toast = Toast::new("notice", text).shown(noticed);
+            let toast = if undo {
+                let state = self.state.clone();
+                toast.action("Undo", move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.undo_later();
+                        cx.notify();
+                    })
+                })
+            } else {
+                toast
+            };
+            // The full player and a dialog take the whole window.
+            if covered || full_shown > 0. {
+                toast
+            } else {
+                toast.across(
+                    self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE,
+                    self.placement.available(),
+                )
+            }
+        }))
+        .child(self.picture_drop(cx))
+        .child(self.pin_leaves(cx))
         .children(frame::caption(window, &theme))
         .children(frame::edges(window, &theme, px(0.)))
     }
@@ -2363,39 +2664,11 @@ mod tests {
     #[test]
     fn the_sidebar_choice_holds_until_the_window_crosses_the_docking_width() {
         // Widening past the breakpoint expands; narrowing past it returns to the rail.
-        assert_eq!(
-            after_resize(px(1008.), false, false, WorkspaceLayout::Standard),
-            (true, true)
-        );
-        assert_eq!(
-            after_resize(px(1007.), true, true, WorkspaceLayout::Standard),
-            (false, false)
-        );
+        assert_eq!(after_resize(px(1008.), false, false), (true, true));
+        assert_eq!(after_resize(px(1007.), true, true), (false, false));
         // On one side of it, a collapse and an open overlay are both kept.
-        assert_eq!(
-            after_resize(px(1300.), true, false, WorkspaceLayout::Standard),
-            (true, false)
-        );
-        assert_eq!(
-            after_resize(px(700.), false, true, WorkspaceLayout::Standard),
-            (false, true)
-        );
-    }
-
-    #[test]
-    fn compact_workspace_layout_defaults_to_the_rail_at_width_crossings() {
-        assert_eq!(
-            after_resize(px(1200.), false, true, WorkspaceLayout::Compact),
-            (true, false)
-        );
-        assert_eq!(
-            after_resize(px(800.), true, true, WorkspaceLayout::Compact),
-            (false, false)
-        );
-        assert_eq!(
-            after_resize(px(1300.), true, true, WorkspaceLayout::Compact),
-            (true, true)
-        );
+        assert_eq!(after_resize(px(1300.), true, false), (true, false));
+        assert_eq!(after_resize(px(700.), false, true), (false, true));
     }
 
     fn song(name: &str) -> CatalogItem {
@@ -2412,6 +2685,7 @@ mod tests {
             thumbnail: None,
             video_id: Some(name.into()),
             explicit: false,
+            unavailable: false,
             color: None,
         }
     }
@@ -2463,230 +2737,198 @@ mod tests {
         (shell, cx)
     }
 
-    #[gpui::test]
-    fn personal_song_photo_observer_only_exposes_acknowledged_recording(cx: &mut TestAppContext) {
-        use crate::player::Progress;
-        use goosic_protocol::AccountsSnapshot;
-        let (shell, cx) = open(cx);
-        let (state, player, photos) = shell.read_with(cx, |shell, _| {
-            (
-                shell.state.clone(),
-                shell.player.clone(),
-                shell.song_photos.clone(),
-            )
-        });
-        state.update(cx, |state, cx| {
-            state.accounts = Some(AccountsSnapshot::default());
-            state.accounts_failed = false;
-            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
-                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
-            });
-            state.route = Route::Settings.raw_value().into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let track = Track::from_catalog(&song("Synthetic recording")).unwrap();
-        player.update(cx, |player, cx| player.show(Some(&track), cx));
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
-        player.update(cx, |player, cx| {
-            player.accept(1, Progress::at("playing", 3.), cx)
-        });
-        cx.run_until_parked();
-        let revision = photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some("Synthetic recording"));
-            photos.revision()
-        });
-        let prior_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
-        player.update(cx, |player, cx| {
-            player.accept(2, Progress::at("playing", 4.), cx)
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert_eq!(revision, photos.revision()));
-        let after_builds = shell.read_with(cx, |shell, cx| shell.builds(cx));
-        // The known, matching profile must not cause new browsing or sidebar builds
-        // just because the song's position moved.
-        assert_eq!(prior_builds[0..2], after_builds[0..2]);
+    fn two_accounts() -> goosic_protocol::AccountsSnapshot {
+        let account = |id: &str, name: &str| goosic_protocol::AccountSummary {
+            id: id.into(),
+            webkit_profile_id: id.into(),
+            display_name: name.into(),
+            email: None,
+            channel: None,
+            avatar_url: None,
+        };
+        goosic_protocol::AccountsSnapshot {
+            epoch: 1,
+            active_account_id: Some("a".into()),
+            accounts: vec![account("a", "Ada"), account("b", "Grace")],
+        }
+    }
 
-        let mut ad = Progress::at("playing", 1.);
-        ad.advertisement = true;
-        player.update(cx, |player, cx| player.accept(3, ad, cx));
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
-        player.update(cx, |player, cx| {
-            player.accept(4, Progress::at("playing", 5.), cx)
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some("Synthetic recording"))
-        });
-        state.update(cx, |state, cx| {
-            state.accounts_failed = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| assert!(photos.song_title().is_none()));
+    fn asking_who(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        shell.read_with(cx, |shell, cx| {
+            let dialog = shell.dialog.as_ref();
+            dialog.is_some_and(|dialog| matches!(dialog.read(cx).ask(), Ask::Who))
+        })
     }
 
     #[gpui::test]
-    fn auto_power_does_not_revive_a_hidden_photo_from_a_previous_profile(cx: &mut TestAppContext) {
-        use crate::player::Progress;
-        use crate::power::simulate_auto_power;
-        use goosic_gpui::web_host::protocol::{Engine, Event};
-        use goosic_protocol::{AccountSummary, AccountsSnapshot};
-        use uuid::Uuid;
+    fn who_is_listening_is_asked_once_as_goosic_opens_when_wanted(cx: &mut TestAppContext) {
+        for (wanted, saved) in [(false, true), (true, false), (true, true)] {
+            let (shell, cx) = open(cx);
+            cx.update(|_, cx| cx.set_global(AskWho(wanted)));
+            let learn = |known: bool, cx: &mut VisualTestContext| {
+                shell.update(cx, |shell, cx| {
+                    shell.dialog = None;
+                    shell.state.update(cx, |state, cx| {
+                        state.accounts = known.then(|| match saved {
+                            true => two_accounts(),
+                            false => Default::default(),
+                        });
+                        state.accounts_failed = false;
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            };
+            learn(false, cx);
+            assert!(!asking_who(&shell, cx), "before the accounts are known");
+            learn(true, cx);
+            assert_eq!(asking_who(&shell, cx), wanted && saved);
+            if wanted && saved {
+                for shown in ["person-Ada", "person-Grace", "person-Guest"] {
+                    assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+                }
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert!(!asking_who(&shell, cx), "asked only once");
+            }
+        }
+    }
 
+    #[gpui::test]
+    fn choosing_who_is_listening_changes_the_account(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        let (state, player, photos) = shell.read_with(cx, |shell, _| {
-            (
-                shell.state.clone(),
-                shell.player.clone(),
-                shell.song_photos.clone(),
-            )
-        });
-        let power = |cx: &mut VisualTestContext, active| {
-            cx.update(|_, cx| simulate_auto_power(active, cx));
-            cx.run_until_parked();
-        };
-        let profile = |cx: &mut VisualTestContext, slot: &str, owner: Uuid, epoch| {
-            // Fake service metadata; the separate state snapshot tests cover real
-            // queue invalidation and checkpoint restoration on these boundaries.
-            state.update(cx, |state, cx| {
-                state.accounts = Some(AccountsSnapshot {
-                    epoch,
-                    active_account_id: Some(slot.into()),
-                    accounts: vec![AccountSummary {
-                        id: slot.into(),
-                        webkit_profile_id: owner.to_string(),
-                        display_name: "Synthetic profile".into(),
-                        email: None,
-                        channel: None,
-                        avatar_url: None,
-                    }],
-                });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.state.update(cx, |state, _| {
+                state.accounts = Some(two_accounts());
                 state.accounts_failed = false;
-                state.hear(Event::Ready {
-                    engine: Engine::WKWebView,
-                });
+            });
+            shell.open_dialog(Ask::Who, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(asking_who(&shell, cx));
+        let at = cx.debug_bounds("person-Grace").unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        assert!(!asking_who(&shell, cx));
+        // There is no service here to change it, so what is heard is that it was asked.
+        let notice = shell.read_with(cx, |shell, _| shell.notice.clone());
+        assert_eq!(
+            notice.as_deref(),
+            Some("Goosic couldn't switch accounts. Try again.")
+        );
+    }
+
+    #[gpui::test]
+    fn the_library_picker_is_the_same_one_from_list_to_list(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Section;
+        use goosic_protocol::CatalogPage;
+        let (shell, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let picker = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let mut nodes = tree["nodes"].as_object().unwrap().iter();
+                nodes
+                    .find(|(_, node)| {
+                        node["aria"]["role"] == "RadioGroup" && node["aria"]["label"] == "Library"
+                    })
+                    // The key is only the node's place in this frame's tree; this comes from the
+                    // element's id and those above it.
+                    .map(|(_, node)| node["accesskit_id"].clone())
+            })
+        };
+        let show = |section: Section, cx: &mut VisualTestContext| {
+            state.update(cx, |state, cx| {
+                state.route = Place::Library(section).key();
+                state.page = Some(PageView::from_wire(&CatalogPage {
+                    title: section.label().into(),
+                    ..Default::default()
+                }));
                 cx.notify();
             });
             cx.run_until_parked();
         };
-        let layer = |cx: &mut VisualTestContext, performance, stored, visible| {
-            photos.read_with(cx, |photos, cx| {
-                let theme = cx.global::<Theme>();
-                assert_eq!(theme.performance, performance);
-                assert_eq!(photos.custom(), stored);
-                assert_eq!(photos.layer(theme, cx).is_some(), visible);
+        state.update(cx, |state, _| {
+            state.accounts = Some(goosic_protocol::AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some("example".into()),
+                accounts: vec![goosic_protocol::AccountSummary {
+                    id: "example".into(),
+                    webkit_profile_id: "fixture".into(),
+                    display_name: "Example".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
             });
-        };
-        power(cx, false);
-        profile(cx, "synthetic-a", Uuid::from_u128(101), 1);
-        let mut track = Track::from_catalog(&song("Synthetic A recording")).unwrap();
-        track.artist = "Synthetic artist".into();
-        player.update(cx, |player, cx| {
-            player.show(Some(&track), cx);
-            player.accept_for_account(
-                Some("synthetic-a".into()),
-                1,
-                Progress::at("playing", 3.),
-                cx,
-            );
+            state.accounts_failed = false;
         });
-        cx.run_until_parked();
-        photos.read_with(cx, |photos, _| {
-            assert_eq!(photos.song_title(), Some(track.title.as_str()));
-        });
-        photos.update(cx, |photos, cx| photos.seed_test_song_photo(cx));
-        cx.run_until_parked();
-        layer(cx, false, true, true);
-        assert!(!player
-            .read_with(cx, |player, cx| player.on_air_caption(cx))
-            .is_empty());
-
-        power(cx, true);
-        layer(cx, true, true, false);
-        // A genuine power-only hide/show never erases the owner's in-memory photo.
-        power(cx, false);
-        layer(cx, false, true, true);
-        power(cx, true);
-        layer(cx, true, true, false);
-
+        // A picker drawn under a new id loses its focus, and its lift has nowhere to slide from.
+        show(Section::Playlists, cx);
+        let first = picker(cx).expect("the picker over the playlists");
+        show(Section::Albums, cx);
+        assert_eq!(picker(cx), Some(first.clone()));
+        // A list on its way has the same picker over its placeholders.
         state.update(cx, |state, cx| {
-            state.accounts_failed = true;
-            state.player = None;
+            state.hear(goosic_gpui::web_host::protocol::Event::Ready {
+                engine: goosic_gpui::web_host::protocol::Engine::WKWebView,
+            });
+            let _ = state.load_route(Place::Library(Section::Artists).key(), true, None);
+            assert!(state.loading().is_some());
             cx.notify();
         });
         cx.run_until_parked();
-        layer(cx, true, false, false);
-        photos.read_with(cx, |photos, _| {
-            assert!(photos.song_title().is_none() && !photos.has_preview());
-        });
-
-        profile(cx, "synthetic-b", Uuid::from_u128(102), 2);
-        layer(cx, true, false, false);
-        power(cx, false);
-        layer(cx, false, false, false);
-        photos.read_with(cx, |photos, _| {
-            assert!(photos.song_title().is_none() && !photos.has_preview());
-        });
-        assert!(player
-            .read_with(cx, |player, cx| player.on_air_caption(cx))
-            .is_empty());
+        assert_eq!(picker(cx), Some(first));
     }
 
     #[gpui::test]
-    fn lyric_text_size_can_be_changed_from_settings_without_changing_playback(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::lyric_text_size::LyricTextSize;
-        use crate::preferences::Preferences;
-
+    fn the_background_is_adjusted_over_home_and_takes_a_dropped_picture(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
-        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        state.update(cx, |s, cx| {
-            s.play_page(false);
-            s.take_orders(); // Synthetic queue, no host playback.
-            cx.notify();
-        });
-        shell.update_in(cx, |s, window, cx| s.press(Shortcut::Settings, window, cx));
-        cx.simulate_accessibility_activation();
-        cx.run_until_parked();
-        let before = state.read_with(cx, |s, _| s.queue());
-        assert!(!before.entries.is_empty());
-        let focused_size = |cx: &mut VisualTestContext| {
-            cx.update(|win, _| {
-                let tree: serde_json::Value =
-                    serde_json::from_str(&win.debug_a11y_tree_json().unwrap()).unwrap();
-                tree["gpui_focus"]
-                    .as_str()
-                    .is_some_and(|key| tree["nodes"][key]["aria"]["label"] == "Lyrics text size")
-            })
+        let (state, view) = shell.read_with(cx, |s, _| (s.state.clone(), s.backgrounds.clone()));
+        let to = |route: Route, cx: &mut VisualTestContext| {
+            state.update(cx, |state, cx| {
+                state.route = route.raw_value().into();
+                cx.notify();
+            });
+            cx.run_until_parked();
         };
-        for _ in 0..100 {
-            if focused_size(cx) {
-                break;
-            }
-            cx.simulate_keystrokes("tab");
-            cx.run_until_parked();
-        }
-        assert!(
-            focused_size(cx),
-            "the size control must be keyboard reachable"
-        );
-        for (key, size) in [
-            ("right", LyricTextSize::Large),
-            ("right", LyricTextSize::ExtraLarge),
-            ("left", LyricTextSize::Large),
-            ("left", LyricTextSize::Standard),
-        ] {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
-            cx.update(|_, cx| assert_eq!(Preferences::get(cx).lyric_text_size, size));
-            shell.read_with(cx, |s, _| assert_eq!(s.player, player));
-            state.read_with(cx, |s, _| assert_eq!(s.queue(), before));
-        }
+        to(Route::Home, cx);
+        assert!(cx.debug_bounds("background-bar").is_none());
+        shell.update_in(cx, |shell, window, cx| shell.adjust_background(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("background-bar").is_some());
+        // The page behind a photo is drawn light on dark, and only where the photo is.
+        view.update(cx, |view, cx| view.hold_test_photo(cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| assert!(shell.photo_tint(cx).is_some()));
+        // Going on battery changes the glass, not the listener's photo.
+        cx.update(|_, cx| crate::power::simulate_auto_power(true, cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            assert!(cx.global::<Theme>().performance && shell.photo_tint(cx).is_some());
+        });
+        cx.update(|_, cx| crate::power::simulate_auto_power(false, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("background-bar").is_none());
+        to(Route::Settings, cx);
+        shell.read_with(cx, |shell, cx| assert!(shell.photo_tint(cx).is_none()));
+
+        to(Route::Home, cx);
+        let paths = gpui::ExternalPaths(["/nowhere/picture.png".into()].into_iter().collect());
+        let position = gpui::point(px(300.), px(300.));
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            let view = shell.backgrounds.read(cx);
+            // A test keeps nothing, so the drop is refused and the photo that was there stays.
+            assert!(view.adjusting() && view.has_photo());
+            assert!(view.error().is_some());
+        });
     }
 
     #[gpui::test]
@@ -2721,100 +2963,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_layout_switch_preserves_route_queue_and_existing_player(cx: &mut TestAppContext) {
-        let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1300.), px(800.)));
-        cx.run_until_parked();
-        let (state, player) =
-            shell.read_with(cx, |shell, _| (shell.state.clone(), shell.player.clone()));
-        state.update(cx, |state, cx| {
-            state.play_page(false);
-            // Synthetic queue fixture: discard the play order rather than involving a web host.
-            state.take_orders();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let (route, queue) = state.read_with(cx, |s, _| (s.route.clone(), s.queue()));
-        assert!(!queue.entries.is_empty());
-        for preset in [WorkspaceLayout::Compact, WorkspaceLayout::Standard] {
-            cx.update(|_, cx| {
-                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
-            });
-            cx.run_until_parked();
-            shell.read_with(cx, |s, _| {
-                assert_eq!(s.workspace_layout, preset);
-                assert_eq!(s.expanded, preset == WorkspaceLayout::Standard);
-                assert_eq!(s.player, player);
-                assert_eq!(s.state, state);
-            });
-            state.read_with(cx, |s, _| {
-                assert_eq!(s.route, route);
-                assert_eq!(s.queue(), queue);
-            });
-        }
-        cx.simulate_resize(gpui::size(px(700.), px(680.)));
-        cx.run_until_parked();
-        shell.read_with(cx, |s, _| assert!(!s.docked && !s.expanded));
-    }
-
-    #[gpui::test]
-    fn workspace_layout_renders_distinct_density_and_keeps_the_card_accessible(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-        cx.simulate_accessibility_activation();
-        let state = shell.read_with(cx, |shell, _| shell.state.clone());
-        let title = "A long synthetic album title remains readable to a screen reader";
-        let mut album = song(title);
-        album.kind = CatalogItemKind::Album;
-        album.id = "MPREb_synthetic".into();
-        album.video_id = None;
-        let page = CatalogPage {
-            id: "home".into(),
-            title: "Home".into(),
-            shelves: vec![CatalogShelf {
-                id: "fixture".into(),
-                title: "Albums".into(),
-                items: vec![album],
-                layout: ShelfLayout::Cards,
-            }],
-            ..Default::default()
-        };
-        state.update(cx, |state, cx| {
-            state.route = Route::Home.raw_value().into();
-            state.page = Some(PageView::from_wire(&page));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        for (preset, expected) in [
-            (WorkspaceLayout::Standard, Size::CARD),
-            (WorkspaceLayout::Compact, Size::COMPACT_CARD),
-        ] {
-            cx.update(|_, cx| {
-                crate::preferences::Preferences::change(cx, |kept| kept.workspace_layout = preset)
-            });
-            cx.run_until_parked();
-            let bounds = cx
-                .debug_bounds("catalog-card")
-                .expect("the album card is rendered");
-            assert_eq!(bounds.size.width, expected);
-            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
-            assert!(
-                tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["aria"]["role"] == "ListItem" && node["aria"]["label"] == title
-                }),
-                "full title accessible in {preset:?}"
-            );
-        }
-        state.read_with(cx, |state, _| {
-            assert_eq!(state.route, Route::Home.raw_value())
-        });
-    }
-
-    #[gpui::test]
-    fn library_find_and_title_order_remap_cards_and_reset_on_scope_change(cx: &mut TestAppContext) {
+    fn library_find_resets_on_scope_change_and_the_order_is_kept(cx: &mut TestAppContext) {
         use goosic_gpui::state::Section;
         use goosic_gpui::web_host::protocol::{Engine, Event};
         use goosic_protocol::{AccountSummary, AccountsSnapshot};
@@ -2893,33 +3042,26 @@ mod tests {
             })
         };
         let set_title_order = |by_title: bool, cx: &mut VisualTestContext| {
-            let bounds = cx
-                .debug_bounds("library-order-picker")
-                .expect("Library sort control");
-            let fraction = if by_title { 0.75 } else { 0.25 };
-            cx.simulate_click(
-                gpui::point(
-                    bounds.origin.x + bounds.size.width * fraction,
-                    bounds.center().y,
-                ),
-                gpui::Modifiers::none(),
-            );
+            shell.update_in(cx, |shell, window, cx| {
+                shell.choose(Choice::LibraryByTitle(by_title), window, cx)
+            });
             cx.run_until_parked();
         };
         profile(111, cx);
         assert!(has("TextInput", "Find in Library", cx));
-        assert!(has("RadioButton", "Loaded titles A–Z", cx));
+        assert!(has("Button", "Sort: Library Order", cx));
         assert_eq!(position("Evening Water", cx), Some(2));
         set_title_order(true, cx);
         assert_eq!(position("Evening Water", cx), Some(1));
-        // A partial title view must not silently fetch more cards and move the item being read.
+        assert!(has("Button", "Sort: Title A–Z", cx));
+        // By title the first can be on the last page, so the rest is read without being asked for.
         state.update(cx, |s, cx| {
             s.next_cursor = Some("sort-only".into());
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(has("Button", "Load more items", cx));
-        assert!(!state.read_with(cx, |s, _| s.loading_more()));
+        assert!(has("Status", "Sorting your albums… 2 so far", cx));
+        assert!(!has("Button", "Load more items", cx));
         state.update(cx, |s, cx| {
             s.next_cursor = None;
             cx.notify();
@@ -2927,7 +3069,6 @@ mod tests {
         cx.run_until_parked();
         set_title_order(false, cx);
         assert_eq!(position("Evening Water", cx), Some(2));
-        set_title_order(true, cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.press(Shortcut::Find, window, cx)
         });
@@ -2960,26 +3101,18 @@ mod tests {
         cx.simulate_keystrokes("q u i e t");
         cx.run_until_parked();
         assert!(!has("ListItem", "Evening Water", cx));
-        profile(222, cx); // same route, different owner
-        assert_eq!(position("Evening Water", cx), Some(2));
-        // A queued click from the previous owner's picker cannot sort the new owner's Library.
-        shell.update_in(cx, |shell, window, cx| {
-            shell.choose(
-                Choice::LibraryOrder(Section::Albums, uuid::Uuid::from_u128(111), true),
-                window,
-                cx,
-            )
-        });
-        assert!(!shell.read_with(cx, |shell, _| shell.library_order.by_title()));
+        // The order is kept, for every section and every account on this device.
         set_title_order(true, cx);
+        profile(222, cx); // same route, different owner
+        assert_eq!(position("Evening Water", cx), Some(1));
         state.update(cx, |s, cx| {
             s.route = Place::Library(Section::Artists).key();
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!shell.read_with(cx, |shell, _| shell.library_order.by_title()));
         profile(222, cx);
-        set_title_order(true, cx);
+        assert_eq!(position("Evening Water", cx), Some(1));
+        cx.update(|_, cx| assert!(crate::preferences::Preferences::get(cx).library_by_title));
         assert!(has("ListItem", "Evening Water", cx));
         shell.read_with(cx, |shell, cx| {
             assert!(shell.library_find.read(cx).text().is_empty())
@@ -3067,23 +3200,17 @@ mod tests {
             shell.read_with(cx, |shell, cx| {
                 (
                     shell.library_find.read(cx).text().to_owned(),
-                    shell.library_order.by_title(),
                     shell.library_return.is_some(),
                 )
             })
         };
         let filter = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |shell, window, cx| {
-                shell.choose(
-                    Choice::LibraryOrder(Section::Albums, owner, true),
-                    window,
-                    cx,
-                );
                 shell.press(Shortcut::Find, window, cx);
             });
             cx.simulate_keystrokes("w a t e r");
             cx.run_until_parked();
-            assert_eq!(view(cx), ("water".into(), true, false));
+            assert_eq!(view(cx), ("water".into(), false));
         };
         let click_card = |cx: &mut VisualTestContext| {
             let at = cx
@@ -3093,7 +3220,7 @@ mod tests {
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
             assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), destination);
-            assert_eq!(view(cx), ("".into(), false, true));
+            assert_eq!(view(cx), ("".into(), true));
         };
         let back = |cx: &mut VisualTestContext| {
             shell.update_in(cx, |shell, window, cx| {
@@ -3106,7 +3233,7 @@ mod tests {
         click_card(cx);
         assert_eq!(state.read_with(cx, |s, _| s.route.clone()), section);
         back(cx);
-        assert_eq!(view(cx), ("water".into(), true, false));
+        assert_eq!(view(cx), ("water".into(), false));
 
         let arrived_at_album = |cx: &mut VisualTestContext| {
             // Simulate exactly the state navigation would produce on a successful card
@@ -3142,9 +3269,9 @@ mod tests {
         click_card(cx);
         arrived_at_album(cx);
         back(cx);
-        assert!(view(cx).2, "await matching Back completion");
+        assert!(view(cx).1, "await matching Back completion");
         arrived_at_library(true, cx);
-        assert_eq!(view(cx), ("water".into(), true, false));
+        assert_eq!(view(cx), ("water".into(), false));
         let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
         assert!(tree.contains("1 match") && tree.contains("Evening Water"));
         assert!(!tree.contains("Quiet Morning"));
@@ -3157,7 +3284,7 @@ mod tests {
         });
         cx.run_until_parked();
         arrived_at_library(false, cx);
-        assert_eq!(view(cx), ("".into(), false, false));
+        assert_eq!(view(cx), ("".into(), false));
 
         filter(cx);
         click_card(cx);
@@ -3168,10 +3295,10 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!view(cx).2);
+        assert!(!view(cx).1);
         back(cx);
         arrived_at_library(true, cx);
-        assert_eq!(view(cx), ("".into(), false, false));
+        assert_eq!(view(cx), ("".into(), false));
     }
 
     #[gpui::test]
@@ -3547,6 +3674,78 @@ mod tests {
     }
 
     #[gpui::test]
+    fn history_shares_a_taste_card_whose_pictures_swap(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Heard;
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+        let (shell, cx) = open(cx);
+        cx.run_until_parked();
+        if shell.read_with(cx, |shell, _| shell.dialog.is_some()) {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let owner = uuid::Uuid::from_u128(311).to_string();
+        let page = PageView::from_wire(&CatalogPage {
+            tracks: (0..9).map(|at| song(&format!("fixture{at:04}"))).collect(),
+            ..Default::default()
+        });
+        let songs = page.tracks.clone();
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some(owner.clone()),
+                accounts: vec![AccountSummary {
+                    id: owner.clone(),
+                    webkit_profile_id: owner.clone(),
+                    display_name: "Synthetic listener".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            s.stay_here();
+            s.route = Place::History.key();
+            s.page = Some(page);
+            s.next_cursor = None;
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = |name: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        press("share-taste", cx);
+        assert!(shell.read_with(cx, |shell, cx| {
+            let dialog = shell.dialog.as_ref().expect("the card opens");
+            matches!(dialog.read(cx).ask(), Ask::TasteCard(_))
+        }));
+        let picks = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                shell.dialog.as_ref().unwrap().read(cx).taste_picks(cx)
+            })
+        };
+        state.update(cx, |state, cx| {
+            state.library.taste = [Heard::Known(songs), Heard::Known(Vec::new())];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = picks(cx);
+        assert_eq!(before.len(), 6);
+        press("taste-swap-0", cx);
+        let after = picks(cx);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..], after[1..]);
+    }
+
+    #[gpui::test]
     fn public_album_and_artist_pin_actions_use_drawn_targets_and_confirmed_scope(
         cx: &mut TestAppContext,
     ) {
@@ -3621,6 +3820,36 @@ mod tests {
             state.read_with(cx, |s, _| s.sidebar_pin_scope().unwrap().profile),
             owner
         );
+
+        // Dragged from the page to the sidebar and out again. These are the first card, a row that
+        // is not a pin, the first pin, and the middle of the page.
+        let drag = |from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext| {
+            let at = |(x, y): (f32, f32)| gpui::point(px(x), px(y));
+            let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_down(at(from), left, none);
+            cx.simulate_mouse_move(at((from.0 - 8., from.1)), left, none);
+            cx.simulate_mouse_move(at(to), left, none);
+            cx.run_until_parked();
+            cx.simulate_mouse_up(at(to), left, none);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+                let keys = pins.list(owner).iter().map(|pin| pin.key.clone());
+                keys.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(drag((320., 260.), (100., 300.), cx), [album.clone()]);
+        let first = format!("pin-Album-{album_id}");
+        let first: &'static str = Box::leak(first.into_boxed_str());
+        let pin = cx.debug_bounds(first).expect("it is pinned").center();
+        let pin = (pin.x.into(), pin.y.into());
+        assert_eq!(
+            drag((500., 260.), pin, cx),
+            [artist.clone(), album.clone()],
+            "a new one takes the place it is dropped on"
+        );
+        assert_eq!(drag(pin, (700., 700.), cx), [album.clone()]);
+        assert!(drag(pin, (700., 700.), cx).is_empty());
 
         let ax = |cx: &mut VisualTestContext| {
             cx.update(|window, _| {
@@ -3789,18 +4018,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focused_full_player_is_idempotent_and_keeps_the_browsing_session(cx: &mut TestAppContext) {
+    fn the_full_player_opens_as_it_was_left_and_keeps_the_browsing_session(
+        cx: &mut TestAppContext,
+    ) {
         let (shell, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1280.), px(800.)));
         cx.simulate_accessibility_activation();
         let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
-        assert!(!shell.read_with(cx, |s, cx| {
-            quick_actions::Action::Focus(FullPlayerStart::Artwork).available(
-                s.state.read(cx),
-                s.player.read(cx),
-                cx,
-            )
-        }));
         state.update(cx, |s, cx| {
             s.enqueue(Track::from_catalog(&song("layout-fixture")).unwrap(), false);
             cx.notify();
@@ -3826,22 +4050,19 @@ mod tests {
             })
         };
 
-        // The general opening preference applies on entry, without touching the browsing pane.
-        cx.update(|_, cx| {
-            crate::preferences::Preferences::change(cx, |p| {
-                p.full_player_start = FullPlayerStart::Artwork
-            })
-        });
+        let toggle = |pane: Panel, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, _, cx| s.toggle_panel(pane, cx));
+            cx.run_until_parked();
+        };
+        // It opens with the words until it is left another way.
         shell.update_in(cx, |s, w, cx| s.enter_full(w, cx));
         assert!(shell.read_with(cx, |s, _| s.full_open));
+        assert!(pressed(cx, "full-lyrics"));
+        toggle(Panel::Lyrics, cx);
         assert!(!pressed(cx, "full-lyrics") && !pressed(cx, "full-queue"));
 
-        // Use the real Focus Artwork action and inspect the painted layout, not a
-        // model of its coordinates. The synthetic cover has the default square aspect.
-        cx.simulate_keystrokes("secondary-k");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("f o c u s space a r t w o r k enter");
-        cx.run_until_parked();
+        // The painted layout, not a model of its coordinates. The synthetic cover has the
+        // default square aspect.
         let mut pre_breakpoint = None;
         for (w, h) in [(552., 560.), (859., 1200.), (860., 1200.), (1280., 800.)] {
             cx.simulate_resize(gpui::size(px(w), px(h)));
@@ -3863,17 +4084,11 @@ mod tests {
             }
         }
 
-        // Both explicit activations select Lyrics. They do not close Full Player, toggle the
-        // pane back off, or overwrite the Artwork opening preference.
-        for _ in 0..2 {
-            cx.simulate_keystrokes("secondary-k");
-            cx.run_until_parked();
-            cx.simulate_keystrokes("f o c u s space l y r i c s enter");
-            assert!(pressed(cx, "full-lyrics"));
-            let cover = cx.debug_bounds("full-cover").expect("side-by-side cover");
-            let pane = cx.debug_bounds("full-listening-pane").expect("lyrics pane");
-            assert!(cover.right() < pane.left());
-        }
+        toggle(Panel::Lyrics, cx);
+        assert!(pressed(cx, "full-lyrics"));
+        let cover = cx.debug_bounds("full-cover").expect("side-by-side cover");
+        let pane = cx.debug_bounds("full-listening-pane").expect("lyrics pane");
+        assert!(cover.right() < pane.left());
         state.update(cx, |s, cx| {
             s.lyrics.words = goosic_gpui::state::Words::Missing;
             cx.notify();
@@ -3900,20 +4115,21 @@ mod tests {
             assert_eq!(s.panel, Some(Panel::UpNext));
             s.enter_full(w, cx);
         });
-        assert!(!pressed(cx, "full-lyrics"));
+        assert!(pressed(cx, "full-lyrics"));
 
-        // Default preserves a manually chosen pane on reopen (and never touches system fullscreen).
-        cx.update(|_, cx| {
-            crate::preferences::Preferences::change(cx, |p| {
-                p.full_player_start = FullPlayerStart::LastView
-            })
-        });
+        // A pane chosen by hand is there on reopening, and in the next session.
         shell.update_in(cx, |s, w, cx| {
             s.toggle_panel(Panel::UpNext, cx);
             s.leave_full(w, cx);
             s.enter_full(w, cx);
         });
         assert!(pressed(cx, "full-queue"));
+        cx.update(|_, cx| {
+            assert_eq!(
+                crate::preferences::Preferences::get(cx).full_player_pane,
+                crate::full_player::FullPane::UpNext
+            )
+        });
         shell.read_with(cx, |s, cx| {
             assert_eq!(s.state, state);
             assert_eq!(s.player, player);
@@ -4220,6 +4436,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_announcement_is_shown_once_and_never_over_something_else(cx: &mut TestAppContext) {
+        use goosic_shell_support::announcements::{Announcement, Audience, Board};
+
+        let (shell, cx) = open(cx);
+        pretend::TODAY.set(Some(Day {
+            year: 2027,
+            month: 3,
+            day: 1,
+        }));
+        let news = |id: &str| Announcement {
+            id: id.into(),
+            title: "Fixture news".into(),
+            message: "Words".into(),
+            link: None,
+            starts: None,
+            ends: "2027-03-31".into(),
+            audience: Audience::default(),
+        };
+        let publish = |cx: &mut VisualTestContext, sequence, id: &str| {
+            let board = Board {
+                sequence,
+                announcements: vec![news(id)],
+                switches: Vec::new(),
+            };
+            cx.update(|_, cx| crate::announcements::Notices::take(Some(board), cx));
+        };
+
+        let ask = Ask::Rename("PLfixture".into(), "Mix".into());
+        shell.update_in(cx, |shell, window, cx| shell.open_dialog(ask, window, cx));
+        publish(cx, 2, "first");
+        come_back(&shell, cx);
+        assert!(matches!(asked(&shell, cx), Some(Ask::Rename(..))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(matches!(asked(&shell, cx), Some(Ask::Announcement(..))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+
+        // An older file is not taken back.
+        publish(cx, 1, "older");
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+
+        // Turned off, nothing is shown.
+        cx.update(|_, cx| {
+            crate::preferences::Preferences::change(cx, |kept| kept.announcements = false)
+        });
+        publish(cx, 3, "second");
+        come_back(&shell, cx);
+        assert!(asked(&shell, cx).is_none());
+    }
+
+    #[gpui::test]
     fn christmas_is_wished_once_a_year_and_never_over_something_else(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
         let on = |year, month, day| pretend::TODAY.set(Some(Day { year, month, day }));
@@ -4516,8 +4787,7 @@ mod tests {
         assert_ne!(focused(cx), before);
         cx.simulate_accessibility_activation();
         let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(json.contains("Quick Actions"));
-        assert!(json.contains("Find an action"));
+        assert!(json.contains("Quick Search"));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.quick.is_none()));
@@ -4550,7 +4820,7 @@ mod tests {
             let focus = tree["gpui_focus"]
                 .as_str()
                 .expect("the palette field has focus");
-            assert_eq!(tree["nodes"][focus]["aria"]["label"], "Find an action");
+            assert_eq!(tree["nodes"][focus]["aria"]["label"], "Quick Search");
             assert!(
                 tree["active_descendant_focus"].is_null(),
                 "do not report a sibling as focused"
@@ -4704,10 +4974,7 @@ mod tests {
         assert_eq!(quick_action_status(cx), "Selected: Toggle Up Next");
         cx.simulate_keystrokes("z");
         cx.run_until_parked();
-        assert_eq!(quick_action_status(cx), "No available actions match.");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(quick_action_status(cx), "No available actions match.");
+        assert_eq!(quick_action_status(cx), "Selected: Search for “up nextz”");
         assert_eq!(
             state.read_with(cx, |s, _| (s.route.clone(), s.queue())),
             original
@@ -4745,12 +5012,64 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("n o n s e n s e enter");
         cx.run_until_parked();
-        assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        // What names no command is searched for.
+        shell.read_with(cx, |shell, cx| {
+            assert!(shell.quick.is_none());
+            assert_eq!(shell.panel, Some(Panel::UpNext));
+            assert_eq!(shell.state.read(cx).search_query(), "nonsense");
+        });
+    }
+
+    #[gpui::test]
+    fn quick_search_finds_songs_the_library_and_any_sleep_timer(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::OwnPlaylist;
+        let (shell, cx) = open(cx);
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let track = |id: &str| {
+            let page = CatalogPage {
+                tracks: vec![song(id)],
+                ..Default::default()
+            };
+            PageView::from_wire(&page).tracks.remove(0)
+        };
+        state.update(cx, |state, _| {
+            state.play_from_shelf(track("Older"));
+            state.play_from_shelf(track("Newer"));
+            state.take_orders();
+            state.library.playlists = vec![OwnPlaylist {
+                id: "PLslow".into(),
+                title: "Slow Harbour".into(),
+                subtitle: String::new(),
+                thumbnail: None,
+            }];
+        });
+        let type_in = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.simulate_accessibility_activation();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        // Empty, it leads with what was played last.
+        type_in("", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Newer");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(quick_action_status(cx), "Selected: Older");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.current_track().unwrap().title, "Older");
+        });
+        type_in("s l", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Slow Harbour");
         cx.simulate_keystrokes("escape");
-        assert_eq!(
-            shell.read_with(cx, |shell, _| shell.panel),
-            Some(Panel::UpNext)
-        );
+        type_in("s l e e p space 2 5", cx);
+        assert_eq!(quick_action_status(cx), "Selected: Sleep in 25 minutes");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, cx| {
+            shell.quick.is_none() && shell.player.read(cx).sleep_timer(cx).1
+        }));
     }
 
     #[gpui::test]
@@ -4824,7 +5143,8 @@ mod tests {
         assert!(action("Search music", true, cx));
         cx.simulate_keystrokes("f i n d");
         cx.run_until_parked();
-        assert!(action("Search music", true, cx));
+        assert!(action("Search for “find”", true, cx));
+        assert!(action("Search music", false, cx));
         assert!(!action("Find on this page", false, cx));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -4832,9 +5152,6 @@ mod tests {
         // A collection without a local field must not offer a shortcut that will do nothing.
         open_find(cx);
         assert!(!action("Find on this page", false, cx));
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(shell.read_with(cx, |s, _| s.quick.is_some()));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 

@@ -87,6 +87,13 @@ each load until the page is set up, and for an advertisement, a pause, silence a
 that has gone elsewhere or one that has said nothing for five seconds. The account's page is hidden
 while nothing is asked of it. WebKit looks at the window, which is never shown, on the Mac and Linux.
 
+When the first advertisement of a load begins on an account's page, `advertised` says what that page
+holds of its own session: `signedIn` and `premium`, each null where the page does not say. It exists
+because an account can hear advertisements it pays not to hear, and the library's page cannot tell
+whether the page that plays has lost the session. The shell writes it to the log beside what the
+library's page said, without a name or a title, and does nothing else: the advertisement plays on.
+A guest's page is never asked.
+
 `playback.present` says what the system's media controls show for a generation: `shown` is the
 title, artist, album, artwork address, state, position, duration and which of next, previous and
 seek are offered, or null for nothing. It exists because WebKit announces any page that plays and

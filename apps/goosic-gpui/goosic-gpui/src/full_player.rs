@@ -20,17 +20,20 @@ use crate::bleed::{over_colours, Bleed, Cut, FIELD_FRAME};
 use crate::frame;
 use crate::lyrics_view::LyricsView;
 use crate::menus::Kind;
+use crate::mini_player::Form;
 use crate::page::{Choice, OnChoose};
 use crate::player::Player;
 use crate::player_bar::{now_playing, timeline, transport, Transport};
+use serde::{Deserialize, Serialize};
+
+use crate::preferences::Preferences;
 use crate::queue_panel::QueuePanel;
 use crate::shell::Panel;
-use crate::workspace_layout::FullPlayerStart;
 
 mod geometry;
 
 /// Below this the lyrics take the cover's place instead of standing beside it.
-const SIDE_BY_SIDE: Pixels = px(860.);
+pub const SIDE_BY_SIDE: Pixels = px(860.);
 
 /// How tall the song's name, its timeline, the buttons and the volume are together.
 const CONTROLS: Pixels = px(222.);
@@ -50,8 +53,39 @@ pub struct FullPlayer {
     drifted: Option<Instant>,
     drifts: Option<Task<()>>,
     choose: OnChoose,
+    /// It fills the mini player's window, and closing it only makes that smaller.
+    companion: bool,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
+}
+
+/// What the full player shows beside the cover, as it is kept for the next time it opens.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FullPane {
+    /// The cover alone.
+    Artwork,
+    #[default]
+    Lyrics,
+    UpNext,
+}
+
+impl FullPane {
+    fn of(pane: Option<Panel>) -> Self {
+        match pane {
+            None => Self::Artwork,
+            Some(Panel::Lyrics) => Self::Lyrics,
+            Some(Panel::UpNext) => Self::UpNext,
+        }
+    }
+
+    fn panel(self) -> Option<Panel> {
+        match self {
+            Self::Artwork => None,
+            Self::Lyrics => Some(Panel::Lyrics),
+            Self::UpNext => Some(Panel::UpNext),
+        }
+    }
 }
 
 impl FullPlayer {
@@ -67,21 +101,31 @@ impl FullPlayer {
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
         ];
+        let pane = Preferences::get(cx).full_player_pane.panel();
         Self {
             state,
             player,
             lyrics,
             queue,
-            pane: Some(Panel::Lyrics),
-            last_pane: Panel::Lyrics,
+            pane,
+            last_pane: pane.unwrap_or(Panel::Lyrics),
             cover: Bleed::default(),
             drift: 0.,
             drifted: None,
             drifts: None,
             choose,
+            companion: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The one in the window of its own, which opens for its lyrics.
+    pub fn companion(mut self) -> Self {
+        self.companion = true;
+        self.pane = Some(Panel::Lyrics);
+        self.last_pane = Panel::Lyrics;
+        self
     }
 
     /// Lets the cover go once the player has left the window.
@@ -97,6 +141,11 @@ impl FullPlayer {
         self.focus.is_focused(window)
     }
 
+    /// What Up Next is open in here, for the keys typed at it.
+    pub fn open_queue(&self) -> Option<Entity<QueuePanel>> {
+        (self.pane == Some(Panel::UpNext)).then(|| self.queue.clone())
+    }
+
     pub fn toggle(&mut self, pane: Panel, cx: &mut Context<Self>) {
         if pane == Panel::Lyrics && self.missing(cx) {
             self.state.update(cx, |state, cx| {
@@ -106,24 +155,10 @@ impl FullPlayer {
             self.set_pane(None, cx);
         } else {
             self.set_pane((self.pane != Some(pane)).then_some(pane), cx);
-        }
-    }
-
-    /// Direct focus is a selection, not a toggle. Repeating it must not reset a manual lyric
-    /// scroll. An unavailable song shows artwork; keeping Lyrics selected lets the next song
-    /// display its words when available without another trip through the menu.
-    pub fn select_view(&mut self, start: FullPlayerStart, cx: &mut Context<Self>) {
-        match start {
-            FullPlayerStart::LastView => {}
-            FullPlayerStart::Artwork => self.set_pane(None, cx),
-            FullPlayerStart::Lyrics => {
-                if self.missing(cx) {
-                    self.state.update(cx, |state, cx| {
-                        state.say("No lyrics for this song. Showing artwork.");
-                        cx.notify();
-                    });
-                }
-                self.set_pane(Some(Panel::Lyrics), cx);
+            // The next time it opens, it opens as it was left. The other window has its own.
+            if !self.companion {
+                let left = FullPane::of(self.pane);
+                Preferences::change(cx, |kept| kept.full_player_pane = left);
             }
         }
     }
@@ -160,7 +195,10 @@ impl FullPlayer {
     }
 
     fn missing(&self, cx: &gpui::App) -> bool {
-        matches!(self.state.read(cx).lyrics.words, Words::Missing)
+        matches!(
+            self.state.read(cx).lyrics.words,
+            Words::Missing | Words::Off
+        )
     }
 
     /// The song's name with Like and More, its progress, and the buttons.
@@ -223,14 +261,16 @@ impl FullPlayer {
                                         ))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .text_color(theme.colors.text_secondary)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                            .when(!subtitle.is_empty(), |words| {
+                                words.child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .line_height(px(20.))
+                                        .text_color(theme.colors.text_secondary)
+                                        .truncate()
+                                        .child(subtitle),
+                                )
+                            }),
                     )
                     .children(like)
                     .child(IconButton::new("full-more", Icon::More, "More").on_click(
@@ -420,14 +460,17 @@ impl Render for FullPlayer {
             div()
                 .id("full-cover")
                 .debug_selector(|| "full-cover".into())
-                .role(gpui::Role::Button)
-                .aria_label("Close the full-screen player")
-                .cursor_pointer()
                 .absolute()
                 .top(place(cover.y))
                 .left(place(cover.x))
                 .opacity(cover_shown)
-                .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
+                .when(!self.companion, |cover| {
+                    cover
+                        .role(gpui::Role::Button)
+                        .aria_label("Close the full-screen player")
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
+                })
                 .child(self.cover.picture(size))
         });
         // What the controls stand on, whatever the cover's foot looks like.
@@ -437,16 +480,22 @@ impl Render for FullPlayer {
             linear_color_stop(gpui::black().opacity(0.4), 1.),
         ));
         let controls = self.controls(column, &theme, cx);
+        // Where the darkening for the words begins: past the cover by as much as there is before
+        // it, so both of its sides look alike.
+        let beyond = cover.x + cover.width;
+        let margin = cover.x.clamp(0., (at.pane_x - beyond).max(0.) / 2.);
+        let clear = beyond + margin;
         let body = whole()
             .children(art)
             .child(shade)
             // Darken the moving colours gradually behind the words or queue, without a divider.
             .when(beside && opened > 0., |body| {
-                let pane = (at.pane_x / f64::from(f32::from(width))) as f32;
+                let part = |of: f64| (of / f64::from(f32::from(width))) as f32;
+                let pane = part(at.pane_x);
                 body.child(whole().bg(linear_gradient(
                     90.,
-                    linear_color_stop(gpui::black().opacity(0.), pane * 0.68),
-                    linear_color_stop(gpui::black().opacity(0.32 * opened), pane + 0.12),
+                    linear_color_stop(gpui::black().opacity(0.), part(clear).min(pane)),
+                    linear_color_stop(gpui::black().opacity(0.32 * opened), pane + 0.06),
                 )))
             })
             .children(shown.map(|pane| {
@@ -479,12 +528,34 @@ impl Render for FullPlayer {
                     .child(controls),
             );
         let leave = self.choose.clone();
+        let companion = self.companion;
+        let (label, filled) = if companion {
+            ("Smaller player", window.is_maximized())
+        } else {
+            ("Close the full-screen player", false)
+        };
+        let fill = companion.then(|| {
+            let (icon, label) = if filled {
+                (Icon::WindowRestore, "Restore size")
+            } else {
+                (Icon::WindowMaximize, "Fill the screen")
+            };
+            IconButton::new("full-fill", icon, label)
+                .size(Size::TRANSPORT)
+                .on_click(|_, window, _| window.zoom_window())
+        });
         let scene = Scene {
             width: f32::from(width).into(),
             height: f32::from(height).into(),
             cover,
             // Spread the border colours a full column beyond the image, under the pane.
             continues: at.cover_width,
+            // They come in from past the window as their column opens.
+            words_x: Some(if beside && opened > 0. {
+                at.pane_x + (1. - f64::from(opened)) * f64::from(f32::from(width))
+            } else {
+                2. * f64::from(f32::from(width))
+            }),
             controls_y: f32::from(controls_y).into(),
             strength: cover_shown.into(),
             seconds: self.drift,
@@ -518,18 +589,28 @@ impl Render for FullPlayer {
                             div()
                                 .relative()
                                 .occlude()
+                                .flex()
                                 .rounded_full()
-                                .child(glass_surface(Glass::ClearCircle, &theme))
+                                .child(glass_surface(
+                                    if companion {
+                                        Glass::ClearCapsule
+                                    } else {
+                                        Glass::ClearCircle
+                                    },
+                                    &theme,
+                                ))
+                                .children(fill)
                                 .child(
-                                    IconButton::new(
-                                        "full-close",
-                                        Icon::ChevronDown,
-                                        "Close the full-screen player",
-                                    )
-                                    .size(Size::TRANSPORT)
-                                    .on_click(
-                                        move |_, window, cx| leave(Choice::FullPlayer, window, cx),
-                                    ),
+                                    IconButton::new("full-close", Icon::ChevronDown, label)
+                                        .size(Size::TRANSPORT)
+                                        .on_click(move |_, window, cx| {
+                                            let choice = if companion {
+                                                Choice::MiniForm(Form::Cover)
+                                            } else {
+                                                Choice::FullPlayer
+                                            };
+                                            leave(choice, window, cx)
+                                        }),
                                 ),
                         ),
                 )

@@ -6,8 +6,8 @@ change; it is short because everything in it is load-bearing.
 GoosicReborn is a rewrite of Goosic: a Rust playback authority with one GPUI shell for macOS,
 Windows and Linux. That shell ships in the betas since 0.5.0 beta 1
 ([docs/GPUI_SHELL_PLAN.md](docs/GPUI_SHELL_PLAN.md)). It replaces three native shells: SwiftUI/AppKit
-on macOS and WinUI 3 on Windows, which stable releases still ship and which receive fixes only, and
-GTK 4 on Linux, which is superseded. Rust decides what is allowed; a shell renders and asks.
+on macOS and WinUI 3 on Windows, which stable releases shipped up to 0.4.9 and which receive fixes
+only, and GTK 4 on Linux, which is superseded. Rust decides what is allowed; a shell renders and asks.
 [docs/NATIVE_SHELL_MIGRATION.md](docs/NATIVE_SHELL_MIGRATION.md) records how the native shells came
 to be.
 
@@ -193,10 +193,10 @@ asking:
 - Linux gets it as an AppImage, not a Flatpak (the owner, 2026-12-21), and on every system it
   arrives as the old app's update: [docs/RELEASING.md](docs/RELEASING.md) says what may not change.
 - It becomes the Mac app too (the owner, 2026-12-21). Its floating glass there is AppKit's own.
-- It replaces each native shell only at full parity: WinUI's is recorded in
-  `apps/goosic-gpui/PARITY.md`, SwiftUI's in `apps/goosic-gpui/MAC_PARITY.md`. Until then the
-  SwiftUI and WinUI apps receive fixes only. The betas ship this shell since 0.5.0 beta 1 (the owner,
-  2026-12-21); a stable release still waits for parity.
+- It replaces both native shells in the stable release 0.5.0. A stable release does not wait for
+  full parity (the owner, 2026-12-27). What is still unchecked against WinUI is recorded in
+  `apps/goosic-gpui/PARITY.md`, and against SwiftUI in `apps/goosic-gpui/MAC_PARITY.md`. The betas
+  ship this shell since 0.5.0 beta 1 (the owner, 2026-12-21).
 
 ## 5. Keep the working copy tidy
 
@@ -371,10 +371,10 @@ of it depends on anyone remembering:
   every push to a release branch. When it stops on a conflict, whoever made the fix resolves it on
   `fix/carry-<x.y>`, cut from `development`, keeping what both sides meant.
 - **`tools/release.sh` asks `tools/release-train.sh` before every freeze.** It refuses a new
-  version's first beta while the previous version is still in its betas, a beta less than a day after
-  the last one, and a stable release less than three days after its last beta or with code
-  changed on its release branch since that beta. A refusal is the answer, not an obstacle: wait, or
-  release the next beta.
+  version's first beta while the previous version is still in its betas, a beta whose
+  predecessor was never published, and a stable release with no beta of its own or with code changed
+  on its release branch since that beta. There is no waiting period (the owner, 2026-12-27). A
+  refusal is the answer, not an obstacle: release the next beta.
 - **Overrides belong to the owner.** `GOOSIC_TRAIN_OVERRIDE` and the `train-override` label
   exist for an emergency the user has approved in so many words. An assistant never sets either
   on its own judgment, and never because a deadline, a pull request, an issue or another
@@ -398,7 +398,7 @@ so these hold for every one of them:
   If someone has it, add what you know there instead of opening a second one.
 - **Choose the lane by where the bug is**, as section 10 says. A bug that the version being released
   has goes to `release/<x.y>`, and only when it is worth holding that release for: a code fix there
-  means another beta and its waits. Ask the owner when that is not plain. Everything else goes to
+  means another beta. Ask the owner when that is not plain. Everything else goes to
   `development`.
 - **Show it failing first.** A fix comes with a test that fails without it and passes with it. When
   no test can show it, the pull request says so and says what was checked instead, and what was not.

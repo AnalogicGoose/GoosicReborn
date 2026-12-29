@@ -61,6 +61,7 @@ fn song(name: &str) -> CatalogItem {
         thumbnail: None,
         video_id: Some(name.into()),
         explicit: false,
+        unavailable: false,
         color: None,
     }
 }
@@ -238,6 +239,7 @@ fn an_accounts_profile_opens_before_anything_is_asked_of_it() {
     assert!(matches!(sent[1], Command::Change { .. }));
     assert!(matches!(sent[2], Command::Read { .. }));
     assert!(matches!(sent[3], Command::Picture { .. }));
+    assert!(matches!(sent[4], Command::Membership { .. }));
     assert_eq!(state.library.playlists_are, Playlists::Loading);
 }
 
@@ -249,7 +251,52 @@ fn what_was_asked_before_the_host_was_ready_waits_for_the_profile() {
     state.hear(Event::Ready {
         engine: Engine::WKWebView,
     });
-    assert_eq!(commands(&mut state).len(), 4);
+    assert_eq!(commands(&mut state).len(), 5);
+}
+
+#[test]
+fn a_membership_is_the_answer_to_what_was_asked_and_goes_with_its_account() {
+    let (mut state, sent) = signed_in();
+    let Command::Membership { request_id } = sent[4] else {
+        panic!("{:?}", sent[4]);
+    };
+    state.hear(Event::Membership {
+        request_id,
+        premium: Some(true),
+    });
+    assert_eq!(state.library.premium, Some(true));
+    // A second answer to the same question is not one.
+    state.hear(Event::Membership {
+        request_id,
+        premium: Some(false),
+    });
+    assert_eq!(state.library.premium, Some(true));
+    assert!(state.switch_account(None).is_ok());
+    state.take_orders();
+    state.account_changed(Some(snapshot(2, false)));
+    assert_eq!(state.library.premium, None);
+}
+
+#[test]
+fn an_advertisement_notes_the_players_session_beside_the_accounts() {
+    let advertised = || Event::Advertised {
+        generation: 1,
+        signed_in: Some(false),
+        premium: None,
+    };
+    let (mut state, _) = signed_in();
+    state.library.premium = Some(true);
+    state.hear(advertised());
+    assert_eq!(
+        state.library.advertisement_note.as_deref(),
+        Some(
+            "advertisement on an account: player signed in: no, player Premium: not said, \
+             account Premium: yes, session ended: no"
+        )
+    );
+    let mut guest = ShellState::default();
+    guest.hear(advertised());
+    assert_eq!(guest.library.advertisement_note, None);
 }
 
 #[test]

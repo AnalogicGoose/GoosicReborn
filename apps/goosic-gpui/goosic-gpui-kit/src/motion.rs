@@ -15,7 +15,7 @@ use gpui::{
     MouseUpEvent, Pixels, Rgba, Window,
 };
 
-use crate::tokens::{Motion, Theme};
+use crate::tokens::{Motion, Theme, TAB_OPACITY};
 
 /// A value on its way to `to`, for motion that no single element holds. [`follow`] and the rest
 /// keep one for the element with their id.
@@ -147,6 +147,7 @@ pub fn appear_after(
 #[derive(IntoElement)]
 pub struct Arrive {
     id: ElementId,
+    motion: Motion,
     rise: Pixels,
     delay: Duration,
     fills: bool,
@@ -156,6 +157,7 @@ pub struct Arrive {
 pub fn arrive(id: impl Into<ElementId>, rise: Pixels, child: impl IntoElement) -> Arrive {
     Arrive {
         id: id.into(),
+        motion: Motion::PageArrival,
         rise,
         delay: Duration::ZERO,
         fills: false,
@@ -167,6 +169,12 @@ impl Arrive {
     /// As large as its parent, for a whole panel.
     pub fn fills(mut self) -> Self {
         self.fills = true;
+        self
+    }
+
+    /// Comes in as a picker's choice does rather than as a page.
+    pub fn as_tab(mut self) -> Self {
+        self.motion = Motion::TabContent;
         self
     }
 
@@ -185,11 +193,18 @@ pub fn arrival_delay(place: usize) -> Duration {
 impl RenderOnce for Arrive {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = (self.id, "arrival");
-        let at = appear_after(id, Motion::PageArrival, self.delay, window, cx);
+        let at = appear_after(id, self.motion, self.delay, window, cx);
+        // A picker's list takes another's place at once, so it starts part lit: from nothing the
+        // window would blink between the two.
+        let from = if self.motion == Motion::TabContent {
+            TAB_OPACITY
+        } else {
+            0.
+        };
         div()
             .relative()
             .top(self.rise * (1. - at))
-            .opacity(at)
+            .opacity(from + (1. - from) * at)
             .when(self.fills, |whole| whole.size_full())
             .child(self.child)
     }
@@ -369,7 +384,17 @@ impl Marker {
     }
 
     pub fn track(&self, id: impl Into<ElementId>, style: MarkerStyle) -> impl IntoElement {
-        let (place, id) = (self.0.clone(), id.into());
+        self.draw(id.into(), style, None)
+    }
+
+    /// As [`Marker::track`], but the fill travels in one piece, as the Mac's picker does: both
+    /// edges share one motion, so it only changes size as far as the entries differ.
+    pub fn slide(&self, id: impl Into<ElementId>, style: MarkerStyle) -> impl IntoElement {
+        self.draw(id.into(), style, Some(Motion::Segment))
+    }
+
+    fn draw(&self, id: ElementId, style: MarkerStyle, whole: Option<Motion>) -> impl IntoElement {
+        let place = self.0.clone();
         // Every entry has been placed by the time anything is painted.
         canvas(
             |_, _, _| {},
@@ -388,11 +413,11 @@ impl Marker {
                 for (edge, name) in ["left", "top", "right", "bottom"].into_iter().enumerate() {
                     // The far edges lead a move right or down, and the near ones a move back.
                     let leads = (edges[edge] > before[edge]) == (edge >= 2);
-                    let motion = if leads {
+                    let motion = whole.unwrap_or(if leads {
                         Motion::MarkerLeads
                     } else {
                         Motion::MarkerFollows
-                    };
+                    });
                     drawn[edge] = follow((id.clone(), name), edges[edge], motion, window, cx);
                 }
                 let [left, top, right, bottom] = drawn.map(px);

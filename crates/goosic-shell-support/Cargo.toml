@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ed25519-dalek = "2"
 goosic-protocol = { path = "../goosic-protocol" }
 serde.workspace = true
 serde_json.workspace = true

@@ -348,6 +348,9 @@ pub struct CatalogItem {
     pub video_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub explicit: bool,
+    /// YouTube Music lists the song but will not play it, and draws its row greyed out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unavailable: bool,
     /// The colour YouTube Music gives a category's button, as `#RRGGBB`. Only categories have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,

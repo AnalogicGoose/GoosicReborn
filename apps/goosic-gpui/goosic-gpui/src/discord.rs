@@ -232,6 +232,7 @@ mod disclosure_tests {
             album_id: None,
             duration: String::new(),
             explicit: false,
+            unavailable: false,
             is_video: false,
             thumbnail: None,
         };

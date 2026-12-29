@@ -1,7 +1,8 @@
 # Replacing the SwiftUI app on the Mac
 
 On 2026-12-21 the owner made this shell the Mac's next app. It ships in the betas since 0.5.0
-beta 1. The SwiftUI app stays the stable channel's until everything it does is here and has been seen to work, which is what this page tracks. The Windows
+beta 1, and in stable from 0.5.0, which the owner decided on 2026-12-27 does not wait for parity.
+This page tracks what the SwiftUI app does and whether it has been seen to work here. The Windows
 list is [`PARITY.md`](PARITY.md), and most screens are the same code, so only what the Mac asks
 for itself is listed here.
 
