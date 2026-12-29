@@ -105,6 +105,20 @@ impl GraphicsRenderer {
         self.renderer.forget_shown();
     }
 
+    /// Rebuilds the renderer when its device is lost. Returns whether it was lost, in which case
+    /// the scene at hand must not be drawn: its pictures went with the device, or the driver is
+    /// not back yet. The next frame has to be a forced one, which tries again if need be.
+    pub(crate) fn recover_if_lost(&mut self) -> bool {
+        if !self.renderer.device_lost() {
+            return false;
+        }
+        let window = self.window.clone();
+        if let Err(err) = self.renderer.recover(&window) {
+            log::warn!("GPU recovery failed, will retry on next frame: {err:#}");
+        }
+        true
+    }
+
     pub(crate) fn draw(
         &mut self,
         scene: &Scene,
@@ -116,10 +130,6 @@ impl GraphicsRenderer {
         if self.composition.is_none() && transparent != self.transparent {
             self.transparent = transparent;
             self.renderer.update_transparency(transparent);
-        }
-        if self.renderer.device_lost() {
-            let window = self.window.clone();
-            self.renderer.recover(&window)?;
         }
         self.renderer.draw(scene);
         self.commit()
