@@ -1309,6 +1309,8 @@ pub struct GlassParams {
     pub ambient_reflection: f32,
     pub interaction: f32,
     pub detail: f32,
+    /// What becomes of the colours beneath the glass: `spark_glass::Tone::uniforms`.
+    pub tone: [[f32; 4]; 3],
     /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
     pub button: bool,
     pub sidebar_page: Option<[f32; 3]>,

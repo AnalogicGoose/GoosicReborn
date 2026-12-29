@@ -2,8 +2,8 @@
 //!
 //! SparkGlass v0.2.0 (MIT, github.com/AnalogicGoose/SparkGlass) ships its material as GLSL ES
 //! 1.00 fragment shaders for a host-owned GL context. Its calibration lives in those shaders, so
-//! they are used as shipped (`src/spark_glass/*.frag`, identical to the v0.2.0 tag except for the
-//! `u_detail` uniform and its two uses in `glass.frag`, and the taps of `blur.frag`, all marked)
+//! they are used as shipped (`src/spark_glass/*.frag`: `glass.frag` follows SparkGlass's own, which
+//! has since moved to GLSL 4.50, and the taps of `blur.frag` are this fork's, marked)
 //! and restated here, at load time, as Vulkan-flavoured GLSL 4.50 that wgpu's GLSL front end accepts:
 //! loose uniforms become one std140 block, each `sampler2D` becomes a texture plus a shared
 //! sampler, and `texture2D` becomes an explicit-LOD sample so it is valid in non-uniform control
@@ -577,6 +577,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        tone,
         button: _,
         sidebar_page,
         opacity,
@@ -617,7 +618,8 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         page[2],
     ];
     let flags = [glass.order, dark_tint.into(), sidebar_page.is_some().into()];
-    measures.map(f32::to_bits).into_iter().chain(flags).collect()
+    let measures = measures.into_iter().chain(tone.into_iter().flatten());
+    measures.map(f32::to_bits).chain(flags).collect()
 }
 
 /// Every glass of one group goes through the blur together, so they must want the same one.
@@ -1155,6 +1157,9 @@ impl GlassRenderer {
             .set("u_ambient_reflection", &[params.ambient_reflection])
             .set("u_interaction", &[params.interaction])
             .set("u_detail", &[params.detail])
+            .set("u_control_tone", &params.tone[0])
+            .set("u_panel_tone", &params.tone[1])
+            .set("u_tone_ends", &params.tone[2])
             .set("u_opacity", &[params.opacity])
             .set("u_merge", &[0.0]);
         let bytes = uniforms.bytes;

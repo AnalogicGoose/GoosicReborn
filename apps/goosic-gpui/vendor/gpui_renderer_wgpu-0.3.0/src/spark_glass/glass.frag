@@ -52,9 +52,11 @@ uniform float u_ambient_reflection; // 0 = rim glow color is fixed, not sampled 
 // see glass.rs's interaction_energy()) is a no-op.
 uniform float u_interaction;
 
-// GOOSIC-SPIKE: scales the share of the softened backdrop kept under the frost, which is what
-// the clear half of macOS's Liquid Glass slider changes. 1 = SparkGlass's own share.
+// The share of the backdrop that shows through the frost with its detail.
 uniform float u_detail;
+uniform vec4 u_control_tone;
+uniform vec4 u_panel_tone;
+uniform vec4 u_tone_ends;
 uniform float u_opacity; // GOOSIC-SPIKE: a surface fades in and out as a whole
 
 // Phase 9.3 (docs/SparkGlass_ROADMAP.md): "Shared/Merged SDF" — blends
@@ -157,13 +159,8 @@ const vec2 LIGHT_HAIRLINE_FALLOFF = vec2(4.0, 15.8);
 const float RING_REACH = 2.4;
 
 // Share of the softened backdrop kept under the frost, fitted to native
-// captures: compact Regular controls keep about a quarter, large Regular
-// panels almost none, and Clear about a third at any size.
+// captures. The slider decides it (u_detail); a Regular panel keeps none.
 const float SOFT_TAP = 0.65;
-const float PILL_SOFT_LIGHT = 0.29;
-const float PILL_SOFT_DARK = 0.31;
-const float PANEL_SOFT_SHARE = 0.05;
-const float CLEAR_SOFT_SHARE = 0.37;
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -359,6 +356,14 @@ vec3 sample_soft(vec2 px, vec2 offset) {
 // Capa 1: "Fill + Shadow"
 // ---------------------------------------------------------------------------
 
+// How much of a panel a surface is, by its narrow side in points: none up to `from`, all at `full`.
+const float CONTROL_SIDE = 64.0;
+const vec2 DETAIL_SIDE = vec2(60.0, 104.0);
+float panel_share(float from, float full) {
+    float side = 0.5 * min(u_size.x, u_size.y) / calibration_scale();
+    return clamp((side - from) / max(full - from, 1.0), 0.0, 1.0);
+}
+
 // Sizes are compared at the calibration scale, like the compact factor in
 // layer_glass: 0 for a 640x498 panel, 1 for a 380x88 control.
 float compact_amount() {
@@ -384,6 +389,9 @@ float layer_ring(float sd, vec2 nr, vec3 backdrop) {
     float compact = compact_amount();
     float t = dot(backdrop, vec3(0.2126, 0.7152, 0.0722));
     float s = sd / calibration_scale();
+    // On a display of one pixel a point the lines are thinner than a pixel, which would break them
+    // up on a curve: they stay as wide as at 2x there and get fainter instead.
+    float thin = min(calibration_scale(), 1.0);
     vec2 regular = vec2(1.0 - u_tint_mode, u_tint_mode);
     vec3 ra = mix(RING_A_PANEL, RING_A_CONTROL, compact);
     vec3 rb = mix(RING_B_PANEL, RING_B_CONTROL, compact);
@@ -393,11 +401,11 @@ float layer_ring(float sd, vec2 nr, vec3 backdrop) {
     float falloff = mix(rf.x, dot(rf.yz, regular), reg_amt);
     float center = mix(RING_CENTER.x, RING_CENTER.y, compact);
     float half_width = mix(RING_HALF_WIDTH.x, RING_HALF_WIDTH.y, compact);
-    float tent = clamp(1.0 - abs(s - center) / half_width, 0.0, 1.0);
+    float tent = thin * clamp(1.0 - thin * abs(s - center) / half_width, 0.0, 1.0);
     float ring = tent * max(a + b * t, 0.0) * pow(abs(nr.x), falloff);
     float h_center = mix(LIGHT_HAIRLINE_CENTER.x, LIGHT_HAIRLINE_CENTER.y, compact);
     float h_half = mix(LIGHT_HAIRLINE_HALF_WIDTH.x, LIGHT_HAIRLINE_HALF_WIDTH.y, compact);
-    float h_tent = clamp(1.0 - abs(s - h_center) / h_half, 0.0, 1.0);
+    float h_tent = thin * clamp(1.0 - thin * abs(s - h_center) / h_half, 0.0, 1.0);
     float h_a = mix(LIGHT_HAIRLINE_A.x, LIGHT_HAIRLINE_A.y, compact);
     float h_b = mix(LIGHT_HAIRLINE_B.x, LIGHT_HAIRLINE_B.y, compact);
     float h_falloff = mix(LIGHT_HAIRLINE_FALLOFF.x, LIGHT_HAIRLINE_FALLOFF.y, compact);
@@ -436,29 +444,16 @@ vec3 encode_srgb(vec3 l) {
     return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, l));
 }
 
-// Tint curve fitted to native captures in P3-encoded values, with l the
-// Rec. 709 luma: T = a.x + a.y l + a.z l^2 + chroma (b.x + b.y l + b.z chroma).
-// The curve is linear in its coefficients, so blending coefficients is the
-// same as blending the tinted colours.
-const vec3 PILL_LIGHT_A = vec3(0.5215, 0.5010, -0.0347);
-const vec3 PILL_LIGHT_B = vec3(0.9392, -0.0873, -0.0684);
-const vec3 PILL_DARK_A = vec3(0.1229, 0.9813, -0.3908);
-const vec3 PILL_DARK_B = vec3(1.2043, -0.3270, 0.1021);
-const vec3 PANEL_LIGHT_A = vec3(0.5347, 0.5960, -0.1337);
-const vec3 PANEL_LIGHT_B = vec3(1.1526, -0.6327, -0.0273);
-const vec3 PANEL_DARK_A = vec3(0.1217, 0.9365, -0.5853);
-const vec3 PANEL_DARK_B = vec3(1.2761, -0.7750, 0.1101);
+// The tint curve, in P3-encoded values with l the Rec. 709 luma:
+// T = c0 + c1 l + c2 l^2 + chroma (c3 + c4 l). The host gives one for a control and one for a panel,
+// because Apple's change with the slider and the system's contrast (src/tone.rs). c0 to c3 are
+// u_control_tone and u_panel_tone; u_tone_ends holds both c4 and the size at which a panel's applies.
 // Regular glass also adapts to what it hides. busy is the luma gap between
 // the sharp and the frosted backdrop at the pixel; the tinted colour moves by
 // busy * (x + y * tinted), lighter in Light and darker in Dark.
+const float ADAPT_SHARE = 0.3;
 const vec2 CONTROL_ADAPT_LIGHT = vec2(0.0295, 0.0864);
 const vec2 CONTROL_ADAPT_DARK = vec2(-0.0709, -0.1500);
-const vec2 PANEL_ADAPT_LIGHT = vec2(0.1075, -0.0846);
-const vec2 PANEL_ADAPT_DARK = vec2(-0.0589, 0.0831);
-const vec3 CLEAR_TINT_A = vec3(0.1250, 0.9581, -0.0032);
-const vec3 CLEAR_TINT_B = vec3(1.0441, 0.0184, 0.0150);
-const vec3 IDENTITY_TINT_A = vec3(0.0, 1.0, 0.0);
-const vec3 IDENTITY_TINT_B = vec3(1.0, 0.0, 0.0);
 
 vec3 srgb_to_p3(vec3 c) {
     return encode_srgb(SRGB_TO_P3 * decode_srgb(c));
@@ -478,21 +473,13 @@ vec3 p3_to_srgb_ext(vec3 c) {
 
 // Returns the tinted colour still P3-encoded, so the rim light can be added
 // in the same space before the single conversion back to sRGB.
-vec3 layer_tint_p3(vec3 col, float compact) {
-    float clear_amt = clamp(u_tint / 0.15, 0.0, 1.0);
-    float reg_amt = regular_amount();
-
-    vec3 light_a = mix(PANEL_LIGHT_A, PILL_LIGHT_A, compact);
-    vec3 light_b = mix(PANEL_LIGHT_B, PILL_LIGHT_B, compact);
-    vec3 dark_a = mix(PANEL_DARK_A, PILL_DARK_A, compact);
-    vec3 dark_b = mix(PANEL_DARK_B, PILL_DARK_B, compact);
-    vec3 a = mix(mix(IDENTITY_TINT_A, CLEAR_TINT_A, clear_amt), mix(light_a, dark_a, u_tint_mode), reg_amt);
-    vec3 b = mix(mix(IDENTITY_TINT_B, CLEAR_TINT_B, clear_amt), mix(light_b, dark_b, u_tint_mode), reg_amt);
-
+vec3 layer_tint_p3(vec3 col) {
+    float panel = panel_share(CONTROL_SIDE, u_tone_ends.z);
+    vec4 tone = mix(u_control_tone, u_panel_tone, panel);
+    float vivid = mix(u_tone_ends.x, u_tone_ends.y, panel);
     vec3 p3 = srgb_to_p3(col);
     float l = dot(p3, LUMA_709);
-    vec3 chroma = p3 - l;
-    vec3 tinted = a.x + l * (a.y + a.z * l) + chroma * (b.x + b.y * l + b.z * chroma);
+    vec3 tinted = tone.x + l * (tone.y + tone.z * l) + (p3 - l) * (tone.w + vivid * l);
     return clamp(tinted, 0.0, 1.0);
 }
 
@@ -587,14 +574,13 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     // The frost alone loses the fine structure native glass keeps. Its share
     // of the softened backdrop grows as the surface shrinks; Clear keeps a
     // fixed share. Glass seen through glass stays diffuse.
-    float pill_share = mix(PILL_SOFT_LIGHT, PILL_SOFT_DARK, u_tint_mode);
-    float soft_share = mix(CLEAR_SOFT_SHARE, mix(PANEL_SOFT_SHARE, pill_share, compact), reg_amt) * (1.0 - stack_response);
-    soft_share = clamp(soft_share * u_detail, 0.0, 1.0); // GOOSIC-SPIKE
+    float panel_detail = panel_share(DETAIL_SIDE.x, DETAIL_SIDE.y);
+    float soft_share = clamp(u_detail * (1.0 - reg_amt * panel_detail), 0.0, 1.0) * (1.0 - stack_response);
     vec3 col = mix(soft, blurred, frost * (1.0 - soft_share));
 
     float local_busyness = clamp(length(soft - blurred) * 2.0, 0.0, 1.0) * u_adaptive_response;
 
-    vec3 tinted = layer_tint_p3(col, compact);
+    vec3 tinted = layer_tint_p3(col);
 
     // Rim light, added in P3 like the tint. The light angle rotates the
     // normal, so 0 degrees lights the top and bottom edges.
@@ -624,9 +610,9 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, vec2 n2) {
     float shade = body_shading(p, half_size, d, nr, ca, sa) * mix(1.0, BODY_DARK_SCALE, u_tint_mode);
     tinted *= 1.0 - reg_amt * compact * shade;
     float busy = abs(dot(soft - blurred, LUMA_709)) * (1.0 - stack_response);
-    busy *= min(u_detail, 1.0); // GOOSIC-SPIKE: detail that does not show cannot be adapted to.
-    vec2 adapt = mix(mix(PANEL_ADAPT_LIGHT, CONTROL_ADAPT_LIGHT, compact),
-        mix(PANEL_ADAPT_DARK, CONTROL_ADAPT_DARK, compact), u_tint_mode);
+    // Only detail that shows is adapted to: all along the slider in Light, up to its middle in Dark.
+    busy *= mix(pow(soft_share / ADAPT_SHARE, 0.65), min(soft_share / ADAPT_SHARE, 1.0), u_tint_mode);
+    vec2 adapt = mix(CONTROL_ADAPT_LIGHT, CONTROL_ADAPT_DARK, u_tint_mode);
     tinted = clamp(tinted + reg_amt * busy * (adapt.x + adapt.y * tinted), 0.0, 1.0);
 
     float strength = light_scale * (1.0 + 0.25 * local_busyness);
@@ -664,7 +650,7 @@ void main() {
 
     float shadow = layer_shadow(p, half_size, coverage);
 
-    float ring_reach = hard_coverage(sd_edge - RING_REACH * calibration_scale());
+    float ring_reach = hard_coverage(sd_edge - RING_REACH * max(calibration_scale(), 1.0));
     if (ring_reach <= 0.0) {
         if (shadow < 0.002) {
             discard;
