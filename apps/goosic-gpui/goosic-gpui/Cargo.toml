@@ -56,6 +56,11 @@ objc2-foundation = { version = "0.3", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api"] }
 
+# The desktop beneath the mini player's menu, live, for its glass (desktop.rs).
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+spark_glass = { workspace = true, features = ["desktop"] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
