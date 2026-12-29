@@ -183,6 +183,7 @@ impl Item {
             Item::Song(track) => {
                 let mut song = track_to_json(track);
                 song["isVideo"] = json!(track.is_video);
+                song["unavailable"] = json!(track.unavailable);
                 json!({ "song": song })
             }
             Item::Collection {
@@ -210,7 +211,9 @@ impl Item {
     fn from_json(value: &Value) -> Option<Item> {
         let item = if let Some(song) = value.get("song") {
             let mut track = track_from_json(song)?;
-            track.is_video = song.get("isVideo").and_then(Value::as_bool) == Some(true);
+            let is = |key: &str| song.get(key).and_then(Value::as_bool) == Some(true);
+            track.is_video = is("isVideo");
+            track.unavailable = is("unavailable");
             Item::Song(Box::new(track))
         } else {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -358,6 +361,17 @@ mod tests {
         assert_eq!(later, before);
         later.save(song.clone()).unwrap();
         assert_eq!((later.items().len(), &later.items()[0]), (3, &song));
+    }
+
+    #[test]
+    fn a_song_that_cannot_play_is_still_known_as_one_when_read_again() {
+        let Some(Item::Song(mut song)) = Item::from_link(SONG, "A song", "Someone") else {
+            unreachable!()
+        };
+        song.unavailable = true;
+        let mut later = ListenLater::default();
+        later.save(Item::Song(song)).unwrap();
+        assert_eq!(ListenLater::decode(&later.encode()), Some(later));
     }
 
     #[test]
