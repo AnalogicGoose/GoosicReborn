@@ -1159,6 +1159,17 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   Windows and Linux have the main window's Minimize and Close in the top trailing corner, so More
   and the capsule stand at the leading edge there, with Volume first in the capsule. A Linux
   desktop that frames the window itself keeps its own buttons.
+- **Mini player's More menu:** it has a window of its own, so it can reach past the mini player's
+  edge, and it is the only panel there: nothing outlines the space round it. Drawn glass bends what
+  is beneath it in the same window, so this menu has to be given the desktop. macOS 26 and later give
+  it AppKit's Liquid Glass. On Windows it is SparkGlass, as every other menu is, over a picture of
+  the screen taken as the menu opens. The picture stays in memory, is never written or sent, and is
+  let go of when the menu closes, so what moves beneath the menu stands still in its glass. Where
+  the picture cannot be had, and on older macOS and KDE Plasma on Wayland, the system blurs the
+  desktop under the same tint as the small card. In both the window is exactly the menu's size, with
+  the system's own corner and shadow. Other Linux desktops with a compositor cannot blur, so the
+  menu is nearly solid there. It is solid with Reduce transparency or Performance mode on. The mini
+  player shows no tooltips while its menu is open.
 - **Mini player, large artwork:** how the mini player first opens, and what it is between the
   card and the full player's shape; see "One player outside the main window". At rest the
   window is the cover alone, 320 by 320 until it is sized. Pointing at it melts the cover's foot out of focus under
@@ -1173,7 +1184,10 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   slider, the keyboard and the menu's Mute change the sound.
 - **Mini player, menu:** More and a right click open the menu in a window of its own, which may
   reach past the player's edges and stays on the screen. Escape, a press elsewhere, or leaving
-  Goosic closes it. Where a desktop gives it no such window it opens inside the player.
+  Goosic closes it. Where a desktop gives it no such window it opens inside the player. On Windows
+  its glass follows the desktop beneath it while it is open. The pictures stay in memory and go with
+  the menu. The menu stays in ordinary screenshots, but a recorder that uses Desktop Duplication
+  does not see it.
 - **Artwork behind the page:** the playing song's cover, blurred, under the page's own colour. In
   the dark that colour lies over it at 0.55, the Mac's value. In the light it is 0.78, because the
   Mac's text there is vibrant and this shell's is not, and grey text on a dark cover at 0.55 could

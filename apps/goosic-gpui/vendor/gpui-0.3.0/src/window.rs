@@ -4116,6 +4116,22 @@ impl Window {
                 .contains_key(&action.as_any().type_id())
     }
 
+    /// GOOSIC-SPIKE: asks the system where the pointer is and tells what is under it, as a move does.
+    /// Another window over this one takes the pointer's moves, so what was last under it here would
+    /// stay lit, and its tooltip would stay up, until the pointer came back.
+    pub fn find_pointer(&mut self, cx: &mut App) {
+        self.mouse_position = self.platform_window.mouse_position();
+        cx.propagate_event = true;
+        self.default_prevented = false;
+        let moved = MouseMoveEvent {
+            position: self.mouse_position,
+            pressed_button: None,
+            modifiers: self.modifiers,
+        };
+        self.dispatch_mouse_event(&moved, cx);
+        self.refresh();
+    }
+
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
         self.mouse_position
