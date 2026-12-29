@@ -1077,6 +1077,8 @@ table above reads:
   run up to the top edge, and a 52-point band there moves the window. The shell draws Minimize,
   Maximize and Close at the trailing corner on Windows, and on a Linux desktop that leaves the
   frame to the application, where it also draws the edges to resize by.
+  What scrolls under the band has faded out before it reaches the buttons there, whatever the page
+  stands on: its plain colour, the song's artwork, a photo, or an album's or artist's own colours.
 - **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
   drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
   button that scrolls with the page is a translucent fill with a hairline, whatever its width and

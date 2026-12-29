@@ -7,12 +7,13 @@ use std::time::Instant;
 
 use goosic_gpui_kit::{Motion, Theme};
 use gpui::{
-    div, img, prelude::*, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit, RenderImage,
+    div, img, prelude::*, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit, Pixels, RenderImage,
     Resource, Window,
 };
 
 use crate::artwork::sized_artwork_url;
 use crate::artwork_attempt::{Attempt, Request, Scope};
+use crate::veil::{veil, Sheet};
 
 /// How strongly the page's own colour lies over the picture, so text stays readable. Under dark
 /// text a dark cover needs more of it than the Mac's 0.55, whose text is vibrant.
@@ -189,6 +190,54 @@ impl Backdrop {
         }
     }
 
+    /// The same as [`Self::layer`], again over what has scrolled under the title bar. `page` is the
+    /// page's own colour, which shows through while a picture comes or goes.
+    pub fn veil(
+        &self,
+        scrolled: Pixels,
+        size: gpui::Size<Pixels>,
+        page: Hsla,
+        tint: Hsla,
+    ) -> Option<AnyElement> {
+        if self.attempt.failed() {
+            return None;
+        }
+        let shown = self.shown()?;
+        let flat = |colour: Hsla| move || div().size_full().bg(colour).into_any_element();
+        let picture = |image: &Arc<RenderImage>| {
+            let image = image.clone();
+            move || {
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+                    .into_any_element()
+            }
+        };
+        let (under, over) = (flat(page), flat(Hsla { a: 1., ..tint }));
+        let before = self.before.as_ref().map(picture);
+        let image = self.image.as_ref().map(picture);
+        let mut sheets: Vec<Sheet> = vec![(1., &under)];
+        if let Some(before) = &before {
+            sheets.push((shown, before));
+        }
+        if let Some(image) = &image {
+            let part = if before.is_some() { self.part } else { 1. };
+            sheets.push((shown * part, image));
+        }
+        sheets.push((shown * tint.a, &over));
+        veil(scrolled, size, &sheets)
+    }
+
+    /// From nothing, or to nothing, the tint comes and goes with the picture.
+    fn shown(&self) -> Option<f32> {
+        match (&self.before, &self.image) {
+            (None, None) => None,
+            (None, Some(_)) => Some(self.part),
+            (Some(_), None) => Some(1. - self.part),
+            (Some(_), Some(_)) => Some(1.),
+        }
+    }
+
     /// The picture over all of its parent, under `tint`.
     pub fn layer(&self, tint: Hsla) -> Option<AnyElement> {
         if self.attempt.failed() {
@@ -205,13 +254,7 @@ impl Backdrop {
                     .object_fit(ObjectFit::Fill),
             )
         };
-        // From nothing, or to nothing, the tint comes and goes with the picture.
-        let shown = match (&self.before, &self.image) {
-            (None, None) => return None,
-            (None, Some(_)) => self.part,
-            (Some(_), None) => 1. - self.part,
-            (Some(_), Some(_)) => 1.,
-        };
+        let shown = self.shown()?;
         Some(
             whole()
                 .opacity(shown)
