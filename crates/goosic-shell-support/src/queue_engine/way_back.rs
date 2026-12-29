@@ -23,6 +23,8 @@ pub struct WayBack {
     cleared_on_purpose: bool,
     /// How many plays the engine had asked for when the new queue took over.
     since: u64,
+    /// The same for a later choice that the queue has not answered yet.
+    again: Option<u64>,
 }
 
 impl WayBack {
@@ -39,9 +41,9 @@ impl WayBack {
         self.source_title.as_deref()
     }
 
-    /// The listener chose again while this was waiting, so the count starts over.
+    /// The listener is choosing again while this waits, so the count starts over if that plays.
     pub fn wait_from(&mut self, queue: &QueueEngine) {
-        self.since = queue.play_sequence;
+        self.again = Some(queue.play_sequence);
     }
 }
 
@@ -74,11 +76,16 @@ impl QueueEngine {
             station: self.station.clone(),
             cleared_on_purpose: self.cleared_on_purpose,
             since: self.play_sequence,
+            again: None,
         })
     }
 
     /// Whether `way` still waits: a new queue has started, and has not played for long.
-    pub fn way_back_waits(&self, way: &WayBack) -> bool {
+    /// Asked after every command, so a choice that was refused leaves the count as it was.
+    pub fn way_back_waits(&self, way: &mut WayBack) -> bool {
+        if let Some(again) = way.again.take().filter(|at| self.play_sequence > *at) {
+            way.since = again;
+        }
         let played = self.play_sequence.saturating_sub(way.since);
         (1..=WAY_BACK_SONGS).contains(&played)
     }
@@ -216,17 +223,38 @@ mod tests {
         let mut queue = QueueEngine::with_seed(3);
         queue.handle(radio("z"));
         let mut way = replace(&mut queue, album(false));
-        assert!(queue.way_back_waits(&way));
+        assert!(queue.way_back_waits(&mut way));
         queue.handle(Command::Next);
         queue.handle(Command::Next);
-        assert!(queue.way_back_waits(&way), "the third song");
+        assert!(queue.way_back_waits(&mut way), "the third song");
         way.wait_from(&queue);
         queue.handle(radio("y"));
-        assert!(queue.way_back_waits(&way), "another choice counts afresh");
+        assert!(
+            queue.way_back_waits(&mut way),
+            "another choice counts afresh"
+        );
         queue.handle(album(false));
         queue.handle(Command::Next);
         queue.handle(Command::Next);
-        assert!(!queue.way_back_waits(&way));
+        assert!(!queue.way_back_waits(&mut way));
+    }
+
+    #[test]
+    fn a_refused_choice_leaves_it_waiting_as_long_as_before() {
+        let mut queue = QueueEngine::with_seed(3);
+        queue.handle(radio("z"));
+        let mut way = replace(&mut queue, album(false));
+        queue.handle(Command::Next);
+        assert!(queue.way_back_waits(&mut way));
+        let mut gone = song("gone");
+        gone.unavailable = true;
+        way.wait_from(&queue);
+        queue.handle(Command::StartRadio { track: gone });
+        assert!(queue.way_back_waits(&mut way), "nothing replaced it");
+        queue.handle(Command::Next);
+        assert!(queue.way_back_waits(&mut way), "the third song");
+        queue.handle(Command::Next);
+        assert!(!queue.way_back_waits(&mut way), "the count went on");
     }
 
     #[test]
@@ -244,7 +272,7 @@ mod tests {
             source_key: Some("empty".into()),
             shuffle: None,
         };
-        let way = replace(&mut queue, refused);
-        assert!(!queue.way_back_waits(&way), "nothing took its place");
+        let mut way = replace(&mut queue, refused);
+        assert!(!queue.way_back_waits(&mut way), "nothing took its place");
     }
 }
