@@ -698,5 +698,14 @@ mod tests {
             choices.borrow().last(),
             Some(Choice::Menu(Kind::Song(track, From::Player), _, false)) if track.video_id == "song"
         ));
+        // Context handlers can open the same captured song again, without consuming
+        // the metadata handed to the first mouse event.
+        choices.borrow_mut().clear();
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::Song(track, From::Player), _, false)) if track.video_id == "song"
+        ));
     }
 }

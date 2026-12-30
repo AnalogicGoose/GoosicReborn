@@ -91,6 +91,8 @@ pub struct LibraryTools<'a> {
     pub field: &'a Entity<TextField>,
     pub query: &'a str,
     pub sorted: Option<Rc<[usize]>>,
+    /// Cached original positions for the current query and order, if either is active.
+    pub positions: Option<Rc<[usize]>>,
     /// The rest of the section is being read, so that all of it is sorted.
     pub sorting: bool,
 }
@@ -101,7 +103,8 @@ pub struct Showing<'a> {
     pub page: &'a PageView,
     /// The page's songs, and which of them are shown, as they are ordered and searched.
     pub tracks: &'a [Track],
-    pub rows: &'a [usize],
+    /// None means the tracks' natural order, not an empty result.
+    pub rows: Option<&'a [usize]>,
     /// Read-only map of the complete (or explicitly partial) album.
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
@@ -133,6 +136,10 @@ pub struct Showing<'a> {
 }
 
 impl Showing<'_> {
+    fn row_count(&self) -> usize {
+        self.rows.map_or(self.tracks.len(), <[usize]>::len)
+    }
+
     fn sounding(&self) -> bool {
         self.queued && self.current.is_some_and(|(_, sounding)| sounding)
     }
@@ -209,12 +216,12 @@ fn rows(
     key: &str,
     title: &str,
     showing: &Showing,
-    (tracks, order): (&[Track], &[usize]),
+    (tracks, order): (&[Track], Option<&[usize]>),
     station: bool,
     choose: &OnChoose,
     theme: &Theme,
 ) -> impl IntoElement {
-    let count = order.len();
+    let count = order.map_or(tracks.len(), <[usize]>::len);
     let entity = match showing.place {
         Place::Entity { entity, .. } => Some(entity),
         _ => None,
@@ -238,7 +245,8 @@ fn rows(
         .child(watch)
         .children(room(above))
         .children(built.map(|i| {
-            let (place, track) = (order[i], &tracks[order[i]]);
+            let place = order.map_or(i, |positions| positions[i]);
+            let track = &tracks[place];
             let song = Box::new(track.clone());
             let menu = if station {
                 Kind::Song(song, From::List)
@@ -515,8 +523,7 @@ fn found(
         .child(heading(format!("{key}-title"), &section.title, theme))
         .map(|list| match tracks {
             Some(tracks) => {
-                let order: Vec<_> = (0..tracks.len()).collect();
-                let songs = (&tracks[..], &order[..]);
+                let songs = (&tracks[..], None);
                 list.child(rows(
                     &key,
                     &section.title,
@@ -1000,7 +1007,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
     let (play, shuffle) = (choose.clone(), choose.clone());
     let queued = showing.queued;
     let sounding = showing.sounding();
-    let empty = showing.rows.is_empty();
+    let empty = showing.row_count() == 0;
     let actions = div()
         .flex()
         .flex_wrap()
@@ -1314,10 +1321,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
         let tools = showing.library_tools.as_ref();
         let query = tools.map_or("", |tools| tools.query.trim());
         let filtering = !query.is_empty();
-        let matches = goosic_shell_support::catalog::visible_library_cards(
-            tools.and_then(|tools| tools.sorted.as_deref()),
-            shelf.and_then(|s| s.matching_library_cards(query)),
-        );
+        let matches = tools.and_then(|tools| tools.positions.as_deref());
         let count = matches.as_ref().map_or_else(
             || shelf.map_or(0, |s| s.cards.len()),
             |positions| positions.len(),
@@ -1413,7 +1417,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     .child(label)
             }))
             .children(shelf.filter(|_| count > 0).map(|shelf| {
-                let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
+                let grid = grid("library", shelf, matches, showing, choose, theme);
                 // The four lists share the page, so what their cards keep is told apart here.
                 div()
                     .id(("library-list", *section as u64))
@@ -1498,7 +1502,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     .find
                     .map(|(field, order)| tools(field, order, choose)),
             )
-            .when(showing.rows.is_empty(), |list| {
+            .when(showing.row_count() == 0, |list| {
                 list.child(
                     div()
                         .py(Space::XL)
@@ -1792,7 +1796,7 @@ mod tests {
                 place: &place,
                 page: &page,
                 tracks: &page.tracks,
-                rows: &[],
+                rows: Some(&[]),
                 sight: &sight,
                 taste: None,
                 kept: Some(false),

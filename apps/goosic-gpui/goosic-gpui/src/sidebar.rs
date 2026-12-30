@@ -359,7 +359,7 @@ impl Who {
         self
     }
 
-    pub fn of(state: &ShellState) -> Who {
+    pub fn of(state: &ShellState, form: Form) -> Who {
         let account = state.account();
         let scope = pin_scope(state);
         // Only an account that is signed in, now, has a membership to speak of.
@@ -403,7 +403,9 @@ impl Who {
             pinned: Vec::new(),
             // Do not let private cached title/cover rows appear as ordinary shortcuts
             // while the profile or its owned-playlist snapshot is uncertain.
-            playlists: if scope.is_some()
+            // The rail draws pins, but never ordinary owned playlist rows.
+            playlists: if form != Form::Rail
+                && scope.is_some()
                 && state.library.playlists_are == goosic_gpui::state::Playlists::Known
             {
                 state
@@ -1018,16 +1020,19 @@ mod tests {
         use goosic_protocol::{AccountSummary, AccountsSnapshot};
 
         let mut state = ShellState::default();
-        assert_eq!(Who::of(&state).name.as_deref(), Some("Checking accounts…"));
+        assert_eq!(
+            Who::of(&state, Form::Docked).name.as_deref(),
+            Some("Checking accounts…")
+        );
         state.accounts_failed = true;
         assert_eq!(
-            Who::of(&state).name.as_deref(),
+            Who::of(&state, Form::Docked).name.as_deref(),
             Some("Accounts unavailable")
         );
 
         state.accounts = Some(AccountsSnapshot::default());
         state.accounts_failed = false;
-        let guest = Who::of(&state);
+        let guest = Who::of(&state, Form::Docked);
         assert!(guest.name.is_none());
         assert_eq!(guest.detail, "Browsing as a guest");
 
@@ -1043,24 +1048,24 @@ mod tests {
                 avatar_url: None,
             }],
         });
-        let account = Who::of(&state);
+        let account = Who::of(&state, Form::Docked);
         assert_eq!(account.name.as_deref(), Some("Example"));
         // Nothing is claimed until the account's page has said.
         assert_eq!((account.detail, account.premium), ("", false));
         state.library.premium = Some(true);
-        let premium = Who::of(&state);
+        let premium = Who::of(&state, Form::Docked);
         assert_eq!((premium.detail, premium.premium), ("Premium", true));
         state.library.premium = Some(false);
-        let free = Who::of(&state);
+        let free = Who::of(&state, Form::Docked);
         assert_eq!((free.detail, free.premium), ("Free account", false));
         state.library.premium = Some(true);
         state.session_expired = true;
-        let ended = Who::of(&state);
+        let ended = Who::of(&state, Form::Docked);
         assert_eq!((ended.detail, ended.premium), ("Session ended", false));
         state.session_expired = false;
 
         state.accounts_failed = true;
-        let cached = Who::of(&state);
+        let cached = Who::of(&state, Form::Docked);
         assert_eq!(cached.name.as_deref(), Some("Example"));
         assert_eq!(cached.detail, "Account status unavailable");
     }
@@ -1221,6 +1226,33 @@ mod tests {
     }
 
     #[test]
+    fn the_rail_skips_owned_rows_but_keeps_the_same_scoped_pins() {
+        let mut state = signed_fixture();
+        state.library.playlists[0].thumbnail = Some("synthetic-cover".into());
+        let pins = mixed_fixture(&state);
+
+        let docked = Who::of(&state, Form::Docked).with_pins(&state, &pins);
+        let overlay = Who::of(&state, Form::Overlay).with_pins(&state, &pins);
+        let rail = Who::of(&state, Form::Rail).with_pins(&state, &pins);
+
+        assert_eq!(docked.playlists.len(), 1);
+        assert_eq!(docked.playlists, overlay.playlists);
+        assert!(rail.playlists.is_empty());
+        assert_eq!(rail.pinned, docked.pinned);
+        assert_eq!(rail.pinned, overlay.pinned);
+        assert_eq!(rail.pinned.len(), 3);
+        assert_eq!(rail.pinned[1].1, "Live playlist");
+        assert_eq!(rail.pinned[1].2.as_deref(), Some("synthetic-cover"));
+        assert_eq!(rail.scope, docked.scope);
+
+        state.accounts_failed = true;
+        let blocked = Who::of(&state, Form::Rail).with_pins(&state, &pins);
+        assert!(blocked.scope.is_none());
+        assert!(blocked.playlists.is_empty());
+        assert!(blocked.pinned.is_empty());
+    }
+
+    #[test]
     fn typed_pins_keep_order_live_playlist_titles_and_confirmed_profile() {
         use goosic_gpui::state::Playlists;
         let mut state = signed_fixture();
@@ -1233,7 +1265,9 @@ mod tests {
         let artist = PinKey::artist(FIXTURE_ARTIST).unwrap();
         let playlist = PinKey::playlist("PL_a").unwrap();
         let missing = PinKey::playlist("PL_missing").unwrap();
-        let who = |state: &ShellState, pins: &SidebarPins| Who::of(state).with_pins(state, pins);
+        let who = |state: &ShellState, pins: &SidebarPins| {
+            Who::of(state, Form::Docked).with_pins(state, pins)
+        };
         let w = who(&state, &pins);
         assert_eq!(
             w.pinned,
@@ -1358,7 +1392,7 @@ mod tests {
                     entity: EntityReference::Album(FIXTURE_ALBUM.into()),
                     title: "A more recent name".into(),
                 }),
-                who: Who::of(state).with_pins(state, &self.pins),
+                who: Who::of(state, self.form).with_pins(state, &self.pins),
                 visibility,
                 scale: 1.,
                 on_open: Rc::new(move |destination, _, _| opened.borrow_mut().push(destination)),

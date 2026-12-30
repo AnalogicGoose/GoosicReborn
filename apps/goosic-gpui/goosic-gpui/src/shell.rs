@@ -59,7 +59,7 @@ pub enum Panel {
 }
 
 /// What the page shows of the player. The rest moves with every sample and is the bar's to follow.
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 struct Playing {
     song: Option<(String, Option<String>)>,
     artwork_request: u64,
@@ -69,13 +69,48 @@ struct Playing {
 
 impl Playing {
     fn of(player: &Player) -> Self {
-        let song = player.song.as_ref();
-        Self {
-            song: song.map(|song| (song.video_id.clone(), song.thumbnail.clone())),
-            artwork_request: player.artwork_request(),
-            playing: player.is_playing(),
-            can_toggle: player.can_toggle(),
+        let mut playing = Self::default();
+        playing.refresh(player);
+        playing
+    }
+
+    fn refresh(&mut self, player: &Player) -> bool {
+        self.update(
+            player
+                .song
+                .as_ref()
+                .map(|song| (song.video_id.as_str(), song.thumbnail.as_deref())),
+            player.artwork_request(),
+            player.is_playing(),
+            player.can_toggle(),
+        )
+    }
+
+    /// Compare borrowed metadata before taking ownership. A progress sample normally
+    /// leaves all four page inputs unchanged, and scalar changes need no song copy.
+    fn update(
+        &mut self,
+        song: Option<(&str, Option<&str>)>,
+        artwork_request: u64,
+        playing: bool,
+        can_toggle: bool,
+    ) -> bool {
+        let song_changed = self
+            .song
+            .as_ref()
+            .map(|(id, picture)| (id.as_str(), picture.as_deref()))
+            != song;
+        if song_changed {
+            self.song = song.map(|(id, picture)| (id.to_owned(), picture.map(str::to_owned)));
         }
+        let changed = song_changed
+            || self.artwork_request != artwork_request
+            || self.playing != playing
+            || self.can_toggle != can_toggle;
+        self.artwork_request = artwork_request;
+        self.playing = playing;
+        self.can_toggle = can_toggle;
+        changed
     }
 }
 
@@ -127,6 +162,7 @@ pub struct Shell {
     /// Memory only, scoped to one verified account and Library tab.
     library_find: Entity<TextField>,
     library_order: crate::library_order::LibraryOrder,
+    library_matches: crate::library_order::LibraryMatches,
     library_return: Option<crate::library_return::LibraryReturn<(uuid::Uuid, u64)>>,
     library_find_scope: Option<(goosic_gpui::state::Section, uuid::Uuid)>,
     /// What the theme was last made from: the system's own appearance and the settings.
@@ -287,12 +323,11 @@ impl Shell {
                 shell.sort_library(by_title, cx);
             }),
             cx.observe(&player, |shell, player, cx| {
-                let playing = Playing::of(player.read(cx));
+                let changed = shell.playing.refresh(player.read(cx));
                 // Debug mode's line in Settings is about the samples themselves.
                 let counted = crate::preferences::Preferences::get(cx).debug_mode
                     && shell.at(cx) == Route::Settings.raw_value();
-                if shell.playing != playing || counted {
-                    shell.playing = playing;
+                if changed || counted {
                     cx.notify();
                 }
             }),
@@ -410,6 +445,7 @@ impl Shell {
             library_order: crate::library_order::LibraryOrder::new(
                 crate::preferences::Preferences::get(cx).library_by_title,
             ),
+            library_matches: Default::default(),
             library_return: None,
             system_dark,
             themed_by,
@@ -648,6 +684,11 @@ impl Shell {
         }
         let state = self.state.read(cx);
         let library_scope = Self::library_scope(state);
+        if self.library_matches.context(library_scope.and_then(|(section, _)| {
+            state.sidebar_pin_scope().map(|owner| (section, owner))
+        })) {
+            self.library_order.clear();
+        }
         let return_outcome = self
             .library_return
             .as_ref()
@@ -1848,7 +1889,7 @@ impl Shell {
         let columns = self.columns(art_stand, &page_theme);
 
         self.sight.show(&key, window.viewport_size().height);
-        let (tracks, rows) = state.listed_rows();
+        let (tracks, rows) = state.listed_view();
         let entity = match &place {
             Some(Place::Entity { entity, .. }) if state.signed_in() => Some(entity),
             _ => None,
@@ -1872,22 +1913,36 @@ impl Shell {
             .song
             .as_ref()
             .map(|song| (song.video_id.as_str(), player.is_playing()));
-        let library_tools = self
+        let library_scope = self
             .library_find_scope
-            .filter(|_| self.can_find_library(cx))
-            .map(|_| {
-                let cards = state
-                    .page
-                    .as_ref()
-                    .and_then(|page| page.shelves.first())
-                    .map_or(&[][..], |shelf| shelf.cards.as_slice());
-                page::LibraryTools {
-                    field: &self.library_find,
-                    query: self.library_find.read(cx).text(),
-                    sorting: state.next_cursor.is_some() && !state.more_failed(),
-                    sorted: self.library_order.positions(cards, |c| c.title.as_str()),
-                }
-            });
+            .filter(|_| self.can_find_library(cx));
+        let verified_scope = library_scope.and_then(|(section, _)| {
+            state.sidebar_pin_scope().map(|owner| (section, owner))
+        });
+        let retain_order = verified_scope.is_some();
+        if self.library_matches.context(verified_scope) {
+            self.library_order.clear();
+        }
+        let library_tools = library_scope.map(|_| {
+            let shelf = state.page.as_ref().and_then(|page| page.shelves.first());
+            let cards = shelf.map_or(&[][..], |shelf| shelf.cards.as_slice());
+            let query = self.library_find.read(cx).text();
+            let sorted = self.library_order.scoped_positions(
+                cards,
+                |c| c.title.as_str(),
+                retain_order,
+            );
+            let positions = self
+                .library_matches
+                .positions(shelf, query.trim(), sorted.as_ref());
+            page::LibraryTools {
+                field: &self.library_find,
+                query,
+                sorting: state.next_cursor.is_some() && !state.more_failed(),
+                sorted,
+                positions,
+            }
+        });
         let showing = place
             .as_ref()
             .zip(state.page.as_ref())
@@ -1895,7 +1950,7 @@ impl Shell {
                 place,
                 page,
                 tracks: &tracks,
-                rows: &rows,
+                rows: rows.as_deref(),
                 sight: &self.sight,
                 taste: crate::dialog::taste_card::scope(state)
                     .filter(|_| state.signed_in() && place.is_liked_music() && !page.is_empty()),
@@ -1909,7 +1964,7 @@ impl Shell {
                 } else {
                     None
                 },
-                count: state.song_count(),
+                count: state.listed_song_count(&tracks),
                 has_more: page.truncated || state.next_cursor.is_some(),
                 current,
                 queued: state.page_is_queued() && player.can_toggle(),
@@ -2602,7 +2657,7 @@ impl Shell {
                         width: Size::SIDEBAR_WIDTH,
                         current: place.clone(),
                         visibility: crate::preferences::Preferences::get(cx).hidden_sidebar_items,
-                        who: Who::of(self.state.read(cx)).with_pins(
+                        who: Who::of(self.state.read(cx), form).with_pins(
                             self.state.read(cx),
                             &crate::preferences::Preferences::get(cx).sidebar_playlist_pins,
                         ),
@@ -3005,6 +3060,38 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn page_player_projection_keeps_unchanged_song_storage_and_exact_change_detection() {
+        let mut shown = Playing::default();
+        assert!(!shown.update(None, 0, false, false));
+        let track = Some(("fixture", Some("synthetic-artwork")));
+        assert!(shown.update(track, 1, false, true));
+        let pointers = |shown: &Playing| {
+            let (id, picture) = shown.song.as_ref().unwrap();
+            (id.as_ptr(), picture.as_ref().unwrap().as_ptr())
+        };
+        let original = pointers(&shown);
+        assert!(!shown.update(track, 1, false, true));
+        assert_eq!(pointers(&shown), original);
+        assert!(shown.update(track, 2, false, true)); // fresh artwork request
+        assert!(shown.update(track, 2, true, true)); // playing state
+        assert!(shown.update(track, 2, true, false)); // transport availability
+        assert_eq!(
+            pointers(&shown),
+            original,
+            "scalar changes reuse owned song fields"
+        );
+        assert!(!shown.update(track, 2, true, false));
+
+        let new_picture = Some(("fixture", Some("replacement-artwork")));
+        assert!(shown.update(new_picture, 2, true, false));
+        assert!(!shown.update(new_picture, 2, true, false));
+        assert!(shown.update(Some(("replacement-song", None)), 2, true, false));
+        assert_eq!(shown.song.as_ref().unwrap().0, "replacement-song");
+        assert!(shown.update(None, 2, false, false));
+        assert!(!shown.update(None, 2, false, false));
     }
 
     /// The window on an album of two songs, with no service or web host behind it.
@@ -3449,7 +3536,9 @@ mod tests {
         assert!(!has("ListItem", "Evening Water", cx));
         // The order is kept, for every section and every account on this device.
         set_title_order(true, cx);
+        assert!(shell.read_with(cx, |shell, _| shell.library_matches.cached()));
         profile(222, cx); // same route, different owner
+        assert!(!shell.read_with(cx, |shell, _| shell.library_matches.cached()));
         assert_eq!(position("Evening Water", cx), Some(1));
         state.update(cx, |s, cx| {
             s.route = Place::Library(Section::Artists).key();
@@ -3480,6 +3569,7 @@ mod tests {
         }
         .key();
         assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), expected);
+        assert!(!shell.read_with(cx, |shell, _| shell.library_matches.cached()));
     }
 
     #[gpui::test]

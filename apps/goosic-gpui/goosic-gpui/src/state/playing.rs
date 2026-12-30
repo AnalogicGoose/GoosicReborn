@@ -45,6 +45,19 @@ impl ShellState {
         self.queue.controls()
     }
 
+    /// Borrow live occurrence identities for UI actions and Find, without making a display snapshot.
+    pub fn queue_entries(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.queue.entry_ids()
+    }
+
+    pub fn queue_revision(&self) -> u64 {
+        self.queue.revision()
+    }
+
+    pub fn queue_current_entry(&self) -> Option<u64> {
+        self.queue.current_entry_id()
+    }
+
     /// A virtualized row can borrow its track by occurrence without copying the play order.
     pub fn queue_row(&self, index: usize) -> Option<(u64, &Track, usize)> {
         let id = self.queue.entry_id_at(index)?;
