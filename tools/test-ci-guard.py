@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the actual CI guard shell steps against disposable git trees, offline."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -138,6 +139,31 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.guard("version", BEFORE=self.base)["only"], "false")
         self.git("tag", "ci-passed/" + tree, self.base)
         self.assertEqual(self.guard("version", BEFORE=self.base)["only"], "true")
+
+    def local(self, event="pull_request", target="development"):
+        common = {"GITHUB_EVENT_NAME": event, "TARGET": target}
+        scope = self.guard("scope", **common)["gpui-development"]
+        out = self.guard("local", GPUI_DEVELOPMENT=scope, **common)
+        return out["macos"], out["windows"], json.loads(out["runners"])
+
+    def test_local_stamps_leave_out_only_their_own_system_and_tree(self):
+        everywhere = ("false", "false", ["ubuntu-latest", "macos-latest", "windows-latest"])
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        self.assertEqual(self.local(), everywhere)
+        self.git("tag", "ci-local-gpui-macos/" + tree)
+        self.assertEqual(self.local(), ("true", "false", ["ubuntu-latest", "windows-latest"]))
+        # A check without the native shell never counts where that shell is still built.
+        self.assertEqual(self.local(target="main"), everywhere)
+        self.git("tag", "ci-local-macos/" + tree)
+        self.git("tag", "ci-local-windows/" + tree)
+        for target in ("development", "main", "release/0.5"):
+            self.assertEqual(self.local(target=target), ("true", "true", ["ubuntu-latest"]))
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(self.local(event, "main"), everywhere)
+        # It is not a full passport: Linux still has to pass on GitHub.
+        self.assertEqual(self.policy()[2], "false")
+        self.changed("crates/goosic-protocol/src/test.rs")
+        self.assertEqual(self.local(), everywhere)
 
 
 if __name__ == "__main__":

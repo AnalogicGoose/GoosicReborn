@@ -6,6 +6,18 @@ use std::{
 };
 use uuid::Uuid;
 
+/// The system's folder for an app's local data, which holds every profile store. A debug build
+/// takes another from `GOOSIC_TEST_DATA_DIR`, so tests that start the host leave alone the
+/// sign-ins of whoever runs them; Windows offers no variable of its own for that. A release build
+/// never looks at it.
+pub fn base() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("GOOSIC_TEST_DATA_DIR") {
+        return Some(folder.into());
+    }
+    dirs::data_local_dir()
+}
+
 #[cfg(any(windows, target_os = "freebsd", test))]
 pub fn exists(base: &Path, id: Uuid) -> bool {
     root(base).is_ok_and(|root| fs::symlink_metadata(root.join(id.to_string())).is_ok())

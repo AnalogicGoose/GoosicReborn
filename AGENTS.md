@@ -38,6 +38,7 @@ make build-swift     # build the native macOS shell
 make run-swift       # build the service and launch the shell against it
 make test-rust-live  # opt-in; hits music.youtube.com. Do not run it in a normal check.
 cargo test --manifest-path apps/goosic-gpui/Cargo.toml --workspace  # the GPUI shell; not in make test
+sh tools/local-check.sh  # this Mac's or Windows PC's share of CI, so GitHub skips it; before pushing
 make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
 ```
@@ -50,8 +51,10 @@ requests and integration pushes. When selected, the Rust suite runs on all three
 systems, the Windows suite tests the presentation rules and builds WinUI, and the GPUI workspace
 is built and tested on all three. `make test` does not reach that workspace, so run its own tests
 when you change it or a crate it links. Source behind a
-platform-specific `#if` needs a build on that platform. See [docs/BRANCHING.md](docs/BRANCHING.md)
-for CI and the README's Prerequisites for the Linux formatting and lint packages.
+platform-specific `#if` needs a build on that platform. When you work on the owner's Mac
+or Windows PC, run `tools/local-check.sh` before you push: GitHub then has only Linux left to do.
+Never run it on a fork's commits, and never register a self-hosted runner. See
+[docs/BRANCHING.md](docs/BRANCHING.md) for CI and the README's Prerequisites for the Linux formatting and lint packages.
 
 ## 3. Invariants that are not yours to change
 

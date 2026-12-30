@@ -38,7 +38,7 @@ impl Profile {
         if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
             return None;
         }
-        let base = dirs::data_local_dir()?;
+        let base = crate::storage::base()?;
         let theirs =
             crate::former::shared(&base, id).filter(|_| !crate::storage::exists(&base, id));
         let (path, named) = match theirs {
@@ -54,7 +54,7 @@ impl Profile {
 
     #[cfg(target_os = "linux")]
     pub fn open(id: Uuid) -> Option<Self> {
-        let base = dirs::data_local_dir()?;
+        let base = crate::storage::base()?;
         let path = if id == goosic_shell_support::bridge::GUEST_PROFILE_ID {
             crate::storage::directory(&base, id).ok()?
         } else {
@@ -78,7 +78,7 @@ impl Profile {
 
     #[cfg(target_os = "freebsd")]
     pub fn open(id: Uuid) -> Option<Self> {
-        let base = dirs::data_local_dir()?;
+        let base = crate::storage::base()?;
         let new = !crate::storage::exists(&base, id);
         let path = crate::storage::directory(&base, id).ok()?;
         if new && id != goosic_shell_support::bridge::GUEST_PROFILE_ID {
@@ -168,7 +168,7 @@ pub fn erase(id: Uuid, done: impl FnOnce(bool) + Send + 'static) {
 #[cfg(not(target_os = "macos"))]
 pub fn erase(id: Uuid, done: impl FnOnce(bool) + Send + 'static) {
     std::thread::spawn(move || {
-        let base = dirs::data_local_dir();
+        let base = crate::storage::base();
         let erased = base.is_some_and(|base| {
             (0..20).any(|attempt| {
                 if attempt > 0 {

@@ -39,6 +39,9 @@ jobs:
             known-good: ${{ steps.tree.outputs.known-good == 'true' || steps.version.outputs.only == 'true' }}
             version-only: ${{ steps.version.outputs.only }}
             tree: ${{ steps.tree.outputs.tree }}
+            macos-local: ${{ steps.local.outputs.macos }}
+            windows-local: ${{ steps.local.outputs.windows }}
+            runners: ${{ steps.local.outputs.runners }}
             rust: ${{ steps.paths.outputs.rust }}
             swift: ${{ steps.paths.outputs.swift }}
             linux: ${{ steps.paths.outputs.linux }}
@@ -97,6 +100,36 @@ jobs:
                         echo "known-good=false" >> "$GITHUB_OUTPUT"
                         echo "Tree $TREE is new."
                     fi
+
+            # tools/local-check.sh runs one system's checks on the owner's own computer and stamps
+            # the exact tree. Only someone who can push here can make that tag, as with the
+            # passports above. Without it, GitHub's runners do the work, so a computer that is off
+            # costs nothing but time.
+            -   name: Look for systems already checked on the owner's computers
+                id: local
+                env:
+                    GPUI_DEVELOPMENT: ${{ steps.scope.outputs.gpui-development }}
+                run: |
+                    TREE=$(git rev-parse HEAD^{tree})
+                    RUNNERS='"ubuntu-latest"'
+                    for SYSTEM in macos windows; do
+                        LOCAL=false
+                        if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = push ]; then
+                            if git ls-remote --exit-code --tags origin "refs/tags/ci-local-$SYSTEM/$TREE" >/dev/null 2>&1; then
+                                LOCAL=true
+                            elif [ "$GPUI_DEVELOPMENT" = true ] \
+                                && git ls-remote --exit-code --tags origin "refs/tags/ci-local-gpui-$SYSTEM/$TREE" >/dev/null 2>&1; then
+                                LOCAL=true
+                            fi
+                        fi
+                        if [ "$LOCAL" = true ]; then
+                            echo "$SYSTEM already passed on the owner's computer."
+                        else
+                            RUNNERS="$RUNNERS,\"$SYSTEM-latest\""
+                        fi
+                        echo "$SYSTEM=$LOCAL" >> "$GITHUB_OUTPUT"
+                    done
+                    echo "runners=[$RUNNERS]" >> "$GITHUB_OUTPUT"
 
             # Documentation cannot break a build. The Rust crates feed the Rust workspace, the
             # GTK shell, which links two of them and runs the service, the GPUI shell, which
@@ -252,7 +285,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [ubuntu-latest, macos-latest, windows-latest]
+                os: ${{ fromJSON(needs.guard.outputs.runners) }}
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
@@ -377,7 +410,7 @@ jobs:
     shell-macos:
         name: Shell (macOS, AppKit)
         needs: guard
-        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.swift == 'true'
+        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.swift == 'true' && needs.guard.outputs.macos-local != 'true'
         runs-on: macos-latest
         steps:
             -   uses: actions/checkout@v7
@@ -414,7 +447,7 @@ jobs:
     shell-windows:
         name: Shell (Windows, WinUI)
         needs: guard
-        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.windows == 'true'
+        if: needs.guard.outputs.known-good == 'false' && needs.guard.outputs.windows == 'true' && needs.guard.outputs.windows-local != 'true'
         runs-on: windows-latest
         steps:
             -   uses: actions/checkout@v7
@@ -445,7 +478,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [ubuntu-latest, macos-latest, windows-latest]
+                os: ${{ fromJSON(needs.guard.outputs.runners) }}
         steps:
             -   uses: actions/checkout@v7
 
@@ -537,6 +570,8 @@ jobs:
                     CI_GUARD_WINDOWS: ${{ needs.guard.outputs.windows }}
                     CI_GUARD_GPUI: ${{ needs.guard.outputs.gpui }}
                     CI_GUARD_GPUI_DEVELOPMENT: ${{ needs.guard.outputs.gpui-development }}
+                    CI_GUARD_MACOS_LOCAL: ${{ needs.guard.outputs.macos-local }}
+                    CI_GUARD_WINDOWS_LOCAL: ${{ needs.guard.outputs.windows-local }}
                 run: |
                     set -euo pipefail
                     endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"

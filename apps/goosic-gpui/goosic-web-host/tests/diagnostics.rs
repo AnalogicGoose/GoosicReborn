@@ -7,7 +7,10 @@ use std::process::{Command, Stdio};
 #[cfg_attr(target_os = "linux", ignore = "requires a display, run under Xvfb")]
 fn invalid_command_does_not_echo_input() {
     const SENTINEL: &str = "unique_private_command_sentinel_9f31";
+    // Starting the host clears abandoned stores, which must never be the real ones.
+    let data = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut child = Command::new(env!("CARGO_BIN_EXE_goosic-web-host"))
+        .env("GOOSIC_TEST_DATA_DIR", &data)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -37,6 +40,7 @@ fn invalid_command_does_not_echo_input() {
         "web host failed: {:?}",
         output.status
     );
+    let _ = std::fs::remove_dir_all(&data);
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
     let events: Vec<serde_json::Value> = stdout
