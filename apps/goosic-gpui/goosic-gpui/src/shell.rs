@@ -6230,6 +6230,21 @@ mod tests {
                 ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
             })
         };
+        // One press only chooses a row. Enter on the chosen one plays it.
+        let play = |row: accesskit::NodeId, cx: &mut VisualTestContext| {
+            cx.simulate_accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: row,
+                data: None,
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
         let copies = nodes("b", cx);
         assert_eq!(copies.len(), 2);
         assert_ne!(copies[0], copies[1]);
@@ -6246,7 +6261,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(nodes("b", cx).is_empty());
-        release_a11y_click(cx, copies[0]);
+        play(copies[0], cx);
         assert!(state.read_with(cx, |state, _| state.queue().entries.is_empty()));
 
         state.update(cx, |state, cx| {
@@ -6256,7 +6271,7 @@ mod tests {
         cx.run_until_parked();
         let visible = nodes("b", cx);
         assert_eq!(visible.len(), 2);
-        release_a11y_click(cx, visible[1]);
+        play(visible[1], cx);
         assert_eq!(state.read_with(cx, |state, _| state.queue().current), Some(1));
         assert_eq!(state.read_with(cx, |state, _| state.queue().entries.len()), 2);
     }

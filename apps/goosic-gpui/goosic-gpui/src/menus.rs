@@ -3221,6 +3221,7 @@ mod tests {
 
         for changed in [true, false] {
             let (state, view) = open(cx);
+            view.update(|_, cx| Preferences::hold(cx));
             state.update(view, |state, cx| {
                 state.library.playlists_are = Playlists::Known;
                 state.take_orders();
