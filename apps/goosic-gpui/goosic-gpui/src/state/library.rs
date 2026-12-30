@@ -568,6 +568,7 @@ impl ShellState {
                     {
                         page.tracks.remove(row);
                         self.row_entries.remove(row);
+                        self.rows_changed();
                     }
                 }
                 self.after_playlist_edit(&playlist_id, false);
@@ -624,9 +625,13 @@ impl ShellState {
 
     fn drop_rows(&mut self, video_id: &str) {
         let Some(page) = &mut self.page else { return };
+        let before = page.tracks.len();
         while let Some(row) = page.tracks.iter().position(|one| one.video_id == video_id) {
             page.tracks.remove(row);
             self.row_entries.remove(row);
+        }
+        if page.tracks.len() != before {
+            self.rows_changed();
         }
     }
 
@@ -651,6 +656,7 @@ impl ShellState {
             .unwrap_or(self.row_entries.len());
         page.tracks.insert(to, track);
         self.row_entries.insert(to, entry);
+        self.rows_changed();
     }
 
     /// A listing started before an acknowledged create, rename or delete can return the old

@@ -824,7 +824,7 @@ impl Shell {
             Choice::Toggle => self.player.update(cx, |player, cx| player.toggle(cx)),
             // What these ask of the player comes back as orders.
             Choice::Station(song) => self.ask(cx, |state| state.play_from_shelf(*song)),
-            Choice::Row(index) => self.ask(cx, |state| state.play_from_page(index)),
+            Choice::Row(row) => self.ask(cx, |state| row.play(state)),
             Choice::PlayPage => self.ask(cx, |state| state.play_page(false)),
             Choice::ShufflePage => self.ask(cx, |state| state.play_page(true)),
             Choice::Menu(kind, spot, above) => {
@@ -1951,6 +1951,9 @@ impl Shell {
                 page,
                 tracks: &tracks,
                 rows: rows.as_deref(),
+                row_entries: state.row_entries(),
+                row_revision: state.row_revision(),
+                route: &state.route,
                 sight: &self.sight,
                 taste: crate::dialog::taste_card::scope(state)
                     .filter(|_| state.signed_in() && place.is_liked_music() && !page.is_empty()),
@@ -3570,6 +3573,167 @@ mod tests {
         .key();
         assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), expected);
         assert!(!shell.read_with(cx, |shell, _| shell.library_matches.cached()));
+    }
+
+    #[gpui::test]
+    fn obsolete_library_card_accessibility_node_never_opens_its_replacement(
+        cx: &mut TestAppContext,
+    ) {
+        use goosic_gpui::state::Section;
+        use goosic_gpui::web_host::protocol::{Engine, Event};
+        use goosic_protocol::{AccountSummary, AccountsSnapshot};
+
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let album = |id: &str, title: &str| {
+            let mut card = song(title);
+            card.id = id.into();
+            card.kind = CatalogItemKind::Album;
+            card.video_id = None;
+            card
+        };
+        const A: &str = "MPREb_fixture_a";
+        const B: &str = "MPREb_fixture_b";
+        let route = Place::Library(Section::Albums).key();
+        let profile = uuid::Uuid::from_u128(71).to_string();
+        let shelf = |items: Vec<CatalogItem>| {
+            PageView::from_wire(&CatalogPage {
+                shelves: vec![CatalogShelf {
+                    id: "fixture".into(),
+                    title: "Albums".into(),
+                    items,
+                    layout: ShelfLayout::Cards,
+                }],
+                ..Default::default()
+            })
+        };
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot {
+                epoch: 1,
+                active_account_id: Some(profile.clone()),
+                accounts: vec![AccountSummary {
+                    id: profile.clone(),
+                    webkit_profile_id: profile.clone(),
+                    display_name: "Synthetic listener".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            s.accounts_failed = false;
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            s.stay_here();
+            s.route = route.clone();
+            // The wire page deduplicates duplicate card IDs; identity does not change that rule.
+            s.page = Some(shelf(vec![album(A, "Album A"), album(A, "Album A")]));
+            s.next_cursor = None;
+            s.take_orders();
+            cx.notify();
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let ids = |title: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let json = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|node| {
+                        node["aria"]["role"] == "ListItem" && node["aria"]["label"] == title
+                    })
+                    .filter_map(|node| {
+                        let id = node["accesskit_id"].as_str()?.parse().ok()?;
+                        Some(accesskit::NodeId(id))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let a = ids("Album A", cx);
+        assert_eq!(a.len(), 1);
+
+        // B arriving before A should not change A's identity, even if the source order moved.
+        state.update(cx, |s, cx| {
+            s.page = Some(shelf(vec![album(B, "Album B"), album(A, "Album A")]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(ids("Album A", cx), a);
+
+        // On the same account, route and section, replace the old card entirely.
+        state.update(cx, |s, cx| {
+            s.page = Some(shelf(vec![album(B, "Album B")]));
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(ids("Album A", cx).is_empty());
+        let b = ids("Album B", cx);
+        assert_eq!(b.len(), 1);
+        assert_ne!(a, b);
+        release_a11y_click(cx, a[0]);
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), route);
+
+        // The same shelf/card ID on another verified account gets a new UI identity.
+        let other = uuid::Uuid::from_u128(72).to_string();
+        state.update(cx, |s, cx| {
+            s.accounts = Some(AccountsSnapshot {
+                epoch: 2,
+                active_account_id: Some(other.clone()),
+                accounts: vec![AccountSummary {
+                    id: other.clone(),
+                    webkit_profile_id: other.clone(),
+                    display_name: "Other listener".into(),
+                    email: None,
+                    channel: None,
+                    avatar_url: None,
+                }],
+            });
+            s.hear(Event::Ready {
+                engine: Engine::WKWebView,
+            });
+            s.stay_here();
+            s.route = route.clone();
+            s.page = Some(shelf(vec![album(B, "Album B")]));
+            s.next_cursor = None;
+            s.take_orders();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let current = ids("Album B", cx);
+        assert_eq!(current.len(), 1);
+        assert_ne!(b, current);
+        release_a11y_click(cx, b[0]);
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), route);
+        // Even when a later snapshot reuses the same profile and epoch, the account ID
+        // is part of its verified scope and must replace the old card identity.
+        state.update(cx, |s, cx| {
+            let accounts = s.accounts.as_mut().unwrap();
+            accounts.accounts[0].id = "new-account-id".into();
+            accounts.active_account_id = Some("new-account-id".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state.read_with(cx, |s, _| s.sidebar_pin_scope().unwrap().account_id),
+            "new-account-id"
+        );
+        let new_owner = ids("Album B", cx);
+        assert_eq!(new_owner.len(), 1);
+        assert_ne!(current, new_owner);
+        release_a11y_click(cx, current[0]);
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), route);
+        release_a11y_click(cx, new_owner[0]);
+        let expected = Place::Entity {
+            entity: EntityReference::Album(B.into()),
+            title: "Album B".into(),
+        }
+        .key();
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.at(cx)), expected);
     }
 
     #[gpui::test]
@@ -6010,6 +6174,67 @@ mod tests {
             assert!(shell.full_open);
             assert!(!shell.player.read(cx).sleep_timer(cx).1);
         });
+    }
+
+    #[gpui::test]
+    fn page_song_accessibility_identity_follows_source_not_visible_slot(cx: &mut TestAppContext) {
+        use goosic_shell_support::track_order::TrackOrder;
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        turn_to(&shell, "row-fixture", &["b", "a", "b", "c"], cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let state = shell.read_with(cx, |shell, _| shell.state.clone());
+        let nodes = |label: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let json = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let mut ids: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|node| {
+                        node["aria"]["role"] == "ListItem" && node["aria"]["label"] == label
+                    })
+                    .filter_map(|node| {
+                        let id = node["accesskit_id"].as_str()?.parse().ok()?;
+                        let position = node["aria"]["position_in_set"].as_u64()?;
+                        Some((position, accesskit::NodeId(id)))
+                    })
+                    .collect();
+                ids.sort_by_key(|(position, _)| *position);
+                ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+            })
+        };
+        let copies = nodes("b", cx);
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[0], copies[1]);
+        state.update(cx, |state, cx| {
+            state.track_order = TrackOrder::Title;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(nodes("b", cx), copies, "sorting keeps the two source rows");
+
+        state.update(cx, |state, cx| {
+            state.track_filter = "a".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(nodes("b", cx).is_empty());
+        release_a11y_click(cx, copies[0]);
+        assert!(state.read_with(cx, |state, _| state.queue().entries.is_empty()));
+
+        state.update(cx, |state, cx| {
+            state.track_filter = "b".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let visible = nodes("b", cx);
+        assert_eq!(visible.len(), 2);
+        release_a11y_click(cx, visible[1]);
+        assert_eq!(state.read_with(cx, |state, _| state.queue().current), Some(1));
+        assert_eq!(state.read_with(cx, |state, _| state.queue().entries.len()), 2);
     }
 
     #[gpui::test]

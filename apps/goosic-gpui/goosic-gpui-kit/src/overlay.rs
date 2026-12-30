@@ -308,12 +308,27 @@ pub fn step_highlight(enabled: &[bool], current: Option<usize>, delta: i32) -> O
     None
 }
 
+/// Retain only unambiguous keyboard identities. Separators are omitted by the caller.
+fn unique_item_keys(ids: &[ElementId]) -> Vec<Option<ElementId>> {
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            duplicates.insert(id);
+        }
+    }
+    ids.iter()
+        .map(|id| (!duplicates.contains(&id)).then(|| id.clone()))
+        .collect()
+}
+
 // ── Shared state: focus and highlight ───────────────────────────────────────────────────────
 
 struct OverlayState {
     focus: FocusHandle,
     focused: bool,
-    highlight: Option<usize>,
+    highlight: Option<ElementId>,
+    highlighted_child: Option<usize>,
 }
 
 fn overlay_state(
@@ -326,6 +341,7 @@ fn overlay_state(
         focus: focus.unwrap_or_else(|| cx.focus_handle()),
         focused: false,
         highlight: None,
+        highlighted_child: None,
     });
     // Take keyboard focus once when the overlay appears, so Escape and the arrows reach it.
     let needs_focus = !state.read(cx).focused;
@@ -1069,7 +1085,6 @@ impl RenderOnce for Menu {
         };
         let state = overlay_state(&self.id, self.focus.take(), window, cx);
         let focus = state.read(cx).focus.clone();
-        let highlight = state.read(cx).highlight;
         if let Some((owner, _)) = self.apart {
             for entry in &mut self.entries {
                 if let MenuEntry::Item(item) = entry {
@@ -1084,13 +1099,17 @@ impl RenderOnce for Menu {
         // What each enabled-or-not row does, by row index among items, for the keyboard.
         let mut enabled = Vec::new();
         let mut actions: Vec<Option<Callback>> = Vec::new();
+        let mut row_locations = Vec::new();
+        let mut ids = Vec::new();
         let size_of_set = self
             .entries
             .iter()
             .filter(|e| matches!(e, MenuEntry::Item(_)))
             .count();
-        for entry in &self.entries {
+        for (child_index, entry) in self.entries.iter().enumerate() {
             if let MenuEntry::Item(item) = entry {
+                row_locations.push(child_index);
+                ids.push(item.id.clone());
                 enabled.push(!item.disabled);
                 // The retained keyboard index can refer to a row that became disabled
                 // between frames. Such rows must never carry an executable key action.
@@ -1101,6 +1120,30 @@ impl RenderOnce for Menu {
                 });
             }
         }
+
+        let keys = unique_item_keys(&ids);
+        for (index, key) in keys.iter().enumerate() {
+            if key.is_none() {
+                enabled[index] = false;
+                actions[index] = None;
+            }
+        }
+        let highlight_index = state.update(cx, |state, _| {
+            let index = state.highlight.as_ref().and_then(|id| {
+                keys.iter().position(|key| key.as_ref() == Some(id))
+            });
+            if index.is_none() {
+                state.highlight = None;
+            }
+            let child = index.map(|index| row_locations[index]);
+            if state.highlighted_child != child {
+                if let Some(child) = child {
+                    scrolled.scroll_to_item(child);
+                }
+                state.highlighted_child = child;
+            }
+            index
+        });
 
         let mut rows = Vec::new();
         let mut index = 0usize;
@@ -1127,7 +1170,7 @@ impl RenderOnce for Menu {
             let fg = theme.colors.text_primary;
             // Preserve the old index for stepping past a newly unavailable row,
             // but don't depict or report that disabled row as the active action.
-            let highlighted = !item.disabled && highlight == Some(position);
+            let highlighted = !item.disabled && highlight_index == Some(position);
             let row_id = item.id.clone();
             let height = item.height();
             let mut row = div()
@@ -1277,6 +1320,7 @@ impl RenderOnce for Menu {
             .child(
                 div()
                     .id("menu-rows")
+                    .debug_selector(|| "menu-rows".into())
                     .relative()
                     .flex()
                     .flex_col()
@@ -1303,7 +1347,16 @@ impl RenderOnce for Menu {
                     "down" | "up" => {
                         let delta = if key == "down" { 1 } else { -1 };
                         state.update(cx, |s, cx| {
-                            s.highlight = step_highlight(&enabled, s.highlight, delta);
+                            let current = s.highlight.as_ref().and_then(|id| {
+                                keys.iter().position(|key| key.as_ref() == Some(id))
+                            });
+                            let next = step_highlight(&enabled, current, delta);
+                            s.highlight = next.and_then(|index| keys[index].clone());
+                            // The existing motion scroll handle also tracks actual separators.
+                            s.highlighted_child = next.map(|index| row_locations[index]);
+                            if let Some(child) = s.highlighted_child {
+                                scrolled.scroll_to_item(child);
+                            }
                             cx.notify();
                         });
                     }
@@ -1311,6 +1364,8 @@ impl RenderOnce for Menu {
                         if let Some(Some(action)) = state
                             .read(cx)
                             .highlight
+                            .as_ref()
+                            .and_then(|id| keys.iter().position(|key| key.as_ref() == Some(id)))
                             .and_then(|position| actions.get(position))
                         {
                             action(window, cx);
@@ -1839,6 +1894,129 @@ mod tests {
         cx.run_until_parked();
         assert_eq!((first.get(), second.get()), (0, 1));
         assert!(fixture.read_with(cx, |fixture, _| !fixture.open && fixture.dismissed == 2));
+    }
+
+    #[gpui::test]
+    fn highlighted_action_does_not_revive_after_it_is_removed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        struct Fixture {
+            mode: u8,
+            picked: Rc<Cell<u32>>,
+        }
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let first = self.picked.clone();
+                let other = self.picked.clone();
+                let mut menu = Menu::new("identity-menu", "Actions").anchor(point(px(8.), px(8.)));
+                if self.mode != 1 {
+                    menu = menu.item(
+                        MenuItem::new("selected", "Selected")
+                            .on_click(move |_, _| first.set(first.get() + 1)),
+                    );
+                }
+                menu = menu.item(
+                    MenuItem::new("other", "Other")
+                        .on_click(move |_, _| other.set(other.get() + 10)),
+                );
+                div().size_full().child(menu)
+            }
+        }
+
+        let picked = Rc::new(Cell::new(0));
+        let (fixture, cx) = cx.add_window_view(|_, cx| {
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            Fixture {
+                mode: 0,
+                picked: picked.clone(),
+            }
+        });
+        cx.run_until_parked();
+        let mode = |mode, cx: &mut gpui::VisualTestContext| {
+            fixture.update(cx, |fixture, cx| {
+                fixture.mode = mode;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        mode(1, cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(picked.get(), 0);
+        mode(0, cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(picked.get(), 0, "the old action must not revive");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(picked.get(), 1);
+    }
+
+    #[test]
+    fn duplicate_action_ids_are_not_keyboard_identities() {
+        assert_eq!(
+            unique_item_keys(&["a".into(), "b".into(), "a".into()]),
+            vec![None, Some("b".into()), None]
+        );
+    }
+
+    #[gpui::test]
+    fn keyboard_highlight_scrolls_long_menus_past_separators(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+
+        struct Fixture(Rc<Cell<Option<usize>>>);
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut menu = Menu::new("long-menu-fixture", "Playlists")
+                    .anchor(point(px(8.), px(8.)));
+                for i in 0..24 {
+                    if i % 3 == 0 {
+                        menu = menu.item(MenuItem::separator());
+                    }
+                    let chosen = self.0.clone();
+                    menu = menu.item(
+                        MenuItem::new(format!("playlist-{i}"), format!("Playlist {i}"))
+                            .checked(true)
+                            .on_click(move |_, _| chosen.set(Some(i))),
+                    );
+                }
+                div().size_full().child(menu)
+            }
+        }
+
+        let chosen = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+            Fixture(chosen.clone())
+        });
+        cx.simulate_resize(gpui::size(px(400.), px(250.)));
+        cx.run_until_parked();
+        let visible = |label: &str, cx: &mut gpui::VisualTestContext| {
+            let viewport = cx.debug_bounds("menu-rows").unwrap();
+            let check = cx.debug_bounds(label).unwrap();
+            check.top() >= viewport.top() && check.bottom() <= viewport.bottom()
+        };
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(visible("checked-Playlist 23", cx), "wrapped to the last row");
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(visible("checked-Playlist 0", cx), "wrapped back to the first row");
+
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(chosen.get(), Some(23));
     }
 
     #[test]

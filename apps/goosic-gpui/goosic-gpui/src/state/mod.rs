@@ -122,6 +122,8 @@ pub struct ShellState {
     page_cut_short: bool,
     /// The playlist entry each row of the page is, when the account may edit it.
     row_entries: Vec<Option<String>>,
+    /// Source row identity changes independently of the display's local sort/filter.
+    row_revision: u64,
     shown_playlist: Option<String>,
     pub track_order: TrackOrder,
     pub track_filter: String,
@@ -195,6 +197,22 @@ impl ShellState {
             .is_reordered()
             .then(|| self.track_order.rows(&tracks, &self.track_filter));
         (tracks, rows)
+    }
+
+    /// The current source list identity, independent of the local sort or Find filter.
+    pub fn row_revision(&self) -> u64 {
+        self.row_revision
+    }
+
+    pub fn row_entries(&self) -> &[Option<String>] {
+        &self.row_entries
+    }
+
+    fn rows_changed(&mut self) {
+        self.row_revision = self
+            .row_revision
+            .checked_add(1)
+            .expect("row revision exhausted");
     }
 
     /// The row at this place in the page's own list, if `track` is what it holds.
