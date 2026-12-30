@@ -10,6 +10,8 @@ on:
         branches: ["release/[0-9]+.[0-9]+"]
     pull_request:
         branches: [main, "release/[0-9]+.[0-9]+"]
+        # The default branch may receive a workflow-only sync, not a deployment.
+        paths-ignore: [".github/workflows/ci.yml"]
     workflow_dispatch:
 
 # A second push to the same branch makes the first run pointless. Cancel it.

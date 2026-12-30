@@ -77,6 +77,7 @@ class Guard(unittest.TestCase):
         triggers = WORKFLOW.read_text().split("on:\n", 1)[1].split("\n# A second push", 1)[0]
         self.assertIn('    push:\n        branches: ["release/[0-9]+.[0-9]+"]', triggers)
         self.assertIn('    pull_request:\n        branches: [main, "release/[0-9]+.[0-9]+"]', triggers)
+        self.assertIn('        paths-ignore: [".github/workflows/ci.yml"]', triggers)
         self.assertIn("    workflow_dispatch:", triggers)
         self.assertNotIn("    schedule:", triggers)
         self.assertNotIn("development", "\n".join(
