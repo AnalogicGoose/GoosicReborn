@@ -2439,6 +2439,7 @@ impl Shell {
                 )
             });
 
+        let over_page = self.over_page(cx.global::<Theme>(), cx);
         div()
             .size_full()
             .child(page)
@@ -2451,7 +2452,8 @@ impl Shell {
                         .top_0()
                         .left(reserved)
                         .w(self.placement.visible())
-                        .child(self.search.clone()),
+                        // Its glass floats over the page, as the player's does.
+                        .child(themed(over_page, self.search.clone())),
                 )
             })
             .children(about)
@@ -6624,6 +6626,30 @@ mod tests {
                 "{width}: {choice:?} {player:?}"
             );
             press_key(cx, "escape");
+        }
+    }
+
+    #[gpui::test]
+    fn the_search_controls_are_drawn_for_the_page_under_their_glass(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        for dark in [true, false] {
+            cx.update(|window, cx| {
+                let theme = cx.global::<Theme>().with_appearance(dark);
+                cx.set_global(theme);
+                shell.update(cx, |shell, cx| {
+                    shell.go(Destination::Page(Route::Search), window, cx);
+                    cx.notify();
+                });
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let window = cx.global::<Theme>().clone();
+                let shell = shell.read(cx);
+                let over = shell.over_page(&window, cx).colors.text_secondary;
+                assert_ne!(over, window.colors.text_secondary);
+                assert_eq!(shell.search.read(cx).drawn_with, Some(over));
+            });
         }
     }
 
