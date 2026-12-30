@@ -23,7 +23,7 @@ See [docs/BRANCHING.md](docs/BRANCHING.md) for the branch model.
 - `main` is deployment only. Deploy through a pull request from the release branch. An urgent
   production fix uses a `hotfix/<slug>` from `main` and is merged back into the release branch
   afterwards. The default-branch copy of `.github/workflows/ci.yml` may be kept current
-  between deployments so scheduled cache builds use it.
+  between deployments to keep the default workflow triggers current.
 - `platform/linux` keeps the superseded GTK shell. Releases no longer build from it.
 
 Keep long-lived history intact. Update a work branch when its pull request needs it.
@@ -42,9 +42,12 @@ make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
 ```
 
-**Batch-first verification (owner, 2026-12-30).** During development, keep independent agents
-and work moving while CI is queued or running. Do not run or wait for the entire CLI test/build
-suite on each intermediate edit or commit. Use quick, relevant checks (formatting, diff checks,
+**Release-only automatic CI (owner, 2026-12-30).** Ordinary development and feature/fix PRs
+do not start the CI build/test workflow. No weekly cache-only runs. Keep independent agents
+and work moving; do not run or wait for the entire CLI test/build suite on each intermediate edit
+or commit. Automatic CI is reserved for canonical release-lane pushes, freeze/fix PRs into that
+lane, and deploy PRs into main. The tagged Release workflow retains its tests; explicitly
+requested manual CI or test-build runs remain available. Use quick, relevant checks (formatting, diff checks,
 targeted regression tests when practical) and record what was not run. Drafts may be handed back
 with verification explicitly pending; this is not a claim that the code passed. Do not knowingly
 carry a failing or unsafe change forward: isolate or correct it. Group compatible changes before
@@ -58,9 +61,9 @@ New code changes after verification invalidate the evidence for the affected tre
 existing exact-tree or version-only reuse rules in [docs/RELEASING.md](docs/RELEASING.md).
 
 Commits that do not change application code do not require application tests or builds; check
-the changed files as appropriate. Existing CI automation, required merge checks, architectural
-invariants, and release protections remain in force; this rule removes serial waiting during
-development, not verification or authorization. See [docs/BRANCHING.md](docs/BRANCHING.md)
+the changed files as appropriate. CI job definitions, required merge checks, architectural
+invariants, release-lane guards and release protections remain in force; only automatic
+intermediate triggers and serial waiting are removed, not verification or authorization. See [docs/BRANCHING.md](docs/BRANCHING.md)
 and the README's platform prerequisites.
 
 ## 3. Invariants that are not yours to change
