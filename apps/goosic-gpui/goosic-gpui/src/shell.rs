@@ -4996,6 +4996,35 @@ mod tests {
         assert_eq!(focused(cx), before);
     }
 
+    #[gpui::test]
+    fn quick_search_results_resize_between_the_field_and_footer(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx);
+        cx.simulate_keystrokes("secondary-k");
+        cx.run_until_parked();
+        for (height, desktop) in [(800., true), (320., false), (800., true)] {
+            cx.simulate_resize(gpui::size(px(900.), px(height)));
+            cx.run_until_parked();
+            let card = cx
+                .debug_bounds("quick-actions-card")
+                .expect("open Quick Search");
+            let list = cx.debug_bounds("quick-action-results").expect("match list");
+            let footer = cx
+                .debug_bounds("quick-action-footer")
+                .expect("selection status");
+            assert!(list.size.height > px(0.));
+            assert!(list.bottom() <= footer.top());
+            assert!(footer.bottom() <= card.bottom());
+            assert!(card.bottom() <= px(height) - Space::L);
+            if desktop {
+                assert_eq!(list.size.height, px(420.));
+            } else {
+                assert!(list.size.height < px(420.));
+                // A full list uses the room left by the measured field and footer.
+                assert!(card.bottom() >= px(height) - Space::L - px(1.));
+            }
+        }
+    }
+
     fn quick_action_status(cx: &mut VisualTestContext) -> String {
         cx.update(|window, _| {
             let tree: serde_json::Value =

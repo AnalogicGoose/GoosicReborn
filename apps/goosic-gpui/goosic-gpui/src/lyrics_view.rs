@@ -32,8 +32,6 @@ const PLAIN_SWEEP: Duration = Duration::from_millis(33);
 const MAX_BLUR: f32 = 3.;
 /// Lines further away than this are out of sight, and are not worth softening.
 const SOFTENED_ROWS: usize = 6;
-/// How long the column takes to settle on another line.
-const SETTLES: Duration = Duration::from_millis(1000);
 
 /// The position between two of the player's samples, which arrive about once a second.
 #[derive(Clone, Copy)]
@@ -189,10 +187,31 @@ fn beat(offset: isize) -> Duration {
     Duration::from_millis(motion::row_delay_ms(offset.clamp(0, 6) as usize, 0))
 }
 
-/// The part of a move still to go: a critically damped spring that answers in 400 ms.
+/// The fraction of a move still to go, on the same spring as the delayed lyric rows.
 fn remaining(elapsed: Duration) -> f32 {
-    let t = elapsed.as_secs_f32() * std::f32::consts::TAU / motion::ROW_SPRING_PERIOD as f32;
-    (1. + t) * (-t).exp()
+    (1. - motion::covered(elapsed.as_secs_f64())) as f32
+}
+
+/// The last row uses the greatest beat delay; rows above the active one do not wait.
+fn final_beat(count: usize, active: Option<usize>) -> Duration {
+    beat(count.saturating_sub(active.map_or(0, |index| index + 1)) as isize)
+}
+
+/// Keep drawing until even the last staggered row is below half a device pixel.
+/// Return the column's own (undelayed) displacement; rows add their lag separately.
+/// Reduced motion settles the column and its rows immediately.
+fn scroll_remainder(
+    distance: Pixels,
+    elapsed: Duration,
+    delay: Duration,
+    scale: f32,
+    reduce_motion: bool,
+) -> Option<Pixels> {
+    if reduce_motion {
+        return None;
+    }
+    let latest = distance * remaining(elapsed.saturating_sub(delay));
+    (latest.abs().scale(scale).0 >= 0.5).then(|| distance * remaining(elapsed))
 }
 
 impl LyricsView {
@@ -259,20 +278,27 @@ impl LyricsView {
         }
     }
 
-    fn step(&mut self, window: &Window) {
+    fn step(&mut self, delay: Duration, reduce_motion: bool, window: &Window) {
         let Some((from, to, since)) = self.moving else {
             return;
         };
-        let elapsed = since.elapsed();
-        let left = if elapsed >= SETTLES {
-            self.moving = None;
-            0.
-        } else {
-            window.request_animation_frame();
-            remaining(elapsed)
+        let y = match scroll_remainder(
+            from - to,
+            since.elapsed(),
+            delay,
+            window.scale_factor(),
+            reduce_motion,
+        ) {
+            Some(left) => {
+                window.request_animation_frame();
+                to + left
+            }
+            None => {
+                self.moving = None;
+                to
+            }
         };
-        self.scroll
-            .set_offset(gpui::point(px(0.), to + (from - to) * left));
+        self.scroll.set_offset(gpui::point(px(0.), y));
     }
 
     /// Whether a line is close enough to what is seen for its motion to matter. The others keep
@@ -351,7 +377,7 @@ impl LyricsView {
             self.active = active;
             self.scroll_to(active.unwrap_or(0), !jump, window);
         }
-        self.step(window);
+        self.step(final_beat(lines.len(), active), theme.reduce_motion, window);
 
         let introduction = motion::introduction(lines, synced);
         let can_seek = synced && self.player.read(cx).can_seek();
@@ -1011,9 +1037,58 @@ mod tests {
     }
 
     #[test]
-    fn the_column_settles() {
-        assert_eq!(remaining(Duration::ZERO), 1.);
-        assert!(remaining(Duration::from_millis(200)) < 0.2);
-        assert!(remaining(SETTLES) < 0.001);
+    fn the_column_stops_at_visual_rest_instead_of_running_for_a_fixed_second() {
+        let t = Duration::from_millis(500);
+        assert_eq!(
+            scroll_remainder(px(10.), t, Duration::ZERO, 1., false),
+            None
+        );
+        assert!(
+            scroll_remainder(px(-1000.), t, Duration::ZERO, 1., false).unwrap() < px(-0.5)
+        );
+        assert_eq!(
+            scroll_remainder(px(0.4), Duration::ZERO, Duration::ZERO, 1., false),
+            None
+        );
+        assert_eq!(
+            scroll_remainder(px(0.4), Duration::ZERO, Duration::ZERO, 2., false),
+            Some(px(0.4))
+        );
+        assert_eq!(
+            scroll_remainder(px(1000.), t, Duration::ZERO, 2., true),
+            None
+        );
+    }
+
+    #[test]
+    fn the_last_staggered_row_decides_when_scroll_motion_can_rest() {
+        let delay = final_beat(20, Some(0));
+        assert_eq!(delay, beat(6));
+        assert_eq!(final_beat(2, Some(1)), Duration::ZERO);
+        assert_eq!(final_beat(2, None), beat(2));
+        let elapsed = Duration::from_millis(500);
+        let left = scroll_remainder(px(10.), elapsed, delay, 1., false).unwrap();
+        assert!(left < px(0.5));
+        assert_eq!(
+            scroll_remainder(px(10.), elapsed + delay, delay, 1., false),
+            None
+        );
+        assert_eq!(
+            scroll_remainder(px(10.), Duration::ZERO, delay, 2., true),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn reduce_motion_settles_a_scroll_already_in_flight(cx: &mut gpui::TestAppContext) {
+        let (state, player) = song_with_lyrics(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.moving = Some((px(-1000.), px(0.), Instant::now()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.moving.is_none()));
     }
 }

@@ -695,11 +695,13 @@ impl Render for QuickActions {
                     .child(self.row(hit, selected == Some(index), scale, &theme, cx))
             })
             .collect::<Vec<_>>();
-        let tall = (window.viewport_size().height - px(180.))
-            .max(px(72.))
-            .min(px(420.));
+        // Keep the field anchored as matches change. The remaining viewport bounds the
+        // whole card; flex measures the field and footer before allocating the list.
+        let height = window.viewport_size().height;
+        let inset = (height * 0.14).min(px(120.));
         let card = div()
             .id("quick-actions-card")
+            .debug_selector(|| "quick-actions-card".into())
             .role(Role::Dialog)
             .aria_label("Quick Search")
             .aria_description(
@@ -714,29 +716,34 @@ impl Render for QuickActions {
             .relative()
             .w_full()
             .max_w(px(560.))
+            .max_h((height - inset - Space::L).max(px(0.)))
             .gap(Space::M)
             .p(Space::L)
             .rounded(Radius::POPOVER)
             .flex()
             .flex_col()
             .child(glass_surface(Glass::Card, &theme))
-            .child(div().relative().child(self.field.clone()))
+            .child(div().relative().flex_none().child(self.field.clone()))
             .child(
                 div()
                     .id("quick-action-results")
+                    .debug_selector(|| "quick-action-results".into())
                     .role(Role::List)
                     .aria_label("Results")
                     .relative()
                     .flex()
                     .flex_col()
-                    .max_h(tall)
+                    .min_h_0()
+                    .max_h(px(420.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
             .child(
                 quiet(div())
+                    .debug_selector(|| "quick-action-footer".into())
                     .relative()
+                    .flex_none()
                     .flex()
                     .gap(Space::M)
                     .child(
@@ -766,7 +773,7 @@ impl Render for QuickActions {
                 .justify_center()
                 .px(Space::L)
                 // Hung from a fixed height, so the field stays put as the results come and go.
-                .pt((window.viewport_size().height * 0.14).min(px(120.)))
+                .pt(inset)
                 .bg(gpui::black().opacity(0.28))
                 .on_key_down(
                     cx.listener(|palette, event: &gpui::KeyDownEvent, window, cx| {

@@ -37,11 +37,7 @@ impl Greeting {
 
 /// White on the night, whatever the window's own appearance.
 fn at_night(of_window: &Theme) -> Theme {
-    let mut theme = Theme::new(true);
-    theme.reduce_motion = of_window.reduce_motion;
-    theme.reduce_transparency = of_window.reduce_transparency;
-    theme.performance = of_window.performance;
-    theme.increase_contrast = of_window.increase_contrast;
+    let mut theme = of_window.with_appearance(true);
     theme.colors.text_secondary = if of_window.increase_contrast {
         theme.colors.text_primary
     } else {
@@ -174,5 +170,22 @@ impl Dialog {
                 // The window's own buttons lie beneath this, where nothing could press them.
                 .children(frame::caption(window, &theme)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_palette_preserves_the_windows_glass_tint() {
+        for dark in [false, true] {
+            for tint in [0.0, 0.25, 1.0] {
+                let window = Theme::new(dark).with_glass_tint(tint);
+                let local = at_night(&window);
+                assert!(local.dark);
+                assert_eq!(local.glass_tint, tint);
+            }
+        }
     }
 }

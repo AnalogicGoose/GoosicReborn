@@ -62,11 +62,7 @@ impl Sheet {
 
 /// White words over a release's colours, whatever the window's own appearance.
 fn over_colours(of_window: &Theme) -> Theme {
-    let mut theme = Theme::new(true);
-    theme.reduce_motion = of_window.reduce_motion;
-    theme.reduce_transparency = of_window.reduce_transparency;
-    theme.performance = of_window.performance;
-    theme.increase_contrast = of_window.increase_contrast;
+    let mut theme = of_window.with_appearance(true);
     theme.colors.text_secondary = if of_window.increase_contrast {
         theme.colors.text_primary
     } else {
@@ -896,6 +892,18 @@ mod tests {
     use goosic_gpui::state::ShellState;
     use gpui::{size, Modifiers, TestAppContext};
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn local_palette_preserves_the_windows_glass_tint() {
+        for dark in [false, true] {
+            for tint in [0.0, 0.25, 1.0] {
+                let window = Theme::new(dark).with_glass_tint(tint);
+                let local = over_colours(&window);
+                assert!(local.dark);
+                assert_eq!(local.glass_tint, tint);
+            }
+        }
+    }
 
     #[test]
     fn the_sheet_and_its_picture_fit_a_narrow_or_short_window() {
