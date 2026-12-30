@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
-use goosic_gpui_kit::motion::{arrive, follow, follow_after, touched};
+use goosic_gpui_kit::motion::{arrive, follow, follow_after, touched, Course};
 use goosic_gpui_kit::{icon, Button, Icon, IconButton, Motion, Size, Space, TextRole, Theme};
 use goosic_protocol::LyricsDocument;
 use goosic_shell_support::lyrics::active_line_index;
@@ -20,6 +20,7 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window,
 };
 
+use crate::full_player::{SIDE_BY_SIDE, SWITCH};
 use crate::lyric_text::{Column, Look, LyricText};
 use crate::player::Player;
 use crate::preferences::Preferences;
@@ -137,12 +138,14 @@ pub struct LyricsView {
     song: Option<String>,
     follows: bool,
     active: Option<usize>,
-    /// The column on its way from one place to another.
-    moving: Option<(Pixels, Pixels, Instant)>,
+    /// The column on its way to another place, and since when.
+    moving: Option<Course>,
     /// What the heights of the rows held by `scroll` were measured for.
     measured: Option<Measure>,
     /// Rows are measured at the new text size before a followed line is anchored again.
     reanchor_after_resize: bool,
+    /// The listener chose to be where the song is, and is taken there.
+    returns: bool,
     /// Draws again when something changes next. Dropping it cancels it.
     tick: Option<Task<()>>,
     _player: Subscription,
@@ -187,31 +190,16 @@ fn beat(offset: isize) -> Duration {
     Duration::from_millis(motion::row_delay_ms(offset.clamp(0, 6) as usize, 0))
 }
 
-/// The fraction of a move still to go, on the same spring as the delayed lyric rows.
-fn remaining(elapsed: Duration) -> f32 {
-    (1. - motion::covered(elapsed.as_secs_f64())) as f32
-}
-
 /// The last row uses the greatest beat delay; rows above the active one do not wait.
 fn final_beat(count: usize, active: Option<usize>) -> Duration {
     beat(count.saturating_sub(active.map_or(0, |index| index + 1)) as isize)
 }
 
-/// Keep drawing until even the last staggered row is below half a device pixel.
-/// Return the column's own (undelayed) displacement; rows add their lag separately.
-/// Reduced motion settles the column and its rows immediately.
-fn scroll_remainder(
-    distance: Pixels,
-    elapsed: Duration,
-    delay: Duration,
-    scale: f32,
-    reduce_motion: bool,
-) -> Option<Pixels> {
-    if reduce_motion {
-        return None;
-    }
-    let latest = distance * remaining(elapsed.saturating_sub(delay));
-    (latest.abs().scale(scale).0 >= 0.5).then(|| distance * remaining(elapsed))
+/// Whether even the row that sets off last, `delay` behind the column, is within half a device pixel
+/// of its place and is staying there. Drawing any longer shows nothing.
+fn at_rest(going: &Course, now: Instant, delay: Duration, scale: f32) -> bool {
+    let last = now.checked_sub(delay).unwrap_or(now);
+    going.rests(last, 0.5 / scale)
 }
 
 impl LyricsView {
@@ -245,6 +233,7 @@ impl LyricsView {
             moving: None,
             measured: None,
             reanchor_after_resize: false,
+            returns: false,
             tick: None,
             _player: heard,
             _state: changed,
@@ -256,6 +245,13 @@ impl LyricsView {
         self.follows = true;
         self.active = None;
         cx.notify();
+    }
+
+    /// Follows the song again from where the column is, for when a line is chosen in it. The column
+    /// glides there.
+    fn come_back(&mut self) {
+        self.follows = true;
+        self.returns = true;
     }
 
     /// Keeps the current line a third of the way down.
@@ -271,7 +267,12 @@ impl LyricsView {
         let to = to.clamp(-self.scroll.max_offset().y, px(0.));
         let from = self.scroll.offset().y;
         if animate && (to - from).abs() > px(1.) {
-            self.moving = Some((from, to, Instant::now()));
+            // The next line may come before the last one has settled.
+            let now = Instant::now();
+            let here = Course::resting(from.into());
+            let mut going = self.moving.unwrap_or(here);
+            going.turn(to.into(), Motion::LyricsLine, Duration::ZERO, now);
+            self.moving = Some(going);
         } else {
             self.moving = None;
             self.scroll.set_offset(gpui::point(px(0.), to));
@@ -279,26 +280,18 @@ impl LyricsView {
     }
 
     fn step(&mut self, delay: Duration, reduce_motion: bool, window: &Window) {
-        let Some((from, to, since)) = self.moving else {
+        let Some(going) = self.moving else {
             return;
         };
-        let y = match scroll_remainder(
-            from - to,
-            since.elapsed(),
-            delay,
-            window.scale_factor(),
-            reduce_motion,
-        ) {
-            Some(left) => {
-                window.request_animation_frame();
-                to + left
-            }
-            None => {
-                self.moving = None;
-                to
-            }
+        let now = Instant::now();
+        let at = if reduce_motion || at_rest(&going, now, delay, window.scale_factor()) {
+            self.moving = None;
+            going.to()
+        } else {
+            window.request_animation_frame();
+            going.at(now).0
         };
-        self.scroll.set_offset(gpui::point(px(0.), y));
+        self.scroll.set_offset(gpui::point(px(0.), px(at)));
     }
 
     /// Whether a line is close enough to what is seen for its motion to matter. The others keep
@@ -372,7 +365,9 @@ impl LyricsView {
             // measurement pass below request a frame before consulting the new geometry.
             self.moving = None;
         }
-        if !resized && synced && self.follows && (active != self.active || recenter) {
+        let returns = std::mem::take(&mut self.returns);
+        let elsewhere = active != self.active || recenter || returns;
+        if !resized && synced && self.follows && elsewhere {
             let jump = self.active.is_none() || recenter || theme.reduce_motion;
             self.active = active;
             self.scroll_to(active.unwrap_or(0), !jump, window);
@@ -484,10 +479,9 @@ impl LyricsView {
             let shade = shade + (1. - shade) * reveal;
             let radius = radius * (1. - reveal);
             // Each row below the current one sets off a beat after the one above it.
-            let lag = moving.map_or(px(0.), |(from, to, since)| {
-                let elapsed = since.elapsed();
-                let behind = remaining(elapsed.saturating_sub(beat(offset))) - remaining(elapsed);
-                (from - to) * behind
+            let lag = moving.map_or(px(0.), |going| {
+                let then = now.checked_sub(beat(offset)).unwrap_or(now);
+                px(going.at(then).0 - going.at(now).0)
             });
             let words = match motion::empty_line(lines, synced, index) {
                 Some(gap) => {
@@ -533,8 +527,7 @@ impl LyricsView {
                 row = row
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.follows = true;
-                        view.active = None;
+                        view.come_back();
                         view.player.update(cx, |player, cx| {
                             player.seek(at.max(0) as f64 / 1000., cx);
                         });
@@ -553,9 +546,13 @@ impl LyricsView {
                 let dots = self.dots(rest, shown, size, ms, theme, id, window, cx);
                 div().pt(gap).child(dots)
             });
+            // A column keeps the row's negative margin inside the box. Outside it the box would stand
+            // higher than an empty one does in its place.
             rows.push(
                 div()
                     .flex_none()
+                    .flex()
+                    .flex_col()
                     .pb(gap)
                     .children(before)
                     .child(row)
@@ -685,8 +682,7 @@ impl Render for LyricsView {
         let theme = cx.global::<Theme>().clone();
         let state = self.state.read(cx);
         // Whatever shows the words asks for them, so nothing is read for a panel nobody opened.
-        let current = state.current_track().map(|track| track.video_id.as_str());
-        if state.lyrics.video_id.as_deref() != current {
+        if state.lyrics_are_behind() {
             let state = self.state.clone();
             cx.defer(move |cx| {
                 state.update(cx, |state, cx| {
@@ -726,7 +722,7 @@ impl Render for LyricsView {
             Words::Missing => self.message(
                 "No Lyrics",
                 "No lyrics were found for this song.",
-                None,
+                Some(retry()),
                 &theme,
             ),
             Words::Off => self.message(
@@ -761,15 +757,18 @@ impl Render for LyricsView {
             .child(arrive(arrives, px(22.), body).fills())
             .when(matches!(words, Words::Found(_)), |view| {
                 let size = Preferences::get(cx).lyric_text_size;
+                let wide = window.viewport_size().width >= SIDE_BY_SIDE;
+                let (right, bottom) = match self.immersive {
+                    // On a line with the switch in the corner, which is this wide.
+                    true if wide => (SWITCH + Space::S, Space::XL + px(3.)),
+                    true => (Space::M, Space::M),
+                    false => (Space::M, Size::PLAYER_BOTTOM_CLEARANCE),
+                };
                 view.child(
                     div()
                         .absolute()
-                        .right(Space::M)
-                        .bottom(if self.immersive {
-                            px(96.)
-                        } else {
-                            Size::PLAYER_BOTTOM_CLEARANCE
-                        })
+                        .right(right)
+                        .bottom(bottom)
                         .flex()
                         .items_center()
                         .gap(Space::S)
@@ -779,7 +778,8 @@ impl Render for LyricsView {
                                 px(12.),
                                 Button::new("resume-lyrics", "Resume Lyrics").on_click(
                                     cx.listener(|view, _, _, cx| {
-                                        view.follow(cx);
+                                        view.come_back();
+                                        cx.notify();
                                     }),
                                 ),
                             ))
@@ -985,6 +985,113 @@ mod tests {
         }
     }
 
+    /// Sixty lines five seconds apart, with the song at `seconds`, in a view that moves.
+    fn long_song(
+        seconds: f64,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<LyricsView>, &mut gpui::VisualTestContext) {
+        let (state, player) = song_with_lyrics(cx);
+        cx.update(|cx| cx.global_mut::<Theme>().reduce_motion = false);
+        state.update(cx, |state, _| {
+            let mut document = boundary(0);
+            document.lines = (0..60)
+                .flat_map(|line| boundary(line * 5_000).lines)
+                .collect();
+            state.lyrics.words = Words::Found(document.into());
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, true, cx));
+        view.update(cx, |view, cx| {
+            view.clock.hear(seconds, false, Instant::now());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// A line out of sight is drawn as an empty box. When that took another place than the line, one
+    /// at the edge of what is drawn moved the column, which made it a line again, and so on: the
+    /// words shook for as long as it lay there.
+    #[gpui::test]
+    fn a_line_out_of_sight_takes_the_place_it_has_in_sight(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_song(150., cx);
+        // The first frames give every line its height, and the boxes come after them.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let (near, tops) = view.read_with(cx, |view, _| {
+            let top = |line| view.scroll.bounds_for_item(line).unwrap().top();
+            let near: Vec<_> = (0..60).map(|line| view.is_near(line)).collect();
+            (near, (0..60).map(top).collect::<Vec<_>>())
+        });
+        assert!(near.contains(&true) && near.contains(&false));
+        let every = tops[1] - tops[0];
+        for (line, at) in tops.windows(2).enumerate() {
+            let apart = at[1] - at[0];
+            assert!(
+                (apart - every).abs() < px(0.6),
+                "{line}: {apart:?} {every:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_words_keep_still_wherever_the_column_stops(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_song(150., cx);
+        let mut frame = |away: Option<f32>| {
+            view.update(cx, |view, _| {
+                if let Some(away) = away {
+                    view.follows = false;
+                    view.scroll
+                        .set_offset(gpui::point(px(0.), px(-2500. - away)));
+                }
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            view.read_with(cx, |view, _| view.scroll.bounds_for_item(30).unwrap().top())
+        };
+        for away in 0..110 {
+            frame(Some(away as f32));
+            let stops = [frame(None), frame(None), frame(None)];
+            let shakes = stops.windows(2).any(|at| (at[1] - at[0]).abs() > px(2.));
+            assert!(!shakes, "{away}: {stops:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_column_glides_to_a_line_that_is_chosen(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_song(150., cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.active, Some(30));
+            assert!(view.moving.is_none(), "it opens where the song is");
+        });
+        // Scrolled away, then back to the line that is sung, and on to another.
+        for (away, seconds, line) in [(200., 150., 30), (0., 160., 32)] {
+            let from = view.update(cx, |view, cx| {
+                let at = view.scroll.offset().y + px(away);
+                view.scroll.set_offset(gpui::point(px(0.), at));
+                view.clock.hear(seconds, false, Instant::now());
+                view.moving = None;
+                view.come_back();
+                cx.notify();
+                at
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.read_with(cx, |view, _| {
+                assert_eq!((view.active, view.follows), (Some(line), true));
+                assert!(view.moving.is_some());
+                assert!(
+                    (view.scroll.offset().y - from).abs() < px(60.),
+                    "it does not jump"
+                );
+            });
+        }
+    }
+
     #[test]
     fn a_line_or_rest_uses_the_slewing_clocks_wall_time() {
         let start = Instant::now();
@@ -1038,26 +1145,27 @@ mod tests {
 
     #[test]
     fn the_column_stops_at_visual_rest_instead_of_running_for_a_fixed_second() {
-        let t = Duration::from_millis(500);
-        assert_eq!(
-            scroll_remainder(px(10.), t, Duration::ZERO, 1., false),
-            None
+        let start = Instant::now();
+        let going = |way: f32| {
+            let mut going = Course::resting(way);
+            going.turn(0., Motion::LyricsLine, Duration::ZERO, start);
+            going
+        };
+        let then = start + Duration::from_millis(500);
+        assert!(at_rest(&going(10.), then, Duration::ZERO, 1.));
+        assert!(!at_rest(&going(-1000.), then, Duration::ZERO, 1.));
+        assert!(at_rest(&going(0.4), start, Duration::ZERO, 1.));
+        assert!(!at_rest(&going(0.4), start, Duration::ZERO, 2.));
+        // One that is passing through its place is not at rest there.
+        let mut turned = going(1000.);
+        let middle = start + Duration::from_millis(100);
+        turned.turn(
+            turned.at(middle).0,
+            Motion::LyricsLine,
+            Duration::ZERO,
+            middle,
         );
-        assert!(
-            scroll_remainder(px(-1000.), t, Duration::ZERO, 1., false).unwrap() < px(-0.5)
-        );
-        assert_eq!(
-            scroll_remainder(px(0.4), Duration::ZERO, Duration::ZERO, 1., false),
-            None
-        );
-        assert_eq!(
-            scroll_remainder(px(0.4), Duration::ZERO, Duration::ZERO, 2., false),
-            Some(px(0.4))
-        );
-        assert_eq!(
-            scroll_remainder(px(1000.), t, Duration::ZERO, 2., true),
-            None
-        );
+        assert!(!at_rest(&turned, middle, Duration::ZERO, 1.));
     }
 
     #[test]
@@ -1066,17 +1174,13 @@ mod tests {
         assert_eq!(delay, beat(6));
         assert_eq!(final_beat(2, Some(1)), Duration::ZERO);
         assert_eq!(final_beat(2, None), beat(2));
-        let elapsed = Duration::from_millis(500);
-        let left = scroll_remainder(px(10.), elapsed, delay, 1., false).unwrap();
-        assert!(left < px(0.5));
-        assert_eq!(
-            scroll_remainder(px(10.), elapsed + delay, delay, 1., false),
-            None
-        );
-        assert_eq!(
-            scroll_remainder(px(10.), Duration::ZERO, delay, 2., true),
-            None
-        );
+        let start = Instant::now();
+        let mut going = Course::resting(10.);
+        going.turn(0., Motion::LyricsLine, Duration::ZERO, start);
+        let settled = start + Duration::from_millis(500);
+        assert!(at_rest(&going, settled, Duration::ZERO, 1.));
+        assert!(!at_rest(&going, start + delay / 2, delay, 1.));
+        assert!(at_rest(&going, settled + delay, delay, 1.));
     }
 
     #[gpui::test]
@@ -1085,7 +1189,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, false, cx));
         cx.run_until_parked();
         view.update(cx, |view, cx| {
-            view.moving = Some((px(-1000.), px(0.), Instant::now()));
+            let mut going = Course::resting(-1000.);
+            going.turn(0., Motion::LyricsLine, Duration::ZERO, Instant::now());
+            view.moving = Some(going);
             cx.notify();
         });
         cx.run_until_parked();

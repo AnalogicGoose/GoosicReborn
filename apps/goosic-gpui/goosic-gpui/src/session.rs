@@ -63,7 +63,7 @@ pub struct Session {
     discord: Presence,
     on_air: crate::on_air::Output,
     on_air_account: Option<uuid::Uuid>,
-    queue_saved: Option<(u64, Option<u64>, bool)>,
+    queue_saved: Option<goosic_gpui::state::QueueVersion>,
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,

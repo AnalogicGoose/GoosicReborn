@@ -92,7 +92,11 @@ impl WgpuMacRenderer {
         self.renderer.destroy();
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    /// With `together` what stands on glass is shown by the Core Animation transaction this is called
+    /// in, at the same moment as whatever else it changes. The window's own layer never is: a glass
+    /// has nothing of the page's to wait for, and a page was once left standing as it had been while
+    /// the sidebar opened over it and went on.
+    pub fn draw(&mut self, scene: &Scene, together: bool) {
         let layers = scene.glass_layers().iter().copied().max().unwrap_or(0);
         while self.glass_layers.len() < layers {
             let layer = CAMetalLayer::new();
@@ -106,7 +110,19 @@ impl WgpuMacRenderer {
             }
             self.glass_layers.push(layer);
         }
+        for layer in &self.glass_layers {
+            if layer.presentsWithTransaction() != together {
+                layer.setPresentsWithTransaction(together);
+            }
+        }
+        self.renderer.finishes_first = together;
+        let began = std::time::Instant::now();
         self.renderer.draw(scene);
+        // The system may keep a frame waiting for a picture to draw into.
+        let took = began.elapsed();
+        if took > std::time::Duration::from_millis(250) {
+            log::warn!("a frame took {} ms to draw, with glass moving: {together}", took.as_millis());
+        }
     }
 
     pub fn glass_layers(&self) -> &[Retained<CAMetalLayer>] {

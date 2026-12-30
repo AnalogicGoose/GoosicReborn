@@ -488,8 +488,9 @@ impl Glass {
 
 // ── Motion ──────────────────────────────────────────────────────────────────────────────────
 
-/// Named motions, with the Mac shell's durations and curves. Under reduced motion every one of
-/// them lands at once.
+/// Named motions. Whatever moves or changes size is on a spring, which sets off and comes to rest
+/// without a jerk and, interrupted, goes on at the speed it had. It bounces only where that says
+/// something, and never by more than 0.3. Under reduced motion every one of them lands at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     /// The full player slides from the window's foot, and back, as one piece.
@@ -525,6 +526,8 @@ pub enum Motion {
     Lift,
     /// One song's artwork behind the page gives way to the next's.
     Backdrop,
+    /// The same in the full player, where that is the whole window.
+    Song,
     /// A shelf's arrow.
     Shelf,
     /// The Taste Card's colours open over its empty sheet.
@@ -539,17 +542,28 @@ pub enum Motion {
     MorphSettle,
     /// A light runs along the rim of its glass.
     Glint,
+    /// A menu or a popover opens out of what was pressed, and folds back into it. Everything else
+    /// that was over the page leaves as fast.
+    Unfold,
+    Fold,
+    /// The sidebar's glass gathers into the rail's capsule or spreads out of it, and a floating
+    /// panel comes over the page.
+    Gather,
+    /// A dialog comes up over the page.
+    Rise,
+    /// A row slides to its new place in a list.
+    Reorder,
 }
 
 enum Curve {
-    EaseOut,
+    /// For light and colour that cross once, which nothing interrupts.
     EaseInOut,
     /// SwiftUI's spring: its duration is the period, and it bounces by this much.
     Spring(f32),
 }
 
 impl Motion {
-    pub const ALL: [Motion; 24] = [
+    pub const ALL: [Motion; 30] = [
         Self::FullPlayerSlide,
         Self::Hover,
         Self::PageArrival,
@@ -567,34 +581,41 @@ impl Motion {
         Self::Cover,
         Self::Lift,
         Self::Backdrop,
+        Self::Song,
         Self::Shelf,
         Self::Bloom,
         Self::Settle,
         Self::Drop,
         Self::Morph,
         Self::MorphSettle,
+        Self::Unfold,
         Self::Glint,
+        Self::Fold,
+        Self::Gather,
+        Self::Rise,
+        Self::Reorder,
     ];
 
     fn shape(self) -> (u64, Curve) {
         match self {
-            Self::FullPlayerSlide => (300, Curve::EaseInOut),
-            Self::Hover => (180, Curve::EaseOut),
-            Self::PageArrival => (240, Curve::EaseOut),
-            Self::Popup => (160, Curve::EaseOut),
-            Self::MarkerLeads => (80, Curve::EaseOut),
-            Self::MarkerFollows => (280, Curve::EaseOut),
+            Self::FullPlayerSlide => (380, Curve::Spring(0.)),
+            Self::Hover => (160, Curve::Spring(0.)),
+            Self::PageArrival => (210, Curve::Spring(0.)),
+            Self::Popup => (140, Curve::Spring(0.)),
+            Self::MarkerLeads => (70, Curve::Spring(0.)),
+            Self::MarkerFollows => (240, Curve::Spring(0.)),
             Self::Segment => (340, Curve::Spring(0.15)),
-            Self::TabContent => (280, Curve::EaseOut),
-            Self::PanelSwap => (250, Curve::EaseInOut),
+            Self::TabContent => (240, Curve::Spring(0.)),
+            Self::PanelSwap => (320, Curve::Spring(0.)),
             Self::LyricsLine => (400, Curve::Spring(0.)),
             Self::Press => (220, Curve::Spring(0.25)),
-            Self::Symbol => (220, Curve::EaseInOut),
+            Self::Symbol => (280, Curve::Spring(0.)),
             Self::Toggle => (240, Curve::Spring(0.15)),
-            Self::Notice => (300, Curve::Spring(0.)),
+            Self::Notice => (360, Curve::Spring(0.3)),
             Self::Cover => (500, Curve::Spring(0.25)),
             Self::Lift => (240, Curve::Spring(0.3)),
             Self::Backdrop => (600, Curve::EaseInOut),
+            Self::Song => (900, Curve::EaseInOut),
             Self::Shelf => (380, Curve::Spring(0.)),
             Self::Bloom => (1100, Curve::EaseInOut),
             Self::Settle => (520, Curve::Spring(0.)),
@@ -604,6 +625,11 @@ impl Motion {
             Self::Morph => (340, Curve::Spring(0.2)),
             Self::MorphSettle => (440, Curve::Spring(0.2)),
             Self::Glint => (900, Curve::EaseInOut),
+            Self::Unfold => (340, Curve::Spring(0.15)),
+            Self::Fold => (300, Curve::Spring(0.)),
+            Self::Gather => (380, Curve::Spring(0.25)),
+            Self::Rise => (360, Curve::Spring(0.3)),
+            Self::Reorder => (340, Curve::Spring(0.)),
         }
     }
 
@@ -618,27 +644,50 @@ impl Motion {
 
     /// The part of the way covered after `elapsed`, or nothing once it has arrived.
     pub fn progress(self, elapsed: std::time::Duration) -> Option<f32> {
+        self.travel(elapsed, -1., 0.).map(|(off, _)| 1. + off)
+    }
+
+    /// How far from its target something is after `elapsed`, and its speed a second, when it set off
+    /// `off` from it at `speed`. Nothing once it has arrived.
+    pub fn travel(self, elapsed: std::time::Duration, off: f32, speed: f32) -> Option<(f32, f32)> {
         if elapsed >= self.settles() {
             return None;
         }
         let (ms, curve) = self.shape();
-        let part = elapsed.as_secs_f32() * 1000. / ms as f32;
+        let (time, period) = (elapsed.as_secs_f32(), ms as f32 / 1000.);
+        let turn = std::f32::consts::TAU / period;
         Some(match curve {
-            Curve::EaseOut => 1. - (1. - part).powi(3),
-            Curve::EaseInOut => part * part * (3. - 2. * part),
+            // Only a spring can take a speed over.
+            Curve::EaseInOut => {
+                let part = time / period;
+                let left = 1. - part * part * (3. - 2. * part);
+                (off * left, -off * 6. * part * (1. - part) / period)
+            }
+            Curve::Spring(bounce) if bounce <= 0. => {
+                let fades = (-turn * time).exp();
+                let push = speed + turn * off;
+                (
+                    (off + push * time) * fades,
+                    (speed - turn * push * time) * fades,
+                )
+            }
             Curve::Spring(bounce) => {
-                let turned = part * std::f32::consts::TAU;
-                let damping = 1. - bounce;
-                let fades = (-damping * turned).exp();
-                if bounce <= 0. {
-                    1. - fades * (1. + turned)
-                } else {
-                    let swing = (1. - damping * damping).sqrt();
-                    let (sin, cos) = (turned * swing).sin_cos();
-                    1. - fades * (cos + damping / swing * sin)
-                }
+                let slows = (1. - bounce) * turn;
+                let swings = turn * (1. - (1. - bounce).powi(2)).sqrt();
+                let fades = (-slows * time).exp();
+                let (sin, cos) = (swings * time).sin_cos();
+                let push = (speed + slows * off) / swings;
+                let at = off * cos + push * sin;
+                let turns = swings * (push * cos - off * sin);
+                (at * fades, (turns - slows * at) * fades)
             }
         })
+    }
+
+    /// The most speed it takes over for a way this long: about what it reaches on that by itself. A
+    /// slow motion that follows a quick one would else be thrown far past its target.
+    pub(crate) fn top_speed(self, way: f32) -> f32 {
+        way.abs() * std::f32::consts::PI * 1000. / self.shape().0 as f32
     }
 }
 

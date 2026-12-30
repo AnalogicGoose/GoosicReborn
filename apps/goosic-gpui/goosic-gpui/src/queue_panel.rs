@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::ShellState;
+use goosic_gpui_kit::motion::{arrive, placed};
 use goosic_gpui_kit::{
-    icon, Button, Icon, IconButton, ListRow, Radius, Size, Space, TextField, TextFieldEvent,
-    TextRole, Theme,
+    icon, Button, Icon, IconButton, ListRow, Origin, Radius, Size, Space, TextField,
+    TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::queue::{PlayNext, UNDO_WINDOW_SECONDS};
 use goosic_shell_support::queue_engine::Snapshot;
@@ -385,6 +386,15 @@ impl QueuePanel {
         .detach();
     }
 
+    /// A song that is moved, or whose neighbours are, slides to its new place.
+    fn placed_row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let row = self.row(index, scale, cx);
+        match self.state.read(cx).queue_row(index) {
+            Some((entry, ..)) => placed(("queue-place", entry), index, row).into_any_element(),
+            None => row,
+        }
+    }
+
     fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.state.read(cx);
         let Some((entry, track, row_count)) = state.queue_row(index) else {
@@ -392,7 +402,9 @@ impl QueuePanel {
         };
         let queue = state.queue_controls();
         let current = queue.current == Some(index);
+        let origin = Origin::default();
         let mut row = ListRow::new(("queue-row", entry), track.title.clone())
+            .origin(&origin)
             .subtitle(track.artist.clone())
             .artwork(track_cover(track, Size::ROW_ARTWORK, scale), false)
             .explicit(track.explicit)
@@ -521,6 +533,7 @@ impl QueuePanel {
                             Box::new(track.clone()),
                             From::Queue(entry, Some(cx.entity().downgrade())),
                         ),
+                        &origin,
                         &self.choose,
                     )),
             )
@@ -621,7 +634,7 @@ impl Render for QueuePanel {
                 cx.processor(move |panel, range: Range<usize>, _, cx| {
                     panel.visible = range.clone();
                     range
-                        .map(|index| panel.row(index, scale, cx))
+                        .map(|index| panel.placed_row(index, scale, cx))
                         .collect::<Vec<_>>()
                 }),
             )
@@ -689,7 +702,10 @@ impl Render for QueuePanel {
                             )
                             .child(div().flex().items_center().children(back).children(clear)),
                     )
-                    .children(self.find_controls(&theme, cx))
+                    .children(
+                        self.find_controls(&theme, cx)
+                            .map(|find| arrive("queue-find-comes", px(-10.), find).as_tab()),
+                    )
                     // Where the queue came from, then how much is left.
                     .when(count > 0, |header| {
                         header.child(

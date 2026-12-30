@@ -1544,6 +1544,8 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    // GOOSIC-SPIKE
+    out_of_reach: bool,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2745,6 +2747,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            out_of_reach: false,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -5036,7 +5039,26 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    // GOOSIC-SPIKE
+    /// Lays out or paints what `f` does as no more than a picture. The pointer passes through it:
+    /// nothing in it is hovered, pressed or scrolled, and what lies beneath is. Assistive
+    /// technology is not told of it.
+    pub fn as_picture<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let before = std::mem::replace(&mut self.out_of_reach, true);
+        let result = f(self);
+        self.out_of_reach = before;
+        result
+    }
+
+    // GOOSIC-SPIKE
+    /// Whether what is drawn now is told to assistive technology.
+    pub(crate) fn tells_a11y(&self) -> bool {
+        self.a11y.is_active() && !self.out_of_reach
+    }
+
+    // GOOSIC-SPIKE: public, for elements outside GPUI that fade what they hold.
+    /// Draws what `f` does at this part of the opacity it would have.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,
@@ -6003,6 +6025,10 @@ impl Window {
 
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
+        // GOOSIC: an icon growing from nothing has nothing to show yet, which is no error.
+        if bounds.is_empty() {
+            return Ok(());
+        }
 
         let params = RenderSvgParams {
             path,
@@ -6446,7 +6472,9 @@ impl Window {
             content_mask,
             behavior,
         };
-        self.next_frame.hitboxes.push(hitbox.clone());
+        if !self.out_of_reach {
+            self.next_frame.hitboxes.push(hitbox.clone());
+        }
         hitbox
     }
 

@@ -374,6 +374,11 @@ impl ShellState {
         (failed.direction != Direction::Continue).then_some(failed.route.as_str())
     }
 
+    /// The page on screen: the one on its way in, or that could not be read, takes the other's place.
+    pub fn at(&self) -> &str {
+        self.loading().or(self.failed()).unwrap_or(&self.route)
+    }
+
     pub fn loading_more(&self) -> bool {
         self.pending
             .as_ref()

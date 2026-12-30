@@ -12,15 +12,15 @@ use goosic_gpui_kit::sight::{span, Built};
 use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE, TAB_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
-    Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
-    UNAVAILABLE_OPACITY,
+    Origin, Segmented, Shelf, Sight, Size, Space, Spot, TextField, TextLink, TextRole, Theme, Tile,
+    TrackRow, UNAVAILABLE_OPACITY,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::listen_later::{Item, ListenLater};
 use goosic_shell_support::navigation::{EntityReference, SearchFilter};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, Point,
-    ScrollHandle, SharedString, Window,
+    div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::artwork::{pixels_for, sized_artwork_url, track_picture};
@@ -49,8 +49,8 @@ pub enum Choice {
     /// Pause or resume the page's own list, which is playing already.
     Toggle,
     About,
-    /// A menu at a point, which is its lower corner when it opens upwards.
-    Menu(Kind, Point<Pixels>, bool),
+    /// A menu at a point, which is its lower corner when it opens upwards, and what it comes out of.
+    Menu(Kind, Spot, bool),
     Ask(Ask),
     /// One of the library's lists.
     Section(Section),
@@ -258,6 +258,7 @@ fn rows(
             } else {
                 track.secondary_text()
             };
+            let origin = Origin::default();
             let row = TrackRow::new(
                 ElementId::NamedInteger(format!("{key}-row").into(), i as u64),
                 track.title.clone(),
@@ -270,6 +271,7 @@ fn rows(
                     choose(choice, window, cx)
                 },
             )
+            .origin(&origin)
             .detail(detail)
             .duration(track.duration.clone())
             .explicit(track.explicit)
@@ -297,7 +299,7 @@ fn rows(
                 row
             };
             let id = ElementId::NamedInteger(format!("{key}-carry").into(), i as u64);
-            carries(with_menu(row, menu, &opens), id, carried)
+            carries(with_menu(row, menu, &origin, &opens), id, carried)
         }))
         .children(room(below))
 }
@@ -357,11 +359,13 @@ fn cards<'a>(
             }
             _ => cover(card.thumbnail.as_deref(), art, scale),
         };
+        let origin = Origin::default();
         let mut view = Card::new(
             ElementId::NamedInteger(format!("{key}-card").into(), original as u64),
             card.title.clone(),
             artwork,
         )
+        .origin(&origin)
         .size(size)
         .round(artist)
         .position(i + 1, count);
@@ -403,7 +407,7 @@ fn cards<'a>(
         }
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
-        let view = with_menu(view, menu, choose)
+        let view = with_menu(view, menu, &origin, choose)
             .flex_none()
             .when(unavailable, |card| card.opacity(UNAVAILABLE_OPACITY));
         match carried {
@@ -664,7 +668,9 @@ fn pick(
         line = unavailable_line(&line);
     }
     let art = track_cover(track, Size::TRACK_COLUMN_ARTWORK, scale);
+    let origin = Origin::default();
     let row = ListRow::new(id, track.title.clone())
+        .origin(&origin)
         .subtitle(line)
         .artwork(art, false)
         .position(at.0, at.1)
@@ -674,7 +680,8 @@ fn pick(
             keep(Choice::Later(Box::new(kept.clone())), window, cx)
         })
         .pick();
-    let row = with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens);
+    let menu = Kind::Song(Box::new(track.clone()), From::List);
+    let row = with_menu(row, menu, &origin, &opens);
     div()
         .when(track.unavailable, |row| row.opacity(UNAVAILABLE_OPACITY))
         .child(carries(row, carry, carried))
@@ -836,11 +843,13 @@ fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
             .unwrap_or(Kind::Page),
         _ => Kind::Page,
     };
+    let origin = Origin::default();
     IconButton::new("page-more", Icon::More, "More")
+        .origin(&origin)
         .style(ButtonStyle::Glass)
         .size(Size::TRANSPORT)
         .on_click(move |event, window, cx| {
-            let menu = Choice::Menu(menu.clone(), event.position(), false);
+            let menu = Choice::Menu(menu.clone(), origin.spot(event.position()), false);
             choose(menu, window, cx)
         })
 }
@@ -848,6 +857,7 @@ fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
 /// Finding and sorting, above a playlist's songs.
 fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> impl IntoElement {
     let choose = choose.clone();
+    let origin = Origin::default();
     div()
         .flex()
         .flex_wrap()
@@ -858,8 +868,9 @@ fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> i
         .child(
             Button::new("sort", format!("Sort: {order}"))
                 .icon(Icon::Sort)
+                .origin(&origin)
                 .on_click(move |event, window, cx| {
-                    let menu = Choice::Menu(Kind::Order, event.position(), false);
+                    let menu = Choice::Menu(Kind::Order, origin.spot(event.position()), false);
                     choose(menu, window, cx)
                 }),
         )
@@ -968,7 +979,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             .font_weight(FontWeight::MEDIUM)
             // The accent is not readable over every cover's colours.
             .text_color(if frameless {
-                gpui::white().opacity(0.85)
+                theme.colors.text_primary.opacity(0.85)
             } else {
                 theme.colors.accent
             })
@@ -1078,7 +1089,8 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             ))
     };
     let art = match showing.art {
-        Some(art) => page_art::slot(size, stacked).child(art.picture((size, size))),
+        // The cover lies behind the page with its colours.
+        Some(_) => page_art::slot(size, stacked),
         None => framed(),
     };
     div()
@@ -1347,6 +1359,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .when_some(tools, |body, tools| {
                 let clear = choose.clone();
                 let sort = choose.clone();
+                let origin = Origin::default();
                 body.child(
                     div()
                         .flex()
@@ -1361,8 +1374,9 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                                 bar.child(
                                     Button::new("library-sort", format!("Sort: {order}"))
                                         .icon(Icon::Sort)
+                                        .origin(&origin)
                                         .on_click(move |event, window, cx| {
-                                            let at = event.position();
+                                            let at = origin.spot(event.position());
                                             sort(
                                                 Choice::Menu(Kind::LibraryOrder, at, false),
                                                 window,

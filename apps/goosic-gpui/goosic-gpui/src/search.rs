@@ -2,11 +2,11 @@
 //! recent searches they offer, and the page shown before a search (NativeMacSearchView).
 
 use goosic_gpui::state::ShellState;
-use goosic_gpui_kit::motion::hover_fill;
+use goosic_gpui_kit::motion::{hover_fill, passed_by};
 use goosic_gpui_kit::tokens::category;
 use goosic_gpui_kit::{
-    glass_surface, icon, Glass, Icon, IconButton, Radius, Segmented, Size, Space, TextField,
-    TextFieldEvent, TextLink, TextRole, Theme,
+    glass_surface, icon, Glass, Icon, IconButton, Opening, Radius, Segmented, Size, Space,
+    TextField, TextFieldEvent, TextLink, TextRole, Theme,
 };
 use goosic_shell_support::navigation::{Route, SearchFilter};
 use goosic_shell_support::recent_searches;
@@ -52,6 +52,10 @@ pub struct Search {
     field: Entity<TextField>,
     /// Recent searches are offered under the field, from when it is used until something is chosen.
     offering: bool,
+    /// Those offered last, which are still seen as they leave.
+    offered: Vec<String>,
+    /// How far across the window they were asked for, which their panel opens out of.
+    asked_at: gpui::Pixels,
     _field: Subscription,
 }
 
@@ -73,6 +77,8 @@ impl Search {
             state,
             field,
             offering: false,
+            offered: Vec::new(),
+            asked_at: px(0.),
             _field: events,
         }
     }
@@ -420,17 +426,32 @@ impl Search {
 }
 
 impl Render for Search {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         // Before a search the page itself lists them.
         let searched = !self.state.read(cx).search_query().is_empty();
-        let offered = if self.offering && searched {
+        let mut offered = if self.offering && searched {
             self.suggestions(cx)
         } else {
             Vec::new()
         };
-        let panel = (!offered.is_empty()).then(|| {
-            div()
+        let here = !offered.is_empty();
+        if here && self.offered.is_empty() {
+            self.asked_at = window.mouse_position().x;
+        }
+        // Out of the foot of the field, which is as wide as the window lets it be.
+        let foot = gpui::point(self.asked_at, header() - Space::S);
+        let opens = Opening::new("recent-opens", here, (None, foot), window, cx);
+        // What it held is still in it as it leaves.
+        if here {
+            self.offered.clone_from(&offered);
+        } else if !opens.is_over() {
+            offered.clone_from(&self.offered);
+        } else {
+            self.offered.clear();
+        }
+        let panel = (here || !opens.is_over()).then(|| {
+            let panel = div()
                 .absolute()
                 .top(header() - Space::S)
                 .left(Space::GUTTER)
@@ -438,12 +459,16 @@ impl Render for Search {
                 .occlude()
                 .rounded(Radius::POPOVER)
                 .p(Space::L)
-                .child(glass_surface(Glass::Card, &theme))
+                .child(opens.under(&theme))
                 .child(
-                    div()
-                        .relative()
-                        .child(self.recent(offered, "Recent searches", &theme, cx)),
-                )
+                    opens.within(
+                        div()
+                            .relative()
+                            .opacity(opens.part().powi(3))
+                            .child(self.recent(offered, "Recent searches", &theme, cx)),
+                    ),
+                );
+            passed_by(!here, panel)
         });
         div()
             .id("search-controls")

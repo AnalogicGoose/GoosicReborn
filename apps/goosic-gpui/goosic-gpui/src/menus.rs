@@ -6,11 +6,13 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{PageRow, Place, PlaylistIntent, Playlists, ShellState};
 use goosic_gpui::web_host::protocol::{Privacy, Rating};
-use goosic_gpui_kit::{glass_surface_rounded, themed, Glass, Icon, Menu, MenuItem, Radius, Theme};
+use goosic_gpui_kit::{
+    glass_surface_rounded, themed, Glass, Icon, Menu, MenuItem, Origin, Radius, Source, Spot, Theme,
+};
 use goosic_shell_support::catalog::{Card, CardAction, Track};
 use goosic_shell_support::listen_later::Item;
 use goosic_shell_support::navigation::EntityReference;
@@ -278,9 +280,61 @@ impl PlaylistPinTarget {
     }
 }
 
+/// What must stay as it was for the picture a menu came out of to be where it was.
+#[derive(Clone)]
+enum Stands {
+    /// It is in the page with this route.
+    Page(String),
+    /// It is this row of the page with this route, at this place.
+    Row(String, PageRow, Option<usize>),
+    /// It is the row of this queue entry, at this place.
+    Queue(u64, Option<usize>),
+}
+
+impl Stands {
+    fn of(kind: &Kind, state: &ShellState) -> Option<Self> {
+        match kind {
+            Kind::Song(_, From::Queue(entry, _)) => {
+                Some(Self::Queue(*entry, Self::queued(*entry, state)))
+            }
+            Kind::Song(_, From::Row(row)) => {
+                let place = state.place_of(row);
+                Some(Self::Row(state.at().to_owned(), row.clone(), place))
+            }
+            _ => None,
+        }
+    }
+
+    fn queued(entry: u64, state: &ShellState) -> Option<usize> {
+        state.queue().entries.iter().position(|id| *id == entry)
+    }
+
+    fn still(&self, state: &ShellState) -> bool {
+        match self {
+            Self::Page(route) => route == state.at(),
+            Self::Row(route, row, place) => route == state.at() && *place == state.place_of(row),
+            Self::Queue(entry, place) => *place == Self::queued(*entry, state),
+        }
+    }
+}
+
+/// A menu that has closed and folds away.
+#[derive(Clone)]
+struct Folding {
+    menu: Menu,
+    of: usize,
+    since: Instant,
+    stands: Option<Stands>,
+    /// What it came out of has gone, and it folds into nothing instead.
+    gone: bool,
+}
+
 struct Open {
     kind: Kind,
     at: Point<Pixels>,
+    /// What it comes out of and folds back into.
+    from: Option<Source>,
+    stands: Option<Stands>,
     above: bool,
     // Freeze the song at menu opening, not whichever one happens to be playing on a redraw.
     player_song: Option<Box<Track>>,
@@ -349,6 +403,8 @@ pub struct Menus {
     choose: OnChoose,
     /// Whether these are the mini player's, whose More also leads back to the main window.
     mini: bool,
+    /// The full player is open under them.
+    pub in_full: bool,
     open: Option<Open>,
     /// How many were opened. A right click elsewhere closes one menu and opens the next before
     /// anything is drawn, and only its number tells the next from the one that had the keyboard.
@@ -357,6 +413,11 @@ pub struct Menus {
     next: Option<Kind>,
     /// The open menu's own hold on the keyboard, the same for one that replaces it.
     keyboard: FocusHandle,
+    /// The menu as it was last drawn here, and one that has closed and folds away: when that began,
+    /// and which it was.
+    drawn: Option<(Menu, Option<Stands>)>,
+    drawn_of: usize,
+    folding: Option<Folding>,
     /// Where the keyboard was, to go back to.
     focus: Option<FocusHandle>,
     /// The mini player's menu has a window of its own, which can reach past the mini player's edge.
@@ -431,19 +492,23 @@ fn copies(state: &Entity<ShellState>, link: String) -> Act {
 }
 
 /// Opens `kind` with the right button, a long press, Shift+F10 or the menu key anywhere on `element`.
-pub fn with_menu(element: impl IntoElement, kind: Kind, choose: &OnChoose) -> Div {
+/// It comes out of what `origin` marks there.
+pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose: &OnChoose) -> Div {
     let (pressed, typed, touched) = (choose.clone(), choose.clone(), choose.clone());
     let (again, held) = (kind.clone(), kind.clone());
+    let (from_press, from_key, from_touch) = (origin.clone(), origin.clone(), origin.clone());
     // What a finger does instead of a right click: hold still.
     let long_press = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
+            let origin = from_touch.clone();
             window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
                 let over = phase.bubble() && hitbox.is_hovered(window);
                 if event.phase == TouchPhase::Started && over {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let menu = Choice::Menu(held.clone(), event.start_position, false);
+                    let spot = origin.spot(event.start_position);
+                    let menu = Choice::Menu(held.clone(), spot, false);
                     touched(menu, window, cx);
                 }
             });
@@ -457,7 +522,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, choose: &OnChoose) -> Di
         .relative()
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             pressed(
-                Choice::Menu(kind.clone(), event.position, false),
+                Choice::Menu(kind.clone(), from_press.spot(event.position), false),
                 window,
                 cx,
             );
@@ -466,8 +531,12 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, choose: &OnChoose) -> Di
         .on_key_down(move |event, window, cx| {
             let key = &event.keystroke;
             if key.key == "menu" || key.key == "f10" && key.modifiers.shift {
-                let at = window.mouse_position();
-                typed(Choice::Menu(again.clone(), at, false), window, cx);
+                // The pointer may be anywhere. What has the keyboard is here.
+                let at = from_key
+                    .outline()
+                    .map_or_else(|| window.mouse_position(), |(place, _)| place.center());
+                let spot = from_key.spot(at);
+                typed(Choice::Menu(again.clone(), spot, false), window, cx);
                 cx.stop_propagation();
             }
         })
@@ -489,9 +558,13 @@ impl Menus {
             player,
             choose,
             mini: false,
+            in_full: false,
             open: None,
             opened: 0,
             next: None,
+            drawn: None,
+            drawn_of: 0,
+            folding: None,
             keyboard: cx.focus_handle(),
             focus: None,
             apart: None,
@@ -514,11 +587,12 @@ impl Menus {
     pub fn open(
         &mut self,
         kind: Kind,
-        at: Point<Pixels>,
+        spot: impl Into<Spot>,
         above: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let spot = spot.into();
         let kind = match kind {
             Kind::ArtistPage(ref target) if !target.valid(self.state.read(cx)) => return,
             Kind::PublicCard(_, _, ref target) | Kind::PublicAlbumPage(ref target)
@@ -554,6 +628,7 @@ impl Menus {
             Kind::Song(_, From::Queue(entry, _)) => MoveNext::capture(self.state.read(cx), *entry),
             _ => None,
         };
+        let stands = Stands::of(&kind, self.state.read(cx));
         self.open = Some(Open {
             playlist_intent: self.state.read(cx).playlist_intent(),
             signed_in: self.state.read(cx).signed_in(),
@@ -562,7 +637,9 @@ impl Menus {
             move_next,
             pin_target,
             kind,
-            at,
+            at: spot.at,
+            from: spot.from,
+            stands,
             above,
             player_song,
         });
@@ -613,6 +690,19 @@ impl Menus {
         }
         let margin = surface.margin();
         let bounds = menu.dilate(margin);
+        // The same place, seen from the menu's window, which cuts off what is past its edge.
+        let from = self.open.as_ref().and_then(|open| open.from.clone());
+        let from = from.and_then(|from| {
+            let (place, round) = from.outline;
+            let shift = window.bounds().origin - bounds.origin;
+            let whole = Bounds::new(Point::default(), bounds.size);
+            let seen = Bounds::new(place.origin + shift, place.size).intersect(&whole);
+            let least = seen.size.width.min(seen.size.height);
+            (least > px(0.)).then(|| {
+                let picture = from.picture.filter(|_| seen.size == place.size);
+                Source::at((seen, round.min(least / 2.)), picture)
+            })
+        });
         let of = self.opened;
         // Wayland places a window only beside another. Everywhere else it has a place of its own.
         let at = menu.origin - window.bounds().origin;
@@ -648,11 +738,15 @@ impl Menus {
                 };
                 let shown = menus.clone();
                 let under = under.clone();
+                let from = from.clone();
                 let opening = cx.update(|_, cx| {
                     cx.open_window(options, move |window, cx| {
                         cx.new(|cx| {
                             let fits = (size, surface);
-                            MenuWindow::new(shown, owner, of, fits, under, window, cx)
+                            let mut menu =
+                                MenuWindow::new(shown, owner, of, fits, under, window, cx);
+                            menu.from = from;
+                            menu
                         })
                     })
                 });
@@ -690,7 +784,7 @@ impl Menus {
             cx.defer(move |cx| {
                 let _ = apart
                     .window
-                    .update(cx, |_, window, _| window.remove_window());
+                    .update(cx, |menu, window, cx| menu.fold(window, cx));
             });
         }
     }
@@ -1076,6 +1170,9 @@ impl Menus {
             }
         }
         menu = self.navigation(menu.item(MenuItem::separator()), track, cx);
+        if matches!(from, From::Player) {
+            menu = self.song_pins(menu, track, cx);
+        }
         let link = ShellState::link_for(track);
         menu = menu.item(self.later_item(Item::Song(Box::new(track.clone())), state, cx));
         menu.item(item(
@@ -1132,6 +1229,51 @@ impl Menus {
                 }
             });
         goosic_gpui::state::later_item(&shows, &card)
+    }
+
+    /// The album and the artist of the song that plays, for the sidebar. The full player covers the
+    /// pages they could be pinned from.
+    fn song_pins(&self, mut menu: Menu, track: &Track, cx: &Context<Self>) -> Menu {
+        let state = self.state.read(cx);
+        let Some(owner) = state.sidebar_pin_scope() else {
+            return menu;
+        };
+        let track = &state.with_album(track);
+        let pins = &crate::preferences::Preferences::get(cx).sidebar_playlist_pins;
+        let full = pins.list(owner.profile).len() >= LIMIT;
+        let [album, artist] = track_navigation(track);
+        for (id, what, target, picture) in [
+            ("pin-album", "Album", album, track.thumbnail.as_deref()),
+            ("pin-artist", "Artist", artist, None),
+        ] {
+            let pin = target.and_then(|(entity, title)| {
+                Some(Pin::new(PinKey::entity(&entity)?, &title)?.with_picture(picture))
+            });
+            let Some(pin) = pin else { continue };
+            let pinned = pins.contains_key(owner.profile, &pin.key);
+            let (label, icon, edit) = if pinned {
+                let remove = crate::sidebar::PinEdit::Remove(pin.key);
+                (format!("Unpin {what} from Sidebar"), Icon::Check, remove)
+            } else {
+                let insert = crate::sidebar::PinEdit::Insert(pin);
+                (format!("Pin {what} to Sidebar"), Icon::Sidebar, insert)
+            };
+            let (state, owner) = (self.state.clone(), owner.clone());
+            let act = move |_: &mut Window, cx: &mut App| {
+                crate::sidebar::edit_pins(&state, &owner, &edit, cx);
+                // The sidebar may be out of sight.
+                let said = match &edit {
+                    crate::sidebar::PinEdit::Remove(_) => format!("{what} unpinned."),
+                    _ => format!("{what} pinned to the sidebar."),
+                };
+                state.update(cx, |state, cx| {
+                    state.say(said);
+                    cx.notify();
+                });
+            };
+            menu = menu.item(item(id, label, icon, Rc::new(act)).disabled(full && !pinned));
+        }
+        menu
     }
 
     /// Both actions are always present, in the same order and with the same icons. A missing
@@ -1526,7 +1668,11 @@ impl Menus {
         })
         .item(item(
             "full-player",
-            "Full-Screen Player",
+            if self.in_full {
+                "Close Full-Screen Player"
+            } else {
+                "Full-Screen Player"
+            },
             Icon::FullPlayer,
             panel(|| Choice::FullPlayer),
         ))
@@ -2053,6 +2199,14 @@ impl Menus {
         }
     }
 
+    /// What the open menu came out of is part of the page, and goes with it.
+    pub fn opened_on_page(&mut self, cx: &App) {
+        let page = Stands::Page(self.state.read(cx).at().to_owned());
+        if let Some(open) = &mut self.open {
+            open.stands.get_or_insert(page);
+        }
+    }
+
     fn is_open_generation(&self, opened: usize) -> bool {
         self.open.is_some() && self.opened == opened
     }
@@ -2073,14 +2227,56 @@ impl Render for Menus {
         let here = self.open.as_ref().filter(|_| !self.mini || self.inside);
         let built = here.and_then(|open| {
             let menu = self.build(open, scale, cx)?;
-            let menu = menu.anchor(open.at).track_focus(&self.keyboard);
+            let menu = menu
+                .anchor(open.at)
+                .opens_from(open.from.clone())
+                .track_focus(&self.keyboard);
             Some(if open.above { menu.above() } else { menu })
         });
-        div().id(("menus", self.opened)).children(built.map(|menu| {
-            menu.on_dismiss(move |window, cx| {
-                let _ = menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
-            })
-        }))
+        // One that was here and is not now has closed, or another has taken its place. It folds back into where it came from.
+        let stands = self.open.as_ref().and_then(|open| open.stands.clone());
+        let now = built.clone().map(|menu| (menu.leaving(), stands));
+        let before = std::mem::replace(&mut self.drawn, now);
+        if let Some((menu, stands)) = before.filter(|_| built.is_none() || self.drawn_of != opened)
+        {
+            let still = cx.global::<Theme>().reduce_motion;
+            self.folding = (!still).then(|| Folding {
+                menu,
+                of: self.drawn_of,
+                since: Instant::now(),
+                stands,
+                gone: false,
+            });
+        }
+        self.folding
+            .take_if(|folding| folding.since.elapsed() >= goosic_gpui_kit::Motion::Fold.settles());
+        // A choice may have taken away what it came out of, at once or only while it folds.
+        if let Some(folding) = &mut self.folding {
+            let state = self.state.read(cx);
+            let stands = folding.stands.as_ref();
+            let there = stands.is_none_or(|stands| stands.still(state));
+            // Whatever the reason, it is not folded into something that is no longer drawn.
+            if !folding.gone && !(folding.menu.finds_its_way() && there) {
+                (folding.gone, folding.since) = (true, Instant::now());
+            }
+        }
+        if built.is_some() {
+            self.drawn_of = opened;
+        }
+        let folding = self.folding.clone().map(|folding| {
+            // The same place in the window's tree, so that it goes on from as far as it had opened.
+            div()
+                .id(("menus", folding.of))
+                .child(folding.menu.gone(folding.gone))
+        });
+        div()
+            .children(folding)
+            .child(div().id(("menus", opened)).children(built.map(|menu| {
+                menu.on_dismiss(move |window, cx| {
+                    let _ =
+                        menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
+                })
+            })))
     }
 }
 
@@ -2180,6 +2376,11 @@ pub struct MenuWindow {
     opened: usize,
     /// How large the menu was when the window was made for it, and what it is drawn on.
     fits: (gpui::Size<Pixels>, Surface),
+    /// The button that opened it, in this window.
+    from: Option<Source>,
+    /// The menu as it was last drawn, and whether it is folding back into that button.
+    drawn: Option<Menu>,
+    folds: bool,
     /// The screen beneath it, for [`Surface::Spark`].
     under: Option<Arc<RenderImage>>,
     /// Keeps that as the screen is while the menu is open.
@@ -2245,10 +2446,38 @@ impl MenuWindow {
             owner,
             opened,
             fits,
+            from: None,
+            drawn: None,
+            folds: false,
             under,
             live,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Closes it. The menu folds back into its button first where the window is larger than it and
+    /// clear around it; a window that is the menu itself goes at once, as the system's menus do.
+    fn fold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let around = self.fits.1.margin() > px(0.);
+        if !around || self.drawn.is_none() || cx.global::<Theme>().reduce_motion {
+            return window.remove_window();
+        }
+        self.folds = true;
+        // The mini player has the keyboard back at once, unless something else took it.
+        if window.is_window_active() {
+            let owner = self.owner;
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+        cx.spawn_in(window, async move |_, cx| {
+            // What is left of it by then is no larger than its button.
+            let folded = goosic_gpui_kit::Motion::Fold.settles() * 2 / 3;
+            cx.background_executor().timer(folded).await;
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The screen beneath the menu looks different now.
@@ -2301,8 +2530,9 @@ impl Render for MenuWindow {
                     return None;
                 }
                 menus.refresh_open(cx);
-                let menu = menus.build(menus.open.as_ref()?, scale, cx)?;
-                Some(menu.track_focus(&menus.keyboard))
+                let open = menus.open.as_ref()?;
+                let menu = menus.build(open, scale, cx)?.track_focus(&menus.keyboard);
+                Some(if open.above { menu.above() } else { menu })
             })
             .ok()
             .flatten();
@@ -2310,12 +2540,19 @@ impl Render for MenuWindow {
         if menu
             .as_ref()
             .is_some_and(|menu| menu.size(window, &theme) != size)
+            && !self.folds
         {
             self.ask(cx, |menus, window, cx| {
                 menus.opened += 1;
                 menus.open_apart(window, cx);
             });
         }
+        let menu = if self.folds {
+            self.drawn.clone().map(Menu::leaving)
+        } else {
+            self.drawn.clone_from(&menu);
+            menu
+        };
         let menus = self.menus.clone();
         let backing = match surface {
             Surface::Window(backing) => Some(backing),
@@ -2360,7 +2597,7 @@ impl Render for MenuWindow {
                     .child(glass_surface_rounded(Glass::Card, WINDOW_CORNER, &theme))
             }))
             .children(menu.map(|menu| {
-                let menu = menu.apart(self.owner, margin);
+                let menu = menu.apart(self.owner, margin).opens_from(self.from.clone());
                 if margin == px(0.) { menu.bare() } else { menu }.on_dismiss(move |window, cx| {
                     let _ =
                         menus.update(cx, |menus, cx| menus.dismiss_generation(opened, window, cx));
@@ -2423,6 +2660,60 @@ mod tests {
         track.artist = format!("Artist {name}, Another artist");
         track.artist_id = Some(format!("UC_{name}"));
         track
+    }
+
+    struct Covered(OnChoose);
+
+    impl Render for Covered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let origin = Origin::default();
+            let artwork = goosic_gpui_kit::Artwork::Empty;
+            let card = goosic_gpui_kit::Card::new("card", "Bachata Rosa", artwork)
+                .size(px(180.))
+                .origin(&origin)
+                .on_click(|_, _, _| {});
+            div()
+                .pt(px(40.))
+                .pl(px(30.))
+                .child(with_menu(card, Kind::Page, &origin, &self.0).w(px(180.)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_cards_menu_comes_out_of_its_artwork_wherever_it_was_pressed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            cx.set_global(Theme::new(true));
+        });
+        let spots = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = spots.clone();
+        let choose: OnChoose = Rc::new(move |choice, _, _| {
+            if let Choice::Menu(_, spot, _) = choice {
+                kept.borrow_mut().push(spot);
+            }
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Covered(choose));
+        cx.run_until_parked();
+        let cover = Bounds::new(point(px(30.), px(40.)), gpui::size(px(180.), px(180.)));
+        // On the title, under the artwork.
+        let title = point(px(60.), px(232.));
+        cx.simulate_mouse_down(title, MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(title, MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        // By the keyboard the pointer has no say in where it opens.
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, gpui::Modifiers::none());
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        let spots = spots.borrow();
+        assert_eq!(spots.len(), 2);
+        for (spot, at) in spots.iter().zip([title, cover.center()]) {
+            assert_eq!(spot.at, at);
+            let from = spot.from.as_ref().unwrap();
+            assert_eq!(from.outline, (cover, Radius::ARTWORK));
+            assert!(from.picture.is_some(), "the glass carries the cover itself");
+        }
     }
 
     #[test]
@@ -2876,6 +3167,72 @@ mod tests {
             menus.dismiss_generation(second, window, cx);
             assert!(!menus.is_open());
         });
+    }
+
+    #[gpui::test]
+    fn a_closed_menu_folds_away_and_is_let_go(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let folds = |still: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global_mut::<Theme>().reduce_motion = still);
+            menus.update_in(cx, |menus, window, cx| {
+                let song = Kind::Song(Box::new(navigation_fixture("one")), From::List);
+                menus.open(song, point(px(9.), px(9.)), false, window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            menus.read_with(cx, |menus, _| {
+                // The keyboard and the next press are free while it is still seen.
+                assert!(!menus.is_open());
+                menus.folding.is_some()
+            })
+        };
+        assert!(!folds(true, cx), "reduced motion closes at once");
+        assert!(folds(false, cx));
+        std::thread::sleep(goosic_gpui_kit::Motion::Fold.settles());
+        menus.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        menus.read_with(cx, |menus, _| assert!(menus.folding.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_menu_lets_go_of_artwork_that_left_with_its_page(cx: &mut TestAppContext) {
+        let (state, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        cx.update(|_, cx| cx.global_mut::<Theme>().reduce_motion = false);
+        let mut closed = |on_page: bool, leaves: bool| {
+            menus.update_in(cx, |menus, window, cx| {
+                let song = Kind::Song(Box::new(navigation_fixture("one")), From::List);
+                menus.open(song, point(px(9.), px(9.)), false, window, cx);
+                if on_page {
+                    menus.opened_on_page(cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!menus.read_with(cx, |menus, _| menus.folding.as_ref().unwrap().gone));
+            // The next page may come only once the menu is folding.
+            if leaves {
+                state.update(cx, |state, cx| {
+                    state.route.push('x');
+                    cx.notify();
+                });
+            }
+            menus.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            menus.read_with(cx, |menus, _| menus.folding.as_ref().unwrap().gone)
+        };
+        assert!(
+            !closed(true, false),
+            "it goes back into what is still there"
+        );
+        assert!(closed(true, true));
+        assert!(
+            !closed(false, true),
+            "the player stays when the page changes"
+        );
     }
 
     #[gpui::test]

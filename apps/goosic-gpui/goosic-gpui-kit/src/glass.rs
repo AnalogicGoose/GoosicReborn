@@ -23,6 +23,18 @@ use crate::tokens::{Glass, Theme};
 /// How far the sidebar softens what lies beneath it, in points.
 const SIDEBAR_BLUR: f32 = 14.5;
 
+fn sidebar_params(page: gpui::Rgba, dark: bool, docked: bool, scale: f32) -> GlassParams {
+    GlassParams {
+        frost: SIDEBAR_BLUR * scale,
+        dark_tint: dark,
+        shadow: if docked { 0. } else { 1. },
+        tint: 1.,
+        sidebar_page: Some([page.r, page.g, page.b]),
+        opacity: 1.,
+        ..Default::default()
+    }
+}
+
 /// The sidebar's material (vendor/gpui_renderer_wgpu-0.3.0/src/sidebar.frag). It is not regular
 /// glass: what lies beneath it becomes soft colour, and the covers beside it glow into its edge.
 fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
@@ -39,15 +51,7 @@ fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    let params = GlassParams {
-                        frost: SIDEBAR_BLUR * window.scale_factor(),
-                        dark_tint: dark,
-                        shadow: if docked { 0. } else { 1. },
-                        tint: 1.,
-                        sidebar_page: Some([page.r, page.g, page.b]),
-                        opacity: 1.,
-                        ..Default::default()
-                    };
+                    let params = sidebar_params(page, dark, docked, window.scale_factor());
                     window.paint_glass(bounds, radius, params);
                 },
             )
@@ -181,8 +185,13 @@ pub fn glass_surface_rounded(surface: Glass, corner: Pixels, theme: &Theme) -> A
 }
 
 /// A drop of glass that comes out of a surface: where it is, how round, and how far the two reach
-/// for each other. The surface and its drop each hold it. What paints is the surface, both at once,
-/// because two glasses cannot run into each other.
+/// for each other. The surface and its drop each hold it. What paints is the surface, both at once
+/// while they touch, because two glasses cannot run into each other.
+///
+/// Apart they are two glasses. A glass softens what lies beneath it more the larger it is, and one
+/// made of both would soften the player whenever its menu was open.
+/// macOS makes that change in one step, so a drop has to let go while it is small: see
+/// `return_menu.rs`.
 #[derive(Clone, Default)]
 pub struct GlassJoin(Rc<Cell<Option<(Bounds<Pixels>, Pixels, Pixels)>>>);
 
@@ -218,6 +227,94 @@ impl GlassJoin {
 /// [`glass_surface`] for a surface that a drop comes out of.
 pub fn glass_surface_joined(surface: Glass, join: &GlassJoin, theme: &Theme) -> AnyElement {
     glass_with(surface, None, Some(join.clone()), theme)
+}
+
+/// A [`glass_surface`] on its way somewhere: `place` is given where it rests and how round it is
+/// there, and says where it is now and how round. It is painted there without anything being laid
+/// out again, and may reach past the element it is put in.
+pub fn glass_surface_moving(
+    surface: Glass,
+    theme: &Theme,
+    place: impl Fn(Bounds<Pixels>, Pixels, &Window) -> (Bounds<Pixels>, Pixels) + 'static,
+) -> AnyElement {
+    let theme = theme.clone();
+    let sidebar = matches!(surface, Glass::Sidebar | Glass::SidebarOverlay);
+    let look = Look {
+        dark: theme.dark,
+        slider: theme.glass_tint,
+        contrast: theme.increase_contrast,
+        inactive: false,
+    };
+    canvas(
+        |_, _, _| {},
+        move |rest, _, window, cx| {
+            let look = Look {
+                inactive: is_unlit(window, cx),
+                ..look
+            };
+            let scale = window.scale_factor();
+            let round = match surface.solid_radius() {
+                Some(radius) if sidebar => radius,
+                _ => glass_params(surface, &look, rest.size, scale).1,
+            };
+            let (bounds, radius) = place(rest, round, window);
+            let rim = theme.colors.glass_border;
+            let mut fill = theme.colors.glass_solid;
+            if theme.reduce_transparency || theme.performance {
+                if !theme.reduce_transparency {
+                    fill.a *= surface.plain_opacity();
+                }
+                window.paint_quad(quad(bounds, radius, fill, px(1.), rim, BorderStyle::Solid));
+            } else if sidebar {
+                let page = gpui::Rgba::from(theme.colors.background);
+                window.paint_glass(
+                    bounds,
+                    radius,
+                    sidebar_params(page, theme.dark, false, scale),
+                );
+                let clear = gpui::transparent_black();
+                window.paint_quad(quad(bounds, radius, clear, px(1.), rim, BorderStyle::Solid));
+            } else if is_see_through(window, cx) {
+                paint_plain(
+                    bounds,
+                    radius,
+                    fill.opacity(surface.plain_opacity()),
+                    rim,
+                    window,
+                );
+            } else {
+                let mut params = glass_params(surface, &look, bounds.size, scale).0;
+                // As with a drop, a round end is a plain arc.
+                if surface == Glass::Card {
+                    params.smoothing *= squareness(bounds.size, radius);
+                }
+                window.paint_glass(bounds, radius.max(px(0.5)), params);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// Whether a surface and a drop that reaches `melt` for it are one liquid: they overlap, or a neck
+/// joins them. Each is given with how round it is, as round ends are further apart than their
+/// bounds.
+fn touch(surface: (Bounds<Pixels>, Pixels), drop: (Bounds<Pixels>, Pixels), melt: Pixels) -> bool {
+    let round = |(bounds, radius): (Bounds<Pixels>, Pixels)| {
+        radius
+            .min(bounds.size.width / 2.)
+            .min(bounds.size.height / 2.)
+    };
+    let radii = round(surface) + round(drop);
+    let (surface, drop) = (surface.0.inset(round(surface)), drop.0.inset(round(drop)));
+    let across = (drop.left() - surface.right()).max(surface.left() - drop.right());
+    let down = (drop.top() - surface.bottom()).max(surface.top() - drop.bottom());
+    let (across, down) = (f32::from(across).max(0.), f32::from(down).max(0.));
+    let gap = across.hypot(down) - f32::from(radii);
+    gap <= 0. || gap < f32::from(melt) / 2.
 }
 
 /// 0 where the ends are round, and 1 from corners half as large on.
@@ -299,18 +396,36 @@ fn glass_with(
             let (mut params, radius) = glass_params(surface, &look, bounds.size, scale);
             params.joins = join.is_some();
             let drop = join.as_ref().and_then(|join| join.0.get());
-            let drop = drop.map(|(shape, corner_radius, melt)| GlassDrop {
-                shape,
-                corner_radius,
+            let drop = drop.map(|(shape, corner_radius, melt)| {
+                let mut own = glass_params(surface, &look, shape.size, scale).0;
                 // A round end is a plain arc, and a card's corners are not: they would square it off.
-                smoothing: glass_params(surface, &look, shape.size, scale).0.smoothing
-                    * squareness(shape.size, corner_radius),
-                melt,
+                own.smoothing *= squareness(shape.size, corner_radius);
+                let drop = GlassDrop {
+                    shape,
+                    corner_radius,
+                    smoothing: own.smoothing,
+                    melt,
+                };
+                (drop, own)
             });
             let radius = corner.unwrap_or(radius).max(px(0.5));
             // A development switch for measuring the shell without its glass pass.
-            if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_none() {
-                window.paint_joined_glass(bounds, radius, params, drop);
+            if std::env::var_os("GOOSIC_SPIKE_NO_GLASS").is_some() {
+                return;
+            }
+            let (joined, apart) = match drop {
+                Some((drop, own)) => {
+                    let end = (drop.shape, drop.corner_radius);
+                    match touch((bounds, radius), end, drop.melt) {
+                        true => (Some(drop), None),
+                        false => (None, Some((end, own))),
+                    }
+                }
+                None => (None, None),
+            };
+            window.paint_joined_glass(bounds, radius, params, joined);
+            if let Some(((shape, round), own)) = apart {
+                window.paint_glass(shape, round.max(px(0.5)), own);
             }
         },
     )
@@ -334,6 +449,25 @@ mod tests {
             inactive: false,
         };
         glass_params(surface, &look, size(px(200.), px(44.)), 2.).0
+    }
+
+    #[test]
+    fn two_glasses_are_one_only_while_they_touch() {
+        let at = |x: f32, y: f32, width: f32, height: f32| {
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        };
+        let player = (at(100., 700., 600., 56.), px(28.));
+        let menu = |bottom: f32| (at(40., bottom - 300., 240., 300.), px(24.));
+        // Open above the player it is a glass of its own, and in the way of it they are one.
+        assert!(!touch(player, menu(692.), px(0.)));
+        assert!(touch(player, menu(710.), px(0.)));
+        // A neck reaches for half of the distance.
+        assert!(touch(player, menu(692.), px(18.)));
+        assert!(!touch(player, menu(692.), px(14.)));
+        // Round ends whose bounds are 4 apart both ways are further from each other than that.
+        let circle = (at(40., 640., 56., 56.), px(28.));
+        assert!(!touch(player, circle, px(40.)));
+        assert!(touch(player, circle, px(60.)));
     }
 
     #[test]

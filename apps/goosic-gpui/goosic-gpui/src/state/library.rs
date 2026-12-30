@@ -1026,13 +1026,20 @@ pub(super) fn liked_music_place() -> Place {
 /// The songs of a page in their order, whether it lists them or shelves them by day.
 fn songs(page: &CatalogPage) -> Vec<Track> {
     let PageView {
-        mut tracks, shelves, ..
+        mut tracks,
+        shelves,
+        ..
     } = PageView::from_wire(page);
     for shelf in shelves {
-        tracks.extend(shelf.cards.into_iter().filter_map(|card| match card.action {
-            Some(CardAction::Play(track)) => Some(*track),
-            _ => None,
-        }));
+        tracks.extend(
+            shelf
+                .cards
+                .into_iter()
+                .filter_map(|card| match card.action {
+                    Some(CardAction::Play(track)) => Some(*track),
+                    _ => None,
+                }),
+        );
     }
     tracks
 }

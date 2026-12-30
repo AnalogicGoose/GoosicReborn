@@ -430,7 +430,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         let (picture, serial) = page.read_with(cx, |page, _| {
             assert_eq!(page.art.raw_url.as_deref(), Some(NEXT));
-            (page.art.image.as_ref().unwrap().clone(), page.art.attempt.serial())
+            (
+                page.art.image.as_ref().unwrap().clone(),
+                page.art.attempt.serial(),
+            )
         });
         // A redraw or another size of the same source must retain the decoded picture,
         // while a different raw URL still goes through the existing validation/size rule.

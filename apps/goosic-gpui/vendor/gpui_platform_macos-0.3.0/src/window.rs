@@ -2283,13 +2283,23 @@ impl PlatformWindow for MacWindow {
         let native_view_layout = native_views::plan_layout(&this, scene);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
-        this.renderer.draw(scene);
-        // GOOSIC-SPIKE: the platform's glass goes where this scene has it.
+        // GOOSIC-SPIKE: the platform's glass goes where this scene has it, and while it moves the
+        // picture is shown in the same transaction. Waiting for it costs a little, so a scene whose
+        // glass stands still does not.
+        let together = native_glass::moves(&this, scene);
+        if together {
+            objc2_quartz_core::CATransaction::begin();
+            objc2_quartz_core::CATransaction::setDisableActions(true);
+        }
+        this.renderer.draw(scene, together);
         let glass = native_glass::plan(&this, scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
         if let Some(glass) = glass {
             native_glass::apply(glass);
+        }
+        if together {
+            objc2_quartz_core::CATransaction::commit();
         }
     }
 
