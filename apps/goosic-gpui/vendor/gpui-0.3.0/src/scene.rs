@@ -1369,6 +1369,20 @@ pub struct PaintGlass {
 /// GOOSIC-SPIKE: set by a platform that has a glass of its own to draw [`PaintGlass`] with.
 pub static NATIVE_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+std::thread_local! {
+    static NATIVE_GLASS_HELD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// GOOSIC-SPIKE: whether the platform draws the glass of the scenes this thread makes.
+pub fn native_glass() -> bool {
+    !NATIVE_GLASS_HELD_OFF.get() && NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// GOOSIC-SPIKE: has GPUI draw glass itself where the platform could, as it does elsewhere.
+pub fn hold_off_native_glass(held: bool) {
+    NATIVE_GLASS_HELD_OFF.set(held);
+}
+
 /// GOOSIC-SPIKE: the most layers a scene is split into above its first. Glass over the content
 /// of another glass, such as a menu over the player, needs a layer more.
 pub const MAX_GLASS_LAYERS: usize = 3;

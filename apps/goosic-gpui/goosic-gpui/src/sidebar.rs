@@ -8,8 +8,8 @@ use goosic_gpui::state::{Place, Section, ShellState, LIKED_MUSIC};
 use goosic_gpui_kit::motion::{Marker, MarkerStyle, Rows};
 use goosic_gpui_kit::unfold::{morphed, stage};
 use goosic_gpui_kit::{
-    focus_region, glass_surface, glass_surface_moving, AccountRow, Artwork, ButtonStyle, Glass,
-    Icon, IconButton, ListRow, Origin, Radius, Size, Space, TextRole, Theme,
+    focus_region, glass_surface, glass_surface_moving, system, AccountRow, Artwork, ButtonStyle,
+    Glass, Icon, IconButton, ListRow, Origin, Radius, Size, Space, TextRole, Theme,
 };
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
@@ -430,11 +430,13 @@ pub enum Form {
 }
 
 /// Where a floating panel starts: at the inset, but on the Mac below the window's own buttons.
-const TOP: gpui::Pixels = if cfg!(target_os = "macos") {
-    px(44.)
-} else {
-    Size::SIDEBAR_INSET
-};
+fn top() -> gpui::Pixels {
+    if system::mac() {
+        px(44.)
+    } else {
+        Size::SIDEBAR_INSET
+    }
+}
 
 /// The account's circle under the rail.
 const ACCOUNT: gpui::Pixels = px(44.);
@@ -442,7 +444,7 @@ const ACCOUNT: gpui::Pixels = px(44.);
 /// Where the button that expands the rail is: after the window's own buttons on the Mac, and over
 /// the rail where they are at the other end.
 pub fn rail_button(window: &Window) -> gpui::Pixels {
-    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+    if system::mac() && !window.is_fullscreen() {
         px(80.)
     } else {
         Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - Size::MIN_HIT_TARGET) / 2.
@@ -479,8 +481,8 @@ impl RailPlace {
 
 /// The floating panel, which the capsule spreads into.
 fn floating_panel(window: &Window) -> (Bounds<Pixels>, Pixels) {
-    let corner = point(Size::SIDEBAR_INSET, TOP);
-    let tall = window.viewport_size().height - TOP - Size::SIDEBAR_INSET;
+    let corner = point(Size::SIDEBAR_INSET, top());
+    let tall = window.viewport_size().height - top() - Size::SIDEBAR_INSET;
     (
         Bounds::new(corner, size(Size::SIDEBAR_WIDTH, tall.max(px(0.)))),
         Radius::SIDEBAR,
@@ -953,7 +955,7 @@ impl RenderOnce for Sidebar {
                         .w(self.width)
                 } else {
                     panel
-                        .top(TOP)
+                        .top(top())
                         .bottom(Size::SIDEBAR_INSET)
                         .left(Size::SIDEBAR_INSET)
                         .w(self.width)

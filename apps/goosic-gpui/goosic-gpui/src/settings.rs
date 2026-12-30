@@ -432,10 +432,7 @@ pub(crate) fn page(
             theme,
         ));
         // Where the system draws the glass, its own setting says how clear it is.
-        if !theme.performance
-            && !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
-            && !theme.reduce_transparency
-        {
+        if !theme.performance && !gpui::native_glass() && !theme.reduce_transparency {
             general.push(row(
                 "Liquid Glass",
                 Some("From clear to tinted."),
@@ -812,6 +809,16 @@ pub(crate) fn page(
             .on_change(|on, _, cx| keep(cx, |kept| kept.debug_mode = on)),
         theme,
     )];
+    if preferences.debug_mode && cfg!(target_os = "macos") {
+        advanced.push(row(
+            "Preview Windows",
+            Some("Use the glass, keys, window buttons and font Goosic has on Windows. Graphics drivers, media controls and sign-in stay the Mac's."),
+            Switch::new("preview-windows", "Preview Windows", preferences.windows_preview)
+                .bare()
+                .on_change(|on, _, cx| keep(cx, |kept| kept.windows_preview = on)),
+            theme,
+        ));
+    }
     if preferences.debug_mode {
         let folder = crate::paths::settings_folder();
         advanced.push(row(

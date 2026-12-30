@@ -12,7 +12,7 @@ use goosic_gpui::state::{Kept, Section, ShellState};
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::{hover_fill, passed_by, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    icon, themed, Icon, Opening, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
+    icon, system, themed, Icon, Opening, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -465,7 +465,7 @@ impl QuickActions {
 
     /// The commands that can run now: those the words name, then those they touch on.
     fn commands(&self, query: &str, cx: &App) -> (Vec<&'static Entry>, Vec<&'static Entry>) {
-        let mac = cfg!(target_os = "macos");
+        let mac = system::mac();
         let typed_key = chord::parse_query(query, mac);
         let state = self.state.read(cx);
         let current_find = self
@@ -553,7 +553,7 @@ impl QuickActions {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (body, detail) = (theme.text(TextRole::Body), theme.text(TextRole::Secondary));
-        let mac = cfg!(target_os = "macos");
+        let mac = system::mac();
         let binding = match hit.chosen {
             Chosen::Run(action) => chord::direct(action, mac).map(|key| chord::hint(key, mac)),
             _ => None,
@@ -811,7 +811,7 @@ impl Render for QuickActions {
                         cx.listener(|palette, event: &gpui::KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
                             if key.key == "escape" && !key.modifiers.modified()
-                                || shortcut(key, cfg!(target_os = "macos"), true, false)
+                                || shortcut(key, system::mac(), true, false)
                                     == Some(Shortcut::QuickActions)
                             {
                                 (palette.finish)(None, window, cx);

@@ -109,6 +109,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         menu_bar::install(cx);
         preferences::Preferences::install(cx);
+        appearance::preview_windows(cx);
         announcements::follow(cx);
         power::start(cx, initial_power);
         graphics::install(initial_prefs.graphics.clone(), cx);

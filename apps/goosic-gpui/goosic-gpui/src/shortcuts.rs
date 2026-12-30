@@ -1,6 +1,7 @@
 //! The keys that work anywhere in the window. They are Windows' on Windows and Linux, and the
 //! Mac's own on the Mac (UI_DESIGN.md, keyboard).
 
+use goosic_gpui_kit::system;
 use std::sync::OnceLock;
 
 use gpui::{Keystroke, OperatingSystem};
@@ -53,7 +54,7 @@ impl Shortcut {
 
 /// How a menu writes the shortcut `key` makes with the main modifier.
 pub fn hint(key: &str) -> String {
-    if cfg!(target_os = "macos") {
+    if system::mac() {
         format!("⌘{key}")
     } else {
         format!("Ctrl+{key}")
@@ -130,7 +131,7 @@ pub fn direct_key(action: Shortcut, mac: bool) -> Option<&'static Keystroke> {
 /// How a menu writes Alt with an arrow key: the Option sign and the arrow on the Mac, as its own
 /// menus do, and the key names elsewhere.
 pub fn alt_hint(up: bool) -> &'static str {
-    match (cfg!(target_os = "macos"), up) {
+    match (system::mac(), up) {
         (true, true) => "⌥↑",
         (true, false) => "⌥↓",
         (false, true) => "Alt+Up",

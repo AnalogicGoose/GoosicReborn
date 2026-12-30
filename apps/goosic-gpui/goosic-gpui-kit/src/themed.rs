@@ -81,6 +81,9 @@ impl Element for Themed {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.within(cx, |child, cx| child.paint(window, cx));
+        let shade = self.theme.words_shade.clone();
+        window.with_text_shade(shade, |window| {
+            self.within(cx, |child, cx| child.paint(window, cx));
+        });
     }
 }

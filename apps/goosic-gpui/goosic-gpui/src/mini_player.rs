@@ -13,8 +13,8 @@ use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{appear, arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
     artwork, focus_navigation, glass_surface, hush_tooltips, icon, keep_glass_lit, set_see_through,
-    song_has_focus, themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Origin, Radius,
-    Size, Slider, Space, Switch, TextRole, Theme,
+    song_has_focus, system, themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Origin,
+    Radius, Size, Slider, Space, Switch, TextRole, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
 use goosic_shell_support::immersive;
@@ -48,7 +48,6 @@ const GLYPH: Pixels = px(18.);
 const CAPSULE_PADDING: Pixels = px(2.);
 /// The Mac's window buttons stand at the leading edge, and the controls at the trailing one. On
 /// Windows and Linux it is the other way about.
-const MAC: bool = cfg!(target_os = "macos");
 /// The room the Mac's three window buttons take.
 const LIGHTS: Pixels = px(60.);
 /// How long the controls stay once the pointer has left.
@@ -341,7 +340,7 @@ impl MiniPlayer {
             .size_full()
             .items_center()
             .gap(Space::S)
-            .when(MAC, |row| row.child(div().flex_1()))
+            .when(system::mac(), |row| row.child(div().flex_1()))
             .child(self.more(circle, theme))
             .child(self.capsule(opened, capsule, slider, theme, cx))
     }
@@ -412,14 +411,14 @@ impl MiniPlayer {
         // capsule grows. `along` counts the buttons from there.
         let at = |place: gpui::Div, along: Pixels| {
             let place = place.absolute().top(CAPSULE_PADDING);
-            if MAC {
+            if system::mac() {
                 place.right(along)
             } else {
                 place.left(along)
             }
         };
         let place = |button: f32| at(div(), CAPSULE_PADDING + (BUTTON + CAPSULE_PADDING) * button);
-        let (lyrics, queue) = if MAC { (2., 1.) } else { (1., 2.) };
+        let (lyrics, queue) = if system::mac() { (2., 1.) } else { (1., 2.) };
         let closed = BUTTON * 3. + CAPSULE_PADDING * 4.;
         let open = BUTTON + CAPSULE_PADDING + slider + Space::M + Space::S;
         // Tab goes from the speaker to its slider, and otherwise along the capsule.
@@ -433,7 +432,7 @@ impl MiniPlayer {
             .flex_none()
             .h(BUTTON + CAPSULE_PADDING * 2.)
             .w(closed + (open - closed) * opened)
-            .children(if MAC { None } else { speaker.take() })
+            .children(if system::mac() { None } else { speaker.take() })
             .when(!self.volume_open, |capsule| {
                 let circle = MarkerStyle {
                     color: gpui::white().opacity(0.9 * (1. - opened)),
@@ -796,7 +795,7 @@ impl MiniPlayer {
             let corner = div().absolute().top(px(12.)).opacity(revealed);
             // The capsule is the first glass there is: a small one before it would not be glass.
             drawn.push(
-                if MAC {
+                if system::mac() {
                     corner.right(px(12.))
                 } else {
                     corner.left(px(12.))
@@ -978,14 +977,17 @@ fn round(glass: Glass, theme: &Theme, button: IconButton) -> gpui::Div {
     }
 }
 
+/// Where the Mac's three buttons are in this window.
+pub const WINDOW_BUTTONS: gpui::Point<Pixels> = gpui::point(Space::L, px(23.));
+
 /// Whether glass is the system's own, which can lie over the desktop as well as over a page.
 pub fn system_glass() -> bool {
-    gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+    gpui::native_glass()
 }
 
 /// The same slider on the cover, where the capsule has only the window's buttons beside it.
 fn large_slider_width(cover: Pixels) -> Pixels {
-    let window_buttons = if MAC {
+    let window_buttons = if system::mac() {
         LIGHTS + Space::L
     } else {
         Size::CAPTION_WIDTH * 2.
@@ -1002,7 +1004,7 @@ fn slider_width(card: Pixels) -> Pixels {
 
 fn beside_slider() -> Pixels {
     let capsule = BUTTON + CAPSULE_PADDING + Space::M + Space::S;
-    let window_buttons = if MAC {
+    let window_buttons = if system::mac() {
         LIGHTS + Space::L
     } else {
         Size::CAPTION_WIDTH * 2.
@@ -1136,7 +1138,9 @@ impl Render for MiniPlayer {
             cx,
         );
         #[cfg(target_os = "macos")]
-        crate::mac::fade_window_buttons(window, revealed);
+        let shown = if system::mac() { revealed } else { 0. };
+        #[cfg(target_os = "macos")]
+        crate::mac::fade_window_buttons(window, shown, WINDOW_BUTTONS);
         let volume_opened = follow(
             "mini-volume-opens",
             if self.volume_open { 1. } else { 0. },
@@ -1288,7 +1292,7 @@ impl Render for MiniPlayer {
                     return;
                 }
                 let control = !mini.focus.is_focused(window) && !song_has_focus(window);
-                let mac = cfg!(target_os = "macos");
+                let mac = system::mac();
                 let typing = queue
                     .as_ref()
                     .is_some_and(|queue| queue.read(cx).typing(window, cx));
@@ -1332,7 +1336,7 @@ impl Render for MiniPlayer {
             }
         })
         .text_color(theme.colors.text_primary)
-        .font_family(goosic_gpui_kit::UI_FONT)
+        .font_family(goosic_gpui_kit::ui_font())
         .flex()
         .flex_col()
         .children(body)

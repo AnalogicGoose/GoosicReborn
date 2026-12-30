@@ -328,7 +328,7 @@ impl Session {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Goosic".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(19.), px(19.))),
+                    traffic_light_position: Some(crate::frame::WINDOW_BUTTONS),
                 }),
                 app_id: Some(APP_ID.into()),
                 window_decorations: Some(gpui::WindowDecorations::Client),
@@ -870,7 +870,7 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
             title: Some("Goosic Mini Player".into()),
             appears_transparent: true,
             // In the middle of the card's header, where they come out with its controls.
-            traffic_light_position: Some(gpui::point(Space::L, px(23.))),
+            traffic_light_position: Some(crate::mini_player::WINDOW_BUTTONS),
         }),
         // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
         // and on Wayland pressing the mini player's button again cannot bring it to the front.

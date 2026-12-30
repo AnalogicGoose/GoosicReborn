@@ -8,8 +8,8 @@ use goosic_gpui::state::{ShellState, Words};
 use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{arrive, follow, trade, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    explicit_badge, glass_surface, icon, themed, Glass, Icon, IconButton, Motion, Origin, Size,
-    Slider, Space, Theme,
+    explicit_badge, glass_surface, icon, system, themed, Glass, Icon, IconButton, Motion, Origin,
+    Size, Slider, Space, Theme,
 };
 use goosic_shell_support::artwork_field::{Reads, Scene};
 use goosic_shell_support::immersive;
@@ -720,7 +720,7 @@ impl Render for FullPlayer {
                     div()
                         .absolute()
                         .top(HEAD)
-                        .left(if cfg!(target_os = "macos") && !window.is_fullscreen() {
+                        .left(if system::mac() && !window.is_fullscreen() {
                             AFTER_LIGHTS
                         } else {
                             Space::L

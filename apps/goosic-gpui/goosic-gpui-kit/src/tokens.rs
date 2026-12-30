@@ -31,6 +31,8 @@ pub struct Theme {
     pub glass_tint: f32,
     /// Removes blur and edge fades; strengthens scrims and borders.
     pub increase_contrast: bool,
+    /// What lies, softly, behind each line of words that stand on a picture and not on a colour.
+    pub words_shade: Option<gpui::TextShade>,
 }
 
 impl Global for Theme {}
@@ -49,6 +51,7 @@ impl Theme {
             performance: false,
             glass_tint: 0.5,
             increase_contrast: false,
+            words_shade: None,
         }
     }
 
@@ -80,7 +83,11 @@ impl Theme {
     pub fn text(&self, role: TextRole) -> TextStyle {
         let (size, weight, secondary) = role.spec();
         TextStyle {
-            family: if size >= 24. { DISPLAY_FONT } else { UI_FONT },
+            family: if size >= 24. {
+                display_font()
+            } else {
+                ui_font()
+            },
             size: px(size),
             // Apple's own: 13 on 16, 11 on 14, 15 on 18, 30 on 36.
             line_height: px((size * 1.2).ceil()),
@@ -182,21 +189,25 @@ pub mod category {
 // ── Type ────────────────────────────────────────────────────────────────────────────────────
 
 /// The family the interface is set in: the system's own on the Mac, Goosic's AG Pro elsewhere.
-pub const UI_FONT: &str = if cfg!(target_os = "macos") {
-    ".SystemUIFont"
-} else {
-    "AG Pro"
-};
+pub fn ui_font() -> &'static str {
+    if crate::system::mac() {
+        ".SystemUIFont"
+    } else {
+        "AG Pro"
+    }
+}
 
 /// The family for bold text of 24 points and up. AG Pro has a tighter cut for it; the Mac's
 /// system font changes its own shapes with size. Only semibold and bold exist.
-pub const DISPLAY_FONT: &str = if cfg!(target_os = "macos") {
-    ".SystemUIFont"
-} else {
-    "AG Pro Display"
-};
+pub fn display_font() -> &'static str {
+    if crate::system::mac() {
+        ".SystemUIFont"
+    } else {
+        "AG Pro Display"
+    }
+}
 
-/// The shell's text roles: San Francisco on the Mac, AG Pro on Windows and Linux ([`UI_FONT`]).
+/// The shell's text roles: San Francisco on the Mac, AG Pro on Windows and Linux ([`ui_font`]).
 /// Times and durations use tabular digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
