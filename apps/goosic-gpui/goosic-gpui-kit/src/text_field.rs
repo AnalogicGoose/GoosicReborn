@@ -449,9 +449,12 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
         window.request_virtual_keyboard();
-        let index = self.index_for_mouse_position(event.position);
+        let Some(index) = self.index_for_mouse_position(event.position) else {
+            self.is_selecting = false;
+            return;
+        };
+        self.is_selecting = true;
         // A double click takes the word under the pointer and a triple click the whole line, as
         // in a native field. Dragging on from either moves the caret again.
         if event.click_count >= 2 && !event.modifiers.shift {
@@ -482,8 +485,9 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            let index = self.index_for_mouse_position(event.position);
-            self.select_to(index, window, cx);
+            if let Some(index) = self.index_for_mouse_position(event.position) {
+                self.select_to(index, window, cx);
+            }
         }
     }
 
@@ -504,23 +508,22 @@ impl TextField {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> Option<usize> {
         if self.content.is_empty() {
-            return 0;
+            return Some(0);
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
-        };
-        // A pointer above or below the line is a pointer past the start or the end, as in a
-        // native field; sideways it is the glyph under it.
+        let bounds = self.last_bounds.as_ref()?;
+        // Above or below the line selects a known endpoint without relying on shaped glyphs.
         if position.y < bounds.top() {
-            return 0;
+            return Some(0);
         }
         if position.y > bounds.bottom() {
-            return self.content.len();
+            return Some(self.content.len());
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        let line = self.last_layout.as_ref()?;
+        hit_test_current_text(&self.content, &line.text, || {
+            line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        })
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -1015,6 +1018,16 @@ impl Focusable for TextField {
 
 // ── Pure helpers ────────────────────────────────────────────────────────────────────────────
 
+/// Edits can arrive between paint and a pointer event. The old line's byte offsets need not
+/// be boundaries in today's text, even when both strings have the same byte length.
+fn hit_test_current_text(
+    content: &str,
+    painted: &str,
+    hit: impl FnOnce() -> usize,
+) -> Option<usize> {
+    (content == painted).then(hit)
+}
+
 /// A pasted newline becomes a space: this is a single-line field.
 fn single_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\n', '\r'], " ")
@@ -1105,6 +1118,18 @@ mod tests {
     use super::*;
 
     const JAPANESE: &str = "日本語の入力";
+
+    #[test]
+    fn pointer_hits_never_use_byte_offsets_from_a_previous_paint() {
+        // The old line's offset 1 splits é; the old placeholder's end exceeds the new text.
+        for (current, old) in [("é", "ab"), ("a", "Search songs")] {
+            assert_eq!(
+                hit_test_current_text(current, old, || panic!("stale hit")),
+                None
+            );
+        }
+        assert_eq!(hit_test_current_text("é", "é", || 2), Some(2));
+    }
 
     #[test]
     fn japanese_is_three_bytes_and_one_unit_per_character() {
