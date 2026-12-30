@@ -158,8 +158,52 @@ fn artist_continuations_list_count_and_queue_each_top_song_once() {
 }
 
 #[test]
+fn continuation_that_reorders_artist_projection_invalidates_old_rows() {
+    use goosic_protocol::{ArtistHeader, CatalogShelf, ShelfLayout};
+
+    let mut state = ShellState::default();
+    let route = Place::Entity {
+        entity: EntityReference::Artist("UCartist".into()),
+        title: "Test artist".into(),
+    }
+    .key();
+    let first = state.begin_page(route.clone(), Direction::Push);
+    assert!(state.finish_page(
+        first,
+        Some(CatalogPage {
+            artist: Some(ArtistHeader::default()),
+            tracks: vec![song("a")],
+            shelves: vec![CatalogShelf {
+                id: "top".into(),
+                title: "Top songs".into(),
+                items: vec![song("a"), song("b")],
+                layout: ShelfLayout::List,
+            }],
+            next_cursor: Some("more".into()),
+            ..Default::default()
+        })
+    ));
+    let revision = state.row_revision();
+    let next = state.begin_page(route, Direction::Continue);
+    assert!(state.finish_page(
+        next,
+        Some(CatalogPage {
+            tracks: vec![song("c")],
+            ..Default::default()
+        })
+    ));
+    let (tracks, _) = state.listed_view();
+    assert_eq!(
+        tracks.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(),
+        ["a", "c", "b"]
+    );
+    assert_ne!(state.row_revision(), revision);
+}
+
+#[test]
 fn continued_playlists_keep_intentional_duplicate_songs() {
     let mut state = showing(EntityReference::Playlist("PL-1".into()), &["a", "b"]);
+    let revision = state.row_revision();
     let next = state.begin_page(state.route.clone(), Direction::Continue);
     assert!(state.finish_page(
         next,
@@ -168,6 +212,11 @@ fn continued_playlists_keep_intentional_duplicate_songs() {
             ..Default::default()
         })
     ));
+    assert_eq!(
+        state.row_revision(),
+        revision,
+        "append-only keeps exact old occurrences"
+    );
     state.play_page(false);
     assert_eq!(upcoming(&state), ["b", "b", "c"]);
     assert_eq!(state.song_count().as_deref(), Some("4 songs"));

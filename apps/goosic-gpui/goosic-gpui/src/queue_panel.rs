@@ -370,6 +370,17 @@ impl QueuePanel {
         });
     }
 
+    /// A rendered drop target names an occurrence, not its position in an old queue.
+    fn drop_onto(&self, source: u64, target: u64, cx: &mut Context<Self>) {
+        self.ask(cx, |state| {
+            let to = state.queue_entries().position(|entry| entry == target);
+            if let Some(to) = to {
+                // Keep the existing move semantics, but only to the live target's index.
+                state.move_in_queue(source, to);
+            }
+        });
+    }
+
     fn clear(&mut self, cx: &mut Context<Self>) {
         let now = queue_now(cx);
         self.ask(cx, |state| state.clear_upcoming(now));
@@ -486,7 +497,7 @@ impl QueuePanel {
                 cx.new(|_| dragged)
             })
             .on_drop(cx.listener(move |panel, dragged: &Dragged, _, cx| {
-                panel.ask(cx, |state| state.move_in_queue(dragged.entry, index));
+                panel.drop_onto(dragged.entry, entry, cx);
             }))
             .on_key_down(
                 cx.listener(move |panel, event: &gpui::KeyDownEvent, window, cx| {
@@ -839,6 +850,56 @@ mod tests {
             is_video: false,
             thumbnail: None,
         }
+    }
+
+    #[gpui::test]
+    fn stale_drop_target_tracks_the_exact_live_queue_occurrence(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for id in ["playing", "duplicate", "remove", "duplicate", "drag", "tail"] {
+                state.enqueue(song(id), false);
+            }
+            state.take_orders();
+        });
+        let entries = state.read_with(cx, |state, _| state.queue().entries);
+        let (playing, first, removed, target, source, tail) =
+            (entries[0], entries[1], entries[2], entries[3], entries[4], entries[5]);
+        let (panel, cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        cx.run_until_parked();
+
+        // The second occurrence of the same song was the target when the row was drawn.
+        // A changed queue now has that target at a different position.
+        state.update(cx, |state, _| state.remove_from_queue(removed));
+        panel.update(cx, |panel, cx| panel.drop_onto(source, target, cx));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            [playing, first, source, target, tail]
+        );
+
+        // An independent reorder can move that same target farther down. A drop still
+        // uses its live index and never finds the other copy by track title/video ID.
+        state.update(cx, |state, _| state.move_in_queue(target, 4));
+        panel.update(cx, |panel, cx| panel.drop_onto(first, target, cx));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            [playing, source, tail, target, first]
+        );
+
+        // If the target went away before release, nothing else is a valid destination.
+        state.update(cx, |state, _| state.remove_from_queue(target));
+        let before = state.read_with(cx, |state, _| state.queue());
+        panel.update(cx, |panel, cx| panel.drop_onto(source, target, cx));
+        assert_eq!(state.read_with(cx, |state, _| state.queue()), before);
+        assert!(!state.update(cx, |state, _| state.take_orders().iter().any(|order| {
+            matches!(order, goosic_gpui::state::Order::Play(_))
+        })));
     }
 
     #[gpui::test]

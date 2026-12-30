@@ -1001,6 +1001,7 @@ fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() 
     answer(&mut state, &["a", "b"], &["1", "2"], None);
     state.refresh_page();
     let stale = asked(&mut state);
+    let before_rows = state.row_revision();
     state.remove_from_page_playlist(1).unwrap();
     let removal = asked(&mut state);
     state.hear(Event::Changed {
@@ -1009,6 +1010,7 @@ fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() 
         playlists: Vec::new(),
     });
     assert_eq!(shown(&state), ["a"]);
+    assert_ne!(state.row_revision(), before_rows);
     assert!(state.refreshing());
     let fresh = asked(&mut state);
     assert_ne!(stale, fresh);

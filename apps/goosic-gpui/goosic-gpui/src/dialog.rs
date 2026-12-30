@@ -11,7 +11,7 @@ mod who;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use goosic_gpui::state::ShellState;
+use goosic_gpui::state::{PlaylistIntent, ShellState};
 use goosic_gpui::web_host::protocol::Privacy;
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
 use goosic_gpui_kit::motion::passed_by;
@@ -138,6 +138,101 @@ mod playlist_intent_tests {
             )
         )));
     }
+    #[gpui::test]
+    fn rename_and_delete_require_the_original_owned_playlist_account(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Playlists;
+        use goosic_gpui::web_host::protocol::OwnPlaylist;
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let playlist = || OwnPlaylist {
+            id: "PL_fixture".into(),
+            title: "Mine".into(),
+            subtitle: String::new(),
+            thumbnail: None,
+        };
+        for rename in [true, false] {
+            for changed in [true, false] {
+                let state = cx.new(|_| ShellState::default());
+                state.update(cx, |state, _| {
+                    state.accounts = Some(account(false));
+                    state.hear(Event::Ready {
+                        engine: Engine::WKWebView,
+                    });
+                    state.library.playlists_are = Playlists::Known;
+                    state.library.playlists = vec![playlist()];
+                    state.take_orders();
+                });
+                let ask = if rename {
+                    Ask::Rename("PL_fixture".into(), "Mine".into())
+                } else {
+                    Ask::Delete("PL_fixture".into(), "Mine".into())
+                };
+                let (dialog, view) = cx.add_window_view(|window, cx| {
+                    Dialog::new(ask, state.clone(), Rc::new(|_, _| {}), window, cx)
+                });
+                view.run_until_parked();
+                dialog.update(view, |dialog, cx| {
+                    if let Some(field) = &dialog.field {
+                        field.update(cx, |field, cx| field.set_text("Renamed", cx));
+                    }
+                });
+                assert!(dialog.read_with(view, |dialog, cx| dialog.edit_ready(state.read(cx))));
+                if changed {
+                    state.update(view, |state, cx| {
+                        state.accounts = Some(account(true));
+                        state.hear(Event::Ready {
+                            engine: Engine::WKWebView,
+                        });
+                        // Even if the new scope still offers this same playlist ID,
+                        // the earlier confirmation must not authorize it.
+                        state.library.playlists_are = Playlists::Known;
+                        state.library.playlists = vec![playlist()];
+                        state.take_orders();
+                        cx.notify();
+                    });
+                    view.run_until_parked();
+                    assert!(state.read_with(view, |state, _| {
+                        state.playlist_intent().is_some() && crate::sidebar::own(state, "PL_fixture")
+                    }));
+                    assert!(!dialog.read_with(view, |dialog, cx| dialog.edit_ready(state.read(cx))));
+                }
+
+                // Invoke the dialog's real confirmation path; this fixture has no web host.
+                dialog.update_in(view, |dialog, window, cx| dialog.accept(window, cx));
+                view.run_until_parked();
+                let commands = state.update(view, |state, _| {
+                    state
+                        .take_orders()
+                        .into_iter()
+                        .filter_map(|order| match order {
+                            Order::Host(Command::Change { change, .. }) => Some(change),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if changed {
+                    assert!(commands.is_empty(), "a stale mutation was sent");
+                } else if rename {
+                    assert!(matches!(
+                        commands.as_slice(),
+                        [Change::RenamePlaylist { playlist_id, title }]
+                            if playlist_id == "PL_fixture" && title == "Renamed"
+                    ));
+                } else {
+                    assert!(matches!(
+                        commands.as_slice(),
+                        [Change::DeletePlaylist { playlist_id }] if playlist_id == "PL_fixture"
+                    ));
+                }
+                view.update(|window, _| window.remove_window());
+            }
+        }
+    }
+
 }
 
 const PRIVACIES: [(Privacy, &str); 3] = [
@@ -148,6 +243,8 @@ const PRIVACIES: [(Privacy, &str); 3] = [
 
 pub struct Dialog {
     ask: Ask,
+    /// A destructive/editing question belongs to the verified owner that opened it.
+    edit_intent: Option<PlaylistIntent>,
     state: Entity<ShellState>,
     field: Option<Entity<TextField>>,
     privacy: usize,
@@ -301,6 +398,15 @@ impl Dialog {
             }
             ask => ask,
         };
+        let edit_intent = match &ask {
+            Ask::Rename(id, _) | Ask::Delete(id, _)
+                if state.read(cx).sidebar_pin_scope().is_some()
+                    && crate::sidebar::own(state.read(cx), id) =>
+            {
+                state.read(cx).playlist_intent()
+            }
+            _ => None,
+        };
         let name = match &ask {
             Ask::NewPlaylist(..) => Some(String::new()),
             Ask::Rename(_, name) => Some(name.clone()),
@@ -314,6 +420,14 @@ impl Dialog {
         let mut subscriptions = Vec::new();
         if matches!(ask, Ask::NewPlaylist(..) | Ask::Who) {
             subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        }
+        if matches!(ask, Ask::Rename(..) | Ask::Delete(..)) {
+            subscriptions.push(cx.observe(&state, |dialog, state, cx| {
+                if !dialog.edit_ready(state.read(cx)) {
+                    // A later return to this account must not revive the old confirmation.
+                    dialog.edit_intent = None;
+                }
+            }));
         }
         if let Some(field) = &field {
             subscriptions.push(
@@ -368,6 +482,7 @@ impl Dialog {
         }
         Self {
             ask,
+            edit_intent,
             state,
             field,
             privacy: 0,
@@ -505,8 +620,29 @@ impl Dialog {
         }
     }
 
+    fn edit_ready(&self, state: &ShellState) -> bool {
+        match &self.ask {
+            Ask::Rename(id, _) | Ask::Delete(id, _) => {
+                self.edit_intent
+                    .as_ref()
+                    .is_some_and(|intent| state.playlist_intent_live(intent))
+                    && state.sidebar_pin_scope().is_some()
+                    && crate::sidebar::own(state, id)
+            }
+            _ => true,
+        }
+    }
+
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready(cx) || self.leave(cx) {
+            return;
+        }
+        if !self.edit_ready(self.state.read(cx)) {
+            self.state.update(cx, |state, cx| {
+                state.say("The account or playlist changed. Open the playlist action again.");
+                cx.notify();
+            });
+            self.close(window, cx);
             return;
         }
         let name = self.name(cx);
