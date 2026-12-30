@@ -6,6 +6,7 @@
 //! can do. A screen creates it once with [`TextField::new`], keeps the `Entity<TextField>`, and
 //! subscribes to [`TextFieldEvent`]. The application calls [`bind_keys`] once at start-up.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use gpui::{
@@ -450,7 +451,7 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         window.request_virtual_keyboard();
-        let Some(index) = self.index_for_mouse_position(event.position) else {
+        let Some(index) = self.index_at(event.position.x) else {
             self.is_selecting = false;
             return;
         };
@@ -485,7 +486,7 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            if let Some(index) = self.index_for_mouse_position(event.position) {
+            if let Some(index) = self.index_dragged_to(event.position) {
                 self.select_to(index, window, cx);
             }
         }
@@ -508,22 +509,29 @@ impl TextField {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> Option<usize> {
+    /// The place in the words nearest to `x`. The field is taller than its line, and a press
+    /// anywhere in it is meant for the letter above or below the pointer.
+    fn index_at(&self, x: Pixels) -> Option<usize> {
         if self.content.is_empty() {
             return Some(0);
         }
         let bounds = self.last_bounds.as_ref()?;
-        // Above or below the line selects a known endpoint without relying on shaped glyphs.
-        if position.y < bounds.top() {
-            return Some(0);
-        }
-        if position.y > bounds.bottom() {
-            return Some(self.content.len());
-        }
         let line = self.last_layout.as_ref()?;
         hit_test_current_text(&self.content, &line.text, || {
-            line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+            line.closest_index_for_x(x - bounds.left() + self.scroll_x)
         })
+    }
+
+    /// Where a drag selects to: well above the line its start, and well below it its end.
+    fn index_dragged_to(&self, position: Point<Pixels>) -> Option<usize> {
+        if let Some(bounds) = &self.last_bounds {
+            match past_line(position.y, bounds.top(), bounds.bottom()) {
+                Some(Ordering::Less) => return Some(0),
+                Some(Ordering::Greater) => return Some(self.content.len()),
+                _ => {}
+            }
+        }
+        self.index_at(position.x)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -1028,6 +1036,19 @@ fn hit_test_current_text(
     (content == painted).then(hit)
 }
 
+/// Whether a drag has left its line, and which way. Within a line's height of it a hand has only
+/// drifted, and still means the letters beside the pointer.
+fn past_line(y: Pixels, top: Pixels, bottom: Pixels) -> Option<Ordering> {
+    let near = bottom - top;
+    if y < top - near {
+        Some(Ordering::Less)
+    } else if y > bottom + near {
+        Some(Ordering::Greater)
+    } else {
+        None
+    }
+}
+
 /// A pasted newline becomes a space: this is a single-line field.
 fn single_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\n', '\r'], " ")
@@ -1129,6 +1150,40 @@ mod tests {
             );
         }
         assert_eq!(hit_test_current_text("é", "é", || 2), Some(2));
+    }
+
+    #[gpui::test]
+    fn a_press_beside_the_words_lands_at_the_pointer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            let mut field = TextField::new(cx, "Search", "Search");
+            field.set_text("somebody somewhere", cx);
+            field
+        });
+        cx.run_until_parked();
+        let line = field.read_with(cx, |field, _| field.last_bounds.expect("painted"));
+        let x = field.read_with(cx, |field, _| {
+            line.left() + field.last_layout.as_ref().unwrap().x_for_index(5)
+        });
+        let none = gpui::Modifiers::none();
+        for y in [line.top() - px(3.), line.center().y, line.bottom() + px(3.)] {
+            cx.simulate_click(gpui::point(x, y), none);
+            let caret = field.read_with(cx, |field, _| field.selected_range.clone());
+            assert_eq!(caret, 5..5, "pressed at {y}, the line is {line:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_drag_well_past_the_line_selects_to_an_end() {
+        let at = |y: f32| past_line(px(y), px(40.), px(58.));
+        for drifted in [23., 39., 40., 50., 58., 59., 75.] {
+            assert_eq!(at(drifted), None, "{drifted}");
+        }
+        assert_eq!(at(20.), Some(Ordering::Less));
+        assert_eq!(at(78.), Some(Ordering::Greater));
     }
 
     #[test]

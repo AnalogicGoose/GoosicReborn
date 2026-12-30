@@ -59,5 +59,7 @@ void main() {
     vec2 b = mix(LIGHT_B, DARK_B, u_dark);
     float l = dot(col, LUMA);
     col = a.x + l * (a.y + a.z * l) + (col - l) * (b.x + b.y * l);
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), mix(shadow, 1.0, coverage) * u_opacity);
+    // The shadow under the edge is black: with the glass's own colour it is a bright line around it.
+    float alpha = mix(shadow, 1.0, coverage);
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0) * coverage / max(alpha, 1e-4), alpha * u_opacity);
 }

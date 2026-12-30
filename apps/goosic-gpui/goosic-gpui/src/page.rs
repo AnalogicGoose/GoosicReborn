@@ -1304,11 +1304,12 @@ fn artist_control_colors(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
 pub fn artist(
     name: &str,
     showing: Option<&Showing>,
+    (width, side): (Pixels, Pixels),
     height: Pixels,
     choose: &OnChoose,
     theme: &Theme,
 ) -> AnyElement {
-    let hero = HeroHeader::new("hero", name.to_owned(), height);
+    let hero = HeroHeader::new("hero", name.to_owned(), height).room(width, side);
     let play_size = px(72.);
     // HeroHeader places its audience under the heading with a 10-point gap. Reserve
     // that single-line space using layout, not a blank or fabricated accessible string.
@@ -1440,6 +1441,7 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
     let line = theme.text(TextRole::Body);
     div()
         .id("about-text")
+        .debug_selector(|| "about-text".into())
         .relative()
         .w(px(420.))
         .max_h(height)
@@ -2145,6 +2147,7 @@ mod tests {
             div().size_full().underline().child(artist(
                 &page.title,
                 (!matches!(self, Self::Pending)).then_some(&showing),
+                (width, px(32.)),
                 height,
                 &choose,
                 &theme,

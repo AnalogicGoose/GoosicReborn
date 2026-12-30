@@ -6,6 +6,7 @@
 //! picture runs into it, and it is held to one depth throughout so that white words can be read
 //! anywhere on it.
 
+use goosic_gpui_kit::decor::HERO_UNDER_NAME;
 use goosic_gpui_kit::{Size, Space, Theme};
 use goosic_shell_support::artwork_field::{Reads, Scene};
 use goosic_shell_support::immersive::Cover;
@@ -378,21 +379,31 @@ pub fn collection(
     (Backing { layer, veil }, stand)
 }
 
+/// How large an artist's portrait is and how far down it begins, over a name `name` high. A name
+/// of two lines takes its room from the portrait, which never runs into the words.
+fn portrait(height: Pixels, name: Pixels) -> (Pixels, Pixels) {
+    const TOP: Pixels = px(52.);
+    let foot = height - HERO_UNDER_NAME - name - Space::M;
+    let side = (height - px(290.)).min(foot - TOP).clamp(px(80.), px(240.));
+    (side, TOP.min(foot - side))
+}
+
 /// Behind an artist: the banner, or the portrait in a circle, over its colours. The picture stays
-/// where it is while the page scrolls over it, and dissolves into the colours.
+/// where it is while the page scrolls over it, and dissolves into the colours. `name` is how high
+/// the name over it is.
 pub fn artist(
     bleed: &mut Bleed,
     room: Room,
     height: Pixels,
+    name: Pixels,
     behind: &Behind,
     window: &mut Window,
     cx: &mut App,
 ) -> (Backing, Stand) {
     let width = room.width;
     let mut cover = if bleed.cut() == Cut::Circle {
-        // Under it is room for the name.
-        let side = (height - px(290.)).clamp(px(80.), px(240.));
-        fitted(((width - side) / 2., px(52.)), side, bleed.aspect())
+        let (side, y) = portrait(height, name);
+        fitted(((width - side) / 2., y), side, bleed.aspect())
     } else {
         banner(width, height, bleed.aspect())
     };
@@ -474,7 +485,7 @@ mod tests {
                     left: px(0.),
                     width,
                 };
-                artist(&mut self.art, room, px(400.), &behind, window, cx)
+                artist(&mut self.art, room, px(400.), px(63.), &behind, window, cx)
             };
             div().size_full().child(page.layer).children(page.veil)
         }
@@ -550,6 +561,21 @@ mod tests {
             right: px(624.),
         };
         assert_eq!(cover_side(with_panel, px(1200.)), (STACKED_SIDE, true));
+    }
+
+    #[test]
+    fn a_portrait_makes_room_for_a_name_of_two_lines() {
+        // One line at the full size leaves it where it always was.
+        assert_eq!(portrait(px(360.), px(63.)), (px(80.), px(52.)));
+        assert_eq!(portrait(px(500.), px(63.)), (px(210.), px(52.)));
+        for (height, name) in [(360., 96.), (400., 126.), (500., 126.), (620., 126.)] {
+            let (side, y) = portrait(px(height), px(name));
+            let words = px(height - name) - HERO_UNDER_NAME;
+            assert!(
+                y >= px(12.) && y + side < words,
+                "{side} at {y} in {height}"
+            );
+        }
     }
 
     #[test]

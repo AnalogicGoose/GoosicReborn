@@ -380,6 +380,7 @@ impl RenderOnce for TrackRow {
 
         let play = self.on_play;
         let id = self.id.clone();
+        let clockless = unavailable && self.later.is_none();
         let later = self.later.map(|(saved, press)| {
             let rests = if chosen { 1. } else { 0. };
             let clock = later_button((id.clone(), "later"), saved, colors.text_primary, press);
@@ -432,9 +433,18 @@ impl RenderOnce for TrackRow {
             .child(lead)
             .child(words)
             .when_some(self.album, |row, album| {
-                row.child(quiet(album).flex_1().min_w_0())
+                row.child(
+                    quiet(album)
+                        .debug_selector(|| "track-album".into())
+                        .flex_1()
+                        .min_w_0(),
+                )
             })
             .children(later)
+            // A song that cannot be played has no such button, and its album stays in its column.
+            .when(clockless, |row| {
+                row.child(div().flex_none().w(Size::MIN_HIT_TARGET))
+            })
             .child(
                 quiet(self.duration)
                     .flex_none()
@@ -451,5 +461,45 @@ impl RenderOnce for TrackRow {
                     .bg(colors.hairline.opacity(0.6)),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_album_keeps_its_column_in_a_song_that_cannot_be_played(cx: &mut gpui::TestAppContext) {
+        struct Song {
+            unavailable: bool,
+        }
+
+        impl Render for Song {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let row = TrackRow::new("song", "Title", Lead::Number(1), |_, _, _| {})
+                    .album("Album")
+                    .duration("3:20")
+                    .unavailable(self.unavailable);
+                div().w(px(700.)).child(if self.unavailable {
+                    row
+                } else {
+                    row.later(false, |_, _, _| {})
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let (song, cx) = cx.add_window_view(|_, _| Song { unavailable: false });
+        cx.run_until_parked();
+        let column = cx.debug_bounds("track-album").expect("album");
+        song.update(cx, |song, cx| {
+            song.unavailable = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("track-album"), Some(column));
     }
 }
