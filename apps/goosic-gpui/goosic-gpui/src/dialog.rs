@@ -806,7 +806,9 @@ impl Render for Dialog {
             Ask::Who => self
                 .render_who(opens, &theme, window, cx)
                 .into_any_element(),
-            Ask::WhatsNew => self.render_whats_new(opens, &theme, cx).into_any_element(),
+            Ask::WhatsNew => self
+                .render_whats_new(opens, &theme, window, cx)
+                .into_any_element(),
             Ask::Changelog => self
                 .render_changelog(opens, &theme, window, cx)
                 .into_any_element(),
@@ -1057,6 +1059,7 @@ impl Dialog {
         &self,
         opens: &Opening,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let channel = default_channel(self.state.read(cx));
@@ -1075,7 +1078,11 @@ impl Dialog {
             .relative()
             .map(|card| opens.held(card))
             .occlude()
+            .debug_selector(|| "whats-new".into())
             .w(px(540.))
+            .max_w(window.viewport_size().width - Space::L * 2.)
+            // In a short window the notes scroll sooner, so the headline and the buttons stay in it.
+            .max_h(window.viewport_size().height - Space::L * 2.)
             .p(px(20.))
             .flex()
             .flex_col()
@@ -1086,6 +1093,7 @@ impl Dialog {
             .child(
                 div()
                     .relative()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -1125,6 +1133,7 @@ impl Dialog {
                         .id("whats-new-scroll")
                         .relative()
                         .max_h(px(380.))
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .pr(Space::S)
@@ -1136,7 +1145,9 @@ impl Dialog {
             })
             .child(
                 div()
+                    .debug_selector(|| "whats-new-buttons".into())
                     .relative()
+                    .flex_none()
                     .flex()
                     .justify_between()
                     .items_center()

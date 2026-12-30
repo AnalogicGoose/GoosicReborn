@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, pulsating_between, px, Animation, AnimationExt as _, AnyElement, App,
-    ElementId, Pixels, Role, SharedString, Window,
+    div, font, prelude::*, pulsating_between, px, Animation, AnimationExt as _, AnyElement, App,
+    ElementId, Pixels, Role, SharedString, TextRun, Window,
 };
 
 use crate::components::text;
@@ -195,6 +195,73 @@ impl RenderOnce for Skeleton {
 
 // ── HeroHeader ──────────────────────────────────────────────────────────────────────────────
 
+/// The space between the hero's name and its sides, where nothing stands over the hero.
+pub const HERO_SIDE: Pixels = px(32.);
+/// What stands under an artist's name, down to the hero's foot: the audience line and the buttons.
+pub const HERO_UNDER_NAME: Pixels = px(151.);
+/// What a name of two lines leaves above it, for the title bar and a small portrait.
+const HERO_OVER_NAME: Pixels = px(105.);
+const NAME_LINES: usize = 2;
+/// A name too long for the hero is drawn at the first of these that fits it.
+const NAME_SIZES: [f32; 5] = [52., 46., 40., 34., 28.];
+
+/// How an artist's name is drawn: its size, and how many lines it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeroName {
+    pub size: Pixels,
+    pub line_height: Pixels,
+    pub lines: usize,
+}
+
+impl HeroName {
+    /// The name in a hero this tall, with `width` between its sides.
+    pub fn fit(name: &SharedString, width: Pixels, height: Pixels, window: &Window) -> Self {
+        let style = Theme::new(true).text(TextRole::ArtistName);
+        let mut font = font(style.family);
+        font.weight = style.weight;
+        Self::choose(height, |size| {
+            let run = TextRun {
+                len: name.len(),
+                font: font.clone(),
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_text(name.clone(), size, &[run], Some(width), None);
+            shaped.map_or(1, |lines| {
+                lines
+                    .iter()
+                    .map(|line| line.wrap_boundaries().len() + 1)
+                    .sum()
+            })
+        })
+    }
+
+    /// The largest size at which the name takes no more than two lines, and two only where the
+    /// hero has the height for them. A name no size is small enough for ends in an ellipsis.
+    fn choose(height: Pixels, lines_at: impl Fn(Pixels) -> usize) -> Self {
+        let at = |size: f32, lines| Self {
+            size: px(size),
+            line_height: px((size * 1.2).ceil()),
+            lines,
+        };
+        let room = height - HERO_UNDER_NAME - HERO_OVER_NAME;
+        NAME_SIZES
+            .into_iter()
+            .map(|size| at(size, lines_at(px(size)).max(1)))
+            .find(|name| name.lines == 1 || name.lines <= NAME_LINES && name.height() <= room)
+            .unwrap_or_else(|| at(NAME_SIZES[NAME_SIZES.len() - 1], NAME_LINES))
+    }
+
+    pub fn height(&self) -> Pixels {
+        self.line_height * self.lines as f32
+    }
+}
+
 /// An artist page's header: the name, an optional line under it and the actions, over the foot of
 /// a picture that stays in place while this scrolls. Actions are added as children.
 #[derive(IntoElement)]
@@ -203,6 +270,8 @@ pub struct HeroHeader {
     name: SharedString,
     subtitle: Option<SharedString>,
     height: Pixels,
+    /// How wide the hero is, and how far the name keeps from both of its sides.
+    room: Option<(Pixels, Pixels)>,
     actions: Vec<AnyElement>,
 }
 
@@ -215,8 +284,15 @@ impl HeroHeader {
             name: name.into(),
             subtitle: None,
             height,
+            room: None,
             actions: Vec::new(),
         }
+    }
+
+    /// Fits a long name to a hero this wide, clear of what stands over either side of it.
+    pub fn room(mut self, width: Pixels, side: Pixels) -> Self {
+        self.room = Some((width, side));
+        self
     }
 
     /// A line under the name, such as the monthly audience.
@@ -233,8 +309,12 @@ impl ParentElement for HeroHeader {
 }
 
 impl RenderOnce for HeroHeader {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let name = self.name.clone();
+        let side = self.room.map_or(HERO_SIDE, |(_, side)| side);
+        let fitted = self
+            .room
+            .map(|(width, side)| HeroName::fit(&name, width - side * 2., self.height, window));
         // UI_DESIGN.md: the page is drawn in the dark appearance over the artist's colour,
         // whatever the app's theme, so the hero's text is always the dark theme's.
         let on_hero = Theme::new(true);
@@ -243,8 +323,8 @@ impl RenderOnce for HeroHeader {
         // buttons centred under those (UI_DESIGN.md, the artist page).
         let mut content = div()
             .absolute()
-            .left(px(32.))
-            .right(px(32.))
+            .left(side)
+            .right(side)
             .bottom(px(30.))
             .flex()
             .flex_col()
@@ -257,7 +337,13 @@ impl RenderOnce for HeroHeader {
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label(self.name)
-                    .line_clamp(2)
+                    .debug_selector(|| "hero-name".into())
+                    .max_w_full()
+                    .when_some(fitted, |heading, name| {
+                        heading.text_size(name.size).line_height(name.line_height)
+                    })
+                    .line_clamp(NAME_LINES)
+                    .text_ellipsis()
                     .child(name.clone()),
             );
         if let Some(subtitle) = self.subtitle {
@@ -293,6 +379,45 @@ impl RenderOnce for HeroHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_as_large_as_two_lines_and_the_hero_allow() {
+        // As wide as `at_52` at the full size, in a line of 100.
+        let fit = |height: f32, at_52: f32| {
+            HeroName::choose(px(height), |size| {
+                (at_52 * f32::from(size) / 52. / 100.).ceil() as usize
+            })
+        };
+        let drawn = |name: HeroName| (f32::from(name.size), name.lines);
+        assert_eq!(
+            drawn(fit(360., 90.)),
+            (52., 1),
+            "a short name keeps its size"
+        );
+        assert_eq!(
+            drawn(fit(620., 180.)),
+            (52., 2),
+            "a tall hero has room for two lines"
+        );
+        assert_eq!(
+            drawn(fit(360., 180.)),
+            (40., 2),
+            "a short one draws them smaller"
+        );
+        assert_eq!(drawn(fit(620., 300.)), (34., 2));
+        assert_eq!(
+            drawn(fit(360., 2000.)),
+            (28., 2),
+            "the rest is cut with an ellipsis"
+        );
+        for height in [360., 400., 620.] {
+            for width in 1..60 {
+                let name = fit(height, width as f32 * 10.);
+                let over = px(height) - HERO_UNDER_NAME - name.height();
+                assert!(over >= HERO_OVER_NAME, "{name:?} in {height}");
+            }
+        }
+    }
 
     #[test]
     fn shimmer_is_off_under_reduced_motion() {

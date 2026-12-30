@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use goosic_gpui::state::{Place, ShellState, WayBackText};
+use goosic_gpui_kit::decor::{HeroName, HERO_SIDE};
 use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
     focus_navigation, focus_region, glass_surface, song_has_focus, system, themed, tokens, Button,
@@ -1698,6 +1699,8 @@ impl Shell {
         // sidebar, which is a column of its own, begins it further in.
         let hero_left = Size::SIDEBAR_WIDTH * docked;
         let hero_width = width - hero_left - panel;
+        // The name keeps clear of the rail, and as far from the other side, so it stays centred.
+        let hero_side = HERO_SIDE.max(reserved - hero_left + Space::M);
 
         let shell = cx.entity().downgrade();
         let choose = Self::chooser(cx);
@@ -1781,7 +1784,8 @@ impl Shell {
             _ => None,
         };
         let state = self.state.read(cx);
-        let settled = state.loading().is_none() && state.failed().is_none();
+        let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
+        let settled = !loading && !failed;
         match asked {
             Some(EntityReference::Album(_) | EntityReference::Playlist(_)) => {
                 let cover = state.page.as_ref().filter(|_| settled);
@@ -1816,6 +1820,20 @@ impl Shell {
             }
             _ => self.art.rest(window, cx),
         }
+        let state = self.state.read(cx);
+        let place = Place::parse(&key);
+        let title: SharedString = match &place {
+            Some(Place::Entity { title, .. }) => state
+                .page
+                .as_ref()
+                .filter(|page| settled && !page.title.is_empty())
+                .map_or(title, |page| &page.title)
+                .clone()
+                .into(),
+            Some(Place::Search { .. }) => "Search".into(),
+            Some(place) => sidebar::title(place).into(),
+            None => "Goosic".into(),
+        };
         let art_tint = self.art_tint(cx);
         // The page comes to its colour by itself, and what stands on the page has layers of its own.
         let light_words = art_tint.map(|tint| page_theme(&theme, tint).dark);
@@ -1843,7 +1861,8 @@ impl Shell {
                     left: hero_left,
                     width: hero_width,
                 };
-                page_art::artist(art, room, hero_height, &behind, window, cx)
+                let name = HeroName::fit(&title, hero_width - hero_side * 2., hero_height, window);
+                page_art::artist(art, room, hero_height, name.height(), &behind, window, cx)
             } else {
                 page_art::collection(art, insets, width, &behind, window, cx)
             };
@@ -1855,26 +1874,11 @@ impl Shell {
 
         let about_out = still_out("about-out", self.about_open, window, cx);
         let state = self.state.read(cx);
-        let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
-        let place = Place::parse(&key);
-        let settled = !loading && !failed;
         // As on the Mac: a page the sidebar leads to has no Back; one opened from another does.
         let own = place.as_ref().is_some_and(Place::is_liked_music);
         let can_go_back = matches!(place, Some(Place::Entity { .. }))
             && !own
             && (!state.history.is_empty() || !settled && !state.route.is_empty());
-        let title: SharedString = match &place {
-            Some(Place::Entity { title, .. }) => state
-                .page
-                .as_ref()
-                .filter(|page| settled && !page.title.is_empty())
-                .map_or(title, |page| &page.title)
-                .clone()
-                .into(),
-            Some(Place::Search { .. }) => "Search".into(),
-            Some(place) => sidebar::title(place).into(),
-            None => "Goosic".into(),
-        };
         let on_search = matches!(
             &place,
             Some(Place::Search { .. } | Place::Route(Route::Search))
@@ -1997,7 +2001,14 @@ impl Shell {
         // keep the placeholder rather than borrowing facts or actions from the previous artist.
         let artist_header = is_artist.then(|| {
             let details = showing.as_ref().filter(|_| settled);
-            page::artist(&title, details, hero_height, &choose, &page_theme)
+            page::artist(
+                &title,
+                details,
+                (hero_width, hero_side),
+                hero_height,
+                &choose,
+                &page_theme,
+            )
         });
         let artist_more = if settled
             && matches!(
@@ -2192,10 +2203,10 @@ impl Shell {
             .then(|| state.page.as_ref().filter(|page| page.artist.is_some()))
             .flatten()
             .map(|page| {
-                // Under its button: the row is 72 high, 30 above the hero's foot, and About is
-                // the first of three.
+                // Under the whole row, 30 above the hero's foot, or it would cover Play, which is
+                // larger than About. About is the first of three.
                 let button = hero_left + hero_width / 2. - px(85.);
-                let foot = hero_height - scrolled - px(30. + 36. - 23. - 8.);
+                let foot = hero_height - scrolled - px(30. - 8.);
                 let shell = shell.clone();
                 // Its glass shows the artist's page, whatever the window's appearance is.
                 let over = self.over_page(cx.global::<Theme>(), cx);
@@ -2204,7 +2215,8 @@ impl Shell {
                     // About's own circle, above the popover.
                     .opens_from({
                         let circle = px(46.);
-                        let middle = gpui::point(button, foot - px(8.) - circle / 2.);
+                        // In the middle of the row, which is 72 high.
+                        let middle = gpui::point(button, foot - px(8.) - px(36.));
                         let size = gpui::size(circle, circle);
                         (gpui::Bounds::centered_at(middle, size), circle / 2.)
                     })
@@ -2823,7 +2835,7 @@ impl Render for Shell {
         };
         // What stands on the page's colours is drawn for them, as the page is.
         let side_theme = if floats {
-            theme.clone()
+            self.over_page(&theme, cx)
         } else {
             self.beside_page(&theme, cx)
         };
@@ -2864,7 +2876,6 @@ impl Render for Shell {
                             .opacity(side_open.clamp(0., 1.))
                             .bottom(player + Size::PLAYER_BOTTOM_CLEARANCE * 2.)
                             .rounded(Radius::SIDEBAR)
-                            .overflow_hidden()
                             .pt(Space::L)
                     } else {
                         side.top_0()
@@ -2877,7 +2888,7 @@ impl Render for Shell {
                 .text_color(side_theme.colors.text_primary)
                 // Beside the page, its glass is drawn with the page.
                 .when(floats, |side| {
-                    side.child(glass_surface(Glass::SidebarOverlay, &theme))
+                    side.child(glass_surface(Glass::SidebarOverlay, &side_theme))
                 })
                 .when(!floats, |side| {
                     side.child(frame::drag_band("queue-band", window, cx))
@@ -2886,6 +2897,9 @@ impl Render for Shell {
                     div()
                         .relative()
                         .size_full()
+                        // Only what is in the panel. A clip is square, and would cut the glass's
+                        // shadow into dark corners outside its round ones.
+                        .when(floats, |inside| inside.overflow_hidden())
                         .flex()
                         .flex_col()
                         .child(
@@ -4245,6 +4259,16 @@ mod tests {
             };
             let guest = geometry(cx);
             assert!(!has("Button", "Subscribe", cx));
+            // The bubble opens under the whole row, not over the larger Play.
+            shell.update_in(cx, |s, w, cx| s.choose(Choice::About, w, cx));
+            cx.run_until_parked();
+            // Its glass begins above the text.
+            let bubble = cx.debug_bounds("about-text").expect("About's text").top() - Space::M;
+            let play = cx.debug_bounds("artist-play").expect("Play");
+            assert!(bubble >= play.bottom(), "{bubble:?} covers {play:?}");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("about-text").is_none());
             cx.simulate_click(guest.3, gpui::Modifiers::none());
             cx.run_until_parked();
             assert!(has("MenuItem", "Copy Link", cx));
@@ -5170,6 +5194,25 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn whats_new_keeps_its_buttons_in_the_smallest_window(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(552.), px(560.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::WhatsNew, window, cx)
+        });
+        cx.run_until_parked();
+        for (w, h) in [(552., 560.), (1280., 800.)] {
+            cx.simulate_resize(gpui::size(px(w), px(h)));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("whats-new").expect("What's New");
+            let buttons = cx.debug_bounds("whats-new-buttons").expect("its buttons");
+            assert!(card.top() >= px(0.) && card.bottom() <= px(h), "{card:?}");
+            assert!(card.left() >= px(0.) && card.right() <= px(w), "{card:?}");
+            assert!(buttons.bottom() <= card.bottom(), "{buttons:?} in {card:?}");
+        }
     }
 
     #[gpui::test]
