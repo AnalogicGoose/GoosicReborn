@@ -58,6 +58,9 @@ pub struct Search {
     offered: Vec<String>,
     /// How far across the window they were asked for, which their panel opens out of.
     asked_at: gpui::Pixels,
+    /// The quieter words' colour it was last drawn with.
+    #[cfg(test)]
+    pub drawn_with: Option<gpui::Hsla>,
     _field: Subscription,
 }
 
@@ -81,6 +84,8 @@ impl Search {
             offering: false,
             offered: Vec::new(),
             asked_at: px(0.),
+            #[cfg(test)]
+            drawn_with: None,
             _field: events,
         }
     }
@@ -435,6 +440,10 @@ impl Search {
 impl Render for Search {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        #[cfg(test)]
+        {
+            self.drawn_with = Some(theme.colors.text_secondary);
+        }
         // Before a search the page itself lists them.
         let searched = !self.state.read(cx).search_query().is_empty();
         let mut offered = if self.offering && searched {
