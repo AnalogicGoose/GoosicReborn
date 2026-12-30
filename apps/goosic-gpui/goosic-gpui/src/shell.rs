@@ -689,9 +689,10 @@ impl Shell {
         }
         let state = self.state.read(cx);
         let library_scope = Self::library_scope(state);
-        if self.library_matches.context(library_scope.and_then(|(section, _)| {
-            state.sidebar_pin_scope().map(|owner| (section, owner))
-        })) {
+        if self.library_matches.context(
+            library_scope
+                .and_then(|(section, _)| state.sidebar_pin_scope().map(|owner| (section, owner))),
+        ) {
             self.library_order.clear();
         }
         let return_outcome = self
@@ -1935,9 +1936,8 @@ impl Shell {
         let library_scope = self
             .library_find_scope
             .filter(|_| self.can_find_library(cx));
-        let verified_scope = library_scope.and_then(|(section, _)| {
-            state.sidebar_pin_scope().map(|owner| (section, owner))
-        });
+        let verified_scope = library_scope
+            .and_then(|(section, _)| state.sidebar_pin_scope().map(|owner| (section, owner)));
         let retain_order = verified_scope.is_some();
         if self.library_matches.context(verified_scope) {
             self.library_order.clear();
@@ -1946,11 +1946,9 @@ impl Shell {
             let shelf = state.page.as_ref().and_then(|page| page.shelves.first());
             let cards = shelf.map_or(&[][..], |shelf| shelf.cards.as_slice());
             let query = self.library_find.read(cx).text();
-            let sorted = self.library_order.scoped_positions(
-                cards,
-                |c| c.title.as_str(),
-                retain_order,
-            );
+            let sorted =
+                self.library_order
+                    .scoped_positions(cards, |c| c.title.as_str(), retain_order);
             let positions = self
                 .library_matches
                 .positions(shelf, query.trim(), sorted.as_ref());
@@ -6272,8 +6270,14 @@ mod tests {
         let visible = nodes("b", cx);
         assert_eq!(visible.len(), 2);
         play(visible[1], cx);
-        assert_eq!(state.read_with(cx, |state, _| state.queue().current), Some(1));
-        assert_eq!(state.read_with(cx, |state, _| state.queue().entries.len()), 2);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().current),
+            Some(1)
+        );
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries.len()),
+            2
+        );
     }
 
     #[gpui::test]

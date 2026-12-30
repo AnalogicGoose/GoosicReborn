@@ -1014,12 +1014,8 @@ impl ShellState {
                 known.entry(bare_playlist(&playlist.id)).or_insert(playlist);
             }
         }
-        ids.iter().map(move |id| {
-            (
-                id.as_str(),
-                known.get(bare_playlist(id)).copied(),
-            )
-        })
+        ids.iter()
+            .map(move |id| (id.as_str(), known.get(bare_playlist(id)).copied()))
     }
 
     /// ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync

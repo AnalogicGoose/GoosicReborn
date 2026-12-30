@@ -142,7 +142,9 @@ fn known_playlist_rows_match_the_single_lookup_and_keep_opening_order() {
             assert_eq!(id, expected.as_str());
             assert_eq!(
                 live.map(|playlist| playlist.title.as_str()),
-                state.own_playlist(id).map(|playlist| playlist.title.as_str())
+                state
+                    .own_playlist(id)
+                    .map(|playlist| playlist.title.as_str())
             );
         }
     };

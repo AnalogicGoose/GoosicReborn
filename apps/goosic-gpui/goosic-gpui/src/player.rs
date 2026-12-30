@@ -1811,9 +1811,14 @@ mod tests {
             })
         };
         let at_fraction = |fraction: f32, cx: &mut gpui::VisualTestContext| {
-            let bounds = cx.debug_bounds("timeline-track").expect("rendered seek track");
+            let bounds = cx
+                .debug_bounds("timeline-track")
+                .expect("rendered seek track");
             assert!(bounds.size.width > gpui::px(0.));
-            gpui::point(bounds.left() + bounds.size.width * fraction, bounds.center().y)
+            gpui::point(
+                bounds.left() + bounds.size.width * fraction,
+                bounds.center().y,
+            )
         };
         let down = |fraction, cx: &mut gpui::VisualTestContext| {
             let point = at_fraction(fraction, cx);
@@ -1838,7 +1843,10 @@ mod tests {
             told(&player, &mut cx.cx)
                 .into_iter()
                 .filter_map(|command| match command {
-                    Command::Seek { generation, position } => Some((generation, position)),
+                    Command::Seek {
+                        generation,
+                        position,
+                    } => Some((generation, position)),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1873,7 +1881,10 @@ mod tests {
         let current = node(cx);
         assert_ne!(current, old);
         up(0.8, cx);
-        assert!(seeks(cx).is_empty(), "old release must not seek the next song");
+        assert!(
+            seeks(cx).is_empty(),
+            "old release must not seek the next song"
+        );
         assert_eq!(player.read_with(cx, |player, _| player.position()), 15.);
         native_seek(old, 80., cx);
         assert!(seeks(cx).is_empty(), "stale native SetValue must be inert");

@@ -295,11 +295,7 @@ impl Search {
                             .bg(theme.colors.fill)
                             .cursor_pointer()
                             .relative()
-                            .child(hover_fill(
-                                &id,
-                                Radius::POPOVER,
-                                hover,
-                            ))
+                            .child(hover_fill(&id, Radius::POPOVER, hover))
                             .focus_visible(move |card| card.bg(hover))
                             .child(
                                 div()

@@ -118,7 +118,10 @@ impl DrawnSong {
                 // Without an authoritative entry ID, only an unchanged source list proves
                 // this occurrence. A new page or an in-place edit invalidates the old action.
                 if self.revision != state.row_revision()
-                    || state.row_entries().get(self.place).is_some_and(Option::is_some)
+                    || state
+                        .row_entries()
+                        .get(self.place)
+                        .is_some_and(Option::is_some)
                 {
                     return None;
                 }
@@ -426,7 +429,11 @@ fn rows(
             } else {
                 row
             };
-            carries(with_menu(row, menu, &origin, &opens), (id, "carry"), carried)
+            carries(
+                with_menu(row, menu, &origin, &opens),
+                (id, "carry"),
+                carried,
+            )
         }))
         .children(room(below))
 }
@@ -2003,14 +2010,22 @@ mod tests {
         let before = state.queue();
         read(&mut state, &["a", "b"], &["one", "three"]);
         named.play(&mut state);
-        assert_eq!(state.queue(), before, "do not substitute the other named copy");
+        assert_eq!(
+            state.queue(),
+            before,
+            "do not substitute the other named copy"
+        );
 
         read(&mut state, &["a", "a"], &[]);
         let unnamed = draw(&state, 1);
         read(&mut state, &["a", "a"], &[]);
         assert_ne!(state.row_revision(), unnamed.revision);
         unnamed.play(&mut state);
-        assert_eq!(state.queue(), before, "the old unnamed occurrence is unproven");
+        assert_eq!(
+            state.queue(),
+            before,
+            "the old unnamed occurrence is unproven"
+        );
         draw(&state, 1).play(&mut state);
         assert_eq!(state.queue().current, Some(1));
 

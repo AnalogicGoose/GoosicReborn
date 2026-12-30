@@ -862,14 +862,22 @@ mod tests {
         });
         let state = cx.new(|_| ShellState::default());
         state.update(cx, |state, _| {
-            for id in ["playing", "duplicate", "remove", "duplicate", "drag", "tail"] {
+            for id in [
+                "playing",
+                "duplicate",
+                "remove",
+                "duplicate",
+                "drag",
+                "tail",
+            ] {
                 state.enqueue(song(id), false);
             }
             state.take_orders();
         });
         let entries = state.read_with(cx, |state, _| state.queue().entries);
-        let (playing, first, removed, target, source, tail) =
-            (entries[0], entries[1], entries[2], entries[3], entries[4], entries[5]);
+        let (playing, first, removed, target, source, tail) = (
+            entries[0], entries[1], entries[2], entries[3], entries[4], entries[5],
+        );
         let (panel, cx) =
             cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
         cx.run_until_parked();
@@ -897,9 +905,10 @@ mod tests {
         let before = state.read_with(cx, |state, _| state.queue());
         panel.update(cx, |panel, cx| panel.drop_onto(source, target, cx));
         assert_eq!(state.read_with(cx, |state, _| state.queue()), before);
-        assert!(!state.update(cx, |state, _| state.take_orders().iter().any(|order| {
-            matches!(order, goosic_gpui::state::Order::Play(_))
-        })));
+        assert!(!state
+            .update(cx, |state, _| state.take_orders().iter().any(|order| {
+                matches!(order, goosic_gpui::state::Order::Play(_))
+            })));
     }
 
     #[gpui::test]
