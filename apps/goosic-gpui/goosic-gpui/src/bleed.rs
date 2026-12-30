@@ -113,12 +113,7 @@ pub struct Bleed {
 
 /// What stands on a cover or its colours is always white on dark. Everything else is as it was.
 pub fn over_colours(outer: &Theme) -> Theme {
-    let mut theme = Theme::new(true);
-    theme.glass_tint = outer.glass_tint;
-    theme.reduce_motion = outer.reduce_motion;
-    theme.reduce_transparency = outer.reduce_transparency;
-    theme.performance = outer.performance;
-    theme.increase_contrast = outer.increase_contrast;
+    let mut theme = outer.with_appearance(true);
     // Over a picture grey is lost; white that lets a little of it through is not.
     theme.colors.text_secondary = gpui::white().opacity(0.74);
     theme.colors.text_tertiary = gpui::white().opacity(0.55);
