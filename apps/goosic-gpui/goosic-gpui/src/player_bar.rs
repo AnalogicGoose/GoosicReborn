@@ -130,12 +130,33 @@ pub fn timeline(player: &Entity<Player>, cx: &App) -> Timeline {
         playing.duration(),
         time_text,
     );
+    let (Some(generation), Some(song)) = (playing.presentation_generation(cx), &playing.song)
+    else {
+        return line;
+    };
     if !playing.can_seek() {
         return line;
     }
+    // A new recording/request gets its own drag state and native accessibility node.
+    // Samples and duration corrections within the same acknowledged lease do not.
+    let request = playing.artwork_request();
+    let video = song.video_id.clone();
     let seek = player.clone();
-    line.on_seek(move |to, _, cx| {
-        seek.update(cx, |player, cx| player.seek(to, cx));
+    line.seek_identity(gpui::ElementId::NamedInteger(
+        format!("timeline-seek:{request}:{video}").into(),
+        generation,
+    ))
+    .on_seek(move |to, _, cx| {
+        seek.update(cx, |player, cx| {
+            // A release/SetValue queued before a redraw still belongs to its old lease.
+            if player.presentation_generation(cx) == Some(generation)
+                && player.artwork_request() == request
+                && player.song.as_ref().is_some_and(|song| song.video_id == video)
+                && player.can_seek()
+            {
+                player.seek(to, cx);
+            }
+        });
     })
 }
 
@@ -670,6 +691,15 @@ mod tests {
         choices.borrow_mut().clear();
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::Song(track, From::Player), _, false)) if track.video_id == "song"
+        ));
+        // Context handlers can open the same captured song again, without consuming
+        // the metadata handed to the first mouse event.
+        choices.borrow_mut().clear();
+        cx.simulate_keystrokes("shift-f10");
         cx.run_until_parked();
         assert!(matches!(
             choices.borrow().last(),

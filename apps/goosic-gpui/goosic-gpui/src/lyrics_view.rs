@@ -6,7 +6,7 @@
 //! What is current, when a line rests and where the clock stands between two samples are the
 //! shared rules in `lyrics` and `lyrics_motion`; this draws them.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use goosic_gpui::state::{ShellState, Words};
@@ -136,6 +136,9 @@ pub struct LyricsView {
     scroll: ScrollHandle,
     /// The song the scroll position belongs to.
     song: Option<String>,
+    /// Interaction identity for the document painted here, independent of its animation.
+    seek_document: Option<Weak<LyricsDocument>>,
+    seek_revision: u64,
     follows: bool,
     active: Option<usize>,
     /// The column on its way to another place, and since when.
@@ -228,6 +231,8 @@ impl LyricsView {
             clock: Clock::new(),
             scroll: ScrollHandle::new(),
             song: None,
+            seek_document: None,
+            seek_revision: 0,
             follows: true,
             active: None,
             moving: None,
@@ -337,6 +342,23 @@ impl LyricsView {
             .into_any_element()
     }
 
+    /// The queue may already have moved on while either the old document or the old
+    /// playable lease is still presented. A line must belong to both, right now.
+    fn can_seek_document(&self, document: &Rc<LyricsDocument>, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        let player = self.player.read(cx);
+        let Some(track) = state.current_track() else {
+            return false;
+        };
+        document.synced
+            && !state.changing_account()
+            && state.lyrics.video_id.as_deref() == Some(track.video_id.as_str())
+            && player.song.as_ref().map(|song| song.video_id.as_str())
+                == Some(track.video_id.as_str())
+            && matches!(&state.lyrics.words, Words::Found(current) if Rc::ptr_eq(current, document))
+            && player.can_seek()
+    }
+
     fn column(
         &mut self,
         document: &Rc<LyricsDocument>,
@@ -375,7 +397,7 @@ impl LyricsView {
         self.step(final_beat(lines.len(), active), theme.reduce_motion, window);
 
         let introduction = motion::introduction(lines, synced);
-        let can_seek = synced && self.player.read(cx).can_seek();
+        let can_seek = self.can_seek_document(document, cx);
         let still = theme.reduce_motion;
         let sweeping = active.is_some_and(|index| !lines[index].words.is_empty()) && !resting;
         let interlude = (active.is_none() && introduction.is_some())
@@ -434,6 +456,8 @@ impl LyricsView {
         }
         let spared = known && !window.is_a11y_active();
         let mut rows = Vec::with_capacity(count);
+        let seek_revision = self.seek_revision;
+        let row_key = SharedString::from(format!("lyric-document-{seek_revision}"));
         for (index, line) in lines.iter().enumerate() {
             let seen = self.is_near(index);
             if spared && !seen {
@@ -507,7 +531,7 @@ impl LyricsView {
                 line.text.clone()
             };
             let mut row = div()
-                .id(id)
+                .id(ElementId::NamedInteger(row_key.clone(), index as u64))
                 .role(gpui::Role::ListItem)
                 .aria_label(label)
                 .aria_position_in_set(index + 1)
@@ -524,9 +548,15 @@ impl LyricsView {
                 .children(watch)
                 .child(words);
             if can_seek {
+                let document = document.clone();
                 row = row
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        if view.seek_revision != seek_revision
+                            || !view.can_seek_document(&document, cx)
+                        {
+                            return;
+                        }
                         view.come_back();
                         view.player.update(cx, |player, cx| {
                             player.seek(at.max(0) as f64 / 1000., cx);
@@ -693,7 +723,21 @@ impl Render for LyricsView {
         }
         let state = self.state.read(cx);
         let (song, words) = (state.lyrics.video_id.clone(), state.lyrics.words.clone());
-        if self.song != song {
+        let song_changed = self.song != song;
+        let document = match &words {
+            Words::Found(document) => Some(Rc::downgrade(document)),
+            _ => None,
+        };
+        let same_document = match (&self.seek_document, &document) {
+            (Some(old), Some(new)) => Weak::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if song_changed || !same_document {
+            self.seek_revision = self.seek_revision.wrapping_add(1);
+            self.seek_document = document;
+        }
+        if song_changed {
             self.song = song;
             self.reanchor_after_resize = false;
             self.follows = true;
@@ -893,6 +937,112 @@ mod tests {
             state.lyrics.words = Words::Found(document.into());
         });
         (state, player)
+    }
+
+    #[gpui::test]
+    fn old_lyric_line_cannot_seek_a_corrected_document_or_another_song(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (state, player) = song_with_lyrics(cx);
+        let song = state.read_with(cx, |state, _| state.current_track().unwrap().clone());
+        player.update(cx, |player, cx| {
+            player.show(Some(&song), cx);
+            player.accept(1, Progress::at("paused", 25.), cx);
+        });
+        assert!(player.read_with(cx, |player, _| player.can_seek()));
+        let original = Rc::new(boundary(10_000));
+        let mut revised = boundary(40_000);
+        revised.lines[0].text = "Corrected row".into();
+        let revised = Rc::new(revised);
+        state.update(cx, |state, cx| {
+            state.lyrics.words = Words::Found(original.clone());
+            cx.notify();
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| LyricsView::new(state.clone(), player.clone(), false, cx));
+        cx.simulate_resize(gpui::size(px(450.), px(520.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let node = |label: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let json = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let id = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| {
+                        node["aria"]["role"] == "ListItem" && node["aria"]["label"] == label
+                    })
+                    .expect("rendered lyric line")["accesskit_id"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                accesskit::NodeId(id)
+            })
+        };
+        let activate = |id, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            });
+            cx.run_until_parked();
+        };
+        let position = |cx: &mut gpui::VisualTestContext| {
+            player.read_with(cx, |player, _| player.position())
+        };
+        assert!(view.read_with(cx, |view, cx| view.can_seek_document(&original, cx)));
+        let stale = node("Fixture row", cx);
+        state.update(cx, |state, cx| {
+            state.lyrics.words = Words::Found(revised.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let corrected = node("Corrected row", cx);
+        assert_ne!(stale, corrected);
+        activate(stale, cx);
+        assert_eq!(position(cx), 25.);
+
+        // Before any repaint, the queue can have moved on from the displayed document.
+        let mut another = song.clone();
+        another.id = "another".into();
+        another.video_id = "another".into();
+        state.update(cx, |state, _| state.play_from_shelf(another));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.current_track().unwrap().video_id.clone()),
+            "another"
+        );
+        assert!(!view.read_with(cx, |view, cx| view.can_seek_document(&revised, cx)));
+        activate(corrected, cx);
+        assert_eq!(position(cx), 25.);
+
+        // Restore a matching song and document; current lines must still seek normally.
+        state.update(cx, |state, cx| {
+            state.play_from_shelf(song.clone());
+            state.lyrics.video_id = Some(song.video_id.clone());
+            state.lyrics.words = Words::Found(revised.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, cx| view.can_seek_document(&revised, cx)));
+        let live = node("Corrected row", cx);
+        activate(live, cx);
+        assert_eq!(position(cx), 40.);
+
+        // A quiet account switch begins before the current document or player lease
+        // disappear. No line from the departing account can seek during this interval.
+        state.update(cx, |state, _| {
+            state.accounts = Some(goosic_protocol::AccountsSnapshot::default());
+            state.accounts_failed = false;
+            assert!(state.switch_account(Some("synthetic-next".into())).is_ok());
+            assert!(state.changing_account());
+        });
+        assert!(!view.read_with(cx, |view, cx| view.can_seek_document(&revised, cx)));
+        activate(live, cx);
+        assert_eq!(position(cx), 40.);
     }
 
     #[gpui::test]

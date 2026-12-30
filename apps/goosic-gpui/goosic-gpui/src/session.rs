@@ -734,6 +734,12 @@ impl Session {
     }
 
     fn refresh_on_air(&mut self, cx: &mut Context<Self>) {
+        // With no permission and the view already off, sync would do nothing.
+        // Startup/explicit-off clears, retries and quit are the writer's own work.
+        // A retained account or enabled view must still go through scope cleanup.
+        if self.on_air_account.is_none() && !cx.global::<crate::on_air::View>().enabled {
+            return;
+        }
         let scope = self.on_air_scope(cx);
         let allowed = scope.is_some() && scope == self.on_air_account;
         if !allowed {
@@ -992,6 +998,21 @@ mod tests {
             }
         };
         wait_for(cx, "");
+        session.update(cx, |session, cx| {
+            let revision = session.on_air.revision();
+            assert!(session.on_air_account.is_none());
+            assert!(!cx.global::<crate::on_air::View>().enabled);
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(session.on_air.revision(), revision);
+
+            // Off is not enough to skip permission cleanup if a prior scope is retained.
+            session.on_air_account = Some(uuid::Uuid::from_u128(999));
+            session.refresh_on_air(cx);
+            assert!(session.on_air_account.is_none());
+            assert_eq!(session.on_air.revision(), revision);
+        });
         state.update(cx, |state, cx| {
             state.accounts = Some(AccountsSnapshot::default());
             state.accounts_failed = false;
@@ -1019,6 +1040,18 @@ mod tests {
         wait_for(cx, "");
         session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "Evening Water · The Harbor Lights");
+        session.update(cx, |session, cx| {
+            let revision = session.on_air.revision();
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(
+                session.on_air.revision(),
+                revision,
+                "same caption needs no new job"
+            );
+            assert!(cx.global::<crate::on_air::View>().enabled);
+        });
         let send = |cx: &mut TestAppContext, sequence, progress| {
             player.update(cx, |player, cx| player.accept(sequence, progress, cx));
             cx.run_until_parked();
@@ -1045,8 +1078,19 @@ mod tests {
         assert!(cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
         send(cx, 6, Progress::at("playing", 6.));
         wait_for(cx, "Evening Water · The Harbor Lights");
-        session.update(cx, |session, cx| session.set_on_air(false, cx));
-        wait_for(cx, "");
+        session.update(cx, |session, cx| {
+            let before = session.on_air.revision();
+            session.set_on_air(false, cx);
+            let clearing = session.on_air.revision();
+            assert!(clearing > before, "explicit off queued its clear");
+            assert!(session.on_air_account.is_none());
+            assert!(!cx.global::<crate::on_air::View>().enabled);
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(session.on_air.revision(), clearing);
+        });
+        wait_for(cx, ""); // The already queued clear still reaches the file.
         session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "Evening Water · The Harbor Lights");
         // Simulate a different account snapshot even if no preceding busy state was observable.

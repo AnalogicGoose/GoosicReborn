@@ -568,6 +568,7 @@ impl ShellState {
                     {
                         page.tracks.remove(row);
                         self.row_entries.remove(row);
+                        self.rows_changed();
                     }
                 }
                 self.after_playlist_edit(&playlist_id, false);
@@ -624,9 +625,13 @@ impl ShellState {
 
     fn drop_rows(&mut self, video_id: &str) {
         let Some(page) = &mut self.page else { return };
+        let before = page.tracks.len();
         while let Some(row) = page.tracks.iter().position(|one| one.video_id == video_id) {
             page.tracks.remove(row);
             self.row_entries.remove(row);
+        }
+        if page.tracks.len() != before {
+            self.rows_changed();
         }
     }
 
@@ -651,6 +656,7 @@ impl ShellState {
             .unwrap_or(self.row_entries.len());
         page.tracks.insert(to, track);
         self.row_entries.insert(to, entry);
+        self.rows_changed();
     }
 
     /// A listing started before an acknowledged create, rename or delete can return the old
@@ -995,6 +1001,27 @@ impl ShellState {
     }
 
     /// ShellViewModel.Account.cs:564 ShowLibrarySectionAsync
+    /// The live version of each destination captured at menu opening, in that exact
+    /// order. Use the same canonical IDs and first-match rule as own_playlist, but
+    /// index the current list once rather than scanning it for every menu row.
+    pub fn known_owned_playlist_rows<'a>(
+        &'a self,
+        ids: &'a [String],
+    ) -> impl Iterator<Item = (&'a str, Option<&'a OwnPlaylist>)> + 'a {
+        let mut known = HashMap::new();
+        if self.library.playlists_are == Playlists::Known {
+            for playlist in &self.library.playlists {
+                known.entry(bare_playlist(&playlist.id)).or_insert(playlist);
+            }
+        }
+        ids.iter().map(move |id| {
+            (
+                id.as_str(),
+                known.get(bare_playlist(id)).copied(),
+            )
+        })
+    }
+
     /// ShellViewModel.Settings.cs:153 OpenLibrarySectionAsync
     pub fn show_library_section(&mut self, section: Section) -> Result<(), Unavailable> {
         let here = matches!(

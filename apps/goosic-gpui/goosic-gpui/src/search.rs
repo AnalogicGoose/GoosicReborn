@@ -14,7 +14,7 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Entity,
     FontWeight, Pixels, SharedString, Subscription, Window,
 };
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use crate::page::Insets;
 use crate::preferences::Preferences;
@@ -239,6 +239,9 @@ impl Search {
     ) -> impl IntoElement {
         let (heading, body) = (theme.text(TextRole::ShelfTitle), theme.text(TextRole::Body));
         let hover = theme.colors.fill_strong;
+        // Filtered and reordered histories must not reuse another query's accessibility
+        // identity. Even a duplicate imported history gets distinct occurrences.
+        let mut occurrences = HashMap::<String, u64>::new();
         div()
             .flex()
             .flex_col()
@@ -269,9 +272,15 @@ impl Search {
                     .gap(Space::L)
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .children(queries.into_iter().enumerate().map(|(i, query)| {
+                    .children(queries.into_iter().map(|query| {
+                        let occurrence = occurrences.entry(query.clone()).or_default();
+                        let id = gpui::ElementId::NamedInteger(
+                            format!("recent-query:{query}").into(),
+                            *occurrence,
+                        );
+                        *occurrence += 1;
                         div()
-                            .id(("recent", i as u64))
+                            .id(id.clone())
                             .role(gpui::Role::Button)
                             .aria_label(SharedString::from(format!("Search for {query}")))
                             .tab_index(0)
@@ -287,7 +296,7 @@ impl Search {
                             .cursor_pointer()
                             .relative()
                             .child(hover_fill(
-                                &("recent", i as u64).into(),
+                                &id,
                                 Radius::POPOVER,
                                 hover,
                             ))
@@ -490,5 +499,98 @@ impl Render for Search {
             .child(self.field(&theme, cx))
             .child(self.picker(cx))
             .children(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Render, TestAppContext, VisualTestContext};
+
+    struct RecentCards(Entity<Search>);
+
+    impl Render for RecentCards {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<Theme>().clone();
+            let queries = Preferences::get(cx).recent_searches.clone();
+            self.0.update(cx, |search, cx| {
+                search
+                    .recent(queries, "Recent searches", &theme, cx)
+                    .into_any_element()
+            })
+        }
+    }
+
+    fn nodes(cx: &mut VisualTestContext, wanted: &str) -> Vec<accesskit::NodeId> {
+        let mut ids = cx.update(|window, _| {
+            let json = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["label"].as_str() == Some(wanted))
+                .filter_map(|node| node["accesskit_id"].as_str()?.parse().ok())
+                .collect::<Vec<u64>>()
+        });
+        ids.sort_unstable();
+        ids.into_iter().map(accesskit::NodeId).collect()
+    }
+
+    fn activate(cx: &mut VisualTestContext, id: accesskit::NodeId) {
+        cx.simulate_accessibility_action(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn recent_search_ids_follow_the_query_and_never_activate_its_replacement(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            Preferences::hold(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        let search = cx.new(|cx| Search::new(state, cx));
+        let (_, cx) = cx.add_window_view(|_, _| RecentCards(search.clone()));
+        cx.simulate_resize(gpui::size(px(960.), px(320.)));
+        let history = |queries: &[&str], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                Preferences::change(cx, |kept| {
+                    kept.recent_searches = queries.iter().map(|q| (*q).to_owned()).collect()
+                });
+                window.refresh();
+            });
+            cx.run_until_parked();
+        };
+        history(&["Beta", "Beta", "Alpha"], cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let beta = nodes(cx, "Search for Beta");
+        let alpha = nodes(cx, "Search for Alpha");
+        assert_eq!(beta.len(), 2);
+        assert_ne!(beta[0], beta[1]);
+        assert_eq!(alpha.len(), 1);
+
+        history(&["Alpha", "Beta", "Beta"], cx);
+        assert_eq!(nodes(cx, "Search for Beta"), beta);
+        assert_eq!(nodes(cx, "Search for Alpha"), alpha);
+
+        history(&["Alpha"], cx);
+        assert!(nodes(cx, "Search for Beta").is_empty());
+        for stale in beta {
+            activate(cx, stale);
+            assert!(search.read_with(cx, |search, cx| search.field.read(cx).text().is_empty()));
+        }
+        activate(cx, alpha[0]);
+        assert!(search.read_with(cx, |search, cx| search.field.read(cx).text() == "Alpha"));
     }
 }

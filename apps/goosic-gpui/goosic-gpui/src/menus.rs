@@ -453,7 +453,12 @@ fn chooses(choose: &OnChoose, choice: impl Fn() -> Choice + 'static) -> Act {
     Rc::new(move |window, cx| choose(choice(), window, cx))
 }
 
-fn item(id: &'static str, label: impl Into<gpui::SharedString>, icon: Icon, act: Act) -> MenuItem {
+fn item(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    icon: Icon,
+    act: Act,
+) -> MenuItem {
     MenuItem::new(id, label)
         .icon(icon)
         .on_click(move |window, cx| act(window, cx))
@@ -495,6 +500,9 @@ fn copies(state: &Entity<ShellState>, link: String) -> Act {
 /// It comes out of what `origin` marks there.
 pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose: &OnChoose) -> Div {
     let (pressed, typed, touched) = (choose.clone(), choose.clone(), choose.clone());
+    // All three handlers show the same captured menu. Keep one owned snapshot across
+    // them, rather than copying the track/card metadata twice for every visible row.
+    let kind = Rc::new(kind);
     let (again, held) = (kind.clone(), kind.clone());
     let (from_press, from_key, from_touch) = (origin.clone(), origin.clone(), origin.clone());
     // What a finger does instead of a right click: hold still.
@@ -508,7 +516,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
                     window.prevent_default();
                     cx.stop_propagation();
                     let spot = origin.spot(event.start_position);
-                    let menu = Choice::Menu(held.clone(), spot, false);
+                    let menu = Choice::Menu(held.as_ref().clone(), spot, false);
                     touched(menu, window, cx);
                 }
             });
@@ -522,7 +530,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
         .relative()
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             pressed(
-                Choice::Menu(kind.clone(), from_press.spot(event.position), false),
+                Choice::Menu(kind.as_ref().clone(), from_press.spot(event.position), false),
                 window,
                 cx,
             );
@@ -536,7 +544,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
                     .outline()
                     .map_or_else(|| window.mouse_position(), |(place, _)| place.center());
                 let spot = from_key.spot(at);
-                typed(Choice::Menu(again.clone(), spot, false), window, cx);
+                typed(Choice::Menu(again.as_ref().clone(), spot, false), window, cx);
                 cx.stop_propagation();
             }
         })
@@ -904,17 +912,27 @@ impl Menus {
     /// An earlier rendered row can still have an event callback. Never transfer its
     /// track or action to an independently opened menu's account.
     fn playlist_action(&self, action: Act, cx: &Context<Self>) -> Act {
-        let menus = cx.entity().downgrade();
-        let opened = self.opened;
         let intent = self
             .open
             .as_ref()
             .and_then(|open| open.playlist_intent.clone());
+        self.playlist_action_for(action, intent, cx)
+    }
+
+    fn playlist_action_for<I: std::borrow::Borrow<PlaylistIntent> + 'static>(
+        &self,
+        action: Act,
+        intent: Option<I>,
+        cx: &Context<Self>,
+    ) -> Act {
+        let menus = cx.entity().downgrade();
+        let opened = self.opened;
         Rc::new(move |window, cx| {
             let Some(menus) = menus.upgrade() else { return };
             let current = menus.read(cx);
             let still_open = current.opened == opened
                 && intent.as_ref().is_some_and(|intent| {
+                    let intent: &PlaylistIntent = std::borrow::Borrow::borrow(intent);
                     current
                         .open
                         .as_ref()
@@ -927,6 +945,31 @@ impl Menus {
                 action(window, cx);
             }
         })
+    }
+
+    fn owned_playlist_target(&self, id: &str, cx: &App) -> Option<PlaylistPinTarget> {
+        let open = self.open.as_ref().filter(|open| !open.playlist_stale)?;
+        let target = open.pin_target.as_ref()?;
+        (goosic_shell_support::sidebar_pins::playlist_key(id) == Some(target.key.as_str())
+            && target.valid(self.state.read(cx)))
+        .then(|| target.clone())
+    }
+
+    /// Edit actions may outlive the row that offered them; do not let a delayed click
+    /// retarget an independently changed page, account or owned-list snapshot.
+    fn owned_playlist_action(&self, id: &str, action: Act, cx: &Context<Self>) -> Act {
+        let Some(target) = self.owned_playlist_target(id, cx) else {
+            return Rc::new(|_, _| {});
+        };
+        let state = self.state.clone();
+        self.playlist_action(
+            Rc::new(move |window, cx| {
+                if target.valid(state.read(cx)) {
+                    action(window, cx);
+                }
+            }),
+            cx,
+        )
     }
 
     fn then_playlist(&self, track: &Track, refresh: bool, cx: &Context<Self>) -> Act {
@@ -1549,32 +1592,54 @@ impl Menus {
         }
         if let EntityReference::Playlist(id) = &entity {
             if state.owns_playlist(id) {
+                let available = self.owned_playlist_target(id, cx).is_some();
                 let (rename, delete) = (id.clone(), id.clone());
                 let (old, gone) = (page.title.clone(), page.title.clone());
                 menu = menu
                     .item(MenuItem::separator())
-                    .item(item(
-                        "rename",
-                        "Rename…",
-                        Icon::Edit,
-                        chooses(&self.choose, move || {
-                            Choice::Ask(Ask::Rename(rename.clone(), old.clone()))
-                        }),
-                    ))
-                    .item(item(
-                        "privacy",
-                        "Who Can See This…",
-                        Icon::Account,
-                        self.then(Kind::Privacy(id.clone()), cx),
-                    ))
-                    .item(item(
-                        "delete",
-                        "Delete Playlist…",
-                        Icon::Trash,
-                        chooses(&self.choose, move || {
-                            Choice::Ask(Ask::Delete(delete.clone(), gone.clone()))
-                        }),
-                    ));
+                    .item(
+                        item(
+                            "rename",
+                            "Rename…",
+                            Icon::Edit,
+                            self.owned_playlist_action(
+                                id,
+                                chooses(&self.choose, move || {
+                                    Choice::Ask(Ask::Rename(rename.clone(), old.clone()))
+                                }),
+                                cx,
+                            ),
+                        )
+                        .disabled(!available),
+                    )
+                    .item(
+                        item(
+                            "privacy",
+                            "Who Can See This…",
+                            Icon::Account,
+                            self.owned_playlist_action(
+                                id,
+                                self.then(Kind::Privacy(id.clone()), cx),
+                                cx,
+                            ),
+                        )
+                        .disabled(!available),
+                    )
+                    .item(
+                        item(
+                            "delete",
+                            "Delete Playlist…",
+                            Icon::Trash,
+                            self.owned_playlist_action(
+                                id,
+                                chooses(&self.choose, move || {
+                                    Choice::Ask(Ask::Delete(delete.clone(), gone.clone()))
+                                }),
+                                cx,
+                            ),
+                        )
+                        .disabled(!available),
+                    );
             }
         }
         menu = menu.item(MenuItem::separator());
@@ -1768,7 +1833,10 @@ impl Menus {
             if state.session_expired {
                 menu = menu.item(
                     item(
-                        "sign-in-again",
+                        format!(
+                            "sign-in-again:{}",
+                            active.as_ref().map_or("", |a| a.id.as_str())
+                        ),
                         "Sign In Again…",
                         Icon::Account,
                         asks(&self.state, |state| {
@@ -1781,7 +1849,7 @@ impl Menus {
             if let Some(account) = active {
                 menu = menu.item(
                     item(
-                        "sign-out",
+                        format!("sign-out:{}", account.id),
                         format!("Sign Out of {}…", account.display_name),
                         Icon::SignOut,
                         chooses(&self.choose, move || {
@@ -1862,24 +1930,39 @@ impl Menus {
             );
         };
         let library = &state.library;
-        let first = track.clone();
-        let owner = intent.clone();
+        // Every destination refers to this exact opening's song and account. Share
+        // the immutable snapshot across callbacks instead of copying its metadata per row.
+        let song = Rc::new(track.clone());
+        let intent = Rc::new(intent);
+        let first = Rc::clone(&song);
+        let owner = Rc::clone(&intent);
         let state_entity = self.state.clone();
         let choose = self.choose.clone();
         let mut menu = menu.item(item(
             "new-playlist",
             "New Playlist…",
             Icon::Plus,
-            self.playlist_action(Rc::new(move |window,cx| {
-                if state_entity.read(cx).playlist_intent_live(&owner) {
-                    choose(Choice::Ask(Ask::NewPlaylist(Some(Box::new(first.clone())), Some(owner.clone()))), window, cx);
-                } else {
-                    state_entity.update(cx, |state,cx| {
-                        state.say("The account changed or is unavailable. Open the playlist action again.");
-                        cx.notify();
-                    });
-                }
-            }), cx),
+            self.playlist_action_for(
+                Rc::new(move |window, cx| {
+                    if state_entity.read(cx).playlist_intent_live(owner.as_ref()) {
+                        choose(
+                            Choice::Ask(Ask::NewPlaylist(
+                                Some(Box::new(first.as_ref().clone())),
+                                Some(owner.as_ref().clone()),
+                            )),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        state_entity.update(cx, |state, cx| {
+                            state.say("The account changed or is unavailable. Open the playlist action again.");
+                            cx.notify();
+                        });
+                    }
+                }),
+                Some(Rc::clone(&intent)),
+                cx,
+            ),
         ));
         menu = menu.item(MenuItem::separator());
         let quiet = |label: &'static str| {
@@ -1900,11 +1983,8 @@ impl Menus {
                     },
                 ));
             }
-            for id in ids {
+            for (id, live) in state.known_owned_playlist_rows(ids) {
                 let row_id = gpui::SharedString::from(format!("to-{id}"));
-                let live = (library.playlists_are == Playlists::Known)
-                    .then(|| state.own_playlist(id))
-                    .flatten();
                 let Some(playlist) = live else {
                     // Keep this exact position inert; a different playlist must not
                     // inherit an existing highlight or an already-drawn click handler.
@@ -1915,16 +1995,17 @@ impl Menus {
                     );
                     continue;
                 };
-                let (to, song) = (id.clone(), track.clone());
-                let owner = intent.clone();
-                let act = self.playlist_action(
+                let (to, song) = (id.to_owned(), Rc::clone(&song));
+                let owner = Rc::clone(&intent);
+                let act = self.playlist_action_for(
                     asks(&self.state, move |state| {
                         if state.library.playlists_are == Playlists::Known {
-                            let _ = state.add_to_playlist_for(&owner, &to, &song);
+                            let _ = state.add_to_playlist_for(owner.as_ref(), &to, song.as_ref());
                         } else {
                             state.say("Playlists changed. Open the playlist action again.");
                         }
                     }),
+                    Some(Rc::clone(&intent)),
                     cx,
                 );
                 menu = menu.item(
@@ -2076,6 +2157,7 @@ impl Menus {
                 self.add_to(menu(id, "Add to Playlist"), track, cx)
             }
             Kind::Privacy(id) => {
+                let available = self.owned_playlist_target(id, cx).is_some();
                 let mut built = menu("privacy-menu", "Who can see this playlist");
                 for (name, label, privacy) in [
                     ("private", "Private: only you", Privacy::Private),
@@ -2086,15 +2168,22 @@ impl Menus {
                     ),
                     ("public", "Public: everyone", Privacy::Public),
                 ] {
-                    let id = id.clone();
-                    built = built.item(item(
-                        name,
-                        label,
-                        Icon::Account,
-                        asks(&self.state, move |state| {
-                            let _ = state.set_playlist_privacy(&id, privacy);
-                        }),
-                    ));
+                    let playlist = id.clone();
+                    built = built.item(
+                        item(
+                            name,
+                            label,
+                            Icon::Account,
+                            self.owned_playlist_action(
+                                id,
+                                asks(&self.state, move |state| {
+                                    let _ = state.set_playlist_privacy(&playlist, privacy);
+                                }),
+                                cx,
+                            ),
+                        )
+                        .disabled(!available),
+                    );
                 }
                 built
             }
@@ -2880,6 +2969,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn account_menu_highlight_survives_insertions_but_not_an_account_replacement(
+        cx: &mut TestAppContext,
+    ) {
+        let (state, cx) = open(cx);
+        let menus = cx.update(|window, _| window.root::<Menus>().flatten().unwrap());
+        let show = |cx: &mut VisualTestContext| {
+            menus.update_in(cx, |menus, window, cx| {
+                menus.open(Kind::Account, point(px(9.), px(9.)), false, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let highlighted = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let json = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                tree["active_descendant_focus"].as_str().and_then(|node| {
+                    tree["nodes"][node]["aria"]["label"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+            })
+        };
+
+        show(cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("Settings…"));
+        // The expired session inserts a renewal action directly before Sign Out and Settings.
+        state.update(cx, |state, cx| {
+            state.session_expired = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("Settings…"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!menus.read_with(cx, |menus, _| menus.is_open()));
+
+        show(cx);
+        cx.simulate_keystrokes("up up");
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("Sign Out of Example…"));
+        // A different active account has its own Sign Out action, not the previous account's.
+        state.update(cx, |state, cx| {
+            let accounts = state.accounts.as_mut().unwrap();
+            let mut next = accounts.accounts[0].clone();
+            next.id = "2".into();
+            next.webkit_profile_id = "33333333-3333-4333-8333-333333333333".into();
+            next.display_name = "Other".into();
+            accounts.accounts.push(next);
+            accounts.active_account_id = Some("2".into());
+            accounts.epoch += 1;
+            state.session_expired = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(highlighted(cx).is_none(), "the old account action disappeared");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(menus.read_with(cx, |menus, _| menus.is_open()));
+        cx.simulate_keystrokes("up up");
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("Sign Out of Other…"));
+    }
+
+    #[gpui::test]
     fn each_saved_account_shows_its_own_picture(cx: &mut TestAppContext) {
         std::env::set_var("GOOSIC_WEB_HOST_PATH", "/nowhere/goosic-web-host");
         cx.update(|cx| {
@@ -3055,6 +3212,99 @@ mod tests {
                 other => panic!("{other:?}"),
             },
             _ => None,
+        }
+    }
+
+    #[gpui::test]
+    fn privacy_submenu_keeps_the_verified_owner_from_the_playlist_page(cx: &mut TestAppContext) {
+        use goosic_gpui::web_host::protocol::Privacy;
+
+        for changed in [true, false] {
+            let (state, view) = open(cx);
+            state.update(view, |state, cx| {
+                state.library.playlists_are = Playlists::Known;
+                state.take_orders();
+                cx.notify();
+            });
+            let menus = view.update(|window, _| window.root::<Menus>().flatten().unwrap());
+            menus.update_in(view, |menus, window, cx| {
+                menus.open(Kind::Page, point(px(9.), px(9.)), false, window, cx);
+            });
+            view.simulate_accessibility_activation();
+            view.run_until_parked();
+            let highlight = |label: &str, view: &mut VisualTestContext| {
+                for _ in 0..30 {
+                    view.simulate_keystrokes("down");
+                    view.run_until_parked();
+                    let found = view.update(|window, _| {
+                        let json = window.debug_a11y_tree_json().unwrap();
+                        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                        tree["active_descendant_focus"].as_str().is_some_and(|node| {
+                            tree["nodes"][node]["aria"]["label"] == label
+                        })
+                    });
+                    if found {
+                        return;
+                    }
+                }
+                panic!("menu did not offer {label}");
+            };
+            highlight("Who Can See This…", view);
+            view.simulate_keystrokes("enter");
+            view.run_until_parked();
+            assert!(menus.read_with(view, |menus, _| matches!(
+                menus.open.as_ref().map(|open| &open.kind),
+                Some(Kind::Privacy(_))
+            )));
+            highlight("Public: everyone", view);
+            if changed {
+                state.update(view, |state, _| {
+                    let mut new = state.accounts.clone().unwrap();
+                    new.active_account_id = Some("2".into());
+                    new.accounts[0].id = "2".into();
+                    new.accounts[0].webkit_profile_id =
+                        "33333333-3333-4333-8333-333333333333".into();
+                    new.epoch += 1;
+                    state.accounts = Some(new);
+                    state.hear(Event::Ready {
+                        engine: Engine::WKWebView,
+                    });
+                    state.library.playlists_are = Playlists::Known;
+                    state.library.playlists = vec![OwnPlaylist {
+                        id: "PL1".into(),
+                        title: "Mine".into(),
+                        subtitle: String::new(),
+                        thumbnail: None,
+                    }];
+                    state.take_orders();
+                    // Deliberately before repaint, so the old highlighted callback must refuse.
+                });
+                assert!(state.read_with(view, |state, _| {
+                    state.playlist_intent().is_some() && crate::sidebar::own(state, "PL1")
+                }));
+            }
+            view.simulate_keystrokes("enter");
+            view.run_until_parked();
+            let changes = state.update(view, |state, _| {
+                state
+                    .take_orders()
+                    .into_iter()
+                    .filter_map(|order| match order {
+                        Order::Host(Command::Change { change, .. }) => Some(change),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if changed {
+                assert!(changes.is_empty(), "the old privacy callback retargeted");
+            } else {
+                assert!(matches!(
+                    changes.as_slice(),
+                    [Change::SetPlaylistPrivacy { playlist_id, privacy: Privacy::Public }]
+                        if playlist_id == "PL1"
+                ));
+            }
+            view.update(|window, _| window.remove_window());
         }
     }
 

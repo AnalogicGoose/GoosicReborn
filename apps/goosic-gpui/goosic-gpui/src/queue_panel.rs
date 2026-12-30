@@ -13,7 +13,6 @@ use goosic_gpui_kit::{
     TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::queue::{PlayNext, UNDO_WINDOW_SECONDS};
-use goosic_shell_support::queue_engine::Snapshot;
 use gpui::{
     div, prelude::*, px, uniform_list, Context, Entity, Keystroke, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window,
@@ -121,9 +120,9 @@ impl QueuePanel {
     }
 
     fn reveal_current(&mut self, cx: &mut Context<Self>) {
-        let queue = self.state.read(cx).queue();
-        if let Some(entry) = queue.current.and_then(|at| queue.entries.get(at)) {
-            self.reveal_entry(*entry, cx);
+        let current = self.state.read(cx).queue_current_entry();
+        if let Some(entry) = current {
+            self.reveal_entry(entry, cx);
         }
     }
 
@@ -180,7 +179,7 @@ impl QueuePanel {
     }
 
     pub(crate) fn reveal_entry(&mut self, entry: u64, cx: &mut Context<Self>) {
-        self.reveal = Some((entry, self.state.read(cx).queue().revision));
+        self.reveal = Some((entry, self.state.read(cx).queue_revision()));
         cx.notify();
     }
 
@@ -224,12 +223,12 @@ impl QueuePanel {
         cx.notify();
     }
 
-    fn refresh_find(&mut self, queue: &Snapshot, cx: &gpui::App) {
+    fn refresh_find(&mut self, cx: &gpui::App) {
         let Some(find) = self.find.as_mut() else {
             return;
         };
         let state = self.state.read(cx);
-        if queue.entries.is_empty()
+        if state.queue_controls().len == 0
             || state.changing_account()
             || find.epoch != state.accounts.as_ref().map(|a| a.epoch)
             || find.profile.as_deref() != state.account().map(|a| a.webkit_profile_id.as_str())
@@ -239,8 +238,8 @@ impl QueuePanel {
         }
         let changed = find.matches.refresh(
             find.field.read(cx).text(),
-            queue.revision,
-            queue.entries.iter().enumerate().filter_map(|(i, &entry)| {
+            state.queue_revision(),
+            state.queue_entries().enumerate().filter_map(|(i, entry)| {
                 let track = state.queue_track(entry)?;
                 Some((i, entry, track.title.as_str(), track.artist.as_str()))
             }),
@@ -254,7 +253,7 @@ impl QueuePanel {
 
     fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
         // Navigation and a queue mutation can arrive before the same redraw.
-        self.refresh_find(&self.state.read(cx).queue(), cx);
+        self.refresh_find(cx);
         if let Some(find) = &mut self.find {
             find.matches.step(forward);
             if let Some((index, _)) = find.matches.current() {
@@ -357,7 +356,7 @@ impl QueuePanel {
 
     fn shift(&self, entry: u64, up: bool, cx: &mut Context<Self>) {
         self.ask(cx, |state| {
-            let place = state.queue().entries.iter().position(|one| *one == entry);
+            let place = state.queue_entries().position(|one| one == entry);
             if let Some(place) = place {
                 state.move_in_queue(
                     entry,
@@ -367,6 +366,17 @@ impl QueuePanel {
                         place + 1
                     },
                 );
+            }
+        });
+    }
+
+    /// A rendered drop target names an occurrence, not its position in an old queue.
+    fn drop_onto(&self, source: u64, target: u64, cx: &mut Context<Self>) {
+        self.ask(cx, |state| {
+            let to = state.queue_entries().position(|entry| entry == target);
+            if let Some(to) = to {
+                // Keep the existing move semantics, but only to the live target's index.
+                state.move_in_queue(source, to);
             }
         });
     }
@@ -487,7 +497,7 @@ impl QueuePanel {
                 cx.new(|_| dragged)
             })
             .on_drop(cx.listener(move |panel, dragged: &Dragged, _, cx| {
-                panel.ask(cx, |state| state.move_in_queue(dragged.entry, index));
+                panel.drop_onto(dragged.entry, entry, cx);
             }))
             .on_key_down(
                 cx.listener(move |panel, event: &gpui::KeyDownEvent, window, cx| {
@@ -553,7 +563,7 @@ impl Render for QueuePanel {
         let undo = queue
             .undo_deadline
             .is_some_and(|deadline| queue_now(cx) < deadline);
-        self.refresh_find(&queue, cx);
+        self.refresh_find(cx);
         // Keep the menu's entry-keyed focus alive during the very next virtualization pass.
         // Run after Find's refresh so its older match does not override this explicit reveal.
         if let Some((entry, revision)) = self.reveal.take() {
@@ -840,6 +850,56 @@ mod tests {
             is_video: false,
             thumbnail: None,
         }
+    }
+
+    #[gpui::test]
+    fn stale_drop_target_tracks_the_exact_live_queue_occurrence(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(true);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let state = cx.new(|_| ShellState::default());
+        state.update(cx, |state, _| {
+            for id in ["playing", "duplicate", "remove", "duplicate", "drag", "tail"] {
+                state.enqueue(song(id), false);
+            }
+            state.take_orders();
+        });
+        let entries = state.read_with(cx, |state, _| state.queue().entries);
+        let (playing, first, removed, target, source, tail) =
+            (entries[0], entries[1], entries[2], entries[3], entries[4], entries[5]);
+        let (panel, cx) =
+            cx.add_window_view(|_, _| QueuePanel::new(state.clone(), Rc::new(|_, _, _| {})));
+        cx.run_until_parked();
+
+        // The second occurrence of the same song was the target when the row was drawn.
+        // A changed queue now has that target at a different position.
+        state.update(cx, |state, _| state.remove_from_queue(removed));
+        panel.update(cx, |panel, cx| panel.drop_onto(source, target, cx));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            [playing, first, source, target, tail]
+        );
+
+        // An independent reorder can move that same target farther down. A drop still
+        // uses its live index and never finds the other copy by track title/video ID.
+        state.update(cx, |state, _| state.move_in_queue(target, 4));
+        panel.update(cx, |panel, cx| panel.drop_onto(first, target, cx));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries),
+            [playing, source, tail, target, first]
+        );
+
+        // If the target went away before release, nothing else is a valid destination.
+        state.update(cx, |state, _| state.remove_from_queue(target));
+        let before = state.read_with(cx, |state, _| state.queue());
+        panel.update(cx, |panel, cx| panel.drop_onto(source, target, cx));
+        assert_eq!(state.read_with(cx, |state, _| state.queue()), before);
+        assert!(!state.update(cx, |state, _| state.take_orders().iter().any(|order| {
+            matches!(order, goosic_gpui::state::Order::Play(_))
+        })));
     }
 
     #[gpui::test]
