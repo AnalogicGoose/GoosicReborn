@@ -2001,7 +2001,7 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(400.), px(250.)));
         cx.run_until_parked();
-        let visible = |label: &str, cx: &mut gpui::VisualTestContext| {
+        let visible = |label: &'static str, cx: &mut gpui::VisualTestContext| {
             let viewport = cx.debug_bounds("menu-rows").unwrap();
             let check = cx.debug_bounds(label).unwrap();
             check.top() >= viewport.top() && check.bottom() <= viewport.bottom()
