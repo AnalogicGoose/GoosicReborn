@@ -204,13 +204,11 @@ impl FullPlayer {
     /// The song's name with Like and More, its progress, and the buttons.
     fn controls(&self, width: Pixels, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
-        let song = self.player.read(cx).song.clone();
-        let explicit = song.as_ref().is_some_and(|song| song.explicit);
+        let song = self.player.read(cx).song.as_ref();
+        let explicit = song.is_some_and(|song| song.explicit);
         let state = self.state.read(cx);
-        let liked = song
-            .as_ref()
-            .is_some_and(|song| state.rating_of(&song.video_id) == Rating::Like);
-        let like = song.filter(|_| state.signed_in()).map(|song| {
+        let liked = song.is_some_and(|song| state.rating_of(&song.video_id) == Rating::Like);
+        let like = song.filter(|_| state.signed_in()).cloned().map(|song| {
             let state = self.state.clone();
             let (icon, label) = if liked {
                 (Icon::HeartFilled, "Remove from Liked Music")
@@ -379,9 +377,13 @@ impl FullPlayer {
 impl Render for FullPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = over_colours(cx.global::<Theme>());
-        let (song, request) = {
+        let (url, request) = {
             let player = self.player.read(cx);
-            (player.song.clone(), player.artwork_request())
+            // Each animated frame needs only the artwork URL, not a copy of the track.
+            (
+                player.song.as_ref().and_then(|song| song.thumbnail.clone()),
+                player.artwork_request(),
+            )
         };
         let scope = crate::artwork::visual_scope(self.state.read(cx));
         let allowed = self.cover.context(
@@ -390,10 +392,7 @@ impl Render for FullPlayer {
             window,
             cx,
         );
-        let url = song
-            .as_ref()
-            .and_then(|song| song.thumbnail.clone())
-            .filter(|_| allowed);
+        let url = url.filter(|_| allowed);
         self.cover.show(
             url.as_deref(),
             Cut::Edges,

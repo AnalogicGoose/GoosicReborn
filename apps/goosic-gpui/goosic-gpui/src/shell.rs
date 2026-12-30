@@ -1185,9 +1185,17 @@ impl Shell {
             }
             return cx.stop_propagation();
         }
+        let queue = if self.full_open {
+            self.full.read(cx).open_queue()
+        } else {
+            (self.panel == Some(Panel::UpNext)).then(|| self.queue.clone())
+        };
         let field = self.find.read(cx).focus_handle().is_focused(window)
             || self.library_find.read(cx).focus_handle().is_focused(window)
-            || self.search.read(cx).is_typing(window, cx);
+            || self.search.read(cx).is_typing(window, cx)
+            || queue
+                .as_ref()
+                .is_some_and(|queue| queue.read(cx).typing(window, cx));
         let bare = self.focus.is_focused(window)
             || self.full.read(cx).is_focused(window)
             || song_has_focus(window);
@@ -1196,11 +1204,6 @@ impl Shell {
             self.press(pressed, window, cx);
             return cx.stop_propagation();
         }
-        let queue = if self.full_open {
-            self.full.read(cx).open_queue()
-        } else {
-            (self.panel == Some(Panel::UpNext)).then(|| self.queue.clone())
-        };
         if let Some(queue) = queue.filter(|_| !field) {
             if queue.update(cx, |queue, cx| queue.typed(key, window, cx)) {
                 cx.stop_propagation();
@@ -4830,6 +4833,64 @@ mod tests {
             assert_ne!(focused(cx), Some(stop));
         }
         assert_eq!(songs, 2);
+    }
+
+    #[gpui::test]
+    fn queue_find_keeps_volume_shortcuts_out_of_both_main_player_faces(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        state.update(cx, |state, cx| {
+            state.enqueue(Track::from_catalog(&song("queue-fixture")).unwrap(), false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        player.update(cx, |player, cx| {
+            player.accept(1, crate::player::Progress::at("paused", 10.), cx);
+            player.set_volume_position(0.5, cx);
+        });
+        cx.run_until_parked();
+
+        for full in [false, true] {
+            let queue = shell.update_in(cx, |shell, window, cx| {
+                if full {
+                    shell.enter_full(window, cx);
+                    if shell.full.read(cx).open_queue().is_none() {
+                        shell.toggle_panel(Panel::UpNext, cx);
+                    }
+                    shell.full.read(cx).open_queue().unwrap()
+                } else {
+                    shell.toggle_panel(Panel::UpNext, cx);
+                    shell.queue.clone()
+                }
+            });
+            cx.run_until_parked();
+            let key = gpui::Keystroke {
+                key_char: Some("q".into()),
+                ..gpui::Keystroke::parse("q").unwrap()
+            };
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: key,
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.run_until_parked();
+            assert!(cx.update(|window, cx| queue.read(cx).typing(window, cx)));
+            let before = player.read_with(cx, |player, _| player.volume_position());
+            cx.simulate_keystrokes("secondary-up");
+            cx.run_until_parked();
+            assert_eq!(
+                player.read_with(cx, |player, _| player.volume_position()),
+                before
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!cx.update(|window, cx| queue.read(cx).typing(window, cx)));
+            assert_eq!(shell.read_with(cx, |shell, _| shell.full_open), full);
+            cx.simulate_keystrokes("secondary-up");
+            cx.run_until_parked();
+            assert!(player.read_with(cx, |player, _| player.volume_position()) > before);
+        }
     }
 
     #[gpui::test]

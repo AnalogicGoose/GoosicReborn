@@ -506,8 +506,8 @@ impl MiniPlayer {
     fn foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, subtitle) = now_playing(&self.state, &self.player, cx);
         let state = self.state.read(cx);
-        let song = self.player.read(cx).song.clone();
-        let like = song.filter(|_| state.signed_in()).map(|song| {
+        let song = self.player.read(cx).song.as_ref();
+        let like = song.filter(|_| state.signed_in()).cloned().map(|song| {
             let liked = state.rating_of(&song.video_id) == Rating::Like;
             let state = self.state.clone();
             let (icon, label) = if liked {
@@ -1076,14 +1076,18 @@ impl Render for MiniPlayer {
         // Where the compositor blurs behind the window, it follows the card's shape.
         window.set_client_corner_radii(Corners::all(corner));
         if large {
-            let (song, request) = {
+            let (url, request) = {
                 let player = self.player.read(cx);
-                (player.song.clone(), player.artwork_request())
+                // Keep only the URL across the artwork update, not the whole track.
+                (
+                    player.song.as_ref().and_then(|song| song.thumbnail.clone()),
+                    player.artwork_request(),
+                )
             };
             let scope = crate::artwork::visual_scope(self.state.read(cx));
             let request = crate::artwork_attempt::Request::Track(request);
             let allowed = self.cover.context(scope, request, window, cx);
-            let url = song.and_then(|song| song.thumbnail).filter(|_| allowed);
+            let url = url.filter(|_| allowed);
             self.cover.show(
                 url.as_deref(),
                 Cut::Melt,
@@ -1279,7 +1283,10 @@ impl Render for MiniPlayer {
                 }
                 let control = !mini.focus.is_focused(window) && !song_has_focus(window);
                 let mac = cfg!(target_os = "macos");
-                if let Some(pressed) = shortcut(&event.keystroke, mac, false, control) {
+                let typing = queue
+                    .as_ref()
+                    .is_some_and(|queue| queue.read(cx).typing(window, cx));
+                if let Some(pressed) = shortcut(&event.keystroke, mac, typing, control) {
                     let keys = keys.clone();
                     window.defer(cx, move |window, cx| {
                         keys(Choice::Shortcut(pressed), window, cx)
@@ -1830,6 +1837,33 @@ mod tests {
         assert_eq!(cx.update(|window, cx| window.focused(cx)), song);
         cx.simulate_keystrokes("up");
         assert_ne!(cx.update(|window, cx| window.focused(cx)), song);
+    }
+
+    #[gpui::test]
+    fn volume_shortcuts_do_not_escape_queue_find(cx: &mut TestAppContext) {
+        let (mini, pressed, cx) = open(cx);
+        let queue = mini.read_with(cx, |mini, _| mini.queue.clone());
+        // Trigger the real mini player's type-to-find entry point and let the field paint.
+        let key = gpui::Keystroke {
+            key_char: Some("o".into()),
+            ..gpui::Keystroke::parse("o").unwrap()
+        };
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: key,
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| queue.read(cx).typing(window, cx)));
+        cx.simulate_keystrokes("secondary-up secondary-down");
+        cx.run_until_parked();
+        assert!(pressed.borrow().is_empty());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| queue.read(cx).typing(window, cx)));
+        cx.simulate_keystrokes("secondary-up secondary-down");
+        cx.run_until_parked();
+        assert_eq!(*pressed.borrow(), [Shortcut::Louder, Shortcut::Quieter]);
     }
 
     #[gpui::test]

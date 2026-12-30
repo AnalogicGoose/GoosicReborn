@@ -32,6 +32,8 @@ const SIGMA: f32 = 0.08;
 
 #[derive(Default)]
 pub struct Backdrop {
+    /// The validated source on the last draw, before resizing to the backdrop bucket.
+    raw_url: Option<String>,
     url: Option<String>,
     attempt: Attempt,
     image: Option<Arc<RenderImage>>,
@@ -79,6 +81,7 @@ impl Backdrop {
 
     fn forget_source(&mut self, failed: bool, window: &mut Window, cx: &mut App) {
         self.evict_failure(failed, cx);
+        self.raw_url = None;
         self.url = None;
         self.drop_pixels(window, cx);
     }
@@ -108,30 +111,36 @@ impl Backdrop {
     /// Holds the blurred cover for `url`, asking for the cover when it is not here yet. The window
     /// is drawn again once it arrives, and the last one stays until then.
     pub fn show(&mut self, url: Option<&str>, window: &mut Window, cx: &mut App) {
-        let wanted = url.and_then(|url| sized_artwork_url(url, 226));
-        if url.is_some() && wanted.is_none() {
-            self.evict_failure(self.attempt.failed(), cx);
-            self.url = None;
-            self.fail(window, cx);
-            return;
-        }
-        if self.url != wanted {
-            self.evict_failure(self.attempt.failed(), cx);
-            self.attempt.source_changed();
-            if let Some(old) = self.image.take() {
-                if let Some(older) = self.before.replace(old) {
-                    cx.drop_image(older, Some(window));
-                }
+        // The backdrop stays behind ordinary scrolling and resizing. The same validated
+        // input can reuse its canonical URL rather than parsing and resizing each frame.
+        if !matches!((self.raw_url.as_deref(), url), (Some(old), Some(new)) if old == new) {
+            let wanted = url.and_then(|url| sized_artwork_url(url, 226));
+            if url.is_some() && wanted.is_none() {
+                self.evict_failure(self.attempt.failed(), cx);
+                self.raw_url = None;
+                self.url = None;
+                self.fail(window, cx);
+                return;
             }
-            self.changed = wanted.is_none().then(Instant::now);
-            self.url = wanted;
+            self.raw_url = url.map(str::to_owned);
+            if self.url != wanted {
+                self.evict_failure(self.attempt.failed(), cx);
+                self.attempt.source_changed();
+                if let Some(old) = self.image.take() {
+                    if let Some(older) = self.before.replace(old) {
+                        cx.drop_image(older, Some(window));
+                    }
+                }
+                self.changed = wanted.is_none().then(Instant::now);
+                self.url = wanted;
+            }
         }
         if self.attempt.failed() {
             self.drop_pixels(window, cx);
             return;
         }
-        if let Some(url) = self.url.clone().filter(|_| self.image.is_none()) {
-            let resource = Resource::Uri(url.into());
+        if let Some(url) = self.url.as_ref().filter(|_| self.image.is_none()) {
+            let resource = Resource::Uri(url.clone().into());
             match window.use_asset::<ImgResourceLoader>(&resource, cx) {
                 Some(Ok(cover)) => {
                     cx.remove_asset::<ImgResourceLoader>(&resource);
@@ -419,6 +428,27 @@ mod tests {
             assert_eq!(page.art.part, 1.); // reduced motion, no old ghost
         });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let (picture, serial) = page.read_with(cx, |page, _| {
+            assert_eq!(page.art.raw_url.as_deref(), Some(NEXT));
+            (page.art.image.as_ref().unwrap().clone(), page.art.attempt.serial())
+        });
+        // A redraw or another size of the same source must retain the decoded picture,
+        // while a different raw URL still goes through the existing validation/size rule.
+        const ALIAS: &str = "https://lh3.googleusercontent.com/synthetic-next=s320";
+        for url in [NEXT, NEXT, ALIAS, ALIAS] {
+            page.update(cx, |page, cx| {
+                page.url = url;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| {
+                assert_eq!(page.art.raw_url.as_deref(), Some(url));
+                assert_eq!(page.art.url.as_deref(), Some(NEXT));
+                assert_eq!(page.art.attempt.serial(), serial);
+                assert!(Arc::ptr_eq(page.art.image.as_ref().unwrap(), &picture));
+            });
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         mode.store(2, Ordering::SeqCst);
         page.update(cx, |page, cx| {
             page.url = MALFORMED;
@@ -436,7 +466,8 @@ mod tests {
         });
         cx.run_until_parked();
         page.read_with(cx, |page, _| {
-            assert!(page.art.image.is_none() && page.art.before.is_none())
+            assert!(page.art.image.is_none() && page.art.before.is_none());
+            assert!(page.art.raw_url.is_none());
         });
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }

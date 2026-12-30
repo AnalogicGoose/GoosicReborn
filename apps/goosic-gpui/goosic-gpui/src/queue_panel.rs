@@ -172,7 +172,7 @@ impl QueuePanel {
         true
     }
 
-    fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(crate) fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.find
             .as_ref()
             .is_some_and(|find| find.field.read(cx).focus_handle().is_focused(window))
