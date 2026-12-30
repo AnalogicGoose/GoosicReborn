@@ -59,6 +59,8 @@ purpose and in one pull request, never piecemeal.
 | `gpui_platform_windows` | `window.rs`: a pop-up is a `WS_POPUP`, and `round_dwm_corners` asks Windows 11 to round and shade it | with a style of zero it was an overlapped window, whose caption edge showed as a dark line over the mini player's menu |
 | `gpui_platform_macos` | `window.rs`: a transparent pop-up has no window shadow | AppKit shades the whole frame, and the shade showed through the clear part as a second panel round the menu |
 | `gpui_platform_macos` | `window.rs`: a floating window stays when another app comes to the front (`setHidesOnDeactivate: NO`) | it is an `NSPanel`, which AppKit hides by default, so the mini player vanished whenever Goosic was not in front |
+| `gpui` | `window.rs`, `elements/text.rs`, `elements/div.rs`: `TextShade` and `Window::with_text_shade` | words on the listener's photo need something darker behind them where it is bright, and only the text itself knows where its lines are. What cuts off a long line does not cut off its shade, which would give it hard edges |
+| `gpui` | `scene.rs`, `window.rs`: `native_glass` and `hold_off_native_glass` | a Mac can show SparkGlass, as Windows has it, while a developer asks for it |
 
 Known gaps in the fork, owned by the rendering lead:
 

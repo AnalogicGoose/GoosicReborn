@@ -3,6 +3,7 @@
 //! or network resource is kept. The page shows it at once; the bar over the page adjusts it there.
 
 use std::{
+    cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use goosic_gpui_kit::Theme;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
     div, img, prelude::*, AnyElement, App, Context, Entity, Global, Hsla, ObjectFit,
-    PathPromptOptions, RenderImage, Rgba,
+    PathPromptOptions, RenderImage, Rgba, TextShade,
 };
 use image::{
     imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
@@ -239,6 +240,7 @@ struct Prepared {
     png: Vec<u8>,
     dim: f32,
     tint: [f32; 3],
+    parts: Vec<[f32; 3]>,
 }
 
 /// PNG's animation control is a chunk, not an arbitrary byte pattern in the compressed data.
@@ -280,6 +282,26 @@ fn read_bounded(path: &Path) -> PhotoResult<Vec<u8>> {
 
 /// How far to dim a photo so its brightest tenth stays calm behind text, and its average colour,
 /// both from a small copy.
+/// How many parts a photo is told apart in, across and down, for the words that lie on it.
+const PARTS: (u32, u32) = (32, 20);
+
+/// The brightest colour in each part of a photo, leaving out what is too small to hide a letter.
+fn parts(photo: &RgbaImage) -> Vec<[f32; 3]> {
+    const FINER: u32 = 3;
+    let (width, height) = (PARTS.0 * FINER, PARTS.1 * FINER);
+    let small = image::imageops::resize(photo, width, height, image::imageops::Triangle);
+    let light = |p: &[f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    (0..PARTS.0 * PARTS.1)
+        .filter_map(|part| {
+            let (x, y) = (part % PARTS.0 * FINER, part / PARTS.0 * FINER);
+            (0..FINER * FINER)
+                .map(|at| small.get_pixel(x + at % FINER, y + at / FINER))
+                .map(|p| [0, 1, 2].map(|c| f32::from(p.0[c]) / 255.))
+                .max_by(|a, b| light(a).total_cmp(&light(b)))
+        })
+        .collect()
+}
+
 fn reading(photo: &RgbaImage) -> (f32, [f32; 3]) {
     let small = image::imageops::thumbnail(photo, 64.min(photo.width()), 64.min(photo.height()));
     let mut light: Vec<f32> = small
@@ -347,6 +369,7 @@ fn prepare(bytes: &[u8]) -> PhotoResult<Prepared> {
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|_| INVALID_IMAGE)?;
     let (dim, tint) = reading(&photo);
+    let parts = parts(&photo);
     // Do even this conversion on the worker, keeping the UI thread free of pixel loops.
     for pixel in photo.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -356,6 +379,7 @@ fn prepare(bytes: &[u8]) -> PhotoResult<Prepared> {
         png: png.into_inner(),
         dim,
         tint,
+        parts,
     })
 }
 
@@ -455,12 +479,22 @@ fn blurred(photo: &RenderImage, amount: f32) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(soft)])))
 }
 
+/// A colour of the photo with `dim` of black over it.
+fn dimmed(color: [f32; 3], dim: f32) -> Hsla {
+    let [r, g, b] = color.map(|c| c * (1. - dim));
+    Rgba { r, g, b, a: 1. }.into()
+}
+
 struct Photo {
     image: Arc<RenderImage>,
     /// The same, blurred, and by how much.
     soft: Option<(f32, Arc<RenderImage>)>,
     dim: f32,
     tint: [f32; 3],
+    /// See [`parts`].
+    parts: Vec<[f32; 3]>,
+    /// What they ask for behind words, for the dimming it was worked out for.
+    shade: RefCell<Option<(f32, Arc<[f32]>)>>,
 }
 
 impl From<Prepared> for Photo {
@@ -470,6 +504,8 @@ impl From<Prepared> for Photo {
             soft: None,
             dim: value.dim,
             tint: value.tint,
+            parts: value.parts,
+            shade: Default::default(),
         }
     }
 }
@@ -791,9 +827,26 @@ impl Backgrounds {
 
     /// The photo's average colour as it is dimmed, for what stands on the page.
     pub fn tint(&self, cx: &App) -> Option<Hsla> {
-        let left = 1. - self.dim(cx);
-        let [r, g, b] = self.photo.as_ref()?.tint.map(|c| c * left);
-        Some(Rgba { r, g, b, a: 1. }.into())
+        Some(dimmed(self.photo.as_ref()?.tint, self.dim(cx)))
+    }
+
+    /// What the words on the photo need behind them in each part of it.
+    pub fn shade(&self, cx: &App) -> Option<TextShade> {
+        let (photo, dim) = (self.photo.as_ref()?, self.dim(cx));
+        let mut known = photo.shade.borrow_mut();
+        if known.as_ref().is_none_or(|(of, _)| *of != dim) {
+            let parts = photo.parts.iter();
+            let parts = parts.map(|part| crate::hero::shade_on(dimmed(*part, dim)));
+            *known = Some((dim, parts.collect()));
+        }
+        let size = photo.image.size(0);
+        let framing = crate::preferences::Preferences::get(cx).photo_framing;
+        Some(TextShade {
+            parts: known.as_ref()?.1.clone(),
+            columns: PARTS.0 as usize,
+            shape: size.width.0 as f32 / size.height.0.max(1) as f32,
+            covers: framing == PhotoFraming::Fill,
+        })
     }
 
     pub fn layer(&self, cx: &App) -> Option<AnyElement> {
@@ -823,6 +876,8 @@ impl Backgrounds {
             soft: None,
             dim: 0.4,
             tint: [0.8, 0.5, 0.3],
+            parts: vec![[0.9, 0.8, 0.6]; (PARTS.0 * PARTS.1) as usize],
+            shade: Default::default(),
         });
         cx.notify();
     }

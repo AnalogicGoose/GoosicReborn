@@ -2,7 +2,7 @@
 //! edge, and a band along it moves the window, as on the Mac. The Mac keeps its own three buttons;
 //! Windows and a Linux desktop that leaves the frame to us get theirs from here.
 
-use goosic_gpui_kit::{icon, tooltip, Icon, Size, Theme};
+use goosic_gpui_kit::{icon, system, tooltip, Icon, Size, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, CursorStyle, Decorations, Div, ElementId, MouseButton,
     ResizeEdge, Role, Stateful, Window, WindowControlArea,
@@ -10,6 +10,9 @@ use gpui::{
 
 /// How close to an edge the pointer resizes the window, where the frame is ours.
 const EDGE: gpui::Pixels = px(5.);
+
+/// Where the Mac's three buttons are in the main window.
+pub const WINDOW_BUTTONS: gpui::Point<gpui::Pixels> = gpui::point(px(19.), px(19.));
 
 /// The band that moves the window: drag it, or double-click it for what the system does with a
 /// title bar. It takes the clicks meant for whatever has scrolled beneath it.
@@ -86,6 +89,7 @@ pub fn on_band(control: impl IntoElement) -> Div {
 fn draws_caption(window: &Window) -> bool {
     cfg!(target_os = "windows")
         || matches!(window.window_decorations(), Decorations::Client { .. })
+        || system::previews_windows()
         // Development only: to look at the buttons on the Mac.
         || std::env::var_os("GOOSIC_CAPTION").is_some()
 }
@@ -105,7 +109,7 @@ pub fn caption(window: &Window, theme: &Theme) -> Option<AnyElement> {
         return None;
     }
     let can = window.window_controls();
-    let button = |name, glyph, area| caption_button(name, glyph, area, theme);
+    let button = |name, glyph, area| caption_button(name, glyph, area, close_main, theme);
     let (zoom, glyph) = if window.is_maximized() {
         ("Restore", Icon::WindowRestore)
     } else {
@@ -140,7 +144,7 @@ pub fn small_caption(window: &Window, theme: &Theme, corner: gpui::Pixels) -> Op
         return None;
     }
     let button = |name, glyph, area| {
-        caption_button(name, glyph, area, theme)
+        caption_button(name, glyph, area, |window, _| window.remove_window(), theme)
             // On Windows a press is the system's, and the keyboard has the system's own keys.
             .when(!cfg!(target_os = "windows"), |button| button.tab_index(0))
             .focus_visible(|style| style.bg(theme.colors.fill_strong))
@@ -163,10 +167,25 @@ pub fn small_caption(window: &Window, theme: &Theme, corner: gpui::Pixels) -> Op
     )
 }
 
+/// What Close does to the main window. The Mac's is put away and not closed, whoever draws the button.
+fn close_main(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::backgrounds::Backgrounds::shared(cx).update(cx, |view, cx| view.adjust(false, cx));
+        crate::mac::put_away(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cx;
+        window.remove_window();
+    }
+}
+
 fn caption_button(
     name: &'static str,
     glyph: Icon,
     area: WindowControlArea,
+    close: fn(&mut Window, &mut App),
     theme: &Theme,
 ) -> Stateful<Div> {
     let hover = if area == WindowControlArea::Close {
@@ -194,10 +213,10 @@ fn caption_button(
         )
         // Windows acts on the area itself, and would then act twice.
         .when(!cfg!(target_os = "windows"), |button| {
-            button.on_click(move |_, window, _| match area {
+            button.on_click(move |_, window, cx| match area {
                 WindowControlArea::Min => window.minimize_window(),
                 WindowControlArea::Max => window.zoom_window(),
-                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Close => close(window, cx),
                 WindowControlArea::Drag => {}
             })
         })

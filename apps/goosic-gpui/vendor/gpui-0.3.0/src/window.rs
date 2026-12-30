@@ -1514,6 +1514,47 @@ impl WindowGlyphCache {
     }
 }
 
+// GOOSIC-SPIKE: see `Window::with_text_shade`.
+/// How dark what lies behind text has to be in each part of the picture that fills the window.
+#[derive(Clone, Debug)]
+pub struct TextShade {
+    /// The parts, row by row, from 0 for none to 1 for black.
+    pub parts: Arc<[f32]>,
+    /// How many of them there are in a row.
+    pub columns: usize,
+    /// The picture's width over its height.
+    pub shape: f32,
+    /// Whether it covers the window or is seen whole within it.
+    pub covers: bool,
+}
+
+impl TextShade {
+    /// The most that any part under `line` asks for.
+    fn behind(&self, line: Bounds<Pixels>, window: Size<Pixels>) -> f32 {
+        let (width, height) = (f32::from(window.width), f32::from(window.height));
+        let rows = self.parts.len() / self.columns.max(1);
+        if rows == 0 || width <= 0. || height <= 0. || self.shape <= 0. {
+            return 0.;
+        }
+        let wide = (width > height * self.shape) == self.covers;
+        let (across, down) = if wide {
+            (width, width / self.shape)
+        } else {
+            (height * self.shape, height)
+        };
+        let cells = |from: Pixels, to: Pixels, whole: f32, size: f32, count: usize| {
+            let part = |at: Pixels| (f32::from(at) - (whole - size) / 2.) / size * count as f32;
+            let (from, to) = (part(from).floor().max(0.), part(to).ceil());
+            from as usize..(to.max(0.) as usize).min(count)
+        };
+        let columns = cells(line.left(), line.right(), width, across, self.columns);
+        cells(line.top(), line.bottom(), height, down, rows)
+            .flat_map(|row| columns.clone().map(move |column| row * self.columns + column))
+            .map(|part| self.parts[part])
+            .fold(0., f32::max)
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1544,6 +1585,9 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    // GOOSIC-SPIKE: see `with_text_shade`.
+    text_shade: Option<TextShade>,
+    shade_mask: Option<ContentMask<Pixels>>,
     // GOOSIC-SPIKE
     out_of_reach: bool,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
@@ -2747,6 +2791,8 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            text_shade: None,
+            shade_mask: None,
             out_of_reach: false,
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -4997,9 +5043,13 @@ impl Window {
     ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(mask) = mask {
+            let held = match &self.shade_mask {
+                Some(outer) => mask.intersect(outer),
+                None => mask.clone(),
+            };
             let mask = mask.intersect(&self.content_mask());
             self.content_mask_stack.push(mask);
-            let result = f(self);
+            let result = self.with_shade_mask(Some(held), f);
             self.content_mask_stack.pop();
             result
         } else {
@@ -5054,6 +5104,61 @@ impl Window {
     /// Whether what is drawn now is told to assistive technology.
     pub(crate) fn tells_a11y(&self) -> bool {
         self.a11y.is_active() && !self.out_of_reach
+    }
+
+    // GOOSIC-SPIKE: what is written on a picture needs something behind it wherever that is bright.
+    /// Paints `shade`, soft at its edges, behind every line of text that `f` paints.
+    pub fn with_text_shade<R>(
+        &mut self,
+        shade: Option<TextShade>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = std::mem::replace(&mut self.text_shade, shade);
+        let result = f(self);
+        self.text_shade = previous;
+        result
+    }
+
+    /// Runs `f`, whose masks only cut off what is too long, without holding the shade to `outer`'s
+    /// inner masks. They lie close round the text and would give it hard edges.
+    pub(crate) fn with_shade_mask<R>(
+        &mut self,
+        outer: Option<ContentMask<Pixels>>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = std::mem::replace(&mut self.shade_mask, outer);
+        let result = f(self);
+        self.shade_mask = previous;
+        result
+    }
+
+    pub(crate) fn shade_mask(&self) -> Option<ContentMask<Pixels>> {
+        self.shade_mask.clone()
+    }
+
+    /// Paints that shade behind `line`.
+    pub(crate) fn paint_text_shade(&mut self, line: Bounds<Pixels>) {
+        let window = self.viewport_size;
+        let shade = self.text_shade.as_ref();
+        let Some(strength) = shade.map(|shade| shade.behind(line, window)) else {
+            return;
+        };
+        if strength < 0.01 {
+            return;
+        }
+        let shadow = BoxShadow {
+            color: crate::black().opacity(strength),
+            offset: Point::default(),
+            blur_radius: px(8.),
+            spread_radius: px(3.),
+            inset: false,
+        };
+        let mask = self.shade_mask.clone().unwrap_or(ContentMask {
+            bounds: Bounds::new(Point::default(), window),
+        });
+        self.content_mask_stack.push(mask);
+        self.paint_drop_shadows(line, Corners::all(px(6.)), &[shadow]);
+        self.content_mask_stack.pop();
     }
 
     // GOOSIC-SPIKE: public, for elements outside GPUI that fade what they hold.
@@ -5550,7 +5655,7 @@ impl Window {
         // A button in the page is a plain translucent fill, whoever draws the glass.
         let small = ScaledPixels(crate::SMALL_GLASS * self.scale_factor());
         let is_small = shape.size.width <= small && shape.size.height <= small;
-        let native = crate::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed);
+        let native = crate::native_glass();
         let scale = self.scale_factor();
         if self.next_frame.scene.is_button_in_page(shape, params.button, scale) {
             let (fill, edge) = if params.dark_tint { (1., 0.12) } else { (0., 0.07) };

@@ -37,6 +37,8 @@ pub struct Backdrop {
     url: Option<String>,
     attempt: Attempt,
     image: Option<Arc<RenderImage>>,
+    /// Its darkest and its brightest part.
+    ends: Option<[Hsla; 2]>,
     /// The last song's, until the next has faded in over it.
     before: Option<Arc<RenderImage>>,
     changed: Option<Instant>,
@@ -147,7 +149,9 @@ impl Backdrop {
                     let size = cover.size(0);
                     let (width, height) =
                         (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-                    self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
+                    let pixels = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height);
+                    self.ends = pixels.as_deref().and_then(ends);
+                    self.image = pixels
                         .and_then(|pixels| {
                             image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels)
                         })
@@ -237,6 +241,14 @@ impl Backdrop {
         veil(scrolled, size, &sheets)
     }
 
+    /// What the page's words are hardest to read on, while a picture is behind them: its brightest
+    /// part under light words and its darkest under dark ones, as it is seen through `tint`.
+    pub fn hardest(&self, tint: Hsla, dark: bool) -> Option<Hsla> {
+        let shown = self.image.is_some() && !self.attempt.failed();
+        let ends = self.ends.filter(|_| shown)?;
+        Some(ends[usize::from(dark)].blend(tint))
+    }
+
     /// From nothing, or to nothing, the tint comes and goes with the picture.
     fn shown(&self) -> Option<f32> {
         match (&self.before, &self.image) {
@@ -276,6 +288,20 @@ impl Backdrop {
                 .into_any_element(),
         )
     }
+}
+
+/// The darkest and the brightest of these pixels, which are stored blue first.
+fn ends(pixels: &[u8]) -> Option<[Hsla; 2]> {
+    let light = |p: &&[u8]| 722 * p[0] as u32 + 7152 * p[1] as u32 + 2126 * p[2] as u32;
+    let colour = |p: &[u8]| {
+        let [b, g, r] = [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.);
+        Hsla::from(gpui::Rgba { r, g, b, a: 1. })
+    };
+    let all = || pixels.chunks_exact(4);
+    Some([
+        colour(all().min_by_key(light)?),
+        colour(all().max_by_key(light)?),
+    ])
 }
 
 /// A square, opaque, blurred copy of a picture of four-byte pixels, whatever their order.

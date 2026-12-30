@@ -622,9 +622,9 @@ impl LyricsView {
             .pt(px(if synced { top as f32 } else { 24. }))
             .pb(px(if synced { bottom as f32 } else { 120. }))
             .font_family(if size >= px(24.) {
-                goosic_gpui_kit::DISPLAY_FONT
+                goosic_gpui_kit::display_font()
             } else {
-                goosic_gpui_kit::UI_FONT
+                goosic_gpui_kit::ui_font()
             })
             .text_size(size)
             .line_height(size * 7. / 6.)

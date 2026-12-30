@@ -2656,7 +2656,7 @@ impl Render for MenuWindow {
             .relative()
             .size_full()
             .p(margin)
-            .font_family(goosic_gpui_kit::UI_FONT)
+            .font_family(goosic_gpui_kit::ui_font())
             .text_color(theme.colors.text_primary)
             .when_some(backing, |all, backing| {
                 all.bg(backing.tint(&theme))

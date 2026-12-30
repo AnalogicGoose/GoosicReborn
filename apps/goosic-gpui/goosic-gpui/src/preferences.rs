@@ -114,6 +114,8 @@ pub struct Preferences {
     pub graphics: GpuChoice,
     /// Technical detail in Settings and in the player.
     pub debug_mode: bool,
+    /// On a Mac in debug mode, the shell is drawn and works as it does on Windows.
+    pub windows_preview: bool,
     /// The playing song is shown on the listener's Discord profile.
     pub discord_status: bool,
     /// Closing the main window on Windows and Linux keeps Goosic playing in the background.
@@ -161,6 +163,7 @@ impl Default for Preferences {
             performance_mode: PerformanceMode::Auto,
             graphics: GpuChoice::Auto,
             debug_mode: false,
+            windows_preview: false,
             discord_status: false,
             close_to_tray: default_close_to_tray(),
             mini_size: None,
@@ -560,6 +563,7 @@ mod tests {
                 performance_mode: PerformanceMode::Auto,
                 graphics: GpuChoice::Auto,
                 debug_mode: true,
+                windows_preview: false,
                 discord_status: true,
                 close_to_tray: false,
                 mini_size: None,

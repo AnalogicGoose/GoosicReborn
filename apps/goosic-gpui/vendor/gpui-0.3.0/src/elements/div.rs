@@ -2667,9 +2667,15 @@ impl Interactivity {
                 window.with_element_opacity(style.opacity, |window| {
                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                         window.with_text_style(style.text_style().cloned(), |window| {
+                            let shade_mask = window.shade_mask();
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
                                 |window| {
+                                    // GOOSIC-SPIKE: `Window::with_text_shade`.
+                                    let scrolls = [style.overflow.x, style.overflow.y]
+                                        .contains(&Overflow::Scroll);
+                                    let held = if scrolls { window.shade_mask() } else { shade_mask };
+                                    window.with_shade_mask(held, |window| {
                                     window.with_tab_group(tab_group, |window| {
                                         // Register the container's own focus handle *inside* its
                                         // tab group, so that focusing the container and then
@@ -2750,6 +2756,7 @@ impl Interactivity {
                                             }
                                         }
                                     })
+})
                                 },
                             );
                         });

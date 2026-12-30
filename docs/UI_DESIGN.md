@@ -399,9 +399,9 @@ last blur stays on screen until the next is ready. A new photo starts without on
 Artwork or Solid puts the photo aside rather than deleting it; only Remove deletes the copy.
 
 The player's glass shows what is under it nearly as it is, and covers pass under it. Its quieter words
-are therefore nearly as strong as its others instead of a grey, and on browsing pages the song's title
-and artist have the color the glass has over the page, soft, behind them: it cannot be seen there, and on a
-bright cover it is what keeps them readable. An album's page is one color and needs none.
+are therefore nearly as strong as its others instead of a grey. Nothing is put behind words that stand on
+glass, in the player, the sidebar or the lyrics panel: the glass already softens what is under them, and
+a shade on top of it is seen as a smudge (owner, 2026-12-30).
 
 A menu, a dialog, Quick Search and an artist's About are glass too, and on a page with colors of its own they take that page's
 light or dark words rather than the window's. Light glass over a dark page is a murky grey on which
@@ -413,8 +413,15 @@ the others on one so bright that white itself falls short. The light a cover spr
 made finer than it is worked out and rounded by chance, because a fade that slow shows as stripes when
 all of its pixels take the same step together.
 
+A page over the playing song's blurred cover keeps the window's own light or dark words. Its quieter
+ones are as strong as the hardest part of that cover makes them be, its brightest under light words
+and its darkest under dark ones, because a grey made for a plain page is lost there.
+
 Text over a photo uses the dark appearance whatever the system appearance is, as pages over
-artwork do. No photo belongs behind Settings, an album, playlist, artist, full player or mini
+artwork do. Where the photo is bright its words also have a soft shade behind each line, only as dark
+as the part of the photo under that line asks for. Over a calm or dark part there is none, so it is
+not seen as a patch, and the listener can leave the photo at full brightness. It goes away as the
+photo is dimmed. No photo belongs behind Settings, an album, playlist, artist, full player or mini
 player, even while their artwork loads. High contrast and reduced transparency use the ordinary
 solid canvas instead. Performance mode keeps the photo, because a still picture costs nothing to
 hold on screen. A photo changes no playback behavior, requests no network resource and adds no
@@ -1141,6 +1148,13 @@ table above reads:
   frame to the application, where it also draws the edges to resize by.
   What scrolls under the band has faded out before it reaches the buttons there, whatever the page
   stands on: its plain colour, the song's artwork, a photo, or an album's or artist's own colours.
+- **Preview Windows:** in debug mode, Settings on the Mac offers a switch that draws and works the
+  shell as on Windows, at once and without a restart: SparkGlass and its slider, AG Pro, the Control
+  keys and how they are written, Goosic's own Minimize, Maximize and Close, and the places that
+  follow from them. It is for finding faults in the shared shell early. The menu bar, the keys that
+  edit text, media controls, sign-in, the tray and the graphics driver stay the Mac's, so it does not replace a
+  check on Windows. Turning debug mode off ends it. What asks which system's ways to follow asks
+  `goosic_gpui_kit::system::mac`; only what calls a system's API asks for the system itself.
 - **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
   drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
   button that scrolls with the page is a translucent fill with a hairline, whatever its width and

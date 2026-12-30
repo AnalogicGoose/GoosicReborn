@@ -285,25 +285,6 @@ fn lifted(art: Artwork, lift: f32, theme: &Theme) -> impl IntoElement {
         })
 }
 
-/// The colour of the bar's glass over the page, soft, behind the song's words. The glass shows whatever
-/// is under it nearly as it is, so on a bright cover the words need it, and over the page itself it is
-/// not seen.
-fn behind_words(theme: &Theme) -> Option<Div> {
-    // Glass is as much lighter than a dark page, or darker than a light one.
-    let glass = if theme.dark { 0.2 } else { 0.06 };
-    let glass = theme.colors.text_primary.opacity(glass);
-    let clear = !theme.reduce_transparency && !theme.increase_contrast && !theme.performance;
-    clear.then(|| {
-        div().absolute().inset(px(4.)).shadow(vec![gpui::BoxShadow {
-            color: theme.colors.background.blend(glass).opacity(0.65),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(10.),
-            spread_radius: px(6.),
-            inset: false,
-        }])
-    })
-}
-
 #[derive(IntoElement)]
 pub struct PlayerBar {
     pub player: Entity<Player>,
@@ -317,8 +298,6 @@ pub struct PlayerBar {
     pub choose: OnChoose,
     /// The drop that comes out of its glass.
     pub join: GlassJoin,
-    /// Whether covers or a photo pass under it, and the song's words need the page's colour behind them.
-    pub shades: bool,
 }
 
 impl RenderOnce for PlayerBar {
@@ -437,7 +416,6 @@ impl RenderOnce for PlayerBar {
                             .top(px(5.) * (1. - changed))
                             .opacity(changed)
                             .child(
-                                // As wide as the words, so nothing is behind where there are none.
                                 div()
                                     .self_start()
                                     .max_w_full()
@@ -445,7 +423,6 @@ impl RenderOnce for PlayerBar {
                                     .relative()
                                     .flex()
                                     .flex_col()
-                                    .children(self.shades.then(|| behind_words(&theme)).flatten())
                                     .child(
                                         div()
                                             .relative()

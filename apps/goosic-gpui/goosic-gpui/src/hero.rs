@@ -88,7 +88,7 @@ pub fn over_glass(window: &Theme, page: Option<Theme>) -> Theme {
 /// How strongly the quieter words of a page are drawn in `ink` on `tint`: as quiet as they can be and
 /// still be read. A strong colour leaves little between them and the others, and there they are nearly
 /// as strong.
-fn quiet(ink: Hsla, tint: Hsla) -> f32 {
+pub fn quiet(ink: Hsla, tint: Hsla) -> f32 {
     /// What small words need against what is behind them.
     const READS: f32 = 4.5;
     let light = |color: Rgba| {
@@ -117,11 +117,36 @@ fn quiet(ink: Hsla, tint: Hsla) -> f32 {
     steps.find(reads).unwrap_or(0.9)
 }
 
+/// How strong the quieter words over a photo are.
+const ON_A_PHOTO: f32 = 0.85;
+
 /// A page over the listener's own photo, which is busier than a cover's colours. Its words are light
-/// whatever the photo's colour is on the whole, and the photo is dimmed for them.
-pub fn photo_theme(window: &Theme, tint: Hsla) -> Theme {
+/// whatever the photo's colour is on the whole, with something darker behind them where it is bright.
+pub fn photo_theme(window: &Theme, tint: Hsla, shade: Option<gpui::TextShade>) -> Theme {
     let mut theme = coloured(window, tint, true);
-    theme.colors.text_secondary = gpui::white().opacity(0.8);
+    theme.colors.text_secondary = gpui::white().opacity(ON_A_PHOTO);
+    theme.words_shade = shade;
+    theme
+}
+
+/// How dark the shade behind those words has to be on a part of the photo.
+pub fn shade_on(part: Hsla) -> f32 {
+    const MOST: f32 = 0.65;
+    let reads = |shade: &f32| {
+        let behind = part.blend(gpui::black().opacity(*shade));
+        quiet(gpui::white(), behind) <= ON_A_PHOTO
+    };
+    let shade = (0..14).map(|step| step as f32 * 0.05).find(reads);
+    // The shade is softer than this where the words end.
+    (shade.unwrap_or(MOST) * 1.15).min(MOST)
+}
+
+/// The window's own theme over a picture made of a cover's colours. `behind` is the part of it the
+/// words are hardest to read on, and a grey made for a plain page is not enough there.
+pub fn over_colours(window: &Theme, behind: Hsla) -> Theme {
+    let mut theme = window.clone();
+    let ink = theme.colors.text_primary;
+    theme.colors.text_secondary = ink.opacity(quiet(ink, behind));
     theme
 }
 
@@ -160,6 +185,25 @@ mod tests {
     }
 
     #[test]
+    fn words_on_a_photo_are_shaded_only_where_it_is_bright() {
+        let shade = |part: u32| shade_on(rgb(part).into());
+        assert_eq!(shade(0x584890), 0., "a calm part is left alone");
+        assert!(shade(0xd0c080) > 0.3 && shade(0xffffff) > shade(0xb0a070));
+        assert!(shade(0xffffff) <= 0.65);
+    }
+
+    #[test]
+    fn quiet_words_follow_the_cover_behind_the_page() {
+        for (dark, easy, hard) in [(true, 0x201c1c, 0x8a7a50), (false, 0xf0f0f0, 0xb0a8b8)] {
+            let on = |color: u32| {
+                let theme = over_colours(&Theme::new(dark), rgb(color).into());
+                theme.colors.text_secondary.a
+            };
+            assert!(on(hard) > on(easy), "{dark}: {} {}", on(hard), on(easy));
+        }
+    }
+
+    #[test]
     fn words_on_glass_are_never_a_grey() {
         for dark in [true, false] {
             let window = Theme::new(dark);
@@ -175,8 +219,8 @@ mod tests {
             let pale: Hsla = rgb(0xf8f0b0).into();
             assert!(!over_glass(&window, Some(page_theme(&window, pale))).dark);
             // A photo's words are light on any photo.
-            assert!(photo_theme(&window, pale).dark);
-            assert!(over_glass(&window, Some(photo_theme(&window, pale))).dark);
+            assert!(photo_theme(&window, pale, None).dark);
+            assert!(over_glass(&window, Some(photo_theme(&window, pale, None))).dark);
         }
     }
 

@@ -634,7 +634,7 @@ const MENU_RIM: f32 = 6.;
 /// How wide `words` are, set in one line.
 fn line_width(words: &SharedString, role: TextRole, window: &Window, theme: &Theme) -> Pixels {
     let style = theme.text(role);
-    let mut font = gpui::font(crate::tokens::UI_FONT);
+    let mut font = gpui::font(crate::tokens::ui_font());
     font.weight = style.weight;
     let run = gpui::TextRun {
         len: words.len(),
@@ -2001,7 +2001,7 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(400.), px(250.)));
         cx.run_until_parked();
-        let visible = |label: &str, cx: &mut gpui::VisualTestContext| {
+        let visible = |label: &'static str, cx: &mut gpui::VisualTestContext| {
             let viewport = cx.debug_bounds("menu-rows").unwrap();
             let check = cx.debug_bounds(label).unwrap();
             check.top() >= viewport.top() && check.bottom() <= viewport.bottom()

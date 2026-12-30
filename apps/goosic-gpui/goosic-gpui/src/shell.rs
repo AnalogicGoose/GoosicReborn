@@ -8,7 +8,7 @@ use std::time::Duration;
 use goosic_gpui::state::{Place, ShellState, WayBackText};
 use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
-    focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Button,
+    focus_navigation, focus_region, glass_surface, song_has_focus, system, themed, tokens, Button,
     ButtonStyle, Glass, GlassJoin, Heading, Icon, IconButton, Motion, Origin, Popover, Radius,
     ReturnMenu, ScrollView, Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole,
     Theme, Toast, WayTo,
@@ -28,7 +28,7 @@ use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
-use crate::hero::{self as artist_hero, over_glass, page_theme, photo_theme};
+use crate::hero::{self as artist_hero, over_colours, over_glass, page_theme, photo_theme};
 use crate::lyrics_view::LyricsView;
 use crate::menus::{From as Of, Kind, Menus};
 use crate::page::{self, Choice, Insets, Showing};
@@ -179,6 +179,9 @@ pub struct Shell {
     light_words: Option<bool>,
     /// The full player hid all of them in the last frame.
     covered: bool,
+    /// Whether the window has the Windows shell's buttons and not the Mac's.
+    #[cfg(target_os = "macos")]
+    previews_windows: bool,
     notice: Option<SharedString>,
     notices: u64,
     /// The notice is up. Its words stay while it leaves.
@@ -466,6 +469,8 @@ impl Shell {
             sidebar_layer: Layer::new(Self::sidebar, None, cx),
             light_words: None,
             covered: false,
+            #[cfg(target_os = "macos")]
+            previews_windows: false,
             notice: None,
             notices: 0,
             noticing: false,
@@ -1340,7 +1345,7 @@ impl Shell {
         let bare = self.focus.is_focused(window)
             || self.full.read(cx).is_focused(window)
             || song_has_focus(window);
-        let pressed = shortcut(key, cfg!(target_os = "macos"), field, !bare && !field);
+        let pressed = shortcut(key, system::mac(), field, !bare && !field);
         if let Some(pressed) = pressed {
             self.press(pressed, window, cx);
             return cx.stop_propagation();
@@ -1387,14 +1392,27 @@ impl Shell {
         shown.then(|| backgrounds.tint(cx)).flatten()
     }
 
-    /// The theme of what stands beside the page and lets it through.
+    /// The theme of what stands beside the page and lets it through. It is glass, which softens what is
+    /// behind the words enough by itself.
     fn beside_page(&self, theme: &Theme, cx: &gpui::App) -> Theme {
-        if let Some(tint) = self.art_tint(cx) {
-            page_theme(theme, tint)
-        } else if let Some(tint) = self.photo_tint(cx) {
-            photo_theme(theme, tint)
-        } else {
-            theme.clone()
+        let mut theme = match self.art_tint(cx) {
+            Some(tint) => page_theme(theme, tint),
+            None => self.browsing(theme, cx),
+        };
+        theme.words_shade = None;
+        theme
+    }
+
+    /// The theme of a page that has no colours of its own: over the listener's photo, over the
+    /// colours of the song that is playing, or over neither.
+    fn browsing(&self, theme: &Theme, cx: &gpui::App) -> Theme {
+        if let Some(tint) = self.photo_tint(cx) {
+            return photo_theme(theme, tint, self.backgrounds.read(cx).shade(cx));
+        }
+        let tint = theme.colors.background.opacity(backdrop::tint(theme.dark));
+        match self.backdrop.hardest(tint, theme.dark) {
+            Some(behind) => over_colours(theme, behind),
+            None => theme.clone(),
         }
     }
 
@@ -1402,7 +1420,8 @@ impl Shell {
     /// its words are as light or dark as the page's.
     fn over_page(&self, theme: &Theme, cx: &gpui::App) -> Theme {
         let art = self.art_tint(cx).map(|tint| page_theme(theme, tint));
-        let page = art.or_else(|| Some(photo_theme(theme, self.photo_tint(cx)?)));
+        let photo = || self.photo_tint(cx).map(|_| self.browsing(theme, cx));
+        let page = art.or_else(photo);
         over_glass(theme, page)
     }
 
@@ -1662,7 +1681,7 @@ impl Shell {
         let theme = cx.global::<Theme>().clone();
         // Over a photo, as over a cover's colours, the page is drawn light on dark.
         let photo_tint = self.photo_tint(cx);
-        let theme = photo_tint.map_or_else(|| theme.clone(), |tint| photo_theme(&theme, tint));
+        let theme = self.browsing(&theme, cx);
         let Placement {
             docked,
             width,
@@ -2563,8 +2582,6 @@ impl Shell {
                             panel: self.panel,
                             choose: Self::chooser(cx),
                             join: join.clone(),
-                            // An album's page is one colour, and its words already suit it.
-                            shades: self.art_tint(cx).is_none(),
                         },
                     )),
             )
@@ -2707,6 +2724,13 @@ impl gpui::Global for AskWho {}
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The Mac's own window buttons give way to those Windows would have.
+        #[cfg(target_os = "macos")]
+        if self.previews_windows != system::previews_windows() {
+            self.previews_windows = !self.previews_windows;
+            let shown = if self.previews_windows { 0. } else { 1. };
+            crate::mac::fade_window_buttons(window, shown, frame::WINDOW_BUTTONS);
+        }
         #[cfg(not(target_os = "macos"))]
         if self.dialog.is_none() && cx.global::<crate::updater::Updates>().has_prompt() {
             cx.defer_in(window, |shell, window, cx| {
@@ -2907,7 +2931,7 @@ impl Render for Shell {
         .overflow_hidden()
         .bg(theme.colors.background)
         .text_color(theme.colors.text_primary)
-        .font_family(goosic_gpui_kit::UI_FONT)
+        .font_family(goosic_gpui_kit::ui_font())
         .child(
             div()
                 .absolute()

@@ -67,8 +67,19 @@ fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
     }
 }
 
+/// Shows the Windows shell on a Mac while a developer asks for it. Leaving debug mode ends it.
+pub fn preview_windows(cx: &App) {
+    let kept = Preferences::get(cx);
+    let on = kept.debug_mode && kept.windows_preview;
+    if on && cfg!(target_os = "macos") {
+        crate::fonts::add_for_preview(cx);
+    }
+    goosic_gpui_kit::system::preview_windows(on);
+}
+
 /// The theme again, after a preference it is made of has changed.
 pub fn changed(cx: &mut App) {
+    preview_windows(cx);
     let old = cx.global::<Theme>();
     let mut theme = Theme::new(old.dark).with_glass_tint(glass_tint(cx));
     theme.reduce_motion = old.reduce_motion;
@@ -238,5 +249,26 @@ mod tests {
         assert!(!is_dark(None, "light", true));
         assert!(is_dark(None, "system", true) && !is_dark(None, "system", false));
         assert!(!is_dark(Some("0"), "dark", true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_windows_preview_lasts_while_debug_mode_does(cx: &mut gpui::TestAppContext) {
+        use crate::shortcuts::hint;
+        let set = |cx: &mut App, debug: bool, preview: bool| {
+            Preferences::change(cx, |kept| {
+                kept.debug_mode = debug;
+                kept.windows_preview = preview;
+            });
+            preview_windows(cx);
+            hint("K")
+        };
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            assert_eq!(set(cx, false, true), "\u{2318}K");
+            assert_eq!(set(cx, true, true), "Ctrl+K");
+            assert_eq!(goosic_gpui_kit::ui_font(), "AG Pro");
+            assert_eq!(set(cx, true, false), "\u{2318}K");
+        });
     }
 }

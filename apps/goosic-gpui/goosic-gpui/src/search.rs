@@ -5,7 +5,7 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{hover_fill, passed_by};
 use goosic_gpui_kit::tokens::category;
 use goosic_gpui_kit::{
-    glass_surface, icon, Glass, Icon, IconButton, Opening, Radius, Segmented, Size, Space,
+    glass_surface, icon, system, Glass, Icon, IconButton, Opening, Radius, Segmented, Size, Space,
     TextField, TextFieldEvent, TextLink, TextRole, Theme,
 };
 use goosic_shell_support::navigation::{Route, SearchFilter};
@@ -21,17 +21,19 @@ use crate::preferences::Preferences;
 
 /// On the Mac the field is level with the window's own buttons, which it is clear of. Elsewhere the
 /// window's buttons are on this side, so it sits below them.
-const TOP: Pixels = if cfg!(target_os = "macos") {
-    px(18.)
-} else {
-    Size::TITLE_BAR
-};
+fn top() -> Pixels {
+    if system::mac() {
+        px(18.)
+    } else {
+        Size::TITLE_BAR
+    }
+}
 const FIELD: Pixels = px(44.);
 const PICKER: Pixels = px(40.);
 
 /// How far down the page the floating controls reach.
 pub fn header() -> Pixels {
-    TOP + FIELD + Space::L + PICKER + Space::XL
+    top() + FIELD + Space::L + PICKER + Space::XL
 }
 
 fn name(filter: SearchFilter) -> &'static str {
@@ -493,7 +495,7 @@ impl Render for Search {
             .items_center()
             .gap(Space::L)
             .px(Space::GUTTER)
-            .pt(TOP)
+            .pt(top())
             .child(self.field(&theme, cx))
             .child(self.picker(cx))
             .children(panel)
