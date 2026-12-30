@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goosic_gpui_kit::{motion::blend, Motion, Radius, Theme};
-use goosic_shell_support::artwork_field::{compose, Scene, Texture};
+use goosic_shell_support::artwork_field::{compose, sunk, Scene, Texture, UNDER_CONTROLS};
 use gpui::{
     div, img, prelude::*, relative, AnyElement, Context, Hsla, ImgResourceLoader, ObjectFit,
     Pixels, RenderImage, Resource, Task, Window,
@@ -969,8 +969,8 @@ struct Fade {
 }
 
 const WIDE: Fade = Fade {
-    radius: 0.28,
-    feather: 0.2,
+    radius: 0.42,
+    feather: 0.32,
     dark: 0.075,
 };
 /// Black artwork already matches the entire backdrop. A narrow blend keeps lettering near the
@@ -984,9 +984,12 @@ const BLACK: Fade = Fade {
 /// How far the full player's cover carries on under its name and timeline, as a part of its
 /// shorter side.
 const CONTINUED: f32 = 0.36;
-/// Where the foot begins to lose its detail and light, above the picture's last row, and where the
-/// name over it can be read, just above that row. Both are parts of the picture's shorter side.
-const HELD: (f32, f32) = (-0.18, -0.01);
+/// Where the foot begins to lose its light and then its detail, above the picture's last row, and
+/// where the name over it can be read, just above that row. All are parts of the picture's shorter
+/// side. The light goes slowly, or its loss is seen as a line across the cover.
+const DIMMED: f32 = -0.72;
+const SOFTENED: f32 = -0.18;
+const HELD: f32 = -0.01;
 
 /// The full player's cover, carried on past its foot the way a banner is, with its head and sides
 /// fading away. The second number is how many rows lie below the picture.
@@ -1005,10 +1008,11 @@ fn continued(pixels: &[u8], width: u32, height: u32) -> Option<(image::RgbaImage
     let across = width as usize * 4;
     for (y, row) in out.chunks_exact_mut(across).enumerate() {
         let below = (y as f32 - height as f32) / short;
-        let holds = smooth((below - HELD.0) / (HELD.1 - HELD.0));
+        let holds = smooth((below - DIMMED) / (HELD - DIMMED));
         if holds <= 0. {
             continue;
         }
+        let blurs = smooth((below - SOFTENED) / (HELD - SOFTENED));
         // Below the picture, the soft copy is walked back into as the carried edge is.
         let past = (y as f32 + 0.5 - height as f32).max(0.);
         let down = (y as f32 + 0.5).min(height as f32 - past / DRAWN_OUT as f32) / height as f32;
@@ -1016,16 +1020,12 @@ fn continued(pixels: &[u8], width: u32, height: u32) -> Option<(image::RgbaImage
             let under = between(soft, ((x as f32 + 0.5) / width as f32, down));
             for (channel, under) in pixel.iter_mut().zip(under).take(3) {
                 let own = f32::from(*channel);
-                *channel = (own + (under - own) * holds).round() as u8;
+                *channel = (own + (under - own) * blurs).round() as u8;
             }
             // Blue first, as GPUI holds it.
-            let light = f32::from(pixel[0]) * 0.0722
-                + f32::from(pixel[1]) * 0.7152
-                + f32::from(pixel[2]) * 0.2126;
-            let held = (MELTED_LIGHT / light.max(1.)).min(1.);
-            let scale = 1. + (held - 1.) * holds;
-            for channel in &mut pixel[..3] {
-                *channel = (f32::from(*channel) * scale).round() as u8;
+            let own = std::array::from_fn(|i| f32::from(pixel[i]));
+            for (channel, own) in pixel.iter_mut().zip(sunk(own, UNDER_CONTROLS, holds)) {
+                *channel = own.round() as u8;
             }
         }
     }
@@ -1360,7 +1360,7 @@ mod tests {
             assert!(at(i, 100)[3] <= at(i + 1, 100)[3]);
         }
         assert!(at(30, 100)[3] < 230, "the gradient reaches past 15 percent");
-        assert_eq!(at(45, 154), [40, 80, 120, 255]);
+        assert_eq!(at(72, 128), [40, 80, 120, 255]);
         assert!(at(10, 10)[3] < at(10, 100)[3]);
     }
 
@@ -1370,8 +1370,9 @@ mod tests {
         data[(50 * 100 + 20) * 4] = 200;
         data[(50 * 100 + 50) * 4 + 3] = 120;
         let out = dissolved(&data, 100, 100, WIDE).unwrap();
-        assert!(out.get_pixel(79, 50)[3] < 220);
-        assert_eq!(out.get_pixel(20, 50)[3], 255);
+        // As far in on either side, lettering is seen better than the paper around it.
+        assert!(out.get_pixel(20, 50)[3] > out.get_pixel(79, 50)[3] + 30);
+        assert_eq!(out.get_pixel(40, 50)[3], 255);
         assert_eq!(out.get_pixel(50, 50)[3], 120);
         data[(50 * 100 + 6) * 4] = 200;
         let black = dissolved(&data, 100, 100, BLACK).unwrap();
@@ -1414,9 +1415,14 @@ mod tests {
         assert_eq!(out.get_pixel(100, 199)[3], 255);
         assert!(out.get_pixel(100, 210)[3] > 200);
         assert!(out.get_pixel(100, 271)[3] < 3);
-        assert_eq!(out.get_pixel(100, 100)[0], 255);
+        assert_eq!(out.get_pixel(100, 50)[0], 255);
+        // Its light goes a little with every row, so none of them is seen as a line.
+        for y in 50..199 {
+            let (row, next) = (out.get_pixel(100, y)[1], out.get_pixel(100, y + 1)[1]);
+            assert!(next <= row && row - next <= 3, "{y}: {row} {next}");
+        }
         for y in 224..272 {
-            assert!(f32::from(out.get_pixel(100, y)[1]) <= MELTED_LIGHT + 1.);
+            assert!(f32::from(out.get_pixel(100, y)[1]) <= UNDER_CONTROLS + 1.);
         }
     }
 

@@ -46,6 +46,30 @@ const PIVOT: (f64, f64) = (-0.22, -0.19);
 /// The most light a colour behind white text may have, of 255: white still stands out from it by
 /// three to one. Saturated colours are darker than this already and keep their full depth.
 const LIGHTEST: f32 = 140.;
+/// The most under the controls beside a cover, where the cover itself carries on as dark as this:
+/// were the field lighter, the carried part would be seen as a patch.
+pub const UNDER_CONTROLS: f32 = 100.;
+/// How much stronger a colour gets as it is darkened for them. Darkened alone, pale colours turn to
+/// mud.
+const VIVID: f32 = 0.7;
+/// How much darker than that the field is where the cover's light has gone.
+const SHADE: f32 = 0.32;
+/// The light goes from a cover towards the words and the controls, and around the corner between
+/// them, in squares with ever rounder corners. This is where it begins to go and where it has gone,
+/// from the cover's middle and as parts of the way to the words. By the controls it has all gone.
+const GLOW: (f64, f64) = (0.1, 1.55);
+/// How square they are: 2 is a circle, and more has flatter sides.
+const SQUARE: f64 = 3.;
+/// How much slower the light goes over the cover, where nothing has to be read, than towards the
+/// words. It only has to round that corner.
+const OVERHEAD: f64 = 1.5;
+/// Where the light begins to go towards the controls, as a part of the cover's height. They are
+/// close, so it begins above the middle or it would all go at once.
+const LOWERS: f64 = 0.28;
+/// How round the corners are where the cover's shapes give way to its colours alone, and how far
+/// inside its edges that begins and outside them it ends. All are parts of its shorter side.
+const ROUND: f64 = 0.4;
+const APART: (f64, f64) = (0.12, 0.5);
 
 /// A black surround needs no blur layers, but still participates in track crossfades.
 pub struct Texture(Option<Layers>);
@@ -65,8 +89,8 @@ pub struct Scene {
     /// How far past the cover its colours carry on.
     pub continues: f64,
     /// For a cover whose two sides look alike, where the words past its trailing edge begin and
-    /// need full contrast: beyond the window when there are none. Without it the colours are
-    /// carried further on the leading side.
+    /// need full contrast: beyond the window when there are none. The colours darken towards them
+    /// by themselves. Without it the colours are carried further on the leading side.
     pub words_x: Option<f64>,
     /// The first row that needs full contrast under the transport.
     pub controls_y: f64,
@@ -106,6 +130,19 @@ fn luma([blue, green, red]: Color) -> f32 {
 fn bounded(color: Color) -> Color {
     let scale = (LIGHTEST / luma(color).max(1.)).min(1.);
     color.map(|channel| channel * scale)
+}
+
+/// Brought `part` of the way to no more light than `most`, and stronger the more light it loses, so
+/// that a pale cover keeps its own hue where it is dark. Grey stays grey.
+pub fn sunk(color: Color, most: f32, part: f32) -> Color {
+    let light = luma(color);
+    let scale = 1. + ((most / light.max(1.)).min(1.) - 1.) * part;
+    let left = light * scale;
+    let strong = 1. + VIVID * (1. - scale);
+    let color = color.map(|channel| (left + (channel * scale - left) * strong).clamp(0., 255.));
+    // A channel that ran out has left the colour a little lighter.
+    let over = (left / luma(color).max(1.)).min(1.);
+    color.map(|channel| channel * over)
 }
 
 /// More saturated, with lifted midtones: the blur and the two copies both pull colours together,
@@ -335,13 +372,19 @@ pub fn compose(
     let extend = |gap: f64| radius * (1. - f64::from(smooth((gap / radius) as f32)));
     let sides = extend(scene.cover.x);
     let top = extend(scene.cover.y);
-    // Past the trailing edge the light is kept for as far as there is beside the leading one, at
-    // most half the way to the words, and is back under the contrast limit where they begin.
-    let trailing = scene.cover.x + wide;
-    let words = scene.words_x.unwrap_or(trailing);
-    let room = (words - trailing).max(0.);
-    let held = trailing + scene.cover.x.clamp(0., 0.5 * room);
-    let eases = (words - held).max(1.);
+    // The cover's light goes as slowly as the room to the words and the controls allows. Words
+    // that are still outside the window are counted as further away than they are, so that nothing
+    // is darkened for them yet.
+    let middle = (scene.cover.x + wide / 2., scene.cover.y + tall / 2.);
+    let to_words = scene.words_x.map_or(f64::MAX, |words| {
+        (words - middle.0 + 2. * (words - scene.width).max(0.)).max(0.5 * wide)
+    });
+    // The name stands on the light under the cover alone, so all of it has gone there.
+    let lowers = scene.cover.y + LOWERS * tall;
+    let to_controls = ((scene.controls_y - lowers) / GLOW.1).max(1.);
+    let sideways = |x: f64| (x - middle.0).max(0.) / to_words;
+    let downwards = |y: f64| ((y - lowers) / to_controls).max(0.);
+    let glow = |far: f64| 1. - smooth(((far - GLOW.0) / (GLOW.1 - GLOW.0)) as f32);
     // A longer gradient should carry colour farther without extending details as streaks.
     let blur_reach = reach.min(0.6 * wide);
     let phase = scene.seconds * std::f64::consts::TAU / CYCLE_SECONDS;
@@ -357,6 +400,12 @@ pub fn compose(
     for row in 0..rows {
         let y = (row as f64 + 0.5) / rows as f64 * height;
         let foot = smooth(((scene.controls_y - y) / (0.24 * short)) as f32);
+        let sinks = if even {
+            // Later than the light, which has gone some of this way already.
+            (1. - glow(downwards(y))).powi(2)
+        } else {
+            0.
+        };
         let across_phase = (phase + y / reach * 2.).sin();
         for &(x, down_phase) in &columns_phase {
             let (mx, my) = (x - width / 2., y - height / 2.);
@@ -381,12 +430,25 @@ pub fn compose(
             // Extend the nearest edge instead of reflecting a second copy of a face
             // or a dark rim into the margin.
             let edge = |at: f64| at.clamp(0., 1.) as f32;
-            // Carry the original brightness out under the title bar and to both sides. Bring
+            // Carry the original brightness out under the title bar and to both sides, and bring
             // the contrast limit back gradually before either the controls or the words begin.
-            let side = if even {
-                1. - smooth(((x - held) / eases) as f32)
+            let (light, lit) = if even {
+                let beside = sideways(x);
+                let level = downwards(y).max((middle.1 - y) / (OVERHEAD * to_words));
+                let far = (beside.powf(SQUARE) + level.powf(SQUARE)).powf(1. / SQUARE);
+                (glow(far), 1. - SHADE * (1. - glow(beside)))
             } else {
-                smooth(((wide - u) / (0.15 * short)) as f32)
+                (foot * smooth(((wide - u) / (0.15 * short)) as f32), 1.)
+            };
+            // What is left of the cover's shapes goes gradually as well, from a little inside its
+            // edges and around rounded corners. All at once, it would end in an upright edge.
+            let apart = if even {
+                let past = ((-u).max(u - wide) + ROUND * short).max(0.);
+                let below = ((-v).max(v - tall) + ROUND * short).max(0.);
+                let margin = past.hypot(below) / short - ROUND;
+                smooth(((margin + APART.0) / (APART.0 + APART.1)) as f32)
+            } else {
+                0.65 * smooth(((-u).max(-v) / (0.1 * short)) as f32)
             };
             let place = Place {
                 rear: ((0.5 - mx / longest) as f32, (0.5 - my / longest) as f32),
@@ -398,12 +460,8 @@ pub fn compose(
                 kept,
                 // Diffuse the top and side margins too, so individual stripes in a
                 // busy sleeve cannot stretch all the way to the window edge.
-                away: smooth(progress(blur_reach) * 2.).max(
-                    0.65 * smooth(
-                        (if even { (-u).max(u - wide) } else { -u }.max(-v) / (0.1 * short)) as f32,
-                    ),
-                ),
-                light: foot * side,
+                away: smooth(progress(blur_reach) * 2.).max(apart),
+                light,
             };
             let color = match (before, now) {
                 (Some(before), Some(now)) if part < 1. => {
@@ -413,7 +471,8 @@ pub fn compose(
                 (Some(before), None) => before.color(&place),
                 (None, None) => [18.; 3],
             };
-            out.extend(color.map(|channel| channel.round() as u8));
+            let color = sunk(color, UNDER_CONTROLS, sinks);
+            out.extend(color.map(|channel| (channel * lit).round() as u8));
             out.push(255);
         }
     }
@@ -542,6 +601,90 @@ mod tests {
         view.words_x = Some(1000.);
         let field = compose(Some(&white), None, 1., view, (128, 80));
         assert!(pixel(&field, 128, 101, 30)[1] <= LIGHTEST + 1.);
+    }
+
+    /// The full player at 1280 by 800, whose words begin 66 units past the cover.
+    fn beside_words() -> Scene {
+        Scene {
+            cover: crate::immersive::Cover {
+                x: 28.,
+                y: 36.,
+                width: 514.,
+                height: 514.,
+            },
+            continues: 570.,
+            words_x: Some(608.),
+            controls_y: 530.,
+            ..scene(0.)
+        }
+    }
+
+    #[test]
+    fn a_bright_cover_close_to_the_words_ends_in_no_line() {
+        let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
+        let field = compose(Some(&white), None, 1., beside_words(), (128, 80));
+        let light = |x: usize| luma(pixel(&field, 128, x, 25));
+        // Four columns are 40 units. The light once lost more than 100 in them.
+        for x in 10..124 {
+            let lost = light(x) - light(x + 4);
+            assert!((-6. ..24.).contains(&lost), "{x}: {lost}");
+        }
+        // The words can be read from their first letter on, and are on the darkest part soon after.
+        assert!(light(61) <= LIGHTEST + 1., "{}", light(61));
+        assert!(light(84) <= LIGHTEST * (1. - SHADE) + 1.);
+        // The name under the cover can be read as well.
+        for x in 3..60 {
+            let under = luma(pixel(&field, 128, x, 53));
+            assert!(under <= UNDER_CONTROLS + 1., "{x}: {under}");
+        }
+    }
+
+    #[test]
+    fn a_pale_colour_keeps_its_hue_where_it_is_darkened() {
+        let pink = [200., 160., 240.];
+        let dark = sunk(pink, 100., 1.);
+        assert!((luma(dark) - 100.).abs() < 1.);
+        let spread = |[blue, green, red]: Color| (red - green) / (red + green + blue);
+        assert!(spread(dark) > 1.2 * spread(pink), "{dark:?}");
+        assert!(dark[2] > dark[0] && dark[0] > dark[1], "{dark:?}");
+        // Grey stays grey, and what is dark enough already is left alone.
+        let grey = sunk([250.; 3], 100., 1.);
+        assert!(grey.iter().all(|channel| (channel - 100.).abs() < 0.5));
+        assert_eq!(sunk([20., 30., 40.], 100., 1.), [20., 30., 40.]);
+    }
+
+    #[test]
+    fn the_light_beside_words_goes_around_rounded_corners() {
+        let white = Texture::new(&[255; 64 * 64 * 4], 64, 64).unwrap();
+        let field = compose(Some(&white), None, 1., beside_words(), (128, 80));
+        let light = |x: usize, y: usize| luma(pixel(&field, 128, x, y));
+        // Column 50 is near the cover's trailing edge, and the light goes down from a little above
+        // the cover's middle. An upright fade would be as light in the corners.
+        let beside = light(50, 20);
+        assert!(light(50, 45) < beside - 30.);
+        assert!(light(50, 2) < beside - 8., "{beside} {}", light(50, 2));
+        // The leading edge has nothing to be read beside it and stays lit.
+        assert!(light(1, 20) > 235., "{}", light(1, 20));
+    }
+
+    #[test]
+    fn the_words_darken_nothing_until_their_column_is_in_the_window() {
+        let cover = halves();
+        let mut view = beside_words();
+        // The column begins to open, and the cover has not left the middle.
+        view.cover.x = 383.;
+        let field = |words| {
+            let view = Scene {
+                words_x: Some(words),
+                ..view
+            };
+            compose(Some(&cover), None, 1., view, (128, 80))
+        };
+        let (closed, opening) = (field(2560.), field(608. + 1280.));
+        assert!(closed
+            .iter()
+            .zip(&opening)
+            .all(|(closed, opening)| closed.abs_diff(*opening) <= 2));
     }
 
     #[test]

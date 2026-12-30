@@ -472,31 +472,17 @@ impl Render for FullPlayer {
                 })
                 .child(self.cover.picture(size))
         });
-        // What the controls stand on, whatever the cover's foot looks like.
+        // The colours are already dark enough for the controls. This only settles them, and any more
+        // of it would turn a bright cover's own colours to mud.
         let shade = whole().bg(linear_gradient(
             180.,
             linear_color_stop(gpui::black().opacity(0.), 0.45),
-            linear_color_stop(gpui::black().opacity(0.4), 1.),
+            linear_color_stop(gpui::black().opacity(0.2), 1.),
         ));
         let controls = self.controls(column, &theme, cx);
-        // Where the darkening for the words begins: past the cover by as much as there is before
-        // it, so both of its sides look alike.
-        let beyond = cover.x + cover.width;
-        let margin = cover.x.clamp(0., (at.pane_x - beyond).max(0.) / 2.);
-        let clear = beyond + margin;
         let body = whole()
             .children(art)
             .child(shade)
-            // Darken the moving colours gradually behind the words or queue, without a divider.
-            .when(beside && opened > 0., |body| {
-                let part = |of: f64| (of / f64::from(f32::from(width))) as f32;
-                let pane = part(at.pane_x);
-                body.child(whole().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(gpui::black().opacity(0.), part(clear).min(pane)),
-                    linear_color_stop(gpui::black().opacity(0.32 * opened), pane + 0.06),
-                )))
-            })
             .children(shown.map(|pane| {
                 let pane = div()
                     .debug_selector(|| "full-listening-pane".into())
@@ -549,7 +535,8 @@ impl Render for FullPlayer {
             cover,
             // Spread the border colours a full column beyond the image, under the pane.
             continues: at.cover_width,
-            // They come in from past the window as their column opens.
+            // They come in from past the window as their column opens. The colours darken for them
+            // by themselves: a shade over them would have an edge of its own.
             words_x: Some(if beside && opened > 0. {
                 at.pane_x + (1. - f64::from(opened)) * f64::from(f32::from(width))
             } else {
