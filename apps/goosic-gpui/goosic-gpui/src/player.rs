@@ -190,12 +190,30 @@ fn still_shown(last: Option<&Shown>, now: Option<&Shown>, since: Duration) -> bo
     let (Some(last), Some(now)) = (last, now) else {
         return last.is_none() && now.is_none();
     };
-    let same = Shown {
-        position: now.position,
-        ..last.clone()
-    };
-    let playing = last.state == Showing::Playing;
-    same == *now && media::position_still_shown(last.position, playing, since, now.position)
+    // The other fields are compared by reference, without copying the previous metadata
+    // on every position sample. Name all fields so new transmitted fields cannot be missed.
+    let Shown {
+        title,
+        artist,
+        album,
+        artwork,
+        state,
+        position,
+        duration,
+        next,
+        previous,
+        seek,
+    } = last;
+    title == &now.title
+        && artist == &now.artist
+        && album == &now.album
+        && artwork == &now.artwork
+        && *state == now.state
+        && *duration == now.duration
+        && *next == now.next
+        && *previous == now.previous
+        && *seek == now.seek
+        && media::position_still_shown(*position, *state == Showing::Playing, since, now.position)
 }
 
 impl Player {
@@ -1408,9 +1426,9 @@ impl Player {
                     return;
                 }
                 if let Some(song) = self.song.as_ref().filter(|_| !progress.advertisement) {
-                    let (video_id, length) = (song.video_id.clone(), progress.duration);
+                    let (video_id, length) = (song.video_id.as_str(), progress.duration);
                     let _ = self.state.update(cx, |state, cx| {
-                        if state.measured_length(&video_id, length) {
+                        if state.measured_length(video_id, length) {
                             cx.notify();
                         }
                     });
@@ -3890,5 +3908,70 @@ mod tests {
         assert!(!same(&shown(Showing::Paused, 15.)));
         assert!(!still_shown(Some(&start), None, after));
         assert!(still_shown(None, None, after));
+        // Compare the allocation-free check against the old whole-projection equality
+        // for changes in every transmitted metadata/control field and invalid clocks.
+        let steady = Shown {
+            position: 15.4,
+            ..start.clone()
+        };
+        let mut changed = vec![
+            Shown {
+                title: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                artist: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                album: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                artwork: Some("https://example.test/cover".into()),
+                ..steady.clone()
+            },
+            Shown {
+                state: Showing::Paused,
+                ..steady.clone()
+            },
+            Shown {
+                duration: 201.,
+                ..steady.clone()
+            },
+            Shown {
+                next: false,
+                ..steady.clone()
+            },
+            Shown {
+                previous: false,
+                ..steady.clone()
+            },
+            Shown {
+                seek: false,
+                ..steady.clone()
+            },
+            Shown {
+                position: f64::NAN,
+                ..steady.clone()
+            },
+            Shown {
+                duration: f64::NAN,
+                ..steady.clone()
+            },
+            Shown {
+                position: f64::INFINITY,
+                ..steady.clone()
+            },
+        ];
+        changed.push(steady);
+        for now in changed {
+            let old = Shown {
+                position: now.position,
+                ..start.clone()
+            } == now
+                && media::position_still_shown(start.position, true, after, now.position);
+            assert_eq!(same(&now), old, "{now:?}");
+        }
     }
 }

@@ -122,6 +122,57 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn known_playlist_rows_match_the_single_lookup_and_keep_opening_order() {
+    let mut state = ShellState::default();
+    let playlist = |id: &str, title: &str| OwnPlaylist {
+        id: id.into(),
+        title: title.into(),
+        subtitle: String::new(),
+        thumbnail: None,
+    };
+    state.library.playlists = vec![
+        playlist("VLPL2", "First two"),
+        playlist("PL1", "One"),
+        playlist("PL2", "Duplicate two"),
+    ];
+    let ids = ["PL1", "PL2", "VLPL2", "PL_missing"].map(str::to_owned);
+    state.library.playlists_are = Playlists::Known;
+    let check = |state: &ShellState| {
+        for (expected, (id, live)) in ids.iter().zip(state.known_owned_playlist_rows(&ids)) {
+            assert_eq!(id, expected.as_str());
+            assert_eq!(
+                live.map(|playlist| playlist.title.as_str()),
+                state.own_playlist(id).map(|playlist| playlist.title.as_str())
+            );
+        }
+    };
+    check(&state);
+    assert_eq!(
+        state
+            .known_owned_playlist_rows(&ids)
+            .map(|(_, live)| live.map(|playlist| playlist.title.as_str()))
+            .collect::<Vec<_>>(),
+        [Some("One"), Some("First two"), Some("First two"), None]
+    );
+    state.library.playlists.swap(0, 2);
+    state.library.playlists.remove(1);
+    check(&state);
+    assert_eq!(
+        state
+            .known_owned_playlist_rows(&ids)
+            .map(|(_, live)| live.map(|playlist| playlist.title.as_str()))
+            .collect::<Vec<_>>(),
+        [None, Some("Duplicate two"), Some("Duplicate two"), None]
+    );
+    for status in [Playlists::Unknown, Playlists::Failed] {
+        state.library.playlists_are = status;
+        let rows: Vec<_> = state.known_owned_playlist_rows(&ids).collect();
+        assert_eq!(rows.len(), ids.len());
+        assert!(rows.iter().all(|(_, live)| live.is_none()));
+    }
+}
+
+#[test]
 fn playlist_menu_and_create_intents_cannot_cross_a_real_account_snapshot_transition() {
     use crate::web_host::protocol::Privacy;
     use goosic_shell_support::catalog::Track;

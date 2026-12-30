@@ -199,6 +199,11 @@ impl Output {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn set_enabled(&mut self, enabled: bool, caption: String, cx: &mut App) {
         let enabled = enabled && self.sender.is_some();
         cx.global_mut::<View>().enabled = enabled;
@@ -223,7 +228,7 @@ impl Output {
         let Some(sender) = self.sender.as_ref() else {
             return;
         };
-        if !force && self.desired == (caption.clone(), create) {
+        if !force && self.desired.0 == caption && self.desired.1 == create {
             return;
         }
         self.desired = (caption.clone(), create);

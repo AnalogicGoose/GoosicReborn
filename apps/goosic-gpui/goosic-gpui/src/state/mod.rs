@@ -151,8 +151,16 @@ impl ShellState {
     /// The count shown for ShellViewModel.LoadMoreAsync and the current page.
     pub fn song_count(&self) -> Option<String> {
         let page = self.page.as_ref()?;
+        self.listed_song_count(&page.listed_tracks())
+    }
+
+    /// Count an already-projected full list (not just the rows matching Find). Artist
+    /// pages can merge and deduplicate top-song shelves to produce this list, so a
+    /// render which already owns it need not rebuild it just for the count.
+    pub fn listed_song_count(&self, tracks: &[Track]) -> Option<String> {
+        let page = self.page.as_ref()?;
         Some(player_text::song_count(
-            page.listed_tracks().len(),
+            tracks.len(),
             page.truncated || self.next_cursor.is_some(),
         ))
     }
@@ -166,14 +174,26 @@ impl ShellState {
             .collect()
     }
 
-    /// The same without a copy of any song, for a page that draws only some of them: the page's
-    /// own list, and each row's place in it.
+    /// The same without a copy of any song: the page's own list and each row's place
+    /// in it, for actions that need the materialized order.
     pub fn listed_rows(&self) -> (Cow<'_, [Track]>, Vec<usize>) {
+        let (tracks, order) = self.listed_view();
+        let rows = order.unwrap_or_else(|| (0..tracks.len()).collect());
+        (tracks, rows)
+    }
+
+    /// The render projection. Natural order is implicit (None); an active sort or
+    /// filter uses the shared order, including Some(empty) for a query with no hits.
+    /// A long unfiltered page need not allocate an identity index for every track
+    /// before the view builds only its visible rows.
+    pub fn listed_view(&self) -> (Cow<'_, [Track]>, Option<Vec<usize>>) {
         let Some(page) = &self.page else {
             return Default::default();
         };
         let tracks = page.listed_tracks();
-        let rows = self.track_order.rows(&tracks, &self.track_filter);
+        let rows = self
+            .is_reordered()
+            .then(|| self.track_order.rows(&tracks, &self.track_filter));
         (tracks, rows)
     }
 

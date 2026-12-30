@@ -495,6 +495,9 @@ fn copies(state: &Entity<ShellState>, link: String) -> Act {
 /// It comes out of what `origin` marks there.
 pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose: &OnChoose) -> Div {
     let (pressed, typed, touched) = (choose.clone(), choose.clone(), choose.clone());
+    // All three handlers show the same captured menu. Keep one owned snapshot across
+    // them, rather than copying the track/card metadata twice for every visible row.
+    let kind = Rc::new(kind);
     let (again, held) = (kind.clone(), kind.clone());
     let (from_press, from_key, from_touch) = (origin.clone(), origin.clone(), origin.clone());
     // What a finger does instead of a right click: hold still.
@@ -508,7 +511,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
                     window.prevent_default();
                     cx.stop_propagation();
                     let spot = origin.spot(event.start_position);
-                    let menu = Choice::Menu(held.clone(), spot, false);
+                    let menu = Choice::Menu(held.as_ref().clone(), spot, false);
                     touched(menu, window, cx);
                 }
             });
@@ -522,7 +525,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
         .relative()
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             pressed(
-                Choice::Menu(kind.clone(), from_press.spot(event.position), false),
+                Choice::Menu(kind.as_ref().clone(), from_press.spot(event.position), false),
                 window,
                 cx,
             );
@@ -536,7 +539,7 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
                     .outline()
                     .map_or_else(|| window.mouse_position(), |(place, _)| place.center());
                 let spot = from_key.spot(at);
-                typed(Choice::Menu(again.clone(), spot, false), window, cx);
+                typed(Choice::Menu(again.as_ref().clone(), spot, false), window, cx);
                 cx.stop_propagation();
             }
         })
@@ -904,17 +907,27 @@ impl Menus {
     /// An earlier rendered row can still have an event callback. Never transfer its
     /// track or action to an independently opened menu's account.
     fn playlist_action(&self, action: Act, cx: &Context<Self>) -> Act {
-        let menus = cx.entity().downgrade();
-        let opened = self.opened;
         let intent = self
             .open
             .as_ref()
             .and_then(|open| open.playlist_intent.clone());
+        self.playlist_action_for(action, intent, cx)
+    }
+
+    fn playlist_action_for<I: std::borrow::Borrow<PlaylistIntent> + 'static>(
+        &self,
+        action: Act,
+        intent: Option<I>,
+        cx: &Context<Self>,
+    ) -> Act {
+        let menus = cx.entity().downgrade();
+        let opened = self.opened;
         Rc::new(move |window, cx| {
             let Some(menus) = menus.upgrade() else { return };
             let current = menus.read(cx);
             let still_open = current.opened == opened
                 && intent.as_ref().is_some_and(|intent| {
+                    let intent: &PlaylistIntent = std::borrow::Borrow::borrow(intent);
                     current
                         .open
                         .as_ref()
@@ -1862,24 +1875,39 @@ impl Menus {
             );
         };
         let library = &state.library;
-        let first = track.clone();
-        let owner = intent.clone();
+        // Every destination refers to this exact opening's song and account. Share
+        // the immutable snapshot across callbacks instead of copying its metadata per row.
+        let song = Rc::new(track.clone());
+        let intent = Rc::new(intent);
+        let first = Rc::clone(&song);
+        let owner = Rc::clone(&intent);
         let state_entity = self.state.clone();
         let choose = self.choose.clone();
         let mut menu = menu.item(item(
             "new-playlist",
             "New Playlist…",
             Icon::Plus,
-            self.playlist_action(Rc::new(move |window,cx| {
-                if state_entity.read(cx).playlist_intent_live(&owner) {
-                    choose(Choice::Ask(Ask::NewPlaylist(Some(Box::new(first.clone())), Some(owner.clone()))), window, cx);
-                } else {
-                    state_entity.update(cx, |state,cx| {
-                        state.say("The account changed or is unavailable. Open the playlist action again.");
-                        cx.notify();
-                    });
-                }
-            }), cx),
+            self.playlist_action_for(
+                Rc::new(move |window, cx| {
+                    if state_entity.read(cx).playlist_intent_live(owner.as_ref()) {
+                        choose(
+                            Choice::Ask(Ask::NewPlaylist(
+                                Some(Box::new(first.as_ref().clone())),
+                                Some(owner.as_ref().clone()),
+                            )),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        state_entity.update(cx, |state, cx| {
+                            state.say("The account changed or is unavailable. Open the playlist action again.");
+                            cx.notify();
+                        });
+                    }
+                }),
+                Some(Rc::clone(&intent)),
+                cx,
+            ),
         ));
         menu = menu.item(MenuItem::separator());
         let quiet = |label: &'static str| {
@@ -1900,11 +1928,8 @@ impl Menus {
                     },
                 ));
             }
-            for id in ids {
+            for (id, live) in state.known_owned_playlist_rows(ids) {
                 let row_id = gpui::SharedString::from(format!("to-{id}"));
-                let live = (library.playlists_are == Playlists::Known)
-                    .then(|| state.own_playlist(id))
-                    .flatten();
                 let Some(playlist) = live else {
                     // Keep this exact position inert; a different playlist must not
                     // inherit an existing highlight or an already-drawn click handler.
@@ -1915,16 +1940,17 @@ impl Menus {
                     );
                     continue;
                 };
-                let (to, song) = (id.clone(), track.clone());
-                let owner = intent.clone();
-                let act = self.playlist_action(
+                let (to, song) = (id.to_owned(), Rc::clone(&song));
+                let owner = Rc::clone(&intent);
+                let act = self.playlist_action_for(
                     asks(&self.state, move |state| {
                         if state.library.playlists_are == Playlists::Known {
-                            let _ = state.add_to_playlist_for(&owner, &to, &song);
+                            let _ = state.add_to_playlist_for(owner.as_ref(), &to, song.as_ref());
                         } else {
                             state.say("Playlists changed. Open the playlist action again.");
                         }
                     }),
+                    Some(Rc::clone(&intent)),
                     cx,
                 );
                 menu = menu.item(
