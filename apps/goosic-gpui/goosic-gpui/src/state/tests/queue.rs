@@ -87,7 +87,10 @@ fn borrowed_queue_identity_matches_the_display_snapshot_after_edits() {
         assert_eq!(state.queue_revision(), snapshot.revision);
         assert_eq!(
             state.queue_current_entry(),
-            snapshot.current.and_then(|at| snapshot.entries.get(at)).copied()
+            snapshot
+                .current
+                .and_then(|at| snapshot.entries.get(at))
+                .copied()
         );
     };
     check(&state);
@@ -194,7 +197,10 @@ fn continuation_that_reorders_artist_projection_invalidates_old_rows() {
     ));
     let (tracks, _) = state.listed_view();
     assert_eq!(
-        tracks.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(),
+        tracks
+            .iter()
+            .map(|t| t.video_id.as_str())
+            .collect::<Vec<_>>(),
         ["a", "c", "b"]
     );
     assert_ne!(state.row_revision(), revision);
@@ -226,7 +232,10 @@ fn continued_playlists_keep_intentional_duplicate_songs() {
 fn implicit_natural_view_matches_shared_order_and_materialized_occurrences() {
     use goosic_shell_support::track_order::TrackOrder;
 
-    let mut state = showing(EntityReference::Playlist("PL-1".into()), &["b", "a", "b", "c"]);
+    let mut state = showing(
+        EntityReference::Playlist("PL-1".into()),
+        &["b", "a", "b", "c"],
+    );
     state.next_cursor = Some("more".into());
     for order in TrackOrder::ALL {
         for filter in ["", "  ", "b", "nothing"] {
@@ -240,7 +249,10 @@ fn implicit_natural_view_matches_shared_order_and_materialized_occurrences() {
             assert_eq!(state.listed_rows().1, expected);
             let occurrences: Vec<_> = state.rows().into_iter().map(|(index, _)| index).collect();
             assert_eq!(occurrences, expected);
-            assert_eq!(state.listed_song_count(&tracks).as_deref(), Some("4+ songs"));
+            assert_eq!(
+                state.listed_song_count(&tracks).as_deref(),
+                Some("4+ songs")
+            );
         }
     }
 

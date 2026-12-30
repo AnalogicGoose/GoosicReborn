@@ -203,13 +203,7 @@ impl RenderOnce for Timeline {
             None => Rc::new(|_, _, _| {}),
         };
         let interaction_id = self.seek_identity.unwrap_or_else(|| self.id.clone());
-        let drag = Drag::new(
-            &interaction_id,
-            Rc::new(|_, _, _| {}),
-            released,
-            window,
-            cx,
-        );
+        let drag = Drag::new(&interaction_id, Rc::new(|_, _, _| {}), released, window, cx);
         let held = *drag.held.read(cx);
         let position = held
             .map_or(self.position, |at| at as f64 * duration)

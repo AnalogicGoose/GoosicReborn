@@ -1129,9 +1129,10 @@ impl RenderOnce for Menu {
             }
         }
         let highlight_index = state.update(cx, |state, _| {
-            let index = state.highlight.as_ref().and_then(|id| {
-                keys.iter().position(|key| key.as_ref() == Some(id))
-            });
+            let index = state
+                .highlight
+                .as_ref()
+                .and_then(|id| keys.iter().position(|key| key.as_ref() == Some(id)));
             if index.is_none() {
                 state.highlight = None;
             }
@@ -1897,9 +1898,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn highlighted_action_does_not_revive_after_it_is_removed(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn highlighted_action_does_not_revive_after_it_is_removed(cx: &mut gpui::TestAppContext) {
         use std::cell::Cell;
 
         struct Fixture {
@@ -1975,8 +1974,8 @@ mod tests {
 
         impl Render for Fixture {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let mut menu = Menu::new("long-menu-fixture", "Playlists")
-                    .anchor(point(px(8.), px(8.)));
+                let mut menu =
+                    Menu::new("long-menu-fixture", "Playlists").anchor(point(px(8.), px(8.)));
                 for i in 0..24 {
                     if i % 3 == 0 {
                         menu = menu.item(MenuItem::separator());
@@ -2008,11 +2007,17 @@ mod tests {
         };
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
-        assert!(visible("checked-Playlist 23", cx), "wrapped to the last row");
+        assert!(
+            visible("checked-Playlist 23", cx),
+            "wrapped to the last row"
+        );
 
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
-        assert!(visible("checked-Playlist 0", cx), "wrapped back to the first row");
+        assert!(
+            visible("checked-Playlist 0", cx),
+            "wrapped back to the first row"
+        );
 
         cx.simulate_keystrokes("up enter");
         cx.run_until_parked();

@@ -530,7 +530,11 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
         .relative()
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             pressed(
-                Choice::Menu(kind.as_ref().clone(), from_press.spot(event.position), false),
+                Choice::Menu(
+                    kind.as_ref().clone(),
+                    from_press.spot(event.position),
+                    false,
+                ),
                 window,
                 cx,
             );
@@ -544,7 +548,11 @@ pub fn with_menu(element: impl IntoElement, kind: Kind, origin: &Origin, choose:
                     .outline()
                     .map_or_else(|| window.mouse_position(), |(place, _)| place.center());
                 let spot = from_key.spot(at);
-                typed(Choice::Menu(again.as_ref().clone(), spot, false), window, cx);
+                typed(
+                    Choice::Menu(again.as_ref().clone(), spot, false),
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }
         })
@@ -3027,7 +3035,10 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(highlighted(cx).is_none(), "the old account action disappeared");
+        assert!(
+            highlighted(cx).is_none(),
+            "the old account action disappeared"
+        );
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(menus.read_with(cx, |menus, _| menus.is_open()));
@@ -3221,6 +3232,7 @@ mod tests {
 
         for changed in [true, false] {
             let (state, view) = open(cx);
+            view.update(|_, cx| Preferences::hold(cx));
             state.update(view, |state, cx| {
                 state.library.playlists_are = Playlists::Known;
                 state.take_orders();
@@ -3239,9 +3251,9 @@ mod tests {
                     let found = view.update(|window, _| {
                         let json = window.debug_a11y_tree_json().unwrap();
                         let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
-                        tree["active_descendant_focus"].as_str().is_some_and(|node| {
-                            tree["nodes"][node]["aria"]["label"] == label
-                        })
+                        tree["active_descendant_focus"]
+                            .as_str()
+                            .is_some_and(|node| tree["nodes"][node]["aria"]["label"] == label)
                     });
                     if found {
                         return;

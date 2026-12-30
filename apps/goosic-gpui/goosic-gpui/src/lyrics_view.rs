@@ -991,9 +991,8 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        let position = |cx: &mut gpui::VisualTestContext| {
-            player.read_with(cx, |player, _| player.position())
-        };
+        let position =
+            |cx: &mut gpui::VisualTestContext| player.read_with(cx, |player, _| player.position());
         assert!(view.read_with(cx, |view, cx| view.can_seek_document(&original, cx)));
         let stale = node("Fixture row", cx);
         state.update(cx, |state, cx| {
@@ -1012,7 +1011,11 @@ mod tests {
         another.video_id = "another".into();
         state.update(cx, |state, _| state.play_from_shelf(another));
         assert_eq!(
-            state.read_with(cx, |state, _| state.current_track().unwrap().video_id.clone()),
+            state.read_with(cx, |state, _| state
+                .current_track()
+                .unwrap()
+                .video_id
+                .clone()),
             "another"
         );
         assert!(!view.read_with(cx, |view, cx| view.can_seek_document(&revised, cx)));

@@ -151,7 +151,10 @@ pub fn timeline(player: &Entity<Player>, cx: &App) -> Timeline {
             // A release/SetValue queued before a redraw still belongs to its old lease.
             if player.presentation_generation(cx) == Some(generation)
                 && player.artwork_request() == request
-                && player.song.as_ref().is_some_and(|song| song.video_id == video)
+                && player
+                    .song
+                    .as_ref()
+                    .is_some_and(|song| song.video_id == video)
                 && player.can_seek()
             {
                 player.seek(to, cx);

@@ -218,7 +218,11 @@ mod tests {
 
     #[test]
     fn active_find_reuses_positions_and_invalidates_changed_input_or_order() {
-        let mut shelf = shelf(&[("Night Tide", "Ámbar"), ("Day Tide", "Blue"), ("Ámbar", "Tide")]);
+        let mut shelf = shelf(&[
+            ("Night Tide", "Ámbar"),
+            ("Day Tide", "Blue"),
+            ("Ámbar", "Tide"),
+        ]);
         let mut matches = LibraryMatches::default();
         matches.context(Some(owner("a", 1)));
         let query = "tIDE ÁMB";
@@ -228,15 +232,21 @@ mod tests {
         assert!(Rc::ptr_eq(&normal, &again));
 
         let sorted: Rc<[usize]> = vec![2, 1, 0].into();
-        let ordered = matches.positions(Some(&shelf), query, Some(&sorted)).unwrap();
+        let ordered = matches
+            .positions(Some(&shelf), query, Some(&sorted))
+            .unwrap();
         assert_eq!(&*ordered, &[2, 0]);
         assert!(Rc::ptr_eq(
             &ordered,
-            &matches.positions(Some(&shelf), query, Some(&sorted)).unwrap()
+            &matches
+                .positions(Some(&shelf), query, Some(&sorted))
+                .unwrap()
         ));
         let other_sort: Rc<[usize]> = vec![0, 2, 1].into();
         assert_eq!(
-            &*matches.positions(Some(&shelf), query, Some(&other_sort)).unwrap(),
+            &*matches
+                .positions(Some(&shelf), query, Some(&other_sort))
+                .unwrap(),
             &[0, 2]
         );
 
@@ -306,12 +316,20 @@ mod tests {
 
         let mut oversized = private;
         oversized.cards[0].title = "t".repeat(FIND_TEXT_BYTES + 1);
-        assert_eq!(&*matches.positions(Some(&oversized), "t", None).unwrap(), &[0]);
+        assert_eq!(
+            &*matches.positions(Some(&oversized), "t", None).unwrap(),
+            &[0]
+        );
         assert!(matches.held.is_none());
         oversized.cards[0].title = "t".into();
-        oversized.cards.resize(FIND_CARDS + 1, oversized.cards[0].clone());
+        oversized
+            .cards
+            .resize(FIND_CARDS + 1, oversized.cards[0].clone());
         assert_eq!(
-            matches.positions(Some(&oversized), "t", None).unwrap().len(),
+            matches
+                .positions(Some(&oversized), "t", None)
+                .unwrap()
+                .len(),
             FIND_CARDS + 1
         );
         assert!(matches.held.is_none());

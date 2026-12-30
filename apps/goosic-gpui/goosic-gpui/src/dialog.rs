@@ -196,7 +196,8 @@ mod playlist_intent_tests {
                     });
                     view.run_until_parked();
                     assert!(state.read_with(view, |state, _| {
-                        state.playlist_intent().is_some() && crate::sidebar::own(state, "PL_fixture")
+                        state.playlist_intent().is_some()
+                            && crate::sidebar::own(state, "PL_fixture")
                     }));
                     assert!(!dialog.read_with(view, |dialog, cx| dialog.edit_ready(state.read(cx))));
                 }
@@ -232,7 +233,6 @@ mod playlist_intent_tests {
             }
         }
     }
-
 }
 
 const PRIVACIES: [(Privacy, &str); 3] = [

@@ -689,9 +689,10 @@ impl Shell {
         }
         let state = self.state.read(cx);
         let library_scope = Self::library_scope(state);
-        if self.library_matches.context(library_scope.and_then(|(section, _)| {
-            state.sidebar_pin_scope().map(|owner| (section, owner))
-        })) {
+        if self.library_matches.context(
+            library_scope
+                .and_then(|(section, _)| state.sidebar_pin_scope().map(|owner| (section, owner))),
+        ) {
             self.library_order.clear();
         }
         let return_outcome = self
@@ -1935,9 +1936,8 @@ impl Shell {
         let library_scope = self
             .library_find_scope
             .filter(|_| self.can_find_library(cx));
-        let verified_scope = library_scope.and_then(|(section, _)| {
-            state.sidebar_pin_scope().map(|owner| (section, owner))
-        });
+        let verified_scope = library_scope
+            .and_then(|(section, _)| state.sidebar_pin_scope().map(|owner| (section, owner)));
         let retain_order = verified_scope.is_some();
         if self.library_matches.context(verified_scope) {
             self.library_order.clear();
@@ -1946,11 +1946,9 @@ impl Shell {
             let shelf = state.page.as_ref().and_then(|page| page.shelves.first());
             let cards = shelf.map_or(&[][..], |shelf| shelf.cards.as_slice());
             let query = self.library_find.read(cx).text();
-            let sorted = self.library_order.scoped_positions(
-                cards,
-                |c| c.title.as_str(),
-                retain_order,
-            );
+            let sorted =
+                self.library_order
+                    .scoped_positions(cards, |c| c.title.as_str(), retain_order);
             let positions = self
                 .library_matches
                 .positions(shelf, query.trim(), sorted.as_ref());
@@ -6230,6 +6228,21 @@ mod tests {
                 ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
             })
         };
+        // One press only chooses a row. Enter on the chosen one plays it.
+        let play = |row: accesskit::NodeId, cx: &mut VisualTestContext| {
+            cx.simulate_accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: row,
+                data: None,
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
         let copies = nodes("b", cx);
         assert_eq!(copies.len(), 2);
         assert_ne!(copies[0], copies[1]);
@@ -6246,7 +6259,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(nodes("b", cx).is_empty());
-        release_a11y_click(cx, copies[0]);
+        play(copies[0], cx);
         assert!(state.read_with(cx, |state, _| state.queue().entries.is_empty()));
 
         state.update(cx, |state, cx| {
@@ -6256,9 +6269,15 @@ mod tests {
         cx.run_until_parked();
         let visible = nodes("b", cx);
         assert_eq!(visible.len(), 2);
-        release_a11y_click(cx, visible[1]);
-        assert_eq!(state.read_with(cx, |state, _| state.queue().current), Some(1));
-        assert_eq!(state.read_with(cx, |state, _| state.queue().entries.len()), 2);
+        play(visible[1], cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().current),
+            Some(1)
+        );
+        assert_eq!(
+            state.read_with(cx, |state, _| state.queue().entries.len()),
+            2
+        );
     }
 
     #[gpui::test]
