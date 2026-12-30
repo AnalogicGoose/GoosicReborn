@@ -30,6 +30,14 @@ Work branches run CI on pull requests. Push checks run on `development`, the rel
 branches, `main` and `platform/linux`, where the integrated trees live. A newer run for the same ref cancels the
 older one.
 
+**Batch-first development, full final verification.** Agents may continue independent work
+while intermediate CLI/CI jobs are pending. Do small targeted checks as useful, preserve
+regression evidence, and group compatible changes; never report an unrun check as passing.
+Do not block on every intermediate draft or commit merely to wait for a runner. This does not
+disable CI, permit merging against required checks, or waive release rules. Before publishing,
+the exact final combined release candidate must pass all required tests and acceptance gates
+in [RELEASING.md](RELEASING.md), using only the documented exact-tree reuse rules.
+
 CI tests GitHub's proposed merge. It compares that tree with the PR base and selects suites
 from the changed paths. Documentation-only changes skip app builds. A change confined to
 one shell runs that shell's checks, except the personal catalog reader runs both macOS and
