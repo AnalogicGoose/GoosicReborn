@@ -9,7 +9,8 @@ pub(crate) fn open_sidebar_editor(cx: &mut gpui::App) {
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    AccountRow, Button, Icon, IconButton, Radius, Segmented, Slider, Space, Switch, TextRole, Theme,
+    AccountRow, Button, Icon, IconButton, Origin, Radius, Segmented, Slider, Space, Switch,
+    TextRole, Theme,
 };
 use goosic_shell_support::christmas::greeting_offered;
 use goosic_shell_support::update_feed::releases_page;
@@ -700,6 +701,7 @@ pub(crate) fn page(
             }
             let (id, manage) = (account.id.clone(), account.id.clone());
             let (to, open) = (entity.clone(), choose.clone());
+            let origin = Origin::default();
             let name = account.display_name.clone();
             div()
                 .flex()
@@ -731,9 +733,11 @@ pub(crate) fn page(
                         format!("More for {name}"),
                     )
                     .disabled(busy)
+                    .origin(&origin)
                     .on_click(move |event, window, cx| {
                         let menu = Kind::Manage(manage.clone());
-                        open(Choice::Menu(menu, event.position(), false), window, cx)
+                        let spot = origin.spot(event.position());
+                        open(Choice::Menu(menu, spot, false), window, cx)
                     }),
                 )
                 .into_any_element()

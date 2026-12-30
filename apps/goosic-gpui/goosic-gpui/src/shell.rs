@@ -9,8 +9,9 @@ use goosic_gpui::state::{Place, ShellState, WayBackText};
 use goosic_gpui_kit::motion::{arrive, follow};
 use goosic_gpui_kit::{
     focus_navigation, focus_region, glass_surface, song_has_focus, themed, tokens, Button,
-    ButtonStyle, Glass, GlassJoin, Heading, Icon, IconButton, Motion, Popover, Radius, ReturnMenu,
-    ScrollView, Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole, Theme, Toast,
+    ButtonStyle, Glass, GlassJoin, Heading, Icon, IconButton, Motion, Origin, Popover, Radius,
+    ReturnMenu, ScrollView, Segmented, Sight, Size, Space, TextField, TextFieldEvent, TextRole,
+    Theme, Toast, WayTo,
 };
 use goosic_shell_support::hero;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -27,9 +28,9 @@ use crate::covers::Covers;
 use crate::dialog::{Ask, Dialog};
 use crate::frame;
 use crate::full_player::FullPlayer;
-use crate::hero::{self as artist_hero, page_theme, photo_theme};
+use crate::hero::{self as artist_hero, over_glass, page_theme, photo_theme};
 use crate::lyrics_view::LyricsView;
-use crate::menus::{Kind, Menus};
+use crate::menus::{From as Of, Kind, Menus};
 use crate::page::{self, Choice, Insets, Showing};
 use crate::page_art::{self, Behind, Room};
 use crate::player::Player;
@@ -40,7 +41,7 @@ use crate::search::{self, Search};
 use crate::session::{Notice, Session};
 use crate::settings;
 use crate::shortcuts::{shortcut, Shortcut};
-use crate::sidebar::{self, edit_pins, Destination, Form, PinEdit, Sidebar, Who};
+use crate::sidebar::{self, edit_pins, Destination, Form, PinEdit, RailPlace, Sidebar, Who};
 use goosic_shell_support::sidebar_pins::{PinKey, PinScope, LIMIT};
 
 /// How long a notice stays.
@@ -90,13 +91,17 @@ pub struct Shell {
     /// The picture of the album, playlist or artist on screen.
     art: Bleed,
     about_open: bool,
+    /// What an open menu, dialog or search is drawn in. Kept while it closes, when the page may be
+    /// another.
+    float_theme: Option<Theme>,
     docked: bool,
     expanded: bool,
     volume_open: Entity<bool>,
     /// Whether the circle beside the player is open, and what it last led back to: it still shows
     /// that while it leaves.
     way_back_open: Entity<bool>,
-    way_back_last: Option<WayBackText>,
+    /// The ways back as they were last shown, for the circle while it goes.
+    ways_back_last: Vec<WayBackText>,
     panel: Option<Panel>,
     queue: Entity<QueuePanel>,
     lyrics: Entity<LyricsView>,
@@ -104,6 +109,8 @@ pub struct Shell {
     menus: Entity<Menus>,
     dialog: Option<Entity<Dialog>>,
     quick: Option<Entity<QuickActions>>,
+    /// What has been closed and is still to be seen leaving, under whatever took its place.
+    leaving: Vec<gpui::AnyView>,
     quick_return: Option<FocusHandle>,
     full: Entity<FullPlayer>,
     full_open: bool,
@@ -128,9 +135,12 @@ pub struct Shell {
     scroll: ScrollHandle,
     sight: Sight,
     placement: Placement,
+    rail_place: RailPlace,
     page_layer: Entity<Layer>,
     bar_layer: Entity<Layer>,
     sidebar_layer: Entity<Layer>,
+    /// Whether the page's words were light on its cover's colour when it was last drawn, if it had one.
+    light_words: Option<bool>,
     /// The full player hid all of them in the last frame.
     covered: bool,
     notice: Option<SharedString>,
@@ -148,6 +158,8 @@ struct Placement {
     /// How far the sidebar is into being docked, or floating.
     docked: f32,
     floated: f32,
+    /// How far the sidebar's glass has gathered into the rail.
+    gathered: f32,
     width: Pixels,
     /// What the sidebar and the side panel take of it.
     reserved: Pixels,
@@ -266,6 +278,7 @@ impl Shell {
             |settings| (settings.theme, settings.reduce_motion),
         );
         cx.set_global(theme);
+        appearance::dress_windows(state.read(cx).settings.as_ref(), cx);
         let subscriptions = vec![
             cx.observe(&state, |shell, _, cx| shell.state_changed(cx)),
             cx.observe(&backgrounds, |_, _, cx| cx.notify()),
@@ -369,17 +382,19 @@ impl Shell {
             shown,
             art: Bleed::default(),
             about_open: false,
+            float_theme: None,
             docked,
             expanded: docked,
             volume_open,
             way_back_open,
-            way_back_last: None,
+            ways_back_last: Vec::new(),
             panel: None,
             queue,
             lyrics,
             search,
             menus,
             dialog: None,
+            leaving: Vec::new(),
             quick: None,
             quick_return: None,
             full,
@@ -400,10 +415,12 @@ impl Shell {
             themed_by,
             scroll: ScrollHandle::new(),
             sight: Sight::default(),
+            rail_place: RailPlace::default(),
             placement: Placement {
                 form: Form::Rail,
                 docked: 0.,
                 floated: 0.,
+                gathered: 1.,
                 width: px(0.),
                 reserved: px(0.),
                 panel: px(0.),
@@ -411,6 +428,7 @@ impl Shell {
             page_layer: Layer::new(Self::page, None, cx),
             bar_layer,
             sidebar_layer: Layer::new(Self::sidebar, None, cx),
+            light_words: None,
             covered: false,
             notice: None,
             notices: 0,
@@ -436,7 +454,7 @@ impl Shell {
             Ok("account") => {
                 let at = gpui::point(px(30.), window.viewport_size().height - px(70.));
                 cx.defer_in(window, move |shell, window, cx| {
-                    shell.choose(Choice::Menu(Kind::Account, at, true), window, cx)
+                    shell.choose(Choice::Menu(Kind::Account, at.into(), true), window, cx)
                 });
             }
             Ok("who") => cx.defer_in(window, |shell, window, cx| {
@@ -462,7 +480,7 @@ impl Shell {
                         "more" => {
                             let size = window.viewport_size();
                             let at = gpui::point(size.width - px(300.), size.height - px(80.));
-                            shell.choose(Choice::Menu(Kind::Player, at, true), window, cx)
+                            shell.choose(Choice::Menu(Kind::Player, at.into(), true), window, cx)
                         }
                         "sign-in" => shell.ask(cx, |state| {
                             let _ = state.sign_in();
@@ -677,14 +695,13 @@ impl Shell {
         }
         let theme = appearance::theme(self.system_dark, settings.as_ref(), cx);
         cx.set_global(theme);
+        appearance::dress_windows(settings.as_ref(), cx);
         cx.refresh_windows();
     }
 
     /// The page the window is about: the one asked for, or the one showing.
     fn at(&self, cx: &gpui::App) -> String {
-        let state = self.state.read(cx);
-        let asked = state.loading().or(state.failed());
-        asked.unwrap_or(&state.route).to_owned()
+        self.state.read(cx).at().to_owned()
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -769,9 +786,27 @@ impl Shell {
             Choice::Row(index) => self.ask(cx, |state| state.play_from_page(index)),
             Choice::PlayPage => self.ask(cx, |state| state.play_page(false)),
             Choice::ShufflePage => self.ask(cx, |state| state.play_page(true)),
-            Choice::Menu(kind, at, above) => self.menus.update(cx, |menus, cx| {
-                menus.open(kind, at, above, window, cx);
-            }),
+            Choice::Menu(kind, spot, above) => {
+                // The player lies over the page, and stays when that goes.
+                let of_player = matches!(
+                    kind,
+                    Kind::Player | Kind::TrackNavigation(_) | Kind::Song(_, Of::Player)
+                );
+                let on_page = !of_player
+                    && spot.from.as_ref().is_some_and(|from| {
+                        let middle = from.outline.0.center().x;
+                        let page = self.sidebar_edge()..self.placement.width - self.placement.panel;
+                        !self.full_open && page.contains(&middle)
+                    });
+                let in_full = self.full_open;
+                self.menus.update(cx, |menus, cx| {
+                    menus.in_full = in_full;
+                    menus.open(kind, spot, above, window, cx);
+                    if on_page {
+                        menus.opened_on_page(cx);
+                    }
+                })
+            }
             Choice::Ask(ask) => self.open_dialog(ask, window, cx),
             Choice::Section(section) => {
                 self.library_return = None;
@@ -865,9 +900,13 @@ impl Shell {
         let owner = window.window_handle();
         let was_full = self.full_open;
         let shell = cx.entity().downgrade();
+        let closed = std::cell::Cell::new(false);
         let close = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+            if closed.replace(true) {
+                return;
+            }
             let _ = shell.update(cx, |shell, cx| {
-                shell.dialog = None;
+                shell.dismiss_dialog(window, cx);
                 if window.window_handle() == owner {
                     if let Some(opener) = opener
                         .as_ref()
@@ -886,8 +925,62 @@ impl Shell {
             });
         });
         let state = self.state.clone();
-        self.dialog = Some(cx.new(|cx| Dialog::new(ask, state, close, window, cx)));
+        // It opens out of what was pressed for it. The rest come by themselves.
+        let pressed = matches!(
+            ask,
+            Ask::NewPlaylist(..)
+                | Ask::Rename(..)
+                | Ask::Delete(..)
+                | Ask::SignOut(..)
+                | Ask::TasteCard(..)
+                | Ask::Changelog
+        ) && !window.last_input_was_keyboard();
+        let from = pressed.then(|| window.mouse_position());
+        self.dialog = Some(cx.new(|cx| {
+            let mut dialog = Dialog::new(ask, state, close, window, cx);
+            dialog.opens_from(from);
+            dialog
+        }));
         cx.notify();
+    }
+
+    /// Closes the dialog. It is seen leaving, but is no longer in the way.
+    fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let seen = !cx.global::<Theme>().reduce_motion && dialog.read(cx).sinks();
+        let closed = dialog.clone();
+        let rest = move |window: &mut Window, cx: &mut gpui::App| {
+            closed.update(cx, |dialog, cx| dialog.rest(window, cx));
+        };
+        if seen {
+            dialog.update(cx, |dialog, cx| dialog.sink(cx));
+            self.see_out(dialog.into(), rest, window, cx);
+        } else {
+            rest(window, cx);
+        }
+    }
+
+    /// Draws `view` until it has left, and then does `after`.
+    fn see_out(
+        &mut self,
+        view: gpui::AnyView,
+        after: impl FnOnce(&mut Window, &mut gpui::App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of = view.entity_id();
+        self.leaving.push(view);
+        cx.spawn_in(window, async move |shell, cx| {
+            cx.background_executor().timer(Motion::Fold.settles()).await;
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.leaving.retain(|view| view.entity_id() != of);
+                after(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Gives the keyboard to the window itself, whichever of its faces is showing.
@@ -972,8 +1065,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quick.take().is_none() {
+        let Some(quick) = self.quick.take() else {
             return;
+        };
+        if !cx.global::<Theme>().reduce_motion {
+            // It is most often what asks for this, from a key or a click it is still answering, and
+            // cannot be changed until it has.
+            let sinks = quick.clone();
+            cx.defer(move |cx| sinks.update(cx, |quick, cx| quick.sink(cx)));
+            self.see_out(quick.into(), |_, _| {}, window, cx);
         }
         if let Some(before) = self.quick_return.take() {
             window.focus(&before, cx);
@@ -1257,6 +1357,24 @@ impl Shell {
         }
     }
 
+    /// The theme of what floats over the page on glass of its own. The glass shows the page's colour, so
+    /// its words are as light or dark as the page's.
+    fn over_page(&self, theme: &Theme, cx: &gpui::App) -> Theme {
+        let art = self.art_tint(cx).map(|tint| page_theme(theme, tint));
+        let page = art.or_else(|| Some(photo_theme(theme, self.photo_tint(cx)?)));
+        over_glass(theme, page)
+    }
+
+    /// The theme of what floats over the whole window: over the page, or over the full player, which is
+    /// always dark.
+    fn floats_on(&self, theme: &Theme, cx: &gpui::App) -> Theme {
+        if self.full_open {
+            over_glass(&theme.with_appearance(true), None)
+        } else {
+            self.over_page(theme, cx)
+        }
+    }
+
     /// Goes to a page the background is behind, and opens the bar that adjusts it.
     fn adjust_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.full_open {
@@ -1312,16 +1430,21 @@ impl Shell {
         self.ask(cx, |state| state.say(said));
     }
 
+    /// Where the sidebar ends and the page can be reached.
+    fn sidebar_edge(&self) -> Pixels {
+        match self.placement.form {
+            Form::Rail => self.placement.reserved,
+            _ => Size::SIDEBAR_WIDTH + Size::SIDEBAR_INSET,
+        }
+    }
+
     /// Follows a pin dragged out of the sidebar, and unpins it when it is let go.
     fn pin_leaves(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         // A drag given up with Escape has nothing to say here any more.
         if !cx.has_active_drag() {
             self.unpinning = None;
         }
-        let edge = match self.placement.form {
-            Form::Rail => self.placement.reserved,
-            _ => Size::SIDEBAR_WIDTH + Size::SIDEBAR_INSET,
-        };
+        let edge = self.sidebar_edge();
         let shell = cx.entity().downgrade();
         div()
             .absolute()
@@ -1458,7 +1581,6 @@ impl Shell {
         &self,
         art: Option<(page_art::Stand, gpui::Hsla)>,
         theme: &Theme,
-        window: &Window,
     ) -> Vec<AnyElement> {
         let Placement {
             docked,
@@ -1479,9 +1601,8 @@ impl Shell {
         .into_iter()
         .filter(|(shown, ..)| *shown)
         .map(|(_, glass, left, wide)| {
-            let colours = art.map(|(stand, tint)| {
-                page_art::over_glass(&self.art, stand, left, tint, theme, window)
-            });
+            let colours =
+                art.map(|(stand, tint)| page_art::over_glass(&self.art, stand, left, tint, theme));
             div()
                 .absolute()
                 .top_0()
@@ -1612,7 +1733,7 @@ impl Shell {
                 );
                 let art = cover.as_deref().filter(|_| allowed);
                 self.art
-                    .show(art, Cut::Whole, |shell| &mut shell.art, window, cx);
+                    .show(art, Cut::Page, |shell| &mut shell.art, window, cx);
             }
             Some(EntityReference::Artist(_)) => {
                 let header = header.as_ref().filter(|_| settled);
@@ -1635,6 +1756,17 @@ impl Shell {
             _ => self.art.rest(window, cx),
         }
         let art_tint = self.art_tint(cx);
+        // The page comes to its colour by itself, and what stands on the page has layers of its own.
+        let light_words = art_tint.map(|tint| page_theme(&theme, tint).dark);
+        if light_words != self.light_words {
+            self.light_words = light_words;
+            let beside = [self.sidebar_layer.clone(), self.bar_layer.clone()];
+            cx.defer(move |cx| {
+                beside
+                    .iter()
+                    .for_each(|layer| layer.update(cx, |_, cx| cx.notify()))
+            });
+        }
         let is_artist = art_tint.is_some() && matches!(asked, Some(EntityReference::Artist(_)));
         let (mut art_theme, mut art_layer, mut art_veil, mut art_stand) = (None, None, None, None);
         if let Some(tint) = art_tint {
@@ -1660,6 +1792,7 @@ impl Shell {
         }
         let over_art = art_layer.is_some();
 
+        let about_out = still_out("about-out", self.about_open, window, cx);
         let state = self.state.read(cx);
         let (loading, failed) = (state.loading().is_some(), state.failed().is_some());
         let place = Place::parse(&key);
@@ -1712,7 +1845,7 @@ impl Shell {
             })
         );
         let page_theme = art_theme.unwrap_or_else(|| theme.clone());
-        let columns = self.columns(art_stand, &page_theme, window);
+        let columns = self.columns(art_stand, &page_theme);
 
         self.sight.show(&key, window.viewport_size().height);
         let (tracks, rows) = state.listed_rows();
@@ -1980,8 +2113,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let about = self
-            .about_open
+        let about = about_out
             .then(|| state.page.as_ref().filter(|page| page.artist.is_some()))
             .flatten()
             .map(|page| {
@@ -1990,13 +2122,23 @@ impl Shell {
                 let button = hero_left + hero_width / 2. - px(85.);
                 let foot = hero_height - scrolled - px(30. + 36. - 23. - 8.);
                 let shell = shell.clone();
-                Popover::new("about-popover", format!("About {title}"))
+                // Its glass shows the artist's page, whatever the window's appearance is.
+                let over = self.over_page(cx.global::<Theme>(), cx);
+                let popover = Popover::new("about-popover", format!("About {title}"))
                     .anchor(gpui::point(button - px(222.), foot))
+                    // About's own circle, above the popover.
+                    .opens_from({
+                        let circle = px(46.);
+                        let middle = gpui::point(button, foot - px(8.) - circle / 2.);
+                        let size = gpui::size(circle, circle);
+                        (gpui::Bounds::centered_at(middle, size), circle / 2.)
+                    })
+                    .leaving(!self.about_open)
                     .child(page::about(
                         page,
                         // Down to the window's edge, so it stays under its button.
                         (window.viewport_size().height - foot - px(40.)).clamp(px(160.), px(440.)),
-                        &theme,
+                        &over,
                     ))
                     .on_dismiss(move |window, cx| {
                         let _ = shell.update(cx, |shell, cx| {
@@ -2004,7 +2146,8 @@ impl Shell {
                             window.focus(&shell.focus, cx);
                             cx.notify();
                         });
-                    })
+                    });
+                themed(over, popover)
             });
         if wants_more {
             cx.defer_in(window, |shell, _, cx| {
@@ -2179,6 +2322,7 @@ impl Shell {
                 )
             })
             .when_some(artist_more, |bar, target| {
+                let origin = Origin::default();
                 bar.child(
                     div()
                         .debug_selector(|| "artist-toolbar-more".into())
@@ -2190,12 +2334,13 @@ impl Shell {
                             page_theme,
                             IconButton::new("artist-more", Icon::More, "More artist options")
                                 .style(ButtonStyle::Glass)
+                                .origin(&origin)
                                 .on_click(cx.listener(
                                     move |shell, event: &gpui::ClickEvent, window, cx| {
                                         shell.choose(
                                             Choice::Menu(
                                                 crate::menus::Kind::ArtistPage(target.clone()),
-                                                event.position(),
+                                                origin.spot(event.position()),
                                                 false,
                                             ),
                                             window,
@@ -2227,7 +2372,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The queue the last choice replaced, waiting in a circle at the player's left. Also how much
+    /// The queues that others replaced, waiting in a circle at the player's left. Also how much
     /// of the player's room it takes.
     fn way_back(
         &mut self,
@@ -2238,10 +2383,13 @@ impl Shell {
         let beside = way_back_stands_beside(available);
         // Where it would stand over the player, the background's own bar has the place.
         let hidden = !beside && self.backgrounds.read(cx).adjusting();
-        let waiting = self.state.read(cx).way_back().filter(|_| !hidden);
-        let waits = waiting.is_some();
+        let waiting = match hidden {
+            true => Vec::new(),
+            false => self.state.read(cx).ways_back(),
+        };
+        let waits = !waiting.is_empty();
         if waits {
-            self.way_back_last = waiting;
+            self.ways_back_last = waiting;
         } else if *self.way_back_open.read(cx) {
             // The next one that waits comes closed.
             self.way_back_open.update(cx, |open, _| *open = false);
@@ -2260,43 +2408,47 @@ impl Shell {
         let shown = up(waits || open > 0.15);
         let shown = follow("way-back-comes", shown, Motion::Drop, window, cx);
         if shown <= 0. && !waits {
-            self.way_back_last = None;
+            self.ways_back_last.clear();
         }
         let room = if beside {
             (ReturnMenu::CIRCLE + ReturnMenu::GAP) * shown.clamp(0., 1.)
         } else {
             px(0.)
         };
-        let menu = self.way_back_last.clone().map(|text| {
-            let art = crate::page::track_cover_source(
-                text.thumbnail.as_deref(),
+        let scale = window.scale_factor();
+        let ways = self.ways_back_last.iter().map(|way| WayTo {
+            title: way.title.clone().into(),
+            detail: way.detail.clone().into(),
+            art: crate::page::track_cover_source(
+                way.thumbnail.as_deref(),
                 false,
                 Size::ROW_ARTWORK,
-                window.scale_factor(),
-            );
+                scale,
+            ),
+        });
+        let ways: Vec<_> = ways.collect();
+        let menu = (!ways.is_empty()).then(|| {
             let opens = self.way_back_open.clone();
             ReturnMenu::new(
                 "way-back",
-                text.title,
-                text.detail,
-                art,
+                ways,
                 move |open, _, cx| {
                     opens.update(cx, |now, cx| {
                         *now = open;
                         cx.notify();
                     })
                 },
-                cx.listener(|shell, _, _, cx| {
+                cx.processor(|shell, place, _, cx| {
                     shell.way_back_open.update(cx, |open, _| *open = false);
                     shell
                         .player
-                        .update(cx, |player, cx| player.go_back_to_queue(cx));
+                        .update(cx, |player, cx| player.go_back_to_queue(place, cx));
                     cx.notify();
                 }),
                 cx.listener(|shell, _, _, cx| {
                     shell.way_back_open.update(cx, |open, _| *open = false);
                     shell.state.update(cx, |state, cx| {
-                        state.forget_way_back();
+                        state.clear_ways_back();
                         cx.notify();
                     });
                 }),
@@ -2323,6 +2475,7 @@ impl Shell {
         let available = self.placement.available();
         let (way_back, room) = self.way_back(window, cx);
         let join = GlassJoin::default();
+        let over_page = self.over_page(cx.global::<Theme>(), cx);
         // The player stays in the middle for as long as the circle has room there, then gives way.
         let player = (available - room).min(Size::PLAYER_MAX_WIDTH);
         let left = ((available - player) / 2.).max(room);
@@ -2342,15 +2495,20 @@ impl Shell {
                     .debug_selector(|| "player-place".into())
                     .ml(left)
                     .w(player)
-                    .child(PlayerBar {
-                        player: self.player.clone(),
-                        state: self.state.clone(),
-                        available,
-                        volume_open: self.volume_open.clone(),
-                        panel: self.panel,
-                        choose: Self::chooser(cx),
-                        join: join.clone(),
-                    }),
+                    .child(themed(
+                        over_page.clone(),
+                        PlayerBar {
+                            player: self.player.clone(),
+                            state: self.state.clone(),
+                            available,
+                            volume_open: self.volume_open.clone(),
+                            panel: self.panel,
+                            choose: Self::chooser(cx),
+                            join: join.clone(),
+                            // An album's page is one colour, and its words already suit it.
+                            shades: self.art_tint(cx).is_none(),
+                        },
+                    )),
             )
             // After the player, whose glass it is a drop of.
             .children(way_back.map(|menu| {
@@ -2363,7 +2521,7 @@ impl Shell {
                     } else {
                         Size::player_height(available) + Space::M
                     })
-                    .child(menu)
+                    .child(themed(over_page, menu))
             }))
             .into_any_element()
     }
@@ -2374,6 +2532,7 @@ impl Shell {
             form,
             docked,
             floated,
+            gathered,
             ..
         } = self.placement;
         let shell = cx.entity().downgrade();
@@ -2393,8 +2552,9 @@ impl Shell {
                 },
             )
         };
+        let account_origin = Origin::default();
         let on_account = {
-            let choose = choose.clone();
+            let (choose, origin) = (choose.clone(), account_origin.clone());
             // Clear of the row it belongs to, and opening upwards.
             let row = if form == Form::Docked {
                 px(63.)
@@ -2406,7 +2566,8 @@ impl Shell {
                     Size::SIDEBAR_INSET + Space::S,
                     window.viewport_size().height - row,
                 );
-                choose(Choice::Menu(Kind::Account, at, true), window, cx)
+                let spot = origin.spot(at);
+                choose(Choice::Menu(Kind::Account, spot, true), window, cx)
             })
         };
         let on_menu = Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
@@ -2419,9 +2580,10 @@ impl Shell {
         // Docked, it stands on the page's colours.
         let theme = cx.global::<Theme>().clone();
         let docked_theme = self.beside_page(&theme, cx);
-        // The rail is there until a wider form has taken its place.
+        let floating_theme = self.over_page(&theme, cx);
+        // One piece of glass is the rail or the panel, so each is there until the other has come.
         let forms = [
-            (Form::Rail, 1. - docked.max(floated)),
+            (Form::Rail, gathered),
             (Form::Docked, docked),
             (Form::Overlay, floated),
         ];
@@ -2429,13 +2591,14 @@ impl Shell {
             (shown > 0.).then(|| {
                 let theme = match form {
                     Form::Docked => docked_theme.clone(),
-                    _ => theme.clone(),
+                    _ => floating_theme.clone(),
                 };
                 themed(
                     theme,
                     Sidebar {
                         form,
                         shown,
+                        rail_place: self.rail_place.clone(),
                         width: Size::SIDEBAR_WIDTH,
                         current: place.clone(),
                         visibility: crate::preferences::Preferences::get(cx).hidden_sidebar_items,
@@ -2448,6 +2611,7 @@ impl Shell {
                         on_land: on_land.clone(),
                         on_menu: on_menu.clone(),
                         on_account: on_account.clone(),
+                        account_origin: account_origin.clone(),
                     },
                 )
             })
@@ -2474,6 +2638,9 @@ impl Shell {
             .into_any_element()
     }
 }
+
+/// How far the side panel comes from where it floats over the page.
+const SIDE_TRAVELS: Pixels = px(48.);
 
 /// Goosic has opened and has yet to ask who is listening.
 struct AskWho(bool);
@@ -2509,20 +2676,28 @@ impl Render for Shell {
         let docked = up(form == Form::Docked);
         let docked = follow("sidebar-docks", docked, Motion::PanelSwap, window, cx);
         let floated = up(form == Form::Overlay);
-        let floated = follow("sidebar-floats", floated, Motion::Popup, window, cx);
+        let floated = follow("sidebar-floats", floated, Motion::Gather, window, cx);
+        let gathered = up(form == Form::Rail);
+        let gathered = follow("sidebar-gathers", gathered, Motion::Gather, window, cx);
         // The overlay floats over the page; only a docked panel or the rail pushes it in, and the
         // page and the player glide with it.
         let rail = Size::SIDEBAR_INSET + Size::SIDEBAR_RAIL;
         let reserved = rail + (Size::SIDEBAR_WIDTH - rail) * docked;
         // Lyrics and Up Next take room beside the page, or float over it in a narrow window.
         self.last_panel = self.panel.unwrap_or(self.last_panel);
-        let side_open = up(self.panel.is_some());
-        let side_open = follow("side-opens", side_open, Motion::PanelSwap, window, cx);
         let floats = width < Size::NARROW_BELOW;
+        let side_open = up(self.panel.is_some());
+        // Beside the page it takes room from it, which must not swing. Over it, it is glass.
+        let opens = if floats {
+            Motion::Gather
+        } else {
+            Motion::PanelSwap
+        };
+        let side_open = follow("side-opens", side_open, opens, window, cx);
         let panel = if floats {
             px(0.)
         } else {
-            Size::SIDE_PANEL * side_open
+            Size::SIDE_PANEL * side_open.min(1.)
         };
         let full_shown = up(self.full_open);
         let full_shown = follow(
@@ -2538,6 +2713,7 @@ impl Render for Shell {
             form,
             docked,
             floated,
+            gathered,
             width,
             reserved,
             panel,
@@ -2604,15 +2780,15 @@ impl Render for Shell {
                     if floats {
                         // Clear of the player, whose button closes it.
                         side.top(Size::TITLE_BAR)
-                            .right(Size::SIDEBAR_INSET - Space::XL * (1. - side_open))
-                            .opacity(side_open)
+                            .right(Size::SIDEBAR_INSET - SIDE_TRAVELS * (1. - side_open))
+                            .opacity(side_open.clamp(0., 1.))
                             .bottom(player + Size::PLAYER_BOTTOM_CLEARANCE * 2.)
                             .rounded(Radius::SIDEBAR)
                             .overflow_hidden()
                             .pt(Space::L)
                     } else {
                         side.top_0()
-                            .right(Size::SIDE_PANEL * (side_open - 1.))
+                            .right(Size::SIDE_PANEL * (side_open.min(1.) - 1.))
                             .bottom_0()
                             .pt(Size::TITLE_BAR)
                     }
@@ -2655,6 +2831,12 @@ impl Render for Shell {
                 .size_full()
                 .child(self.full.clone())
         });
+        let floats = self.menus.read(cx).is_open() || self.dialog.is_some() || self.quick.is_some();
+        if floats || self.float_theme.is_none() {
+            self.float_theme = Some(self.floats_on(&theme, cx));
+        }
+        let float_theme = self.float_theme.clone().unwrap_or_else(|| theme.clone());
+        let over = |all: Option<AnyElement>| all.map(|all| themed(float_theme.clone(), all));
         focus_navigation(
             div()
                 .image_cache(Covers::shared(cx))
@@ -2683,17 +2865,29 @@ impl Render for Shell {
                 .child(layer(&self.sidebar_layer)),
         )
         .children(full)
-        .child(self.menus.clone())
-        .children(self.quick.clone())
-        .children(self.dialog.clone())
+        .child(themed(float_theme.clone(), self.menus.clone()))
+        .children(
+            self.leaving
+                .iter()
+                .filter_map(|all| over(Some(all.clone().into_any_element()))),
+        )
+        .children(over(self.quick.clone().map(|all| all.into_any_element())))
+        .children(over(self.dialog.clone().map(|all| all.into_any_element())))
         .children(self.notice.clone().filter(|_| noticed > 0.).map(|text| {
-            let undo = self.state.read(cx).can_undo_later(&text);
-            let toast = Toast::new("notice", text).shown(noticed);
-            let toast = if undo {
+            let state = self.state.read(cx);
+            let undo: Option<fn(&mut ShellState)> = if state.can_undo_later(&text) {
+                Some(ShellState::undo_later)
+            } else if state.can_undo_ways_back(&text) {
+                Some(ShellState::undo_ways_back)
+            } else {
+                None
+            };
+            let toast = Toast::new("notice", text).shown(noticed).down(full_shown);
+            let toast = if let Some(undo) = undo {
                 let state = self.state.clone();
                 toast.action("Undo", move |_, _, cx| {
                     state.update(cx, |state, cx| {
-                        state.undo_later();
+                        undo(state);
                         cx.notify();
                     })
                 })
@@ -2701,20 +2895,28 @@ impl Render for Shell {
                 toast
             };
             // The full player and a dialog take the whole window.
-            if covered || full_shown > 0. {
+            let toast = if covered || full_shown > 0. {
                 toast
             } else {
                 toast.across(
                     self.placement.reserved + Size::PLAYER_SIDE_CLEARANCE,
                     self.placement.available(),
                 )
-            }
+            };
+            themed(self.floats_on(&theme, cx), toast)
         }))
         .child(self.picture_drop(cx))
         .child(self.pin_leaves(cx))
         .children(frame::caption(window, &theme))
         .children(frame::edges(window, &theme, px(0.)))
     }
+}
+
+/// Whether something that folds away is still to be drawn.
+fn still_out(id: &'static str, open: bool, window: &mut Window, cx: &mut gpui::App) -> bool {
+    // Followed while it is open too, or there would be nothing to come back from.
+    let out = follow(id, if open { 1. } else { 0. }, Motion::Fold, window, cx);
+    open || out > 0.
 }
 
 /// One face of a panel, fading in as it takes the other's place.
@@ -3281,6 +3483,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_stands_on_a_page_is_drawn_again_when_its_words_change(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.run_until_parked();
+        let seen = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| (shell.light_words, shell.builds(cx)))
+        };
+        let (words, before) = seen(cx);
+        assert_eq!(words, None);
+        // An artist's page has a colour, and only the page hears that this is one now.
+        let page = CatalogPage {
+            title: "Artist".into(),
+            artist: Some(Default::default()),
+            ..Default::default()
+        };
+        let place = Place::Entity {
+            entity: EntityReference::Artist("artist".into()),
+            title: "Artist".into(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                state.stay_here();
+                state.route = place.key();
+                state.page = Some(PageView::from_wire(&page));
+            });
+            shell.page_layer.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        let (words, after) = seen(cx);
+        assert_eq!(words, Some(true));
+        assert!(
+            after[1] > before[1] && after[2] > before[2],
+            "{before:?} {after:?}"
+        );
+    }
+
+    #[gpui::test]
     fn library_back_restores_one_hop_results_but_fresh_open_and_epoch_change_do_not(
         cx: &mut TestAppContext,
     ) {
@@ -3788,7 +4027,7 @@ mod tests {
             shell.choose(
                 Choice::Menu(
                     crate::menus::Kind::ArtistPage(old),
-                    gpui::point(px(200.), px(20.)),
+                    gpui::point(px(200.), px(20.)).into(),
                     false,
                 ),
                 window,
@@ -4162,6 +4401,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_full_players_more_button_opens_its_menu(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let (state, player) = shell.read_with(cx, |s, _| (s.state.clone(), s.player.clone()));
+        let track = Track::from_catalog(&song("layout-fixture")).unwrap();
+        state.update(cx, |s, cx| {
+            s.enqueue(track.clone(), false);
+            cx.notify();
+        });
+        player.update(cx, |player, cx| player.show(Some(&track), cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.dialog = None;
+            shell.choose(Choice::FullPlayer, window, cx)
+        });
+        for _ in 0..90 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+        }
+        cx.run_until_parked();
+        let column = cx.debug_bounds("full-transport-column").expect("controls");
+        let more = gpui::point(column.right() - px(16.), column.top() + px(16.));
+        cx.simulate_click(more, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let menus = shell.read_with(cx, |shell, _| shell.menus.clone());
+        menus.read_with(cx, |menus, _| assert!(menus.is_open() && menus.in_full));
+    }
+
+    #[gpui::test]
     fn the_full_player_opens_as_it_was_left_and_keeps_the_browsing_session(
         cx: &mut TestAppContext,
     ) {
@@ -4217,7 +4485,8 @@ mod tests {
             assert_eq!(cover.size.width, cover.size.height);
             assert!((cover.center().x - px(w / 2.)).abs() <= px(1.));
             assert!((controls.center().x - cover.center().x).abs() <= px(1.));
-            assert!(cover.top() >= px(36.) && cover.left() >= px(-1.));
+            assert!(cover.top() >= px(55.) && cover.left() >= px(-1.));
+            assert!(cover.bottom() < controls.top());
             assert!(controls.bottom() <= px(h - 28.));
             if w == 859. {
                 pre_breakpoint = Some((cover.size.width, controls.top()));
@@ -4233,7 +4502,9 @@ mod tests {
         let cover = cx.debug_bounds("full-cover").expect("side-by-side cover");
         let pane = cx.debug_bounds("full-listening-pane").expect("lyrics pane");
         assert!(cover.right() < pane.left());
+        assert!((cover.center().x - px(320.)).abs() <= px(1.));
         state.update(cx, |s, cx| {
+            s.lyrics.video_id = s.current_track().map(|track| track.video_id.clone());
             s.lyrics.words = goosic_gpui::state::Words::Missing;
             cx.notify();
         });
@@ -4250,10 +4521,22 @@ mod tests {
             s.lyrics.words = goosic_gpui::state::Words::Loading;
             cx.notify();
         });
-        assert!(
-            pressed(cx, "full-lyrics"),
-            "a new lookup can display its pane again"
-        );
+        assert!(!pressed(cx, "full-lyrics"), "it opens for words alone");
+        state.update(cx, |s, cx| {
+            // Another song's: what they lacked says nothing about this one.
+            s.lyrics.video_id = Some("another".into());
+            s.lyrics.words = goosic_gpui::state::Words::Missing;
+            cx.notify();
+        });
+        // With no service here that lookup fails, which the pane says.
+        assert!(pressed(cx, "full-lyrics"), "it looks for this song's own");
+        state.update(cx, |s, cx| {
+            s.lyrics.words = goosic_gpui::state::Words::Missing;
+            cx.notify();
+        });
+        assert!(!pressed(cx, "full-lyrics"));
+        toggle(Panel::Lyrics, cx);
+        assert!(pressed(cx, "full-lyrics"), "asked for by hand, it opens");
         shell.update_in(cx, |s, w, cx| {
             s.leave_full(w, cx);
             assert_eq!(s.panel, Some(Panel::UpNext));
@@ -4308,6 +4591,91 @@ mod tests {
                 }),
                 "{id} must report its pressed state"
             );
+        }
+    }
+
+    #[gpui::test]
+    fn what_is_closed_is_seen_leaving_and_is_out_of_the_way(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.update(|_, cx| {
+            let mut theme = cx.global::<Theme>().clone();
+            theme.reduce_motion = false;
+            cx.set_global(theme);
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_dialog(Ask::Delete("PL1".into(), "Mix".into()), window, cx);
+            shell.dialog.clone().unwrap().update(cx, |dialog, cx| {
+                // Closed twice before it has gone, it must not take the next one with it.
+                dialog.close(window, cx);
+                dialog.close(window, cx);
+            });
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.dialog.is_none());
+            assert_eq!(shell.leaving.len(), 1);
+            shell.open_quick(window, cx);
+            assert!(shell.quick.is_some(), "what leaves is in the way");
+            shell.finish_quick(None, window, cx);
+            assert_eq!(shell.leaving.len(), 2);
+            shell.open_dialog(Ask::Delete("PL2".into(), "Mix".into()), window, cx);
+        });
+        cx.executor().advance_clock(Motion::Fold.settles());
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.leaving.is_empty(), "what has left is let go of");
+            assert!(shell.dialog.is_some());
+        });
+    }
+
+    /// As a listener does it, from within what is open, and with everything moving.
+    #[gpui::test]
+    fn what_is_open_closes_from_within_by_key_and_by_click(cx: &mut TestAppContext) {
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|_, cx| cx.global_mut::<Theme>().reduce_motion = false);
+        let quick = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| shell.open_quick(window, cx));
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.quick.is_some()));
+        };
+        cx.simulate_accessibility_activation();
+        let closed = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let heard = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(!heard.contains("Quick Search") && !heard.contains("brought back"));
+            shell.read_with(cx, |shell, _| {
+                assert!(shell.quick.is_none() && shell.dialog.is_none());
+                assert_eq!(shell.leaving.len(), 1, "it is seen leaving");
+            });
+            cx.executor().advance_clock(Motion::Fold.settles());
+            cx.run_until_parked();
+            assert!(shell.read_with(cx, |shell, _| shell.leaving.is_empty()));
+        };
+        for keys in ["escape", "enter", "secondary-k"] {
+            quick(&shell, cx);
+            cx.simulate_keystrokes(keys);
+            closed(&shell, cx);
+        }
+        quick(&shell, cx);
+        let row = cx
+            .debug_bounds("quick-selected")
+            .expect("it offers something");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        closed(&shell, cx);
+        for by_key in [true, false] {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.open_dialog(Ask::Delete("PL1".into(), "Mix".into()), window, cx)
+            });
+            cx.run_until_parked();
+            if by_key {
+                cx.simulate_keystrokes("escape");
+            } else {
+                let cancel = cx.debug_bounds("dialog-cancel").expect("it can be left");
+                cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+            }
+            closed(&shell, cx);
         }
     }
 
@@ -4395,7 +4763,7 @@ mod tests {
         cx.update(|window, cx| window.focus(&opener, cx));
         shell.update_in(cx, |shell, window, cx| {
             shell.choose(
-                Choice::Menu(Kind::Player, gpui::point(px(100.), px(100.)), false),
+                Choice::Menu(Kind::Player, gpui::point(px(100.), px(100.)).into(), false),
                 window,
                 cx,
             )
@@ -4782,7 +5150,7 @@ mod tests {
         let (shell, cx) = open(cx);
         shell.update_in(cx, |shell, window, cx| {
             let at = gpui::point(px(100.), px(100.));
-            shell.choose(Choice::Menu(Kind::Account, at, false), window, cx)
+            shell.choose(Choice::Menu(Kind::Account, at.into(), false), window, cx)
         });
         cx.run_until_parked();
         let menu = focused(cx);
@@ -4913,7 +5281,7 @@ mod tests {
     fn full_player_from_more(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| {
             let at = gpui::point(px(100.), px(100.));
-            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+            shell.choose(Choice::Menu(Kind::Player, at.into(), false), window, cx)
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("up enter");
@@ -4941,7 +5309,7 @@ mod tests {
         cx.update(|window, cx| window.focus(&button, cx));
         shell.update_in(cx, |shell, window, cx| {
             let at = gpui::point(px(100.), px(100.));
-            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+            shell.choose(Choice::Menu(Kind::Player, at.into(), false), window, cx)
         });
         cx.run_until_parked();
         assert_ne!(focused(cx).as_ref(), Some(&button));
@@ -5661,7 +6029,7 @@ mod tests {
             state.play_page(false);
             let other = state.page.as_ref().unwrap().tracks[1].clone();
             state.play_from_shelf(other);
-            assert!(state.way_back().is_some());
+            assert!(!state.ways_back().is_empty());
             cx.notify();
         });
         cx.run_until_parked();
@@ -5685,28 +6053,28 @@ mod tests {
     fn the_way_back_is_a_circle_that_opens_and_closes(cx: &mut TestAppContext) {
         let (shell, cx) = left_a_queue(cx);
         let waits = |cx: &mut VisualTestContext| {
-            shell.read_with(cx, |shell, cx| shell.state.read(cx).way_back().is_some())
+            shell.read_with(cx, |shell, cx| shell.state.read(cx).ways_back().len() == 1)
         };
         let circle = cx.debug_bounds("way-back").unwrap();
         assert_eq!(circle.size, gpui::size(px(64.), px(64.)));
-        assert!(cx.debug_bounds("way-back-return").is_none());
+        assert!(cx.debug_bounds("way-back-return-0").is_none());
 
         // It opens above the player, and Escape puts it back with the queue still waiting.
         click_on(cx, "way-back");
         let player = cx.debug_bounds("player-place").unwrap();
         assert!(cx.debug_bounds("way-back").is_none());
-        assert!(cx.debug_bounds("way-back-stay").unwrap().bottom() < player.top());
+        assert!(cx.debug_bounds("way-back-clear").unwrap().bottom() < player.top());
         press_key(cx, "escape");
         assert!(cx.debug_bounds("way-back").is_some() && waits(cx));
 
         // The keyboard is back on the circle, and opens it onto the first choice.
         press_key(cx, "enter");
-        assert!(cx.debug_bounds("way-back-return").is_some());
+        assert!(cx.debug_bounds("way-back-return-0").is_some());
         press_key(cx, "down");
         press_key(cx, "enter");
         assert!(!waits(cx), "stayed");
         assert!(cx.debug_bounds("way-back").is_none());
-        assert!(cx.debug_bounds("way-back-return").is_none());
+        assert!(cx.debug_bounds("way-back-return-0").is_none());
     }
 
     #[gpui::test]
@@ -5731,16 +6099,85 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_quick_second_press_never_clears_and_a_clear_can_be_undone(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        let waits = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.state.read(cx).ways_back().len())
+        };
+        click_on(cx, "way-back");
+        let clear = cx.debug_bounds("way-back-clear").unwrap().center();
+        let press = |click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: clear,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: clear,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        press(2, cx);
+        assert_eq!(waits(cx), 1, "a double click");
+        press(1, cx);
+        assert_eq!(waits(cx), 0);
+
+        let said = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| shell.notice.clone().unwrap().to_string())
+        };
+        let text = said(cx);
+        assert!(shell.read_with(cx, |shell, cx| shell
+            .state
+            .read(cx)
+            .can_undo_ways_back(&text)));
+        shell.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, cx| {
+                state.undo_ways_back();
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(waits(cx), 1);
+        assert_ne!(said(cx), text);
+        assert!(cx.debug_bounds("way-back").is_some());
+    }
+
+    #[gpui::test]
+    fn the_menu_answers_no_press_before_it_can_be_read(cx: &mut TestAppContext) {
+        let (shell, cx) = left_a_queue(cx);
+        cx.update(|window, cx| {
+            let mut theme = cx.global::<Theme>().clone();
+            theme.reduce_motion = false;
+            cx.set_global(theme);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        click_on(cx, "way-back");
+        let clear = cx.debug_bounds("way-back-clear").unwrap().center();
+        cx.simulate_click(clear, gpui::Modifiers::default());
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell.state.read(cx).ways_back().len()),
+            1
+        );
+    }
+
+    #[gpui::test]
     fn the_way_back_returns_to_the_old_queue(cx: &mut TestAppContext) {
         let (shell, cx) = left_a_queue(cx);
         click_on(cx, "way-back");
-        click_on(cx, "way-back-return");
+        click_on(cx, "way-back-return-0");
         shell.read_with(cx, |shell, cx| {
             let state = shell.state.read(cx);
-            assert!(state.way_back().is_none());
             assert_eq!(state.current_track().unwrap().video_id, "one");
+            // What was playing waits in its turn, so the two can be swapped again.
+            assert_eq!(state.ways_back().len(), 1);
         });
-        assert!(cx.debug_bounds("way-back").is_none());
+        assert!(!shell.read_with(cx, |shell, cx| *shell.way_back_open.read(cx)));
+        assert!(cx.debug_bounds("way-back").is_some());
     }
 
     #[gpui::test]
@@ -5780,7 +6217,7 @@ mod tests {
             assert!(name.bottom() < circle.top(), "{width}: {name:?}");
             assert!(!name.intersects(&player), "{width}: {name:?} {player:?}");
             click_on(cx, "way-back");
-            let choice = cx.debug_bounds("way-back-stay").unwrap();
+            let choice = cx.debug_bounds("way-back-clear").unwrap();
             assert!(
                 !choice.intersects(&player),
                 "{width}: {choice:?} {player:?}"
@@ -5829,7 +6266,7 @@ mod tests {
         shell.update_in(cx, |shell, window, cx| {
             shell.enter_full(window, cx);
             let at = gpui::point(px(100.), px(100.));
-            shell.choose(Choice::Menu(Kind::Player, at, false), window, cx)
+            shell.choose(Choice::Menu(Kind::Player, at.into(), false), window, cx)
         });
         cx.run_until_parked();
         for full in [true, false] {

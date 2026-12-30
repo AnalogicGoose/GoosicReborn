@@ -144,13 +144,17 @@ impl ShellState {
 
     /// Applies a command. `carried` holds the songs its tracks came from, in the same order.
     pub(super) fn dispatch(&mut self, command: Command, carried: Vec<Track>) {
-        self.leave_queue(&command);
+        let left = self.queue.way_back_from(&command);
+        let left = left.and_then(|way| Some((self.waiting(&way)?, way)));
         if command == Command::Reset {
-            self.way_back = None;
+            self.forget_ways_back();
             self.heard.clear();
         }
         let outcome = self.queue.handle(command);
-        self.settle_way_back();
+        if let Some((waiting, way)) = left {
+            self.ways_back.keep(way, waiting, &self.queue);
+            self.ways_back_version += 1;
+        }
         self.apply(outcome, carried);
     }
 

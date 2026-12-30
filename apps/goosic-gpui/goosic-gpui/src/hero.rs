@@ -2,8 +2,9 @@
 
 use goosic_gpui_kit::Theme;
 use goosic_protocol::ArtistHeader;
+use goosic_shell_support::artwork_field::wants_dark_words;
 use goosic_shell_support::hero;
-use gpui::{rgb, Hsla, Pixels};
+use gpui::{rgb, Hsla, Pixels, Rgba};
 
 use crate::bleed::Cut;
 
@@ -50,19 +51,76 @@ pub fn default_tint() -> Hsla {
     rgb(DEFAULT_TINT).into()
 }
 
-/// The dark theme over the artist's colour, with the listener's own accessibility choices.
+/// The theme of a page over one colour, with the listener's own accessibility choices: light words, or
+/// dark ones on a colour too light for them.
 pub fn page_theme(window: &Theme, tint: Hsla) -> Theme {
-    let mut theme = window.with_appearance(true);
+    let words = Rgba::from(tint);
+    coloured(window, tint, !wants_dark_words([words.r, words.g, words.b]))
+}
+
+/// The same, with the words already chosen: light ones where it is `dark`.
+fn coloured(window: &Theme, tint: Hsla, dark: bool) -> Theme {
+    let ink = if dark { gpui::white() } else { gpui::black() };
+    let mut theme = window.with_appearance(dark);
     theme.colors.background = tint;
     // A grey made for a black page is hard to read on a coloured one.
-    theme.colors.text_secondary = gpui::white().opacity(0.65);
-    theme.colors.hairline = gpui::white().opacity(0.18);
+    theme.colors.text_secondary = ink.opacity(quiet(ink, tint));
+    theme.colors.hairline = ink.opacity(0.18);
     theme
 }
 
-/// A page over the listener's own photo, which is busier than a cover's colours.
+/// The theme of what floats on glass over `page`, or over the window's own colour. Covers
+/// pass under it, and a grey is lost on a bright one, so its quieter words are nearly as strong as the
+/// others, or as strong as the page's are.
+pub fn over_glass(window: &Theme, page: Option<Theme>) -> Theme {
+    const QUIETER: f32 = 0.85;
+    let mut theme = window.clone();
+    let mut strength = QUIETER;
+    if let Some(page) = page {
+        theme = window.with_appearance(page.dark);
+        theme.colors.background = page.colors.background;
+        strength = strength.max(page.colors.text_secondary.a);
+    }
+    theme.colors.text_secondary = theme.colors.text_primary.opacity(strength);
+    theme
+}
+
+/// How strongly the quieter words of a page are drawn in `ink` on `tint`: as quiet as they can be and
+/// still be read. A strong colour leaves little between them and the others, and there they are nearly
+/// as strong.
+fn quiet(ink: Hsla, tint: Hsla) -> f32 {
+    /// What small words need against what is behind them.
+    const READS: f32 = 4.5;
+    let light = |color: Rgba| {
+        let [r, g, b] = [color.r, color.g, color.b].map(|channel| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (ink, tint) = (Rgba::from(ink), Rgba::from(tint));
+    let behind = light(tint);
+    let reads = |part: &f32| {
+        let over = |ink: f32, tint: f32| tint + (ink - tint) * part;
+        let words = light(Rgba {
+            r: over(ink.r, tint.r),
+            g: over(ink.g, tint.g),
+            b: over(ink.b, tint.b),
+            a: 1.,
+        });
+        words.max(behind) / words.min(behind) >= READS
+    };
+    let mut steps = (13..18).map(|step| step as f32 * 0.05);
+    steps.find(reads).unwrap_or(0.9)
+}
+
+/// A page over the listener's own photo, which is busier than a cover's colours. Its words are light
+/// whatever the photo's colour is on the whole, and the photo is dimmed for them.
 pub fn photo_theme(window: &Theme, tint: Hsla) -> Theme {
-    let mut theme = page_theme(window, tint);
+    let mut theme = coloured(window, tint, true);
     theme.colors.text_secondary = gpui::white().opacity(0.8);
     theme
 }
@@ -87,6 +145,39 @@ mod tests {
         assert_eq!(&rgba[..4], [30, 20, 10, 255]);
         assert!(hero::tint(&rgba, width, height).is_some());
         assert_eq!(sampled(&bgra, 40, 40), (Vec::new(), 0, 0));
+    }
+
+    #[test]
+    fn quiet_words_are_stronger_on_a_strong_colour() {
+        let on = |color: u32| {
+            let theme = page_theme(&Theme::new(true), rgb(color).into());
+            theme.colors.text_secondary.a
+        };
+        assert!(on(0x101418) < 0.66);
+        assert!(on(0xa02020) > 0.66, "{}", on(0xa02020));
+        assert_eq!(on(0xe04848), 0.9, "white itself hardly reads there");
+        assert!(on(0xf8f0b0) < 0.8);
+    }
+
+    #[test]
+    fn words_on_glass_are_never_a_grey() {
+        for dark in [true, false] {
+            let window = Theme::new(dark);
+            let own = over_glass(&window, None);
+            assert_eq!(own.dark, dark);
+            assert!(own.colors.text_secondary.a >= 0.85);
+            assert_eq!(own.colors.background, window.colors.background);
+            // A strong colour asks for more still, and what is behind the words is that colour.
+            let red: Hsla = rgb(0xe04848).into();
+            let over = over_glass(&window, Some(page_theme(&window, red)));
+            assert!(over.dark && over.colors.text_secondary.a > 0.85);
+            assert_eq!(over.colors.background, red);
+            let pale: Hsla = rgb(0xf8f0b0).into();
+            assert!(!over_glass(&window, Some(page_theme(&window, pale))).dark);
+            // A photo's words are light on any photo.
+            assert!(photo_theme(&window, pale).dark);
+            assert!(over_glass(&window, Some(photo_theme(&window, pale))).dark);
+        }
     }
 
     #[test]

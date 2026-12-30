@@ -33,6 +33,7 @@ pub use library::{
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
+pub use preferences::QueueVersion;
 pub use quick::Kept;
 pub use way_back::WayBackText;
 
@@ -68,7 +69,11 @@ pub struct ShellState {
     search_query: String,
     search_filter: Option<SearchFilter>,
     queue: QueueEngine,
-    way_back: Option<way_back::Waiting>,
+    ways_back: goosic_shell_support::queue_engine::QueuesLeft<way_back::Waiting>,
+    /// What the last Clear took, until it is undone.
+    ways_back_cleared: Option<goosic_shell_support::queue_engine::QueuesLeft<way_back::Waiting>>,
+    /// Changes with them, so that they are written again.
+    ways_back_version: u64,
     later: listen_later::Later,
     quick: quick::Quick,
     /// What was played lately, the newest first.

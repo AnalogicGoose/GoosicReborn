@@ -1,8 +1,8 @@
-//! The way back to something, as a circle of glass that opens into a small menu.
+//! The ways back to what was left, as a circle of glass that opens into a small menu.
 //!
 //! One surface is both, so what the listener presses is what opens. It is a drop of its neighbour's
 //! glass: it is drawn out of it, held by a neck that thins and snaps, and it opens the same way,
-//! joining the neighbour again, gathering into a small drop that swells into the menu as it rises.
+//! joining the neighbour again and swelling into the menu as it rises.
 //! Going back it does all that in reverse. The motion is measured from iOS's own, frame by frame. The neighbour paints the drop, through a [`GlassJoin`], because two glasses cannot run
 //! into each other.
 
@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, point, prelude::*, px, quad, size, App, BorderStyle, Bounds, ClickEvent,
-    ElementId, FocusHandle, Hsla, Pixels, Point, Role, SharedString, Window,
+    ElementId, FocusHandle, Hsla, Pixels, Point, Role, ScrollHandle, SharedString, Window,
 };
 
 use crate::components::{
@@ -19,7 +19,7 @@ use crate::components::{
 };
 use crate::glass::GlassJoin;
 use crate::icons::Icon;
-use crate::lens::{lines, Lens, Line};
+use crate::lens::{lines, Lens, Line, RIM};
 use crate::motion::{appear, follow, hover_fill, touched};
 use crate::overlay::label_above;
 use crate::tokens::{Motion, Radius, Space, TextRole, Theme};
@@ -35,16 +35,34 @@ const INSET: f32 = (CIRCLE - COVER) / 2.;
 const EDGE: f32 = 6.;
 const RETURN_ROW: f32 = COVER + (INSET - EDGE) * 2.;
 const STAY_ROW: f32 = 36.;
-const MENU_HEIGHT: f32 = EDGE * 2. + RETURN_ROW + 2. + STAY_ROW;
+/// Under each row that leads back.
+const BETWEEN: f32 = 2.;
 const MENU_RADIUS: f32 = 26.;
 /// Where the rows' words begin, past the cover.
 const WORDS: f32 = INSET + COVER + 12.;
+const EVERY: f32 = RETURN_ROW + BETWEEN;
+/// How many rows the menu shows at once, at most. Half a row says that there are more.
+const MOST_ROWS: f32 = 5.5;
+/// What stays free over the menu and under its player.
+const AIR: f32 = 120.;
+
+/// How tall the menu is with this many rows on show.
+fn menu_height(rows: f32) -> f32 {
+    EDGE * 2. + EVERY * rows + STAY_ROW
+}
+
+/// How many of the ways back are on show at once, where the menu may be `room` tall.
+fn rows_shown(ways: usize, room: f32) -> f32 {
+    let fit = ((room - menu_height(0.)) / EVERY).floor() - 0.5;
+    let most = fit.clamp(1.5, MOST_ROWS);
+    match ways as f32 <= most + 0.5 {
+        true => ways as f32,
+        false => most,
+    }
+}
+
 /// How far it and its neighbour reach for each other while they are one.
 const MELT: f32 = 58.;
-/// How much of its size the neck takes from it.
-const PINCH: f32 = 0.2;
-/// The drop that the circle gathers into before it opens.
-const DROP: f32 = 34.;
 /// How far the menu runs ahead of its size on the way, and past its place before it settles.
 const LEAD: f32 = 165.;
 /// How much larger what the glass holds is meanwhile.
@@ -62,6 +80,8 @@ struct Room {
     from: Point<f32>,
     clear: f32,
     widest: f32,
+    /// How tall the menu is.
+    tall: f32,
 }
 
 /// Where the glass is, from the bottom left corner of the circle's place, upwards.
@@ -81,14 +101,14 @@ struct Shape {
 /// the circle.
 ///
 /// The two are one liquid only on the way. Lying inside its neighbour a drop that melts would swell
-/// the edge, and at rest the two are apart.
+/// the edge, and at rest the two are apart. While they are one it is never thinner than its neighbour:
+/// macOS bends what lies beneath joined glass by its thinnest part, so a drop that drew itself in made
+/// everything seen through the player jump for a frame.
 fn shape(shown: f32, open: f32, settled: f32, room: Room, swell: f32) -> Shape {
     // Opening it rises ahead of its size and settles back once; closing it first gives way upwards.
     let lead = LEAD * (open - settled).abs();
     let shown = shown.max(0.);
     if open <= 0. {
-        // The neck takes glass from the circle, which fills out again once it has let go.
-        let drawn = stage(shown, 0.25, 0.8) * (1. - stage(shown, 0.86, 1.));
         // While they still overlap, only as much as fills the notch between two round ends. More
         // would stand up from the edge as a hump.
         let half = CIRCLE / 2.;
@@ -96,7 +116,7 @@ fn shape(shown: f32, open: f32, settled: f32, room: Room, swell: f32) -> Shape {
         let notch = half - (half * half - apart * apart).sqrt();
         let melt = (notch * 3.2).min(MELT);
         // Falling back into place it is pressed a little flat.
-        let side = CIRCLE * swell * (1. + open * 2.) * (1. - PINCH * drawn);
+        let side = CIRCLE * swell * (1. + open * 2.);
         let inset = (CIRCLE - side) / 2.;
         return Shape {
             left: room.from.x * (1. - shown) + inset,
@@ -107,24 +127,33 @@ fn shape(shown: f32, open: f32, settled: f32, room: Room, swell: f32) -> Shape {
             melt: melt * (1. - stage(shown, 0.84, 1.)),
         };
     }
-    // The circle gathers into a drop, which grows both ways about its middle while that travels.
-    let circle = (CIRCLE * swell - DROP) * (1. - stage(open, 0., 0.1));
-    let width = DROP + (room.widest - DROP) * open + circle;
+    // The circle grows both ways about its middle while that travels. It never draws itself in first:
+    // see `shape`.
+    let swollen = CIRCLE * (swell - 1.).max(0.) * (1. - stage(open, 0., 0.1));
+    let width = CIRCLE + (room.widest - CIRCLE) * open + swollen;
     // It fills upwards first, so it is round for most of the way.
     let tall = open.min(1.).powf(0.7) + (open - 1.).max(0.);
-    let height = (DROP + (MENU_HEIGHT - DROP) * tall) * larger(open, settled) + circle;
+    let filled = CIRCLE + (room.tall - CIRCLE) * tall;
+    let height = filled * larger(open, settled) + swollen;
     let across = CIRCLE / 2. + (room.widest - CIRCLE) / 2. * open;
-    let up = CIRCLE / 2. + (room.clear + (MENU_HEIGHT - CIRCLE) / 2.) * open + lead;
+    let up = CIRCLE / 2. + (room.clear + (room.tall - CIRCLE) / 2.) * open + lead;
+    // Its foot leaves on a path of its own, however tall the menu is. Growing about its middle alone
+    // a tall one would lie over its neighbour until it was nearly whole, and the neck would have to
+    // be cut. This way it thins and lets go by itself.
+    let (top, foot) = (up + height / 2., up - height / 2.);
+    let rests = room.clear + lead - filled * (larger(open, settled) - 1.) / 2.;
+    let foot = (foot + (rests - foot) * stage(open, 0., 0.75)).min(top - CIRCLE);
+    let height = top - foot;
     let round = width.min(height) / 2.;
     Shape {
         left: across - width / 2.,
-        bottom: up - height / 2.,
+        bottom: foot,
         width,
         height,
         // Only as it lands does it square off.
         radius: round + (MENU_RADIUS - round) * stage(open, 0.78, 1.),
         // It reaches back for its neighbour, is drawn up out of it, and lets go on the way.
-        melt: MELT * stage(open, 0., 0.1) * (1. - stage(open, 0.38, 0.68)),
+        melt: MELT * stage(open, 0., 0.1) * (1. - stage(open, 0.3, 0.6)),
     }
 }
 
@@ -207,14 +236,24 @@ fn glint(at: f32, radius: f32, light: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-/// A circle with a cover in it that opens into two choices: return to what it shows, or stay.
+/// Something to go back to: what it is called, where in it the listener was, and its cover.
+#[derive(Clone)]
+pub struct WayTo {
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub art: Artwork,
+}
+
+/// A press on one of the ways back, by its place.
+type OnReturn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// A circle with a cover in it that opens into the ways back, the one it shows first, and a last
+/// row that clears them.
 /// It is laid at the bottom left corner of its place, and never closes itself.
 #[derive(IntoElement)]
 pub struct ReturnMenu {
     id: ElementId,
-    title: SharedString,
-    detail: SharedString,
-    art: Artwork,
+    ways: Vec<WayTo>,
     shown: f32,
     open: f32,
     settled: f32,
@@ -224,8 +263,8 @@ pub struct ReturnMenu {
     widest: Pixels,
     join: GlassJoin,
     on_open: OnOpen,
-    on_return: OnClick,
-    on_stay: OnClick,
+    on_return: OnReturn,
+    on_clear: OnClick,
 }
 
 impl ReturnMenu {
@@ -236,18 +275,14 @@ impl ReturnMenu {
 
     pub fn new(
         id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        detail: impl Into<SharedString>,
-        art: Artwork,
+        ways: Vec<WayTo>,
         on_open: impl Fn(bool, &mut Window, &mut App) + 'static,
-        on_return: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        on_stay: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        on_return: impl Fn(usize, &mut Window, &mut App) + 'static,
+        on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             id: id.into(),
-            title: title.into(),
-            detail: detail.into(),
-            art,
+            ways,
             shown: 1.,
             open: 0.,
             settled: 0.,
@@ -258,7 +293,7 @@ impl ReturnMenu {
             join: GlassJoin::default(),
             on_open: Rc::new(on_open),
             on_return: Rc::new(on_return),
-            on_stay: Rc::new(on_stay),
+            on_clear: Rc::new(on_clear),
         }
     }
 
@@ -307,7 +342,8 @@ fn hand_over(
     id: &ElementId,
     opened: bool,
     circle: &FocusHandle,
-    rows: [&FocusHandle; 2],
+    rows: &[FocusHandle],
+    scrolled: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -316,6 +352,7 @@ fn hand_over(
         return;
     }
     if opened {
+        scrolled.set_offset(point(px(0.), px(0.)));
         rows[0].focus(window, cx);
     } else if rows.iter().any(|row| row.is_focused(window)) {
         circle.focus(window, cx);
@@ -327,12 +364,25 @@ impl RenderOnce for ReturnMenu {
         let theme = cx.global::<Theme>().clone();
         let id = self.id.clone();
         let part = |name: &'static str| ElementId::from((id.clone(), name));
-        let (stay, back) = (part("stay"), part("return"));
+        let ways = self.ways.len();
         let (circle_focus, circle_ring) = focus_state(&self.id, window, cx);
-        let (back_focus, back_ring) = focus_state(&back, window, cx);
-        let (stay_focus, stay_ring) = focus_state(&stay, window, cx);
-        let rows = [&back_focus, &stay_focus];
-        hand_over(&self.id, self.opened, &circle_focus, rows, window, cx);
+        // The ways back, and then what clears them.
+        let ids: Vec<ElementId> = (0..=ways)
+            .map(|place| ElementId::from((part("row"), SharedString::from(place.to_string()))))
+            .collect();
+        let (focuses, rings): (Vec<_>, Vec<_>) =
+            ids.iter().map(|id| focus_state(id, window, cx)).unzip();
+        let scroll = window.use_keyed_state(part("scrolls"), cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        hand_over(
+            &self.id,
+            self.opened,
+            &circle_focus,
+            &focuses,
+            &scroll,
+            window,
+            cx,
+        );
 
         let (touch, watch) = touched(&self.id, window, cx);
         let up = |on: bool| if on { 1. } else { 0. };
@@ -360,10 +410,16 @@ impl RenderOnce for ReturnMenu {
         // A press fills it with light, as iOS's glass does.
         let press = touch.press * resting;
         let swell = 1. + 0.05 * touch.hover * resting + 0.07 * press;
+        let clear = f32::from(self.clear);
+        let high = f32::from(window.viewport_size().height);
+        let rows = rows_shown(ways, high - clear - AIR);
+        let view = EVERY * rows;
+        let scrolled = -f32::from(scroll.offset().y);
         let room = Room {
             from: self.from.map(f32::from),
-            clear: f32::from(self.clear),
+            clear,
             widest: f32::from(self.widest),
+            tall: menu_height(rows),
         };
         let at = shape(shown, open, settled, room, swell);
         let radius = px(at.radius);
@@ -379,17 +435,30 @@ impl RenderOnce for ReturnMenu {
             scale: larger(open, settled),
             blur: 3.5 * (1. - stage(ready, 0.5, 0.92)),
             alpha: stage(ready, 0.42, 0.85),
+            rim: RIM,
         };
         // Where something of the menu is, from the glass's middle, given its place in the menu.
-        let of_menu = |x: f32, y: f32| point(x - f32::from(self.widest) / 2., y - MENU_HEIGHT / 2.);
+        let of_menu = |x: f32, y: f32| point(x - f32::from(self.widest) / 2., y - room.tall / 2.);
         let still = open == 1. && settled == 1.;
+        // A press counts once its words can be read. Before that, and for the second press of a
+        // quick pair on the circle, what lies under the pointer is not what was meant.
+        let reads = ready >= 0.9;
+        let meant = move |event: &ClickEvent| reads && event.click_count() < 2;
 
-        let label: SharedString = match self.detail.is_empty() {
-            true => self.title.clone(),
-            false => format!("{}. {}", self.title, self.detail).into(),
+        let label = |way: &WayTo| -> SharedString {
+            match way.detail.is_empty() {
+                true => format!("Back to {}", way.title).into(),
+                false => format!("Back to {}. {}", way.title, way.detail).into(),
+            }
         };
+        let named: SharedString = match self.ways.first() {
+            Some(way) => format!("Back to {}", way.title).into(),
+            None => "Back".into(),
+        };
+        let first = self.ways.first().map(|way| way.art.clone());
+        let first = first.unwrap_or(Artwork::Empty);
         let line = |role: TextRole, words: SharedString| text(role, &theme).truncate().child(words);
-        const STAY: &str = "Stay with this queue";
+        const CLEAR: &str = "Clear";
         let row_radius = px(MENU_RADIUS - EDGE);
         let row = |id: ElementId, label: SharedString, focus: &FocusHandle| {
             div()
@@ -407,19 +476,22 @@ impl RenderOnce for ReturnMenu {
         };
         let opened = self.opened;
         let lit = |id: &ElementId| hover_fill(id, row_radius, theme.colors.fill_hover);
-        let (back_lit, stay_lit) = (lit(&back), lit(&stay));
         let (close_out, close_key) = (self.on_open.clone(), self.on_open.clone());
-        let step = [back_focus.clone(), stay_focus.clone()];
-        let (on_return, on_stay, on_open) = (self.on_return, self.on_stay, self.on_open);
+        let steps = focuses.clone();
+        let (on_return, on_clear, on_open) = (self.on_return, self.on_clear, self.on_open);
 
         // The rows are there from the first frame, or the keyboard would have nothing to land on.
         // Until the glass is still, their words are drawn by it.
-        let down = (at.height - MENU_HEIGHT) / 2.;
+        let down = (at.height - room.tall) / 2.;
+        // Where the row at this place begins, down the menu, and the one under them all.
+        let row_top = |place: usize| EDGE + EVERY * place as f32 - scrolled;
+        let clear_top = EDGE + view;
+        let steps_to = scroll.clone();
         let menu = (opened || open > 0.).then(|| {
             div()
                 .id(part("menu"))
                 .role(Role::Menu)
-                .aria_label(self.title.clone())
+                .aria_label("Keep listening")
                 .absolute()
                 .top_0()
                 .left_0()
@@ -433,8 +505,22 @@ impl RenderOnce for ReturnMenu {
                             match event.keystroke.key.as_str() {
                                 "escape" => close_key(false, window, cx),
                                 "up" | "down" => {
-                                    let next = usize::from(step[0].is_focused(window));
-                                    step[next].focus(window, cx);
+                                    let count = steps.len();
+                                    let on = steps.iter().position(|row| row.is_focused(window));
+                                    let by = if event.keystroke.key == "up" {
+                                        count - 1
+                                    } else {
+                                        1
+                                    };
+                                    let next = on.map_or(0, |on| (on + by) % count);
+                                    steps[next].focus(window, cx);
+                                    if next < ways {
+                                        let top = EVERY * next as f32;
+                                        let now = -f32::from(steps_to.offset().y);
+                                        let to = now.min(top).max(top + EVERY - view);
+                                        steps_to.set_offset(point(px(0.), px(-to)));
+                                        window.refresh();
+                                    }
                                 }
                                 _ => return,
                             }
@@ -442,42 +528,86 @@ impl RenderOnce for ReturnMenu {
                         })
                 })
                 .child(
-                    row(back, label.clone(), &back_focus)
-                        .debug_selector(|| "way-back-return".into())
+                    div()
+                        .id(part("rows"))
+                        .absolute()
                         .top(px(down + EDGE))
-                        .h(px(RETURN_ROW))
-                        .pl(px(WORDS - EDGE))
-                        .pr(Space::M)
-                        .child(back_lit)
-                        .when(opened, |row| {
-                            row.on_click(move |event, window, cx| on_return(event, window, cx))
-                        })
-                        .when(still, |row| {
-                            row.child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(line(TextRole::Body, self.title.clone()))
-                                    .when(!self.detail.is_empty(), |words| {
-                                        words.child(line(TextRole::Secondary, self.detail.clone()))
-                                    }),
-                            )
-                        })
-                        .when(back_ring, |row| row.child(focus_ring(&theme, row_radius))),
+                        .left_0()
+                        .w_full()
+                        .h(px(view))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(EVERY * ways as f32))
+                                .children(self.ways.iter().enumerate().map(|(place, way)| {
+                                    let on_return = on_return.clone();
+                                    row(ids[place].clone(), label(way), &focuses[place])
+                                        .debug_selector(move || format!("way-back-return-{place}"))
+                                        .top(px(EVERY * place as f32))
+                                        .h(px(RETURN_ROW))
+                                        .pl(px(WORDS - EDGE))
+                                        .pr(Space::M)
+                                        .child(lit(&ids[place]))
+                                        .when(opened, |row| {
+                                            row.on_click(move |event, window, cx| {
+                                                if meant(event) {
+                                                    on_return(place, window, cx)
+                                                }
+                                            })
+                                        })
+                                        .when(still, |row| {
+                                            let side = px(COVER);
+                                            row.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(INSET - EDGE))
+                                                    .top(px((RETURN_ROW - COVER) / 2.))
+                                                    .child(picture(
+                                                        way.art.clone(),
+                                                        (side, side),
+                                                        Radius::ARTWORK,
+                                                        &theme,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(line(TextRole::Body, way.title.clone()))
+                                                    .when(!way.detail.is_empty(), |words| {
+                                                        words.child(line(
+                                                            TextRole::Secondary,
+                                                            way.detail.clone(),
+                                                        ))
+                                                    }),
+                                            )
+                                        })
+                                        .when(rings[place], |row| {
+                                            row.child(focus_ring(&theme, row_radius))
+                                        })
+                                })),
+                        ),
                 )
                 .child(
-                    row(stay, STAY.into(), &stay_focus)
-                        .debug_selector(|| "way-back-stay".into())
-                        .top(px(down + EDGE + RETURN_ROW + 2.))
+                    row(ids[ways].clone(), CLEAR.into(), &focuses[ways])
+                        .debug_selector(|| "way-back-clear".into())
+                        .top(px(down + clear_top))
                         .h(px(STAY_ROW))
-                        .child(stay_lit)
+                        .child(lit(&ids[ways]))
                         .when(opened, |row| {
-                            row.on_click(move |event, window, cx| on_stay(event, window, cx))
+                            row.on_click(move |event, window, cx| {
+                                if meant(event) {
+                                    on_clear(event, window, cx)
+                                }
+                            })
                         })
                         .pl(px(WORDS - EDGE))
-                        .when(still, |row| row.child(line(TextRole::Body, STAY.into())))
-                        .when(stay_ring, |row| row.child(focus_ring(&theme, row_radius))),
+                        .when(still, |row| row.child(line(TextRole::Body, CLEAR.into())))
+                        .when(rings[ways], |row| row.child(focus_ring(&theme, row_radius))),
                 )
         });
 
@@ -502,39 +632,73 @@ impl RenderOnce for ReturnMenu {
                 room: px(widest - WORDS - right),
             };
             let high = |role: TextRole| f32::from(theme.text(role).line_height);
+            let title = high(TextRole::Body);
+            let below = clear_top + (STAY_ROW - title) / 2.;
+            let clears = (!still)
+                .then(|| lines(lens, vec![line(TextRole::Body, CLEAR.into(), below, EDGE)]));
+            let on_show = |place: usize| {
+                let top = row_top(place) - EDGE;
+                top > -EVERY && top < view
+            };
+            let moving = (0..ways).filter(|place| !still && on_show(*place));
             let words = (!still).then(|| {
-                let (title, detail) = (high(TextRole::Body), high(TextRole::Secondary));
-                let detailed = !self.detail.is_empty();
-                let both = title + if detailed { detail } else { 0. };
-                let top = EDGE + (RETURN_ROW - both) / 2.;
-                let below = EDGE + RETURN_ROW + 2. + (STAY_ROW - title) / 2.;
-                let mut held = vec![
-                    line(TextRole::Body, self.title.clone(), top, EDGE + 12.),
-                    line(TextRole::Body, STAY.into(), below, EDGE),
-                ];
-                if detailed {
-                    let detail = self.detail.clone();
-                    held.push(line(TextRole::Secondary, detail, top + title, EDGE + 12.));
+                let detail = high(TextRole::Secondary);
+                let mut held = Vec::new();
+                for place in moving.clone() {
+                    let way = &self.ways[place];
+                    let detailed = !way.detail.is_empty();
+                    let both = title + if detailed { detail } else { 0. };
+                    let top = row_top(place) + (RETURN_ROW - both) / 2.;
+                    held.push(line(TextRole::Body, way.title.clone(), top, EDGE + 12.));
+                    if detailed {
+                        let words = way.detail.clone();
+                        held.push(line(TextRole::Secondary, words, top + title, EDGE + 12.));
+                    }
                 }
                 lines(lens, held)
             });
             let middle = INSET + COVER / 2.;
-            let (cover, side) = square(middle, middle, COVER);
-            let below = EDGE + RETURN_ROW + 2. + STAY_ROW / 2.;
-            let (cross, small) = square(middle, below, 14.);
-            let corner = Radius::ARTWORK * (side / px(COVER));
+            let covers = moving.clone().map(|place| {
+                let way = &self.ways[place];
+                let (cover, side) = square(middle, middle + row_top(place) - EDGE, COVER);
+                let corner = Radius::ARTWORK * (side / px(COVER));
+                cover.child(picture(way.art.clone(), (side, side), corner, &theme))
+            });
+            let (cross, small) = square(middle, clear_top + STAY_ROW / 2., 14.);
+            // What is on its way to the rows ends where they will.
+            let edge = |down: f32| at.height / 2. + (down - room.tall / 2.) * lens.scale;
+            let (from, to) = (edge(EDGE).max(0.), edge(clear_top).min(at.height));
+            let rows = (!still && to > from).then(|| {
+                div()
+                    .absolute()
+                    .top(px(from))
+                    .left_0()
+                    .w_full()
+                    .h(px(to - from))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-from))
+                            .left_0()
+                            .w_full()
+                            .h(px(at.height))
+                            .children(covers)
+                            .children(words),
+                    )
+            });
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(cover.child(picture(self.art.clone(), (side, side), corner, &theme)))
+                .children(rows)
                 .child(cross.child(draw_glyph(
                     Glyph::Icon(Icon::Close),
                     small,
                     theme.colors.text_secondary,
                 )))
-                .children(words)
+                .children(clears)
         });
 
         let closed = !opened && shown > 0.5;
@@ -561,7 +725,7 @@ impl RenderOnce for ReturnMenu {
                         .left(middle(at.width))
                         .size(cover)
                         .opacity(circled)
-                        .child(picture(self.art, (cover, cover), cover / 2., &theme))
+                        .child(picture(first, (cover, cover), cover / 2., &theme))
                         .child(
                             div()
                                 .absolute()
@@ -595,17 +759,17 @@ impl RenderOnce for ReturnMenu {
             })
             .when(closed, |glass| {
                 // Beside the pointer, as a tooltip is, it would lie over the neighbour's buttons.
-                let named = touch.hover * stage(resting, 0.9, 1.);
-                let above = (named > 0.)
-                    .then(|| label_above(self.title, ReturnMenu::GAP, self.widest, window, cx));
+                let labelled = touch.hover * stage(resting, 0.9, 1.);
+                let above = (labelled > 0.)
+                    .then(|| label_above(named.clone(), ReturnMenu::GAP, self.widest, window, cx));
                 glass
-                    .children(above.map(|above| above.opacity(named)))
+                    .children(above.map(|above| above.opacity(labelled)))
                     .child(
                         div()
                             .id(self.id)
                             .debug_selector(|| "way-back".into())
                             .role(Role::Button)
-                            .aria_label(label)
+                            .aria_label(named)
                             .aria_expanded(false)
                             .absolute()
                             .top_0()
@@ -644,6 +808,7 @@ mod tests {
         from: Point { x: 72., y: 0. },
         clear: 72.,
         widest: 300.,
+        tall: 102.,
     };
 
     /// How it looks every sixtieth of a second, opening or closing, pressed between two frames.
@@ -667,6 +832,25 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn the_menu_is_as_tall_as_its_rows() {
+        assert_eq!(menu_height(1.), ROOM.tall);
+        assert_eq!(menu_height(3.) - menu_height(2.), EVERY);
+    }
+
+    #[test]
+    fn a_long_list_shows_that_there_is_more_and_fits_the_window() {
+        assert_eq!(
+            [1, 4, 6, 7, 12].map(|ways| rows_shown(ways, 900.)),
+            [1., 4., 6., 5.5, 5.5]
+        );
+        for room in [140., 260., 330., 500.] {
+            let rows = rows_shown(12, room);
+            assert_eq!(rows.fract(), 0.5);
+            assert!(menu_height(rows) <= room.max(menu_height(1.5)), "{room}");
+        }
+    }
+
     fn middle(at: Shape) -> (f32, f32) {
         (at.left + at.width / 2., at.bottom + at.height / 2.)
     }
@@ -679,7 +863,7 @@ mod tests {
         assert_eq!(circle.radius, CIRCLE / 2.);
         let menu = shape(1., 1., 1., ROOM, 1.);
         assert_eq!((menu.left, menu.bottom), (0., ROOM.clear));
-        assert_eq!((menu.width, menu.height), (ROOM.widest, MENU_HEIGHT));
+        assert_eq!((menu.width, menu.height), (ROOM.widest, ROOM.tall));
     }
 
     /// Between it and a neighbour whose left end is as round as it is.
@@ -732,6 +916,49 @@ mod tests {
             assert!(joined.iter().filter(|joined| **joined).count() >= 4);
             let changes = joined.windows(2).filter(|at| at[0] != at[1]).count();
             assert_eq!(changes, 2, "{joined:?}");
+        }
+    }
+
+    /// A tall menu used to lie over the player until it was nearly whole. macOS softens a glass in one
+    /// step past some 240 points, and as the two were one the player changed with it.
+    #[test]
+    fn it_lets_go_of_its_neighbour_while_it_is_small() {
+        for rows in [1., 2., 4., MOST_ROWS] {
+            let tall = menu_height(rows);
+            let room = Room { tall, ..ROOM };
+            for opens in [true, false] {
+                let mut joined = Vec::new();
+                for (open, settled, _) in film(opens) {
+                    let at = shape(1., open, settled, room, 1.);
+                    let one = gap(at) < at.melt / 2.;
+                    assert!(!one || at.height < 215., "{tall}: {at:?}");
+                    joined.push(one);
+                }
+                let changes = joined.windows(2).filter(|at| at[0] != at[1]).count();
+                assert_eq!(changes, 2, "{tall}: {joined:?}");
+            }
+        }
+    }
+
+    /// macOS bends what lies beneath joined glass by its thinnest part.
+    #[test]
+    fn it_is_never_thinner_than_its_neighbour_while_they_are_one() {
+        let thin = |at: Shape| at.width.min(at.height) < CIRCLE - 0.01;
+        for rows in [1., 2., 4., MOST_ROWS] {
+            let room = Room {
+                tall: menu_height(rows),
+                ..ROOM
+            };
+            for opens in [true, false] {
+                for (open, settled, _) in film(opens).into_iter().filter(|at| at.0 > 0.) {
+                    let at = shape(1., open, settled, room, 1.);
+                    assert!(!(gap(at) < at.melt / 2. && thin(at)), "{open}: {at:?}");
+                }
+            }
+        }
+        for step in 0..=100 {
+            let at = shape(step as f32 / 100., 0., 0., ROOM, 1.);
+            assert!(!thin(at), "{step}: {at:?}");
         }
     }
 

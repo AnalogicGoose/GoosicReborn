@@ -39,6 +39,25 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
     theme
 }
 
+/// Has the system draw its own parts of the windows as the listener chose: the window buttons, and
+/// the panels it opens. Without this a light window has the buttons of a dark one while the system is
+/// dark. It follows the system again when that is what was chosen.
+pub fn dress_windows(settings: Option<&SettingsSnapshot>, cx: &App) {
+    let held = std::env::var("GOOSIC_KIT_DARK").ok();
+    let chosen = settings.map_or("system", |settings| settings.theme.as_str());
+    cx.set_window_appearance(forced(held.as_deref(), chosen));
+}
+
+/// The appearance that is not the system's to decide.
+fn forced(held: Option<&str>, chosen: &str) -> Option<WindowAppearance> {
+    let (if_dark, if_light) = (is_dark(held, chosen, true), is_dark(held, chosen, false));
+    (if_dark == if_light).then_some(if if_dark {
+        WindowAppearance::Dark
+    } else {
+        WindowAppearance::Light
+    })
+}
+
 fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
     match (held, chosen) {
         (Some(held), _) => held == "1",
@@ -112,6 +131,14 @@ mod tests {
         assert_eq!(parse_tint("-1"), Some(0.));
         assert_eq!(parse_tint("NaN"), None);
         assert_eq!(parse_tint("junk"), None);
+    }
+
+    #[test]
+    fn a_chosen_theme_is_the_windows_too_and_the_system_has_the_rest() {
+        assert_eq!(forced(None, "light"), Some(WindowAppearance::Light));
+        assert_eq!(forced(None, "dark"), Some(WindowAppearance::Dark));
+        assert_eq!(forced(None, "system"), None);
+        assert_eq!(forced(Some("0"), "dark"), Some(WindowAppearance::Light));
     }
 
     #[gpui::test]

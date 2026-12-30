@@ -21,11 +21,14 @@ use serde_json::{json, Value};
 use crate::artwork;
 use crate::bridge::is_valid_video_id;
 use crate::catalog::Track;
-use crate::queue_engine::{Command, QueueTrack};
+use crate::queue_engine::{Command, QueueTrack, QUEUES_KEPT};
 
 /// The most a saved queue keeps. A queue grown by radio can run long, and restoring hundreds of
 /// rows at launch would cost more than it gives back.
 pub const SAVED_QUEUE_LIMIT: usize = 500;
+
+/// The most each queue the listener left keeps. There may be a dozen of them in the file.
+pub const LEFT_QUEUE_LIMIT: usize = 200;
 
 /// The format's version. A file with another version is ignored, never guessed at.
 pub const FORMAT_VERSION: u64 = 1;
@@ -45,6 +48,61 @@ pub struct SavedQueue {
     pub source_key: Option<String>,
     /// A deliberate Clear Up Next suppresses recommendation refills across restarts.
     pub cleared_on_purpose: bool,
+    /// The queues others replaced, the last one first.
+    pub left: Vec<LeftQueue>,
+}
+
+/// A queue that another replaced, for the listener to return to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftQueue {
+    pub tracks: Vec<Track>,
+    pub index: usize,
+    pub source_title: Option<String>,
+    pub source_key: Option<String>,
+    pub shuffle: bool,
+    pub cleared_on_purpose: bool,
+    /// How far into its song it was left, in milliseconds.
+    pub position: Option<u64>,
+}
+
+impl LeftQueue {
+    /// Keeps at most [`LEFT_QUEUE_LIMIT`] rows, around the song it was left on.
+    fn kept(mut self) -> Option<LeftQueue> {
+        (self.tracks, self.index) = window(self.tracks, self.index, LEFT_QUEUE_LIMIT)?;
+        Some(self)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "sourceTitle": self.source_title,
+            "sourceKey": self.source_key,
+            "shuffle": self.shuffle,
+            "clearedOnPurpose": self.cleared_on_purpose,
+            "position": self.position,
+            "tracks": self.tracks.iter().map(track_to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<LeftQueue> {
+        let (tracks, index) = rows(value)?;
+        let is = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        LeftQueue {
+            tracks,
+            index,
+            source_title: optional_text(value, "sourceTitle")?,
+            source_key: optional_text(value, "sourceKey")?,
+            shuffle: is("shuffle"),
+            cleared_on_purpose: is("clearedOnPurpose"),
+            position: value.get("position").and_then(Value::as_u64),
+        }
+        .kept()
+    }
+
+    /// Its songs as the engine needs them.
+    pub fn queue_tracks(&self) -> Vec<QueueTrack> {
+        queue_tracks(&self.tracks)
+    }
 }
 
 impl SavedQueue {
@@ -58,7 +116,7 @@ impl SavedQueue {
         source_title: Option<&str>,
         source_key: Option<&str>,
     ) -> Option<SavedQueue> {
-        let (tracks, index) = window(tracks.to_vec(), index)?;
+        let (tracks, index) = window(tracks.to_vec(), index, SAVED_QUEUE_LIMIT)?;
         Some(SavedQueue {
             account_id: account_id.map(str::to_owned),
             tracks,
@@ -66,7 +124,15 @@ impl SavedQueue {
             source_title: source_title.map(str::to_owned),
             source_key: source_key.map(str::to_owned),
             cleared_on_purpose: false,
+            left: Vec::new(),
         })
+    }
+
+    /// The same with the queues the listener left, as many as are kept.
+    pub fn with_left(mut self, left: impl IntoIterator<Item = LeftQueue>) -> SavedQueue {
+        let left = left.into_iter().filter_map(LeftQueue::kept);
+        self.left = left.take(QUEUES_KEPT).collect();
+        self
     }
 
     pub fn to_json(&self) -> String {
@@ -84,6 +150,10 @@ impl SavedQueue {
         if self.cleared_on_purpose {
             value["clearedOnPurpose"] = json!(true);
         }
+        // Another, for the same reason.
+        if !self.left.is_empty() {
+            value["left"] = self.left.iter().map(LeftQueue::to_json).collect();
+        }
         value.to_string()
     }
 
@@ -98,23 +168,11 @@ impl SavedQueue {
         let account_id = optional_text(&value, "accountId")?;
         let source_title = optional_text(&value, "sourceTitle")?;
         let source_key = optional_text(&value, "sourceKey")?;
-        let saved_index = value
-            .get("index")
-            .and_then(Value::as_u64)
-            .map_or(0, |index| usize::try_from(index).unwrap_or(usize::MAX));
-        let mut index = None;
-        let mut tracks = Vec::new();
-        for (row, track) in value.get("tracks")?.as_array()?.iter().enumerate() {
-            let Some(track) = track_from_json(track) else {
-                continue;
-            };
-            if index.is_none() && row >= saved_index {
-                index = Some(tracks.len());
-            }
-            tracks.push(track);
-        }
-        let index = index.unwrap_or(tracks.len().saturating_sub(1));
-        let (tracks, index) = window(tracks, index)?;
+        let (tracks, index) = rows(&value)?;
+        let (tracks, index) = window(tracks, index, SAVED_QUEUE_LIMIT)?;
+        // One of these that is damaged costs only itself.
+        let left = value.get("left").and_then(Value::as_array);
+        let left = left.into_iter().flatten().filter_map(LeftQueue::from_json);
         Some(SavedQueue {
             account_id,
             tracks,
@@ -125,6 +183,7 @@ impl SavedQueue {
                 .get("clearedOnPurpose")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            left: left.take(QUEUES_KEPT).collect(),
         })
     }
 
@@ -135,11 +194,7 @@ impl SavedQueue {
             return None;
         }
         Some(Command::Restore {
-            tracks: self
-                .tracks
-                .iter()
-                .map(|track| QueueTrack::new(track.video_id.clone(), track.title.clone()))
-                .collect(),
+            tracks: queue_tracks(&self.tracks),
             current: self.index,
             source_title: self.source_title.clone(),
             source_key: self.source_key.clone(),
@@ -148,15 +203,41 @@ impl SavedQueue {
     }
 }
 
-/// At most [`SAVED_QUEUE_LIMIT`] rows around `index`: a quarter of the limit before it and the
+fn queue_tracks(tracks: &[Track]) -> Vec<QueueTrack> {
+    let track = |track: &Track| QueueTrack::new(track.video_id.clone(), track.title.clone());
+    tracks.iter().map(track).collect()
+}
+
+/// The rows of a saved queue that pass the rules, and the listener's place among them.
+fn rows(value: &Value) -> Option<(Vec<Track>, usize)> {
+    let saved_index = value
+        .get("index")
+        .and_then(Value::as_u64)
+        .map_or(0, |index| usize::try_from(index).unwrap_or(usize::MAX));
+    let mut index = None;
+    let mut tracks = Vec::new();
+    for (row, track) in value.get("tracks")?.as_array()?.iter().enumerate() {
+        let Some(track) = track_from_json(track) else {
+            continue;
+        };
+        if index.is_none() && row >= saved_index {
+            index = Some(tracks.len());
+        }
+        tracks.push(track);
+    }
+    let index = index.unwrap_or(tracks.len().saturating_sub(1));
+    Some((tracks, index))
+}
+
+/// At most `limit` rows around `index`: a quarter of the limit before it and the
 /// rest after, shifted when either end runs out. `None` for no rows.
-fn window(mut tracks: Vec<Track>, index: usize) -> Option<(Vec<Track>, usize)> {
+fn window(mut tracks: Vec<Track>, index: usize, limit: usize) -> Option<(Vec<Track>, usize)> {
     if tracks.is_empty() {
         return None;
     }
     let index = index.min(tracks.len() - 1);
-    let end = (index.saturating_sub(SAVED_QUEUE_LIMIT / 4) + SAVED_QUEUE_LIMIT).min(tracks.len());
-    let start = end.saturating_sub(SAVED_QUEUE_LIMIT);
+    let end = (index.saturating_sub(limit / 4) + limit).min(tracks.len());
+    let start = end.saturating_sub(limit);
     tracks.truncate(end);
     tracks.drain(..start);
     Some((tracks, index - start))
@@ -269,6 +350,39 @@ mod tests {
     }
 
     #[test]
+    fn the_queues_left_are_kept_with_the_one_that_plays() {
+        let left = |id: &str, rows: usize| LeftQueue {
+            tracks: vec![track(id); rows],
+            index: rows - 1,
+            source_title: Some(format!("{id} radio")),
+            source_key: None,
+            shuffle: true,
+            cleared_on_purpose: false,
+            position: Some(47_250),
+        };
+        let playing = SavedQueue::around(Some("a"), &tracks(&["a"]), 0, None, None).unwrap();
+        let alone = playing.to_json();
+        assert!(!alone.contains("left"), "the format is as it was");
+        let saved = playing.with_left([left("b", 3), left("c", 900)]);
+        assert_eq!(saved.left[0], left("b", 3));
+        assert_eq!(saved.left[1].tracks.len(), LEFT_QUEUE_LIMIT);
+        assert_eq!(saved.left[1].index, LEFT_QUEUE_LIMIT - 1);
+        assert_eq!(SavedQueue::from_json(&saved.to_json()), Some(saved.clone()));
+        // A damaged one costs neither the others nor the queue.
+        let mut damaged: Value = serde_json::from_str(&saved.to_json()).unwrap();
+        damaged["left"][0]["tracks"] = json!([{"videoId": "no"}]);
+        let read = SavedQueue::from_json(&damaged.to_string()).unwrap();
+        assert_eq!((read.left.len(), &read.left[0]), (1, &saved.left[1]));
+        damaged["left"] = json!("nothing");
+        assert!(SavedQueue::from_json(&damaged.to_string())
+            .unwrap()
+            .left
+            .is_empty());
+        let many = saved.with_left((0..40).map(|_| left("d", 1)));
+        assert_eq!(many.left.len(), QUEUES_KEPT);
+    }
+
+    #[test]
     fn a_damaged_or_foreign_saved_queue_is_ignored_row_by_row_or_whole() {
         assert_eq!(SavedQueue::from_json("not json"), None);
         assert_eq!(
@@ -355,6 +469,7 @@ mod tests {
                 source_title: None,
                 source_key: None,
                 cleared_on_purpose: false,
+                left: Vec::new(),
             }
             .to_json(),
         )

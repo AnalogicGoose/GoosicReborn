@@ -14,10 +14,10 @@ use gpui::{
 use crate::tokens::TextStyle;
 
 /// How deep the glass's edge reaches in, in points, and where in it nothing is left to see.
-const RIM: f32 = 20.;
+pub(crate) const RIM: f32 = 20.;
 const GONE: f32 = 3.;
-/// How far inside the edge something larger than a letter stays.
-const INSIDE: f32 = 6.;
+/// How far inside the edge something larger than a letter stays, as a part of that.
+const INSIDE: f32 = 0.3;
 
 /// Eight places around a circle.
 pub fn ring(radius: f32) -> impl Iterator<Item = (f32, f32)> {
@@ -48,6 +48,8 @@ pub(crate) struct Lens {
     /// How far it is softened, in points, and how much of it is seen.
     pub blur: f32,
     pub alpha: f32,
+    /// How deep its edge reaches in: [`RIM`], or less as it lands with something close to it.
+    pub rim: f32,
 }
 
 /// Where the glass shows something.
@@ -83,9 +85,9 @@ impl Lens {
         let (middle, out) = self.depth(at);
         // Something large is all in the rim as soon as its own edge is, and shrinks whole.
         let (rim, gone) = if half > 0. {
-            (half + INSIDE, half * 0.5)
+            (half + self.rim * INSIDE, half * 0.5)
         } else {
-            (RIM, GONE)
+            (self.rim, GONE)
         };
         if middle >= rim {
             return Seen {
@@ -236,6 +238,7 @@ mod tests {
         scale: 1.1,
         blur: 0.,
         alpha: 1.,
+        rim: RIM,
     };
 
     #[test]

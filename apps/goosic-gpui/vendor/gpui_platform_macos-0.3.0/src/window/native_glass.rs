@@ -35,6 +35,8 @@ struct Views {
     /// Holds everything here, over the GPUI view.
     host: Option<Retained<NSView>>,
     layers: Vec<LayerViews>,
+    /// Where the last scene had its glass.
+    placed: Vec<Place>,
 }
 
 struct LayerViews {
@@ -129,6 +131,23 @@ impl Place {
             == (other.clear, other.sidebar, other.joins);
         moved + if same { 0. } else { 1e6 }
     }
+}
+
+/// Whether `scene` has its glass elsewhere than the scene before it, so that the picture and the
+/// views have to change at the same moment. Left to themselves the views are a frame ahead, and
+/// what a closing menu holds is seen outside its glass.
+pub(super) fn moves(state: &MacWindowState, scene: &Scene) -> bool {
+    let scale = f64::from(state.scale_factor());
+    let places: Vec<_> = scene
+        .glasses
+        .iter()
+        .filter(|glass| glass.native)
+        .map(|glass| Place::new(glass, scale))
+        .collect();
+    let mut views = state.native_glass.0.borrow_mut();
+    let moves = views.placed != places;
+    views.placed = places;
+    moves
 }
 
 /// What a scene asks of the window's glass views.
@@ -269,14 +288,29 @@ unsafe fn show(
 /// a button that appears must not take the player's view, which would leave the player to blink as
 /// a new one is made for it.
 fn nearest(places: &[Place], glasses: &[GlassView]) -> Vec<Option<usize>> {
+    let glasses: Vec<_> = glasses
+        .iter()
+        .map(|glass| (glass.joined.is_some(), glass.shown))
+        .collect();
+    pair(places, &glasses)
+}
+
+/// The same, given whether each view has a drop and where it is shown. Only a view made with a drop
+/// can show one: a glass that joins and was given another's view lost its drop for good, and what
+/// the drop held stood on nothing.
+fn pair(places: &[Place], glasses: &[(bool, Option<Place>)]) -> Vec<Option<usize>> {
     let mut pairs: Vec<(f64, usize, usize)> = places
         .iter()
         .enumerate()
         .flat_map(|(at, place)| {
-            glasses.iter().enumerate().map(move |(glass, view)| {
-                let distance = view.shown.map_or(1e7, |shown| place.distance(&shown));
-                (distance, at, glass)
-            })
+            glasses
+                .iter()
+                .enumerate()
+                .filter(|(_, (joined, _))| *joined == place.joins)
+                .map(move |(glass, (_, shown))| {
+                    let distance = shown.map_or(1e7, |shown| place.distance(&shown));
+                    (distance, at, glass)
+                })
         })
         .collect();
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -436,4 +470,39 @@ extern "C" fn hit_test(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
 
 extern "C" fn is_flipped(_: &AnyObject, _: Sel) -> Bool {
     Bool::YES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(x: f64, joins: bool) -> Place {
+        Place {
+            frame: [x, 700., 600., 56.],
+            radius: 28.,
+            dark: true,
+            clear: false,
+            sidebar: false,
+            joins,
+            drop: None,
+            opacity: 1.,
+        }
+    }
+
+    #[test]
+    fn a_glass_with_a_drop_never_takes_a_view_that_has_none() {
+        // A menu's view is free, hidden or just closed, as the player comes into its layer.
+        for shown in [None, Some(place(0., false))] {
+            assert_eq!(pair(&[place(0., true)], &[(false, shown)]), [None]);
+        }
+        let views = [(false, Some(place(0., false))), (true, None)];
+        assert_eq!(pair(&[place(0., true)], &views), [Some(1)]);
+        assert_eq!(pair(&[place(0., false), place(0., true)], &views), [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn each_glass_keeps_the_view_it_moved_least_from() {
+        let views = [(false, Some(place(0., false))), (false, Some(place(300., false)))];
+        assert_eq!(pair(&[place(304., false), place(2., false)], &views), [Some(1), Some(0)]);
+    }
 }

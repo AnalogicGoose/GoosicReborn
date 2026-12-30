@@ -130,6 +130,8 @@ pub struct Preferences {
     pub photo_background: bool,
     /// How far the photo is dimmed. Nothing until the slider is moved: the photo decides.
     pub photo_dim: Option<f32>,
+    /// How far the photo is blurred, from not at all to the most there is.
+    pub photo_blur: f32,
     /// Frame only personal browsing photos; missing or invalid values preserve the old Fill.
     pub photo_framing: crate::backgrounds::PhotoFraming,
     /// The last packaged version whose What's New dialog the listener has seen.
@@ -165,6 +167,7 @@ impl Default for Preferences {
             mini_large_artwork: default_mini_large_artwork(),
             photo_background: default_photo_background(),
             photo_dim: None,
+            photo_blur: 0.,
             photo_framing: Default::default(),
             last_seen_version: None,
             greeted_christmas: None,
@@ -563,6 +566,7 @@ mod tests {
                 mini_large_artwork: true,
                 photo_background: true,
                 photo_dim: None,
+                photo_blur: 0.,
                 photo_framing: crate::backgrounds::PhotoFraming::Fill,
                 last_seen_version: Some("0.5.0-beta.2".into()),
                 greeted_christmas: Some(2026),

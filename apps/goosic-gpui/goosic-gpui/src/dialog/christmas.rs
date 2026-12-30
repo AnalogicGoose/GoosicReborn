@@ -6,10 +6,11 @@ use goosic_gpui_kit::motion::{appear, arrive, follow};
 use goosic_gpui_kit::themed;
 use gpui::{div, prelude::*, px, FontWeight, Role};
 
-use super::{Button, ButtonStyle, Dialog, Motion};
+use super::{Button, ButtonStyle, Dialog};
 use super::{Context, Space, Theme, Window};
 use crate::christmas::{Layout, Scene};
 use crate::frame;
+use goosic_gpui_kit::Motion;
 
 const TITLE: &str = "Merry Christmas";
 const WISH: &str = "Wherever you’re listening, we hope your day is warm, bright and full of music.";

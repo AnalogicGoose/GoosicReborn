@@ -12,9 +12,9 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{appear, arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, glass_surface, hush_tooltips, icon, set_see_through, song_has_focus,
-    themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size, Slider, Space,
-    Switch, TextRole, Theme,
+    artwork, focus_navigation, glass_surface, hush_tooltips, icon, keep_glass_lit, set_see_through,
+    song_has_focus, themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Origin, Radius,
+    Size, Slider, Space, Switch, TextRole, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
 use goosic_shell_support::immersive;
@@ -348,13 +348,16 @@ impl MiniPlayer {
 
     fn more(&self, glass: Glass, theme: &Theme) -> gpui::Div {
         let more = self.choose.clone();
+        let origin = Origin::default();
         round(
             glass,
             theme,
-            IconButton::new("mini-more", Icon::More, "More").on_click(move |event, window, cx| {
-                let menu = Choice::Menu(Kind::Player, event.position(), false);
-                more(menu, window, cx)
-            }),
+            IconButton::new("mini-more", Icon::More, "More")
+                .origin(&origin)
+                .on_click(move |event, window, cx| {
+                    let menu = Choice::Menu(Kind::Player, origin.spot(event.position()), false);
+                    more(menu, window, cx)
+                }),
         )
     }
 
@@ -653,6 +656,7 @@ impl MiniPlayer {
                 continues: wide(view.height - high).max(60.),
                 words_x: None,
                 controls_y: wide(high),
+                plain: false,
                 strength: 1.,
                 seconds: self.drift,
             };
@@ -1064,6 +1068,8 @@ impl Render for MiniPlayer {
         }
         let clear = backing != Backing::Solid && form == Form::Card;
         set_see_through(window, clear && !system_glass(), cx);
+        // Its menu takes the focus where it has a window of its own.
+        keep_glass_lit(window, self.menus.read(cx).is_open(), cx);
         let glass = if clear && system_glass() {
             (Glass::ClearCircle, Glass::ClearCapsule)
         } else {
@@ -1259,7 +1265,7 @@ impl Render for MiniPlayer {
         let opens_menu = move |event: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
             cx.stop_propagation();
             menu(
-                Choice::Menu(Kind::Player, event.position, false),
+                Choice::Menu(Kind::Player, event.position.into(), false),
                 window,
                 cx,
             );
@@ -1723,9 +1729,10 @@ mod tests {
                 Words::Failed
             );
         }
-        // The same status surface keeps its alignment when the lookup has no action.
+        // The same status surface keeps its alignment when the lookup has no action. A song without
+        // lyrics can be looked for again.
         cx.simulate_resize(gpui::size(px(280.), px(360.)));
-        for words in [Words::Loading, Words::Missing] {
+        for (words, again) in [(Words::Loading, false), (Words::Missing, true)] {
             state.update(cx, |state, cx| {
                 state.lyrics.words = words;
                 cx.notify();
@@ -1733,10 +1740,11 @@ mod tests {
             cx.run_until_parked();
             let viewport = cx.debug_bounds("lyrics-message-viewport").unwrap();
             let icon = cx.debug_bounds("lyrics-message-icon").unwrap();
-            let detail = cx.debug_bounds("lyrics-message-detail").unwrap();
-            assert!(icon.top() >= viewport.top() && detail.bottom() <= viewport.bottom());
-            assert!(((icon.top() + detail.bottom()) / 2. - viewport.center().y).abs() <= px(1.));
-            assert!(cx.debug_bounds("lyrics-message-retry").is_none());
+            let retry = cx.debug_bounds("lyrics-message-retry");
+            assert_eq!(retry.is_some(), again);
+            let last = retry.or(cx.debug_bounds("lyrics-message-detail")).unwrap();
+            assert!(icon.top() >= viewport.top() && last.bottom() <= viewport.bottom());
+            assert!(((icon.top() + last.bottom()) / 2. - viewport.center().y).abs() <= px(1.));
         }
     }
 
