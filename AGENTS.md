@@ -42,16 +42,26 @@ make package-macos   # the download a tester installs; see docs/RELEASING.md
 sh tools/release.sh <x.y.z>  # a release, end to end; see docs/RELEASING.md
 ```
 
-When a change modifies application code, `make test` must pass before you hand work back.
+**Batch-first verification (owner, 2026-12-30).** During development, keep independent agents
+and work moving while CI is queued or running. Do not run or wait for the entire CLI test/build
+suite on each intermediate edit or commit. Use quick, relevant checks (formatting, diff checks,
+targeted regression tests when practical) and record what was not run. Drafts may be handed back
+with verification explicitly pending; this is not a claim that the code passed. Do not knowingly
+carry a failing or unsafe change forward: isolate or correct it. Group compatible changes before
+requesting the final full verification.
+
+Before publishing a beta or stable release, verify the **exact final integrated candidate**:
+`make test` and the GPUI workspace suite where applicable, all selected platform CI jobs, and
+required native acceptance, signing, packaging and release gates. A platform-specific `#if`
+needs a build on that platform. A failed, cancelled or unexecuted required check is not a pass.
+New code changes after verification invalidate the evidence for the affected tree; use only the
+existing exact-tree or version-only reuse rules in [docs/RELEASING.md](docs/RELEASING.md).
+
 Commits that do not change application code do not require application tests or builds; check
-the changed files as appropriate, such as checking links and rendering for documentation.
-CI runs the affected suites for pull
-requests and integration pushes. When selected, the Rust suite runs on all three operating
-systems, the Windows suite tests the presentation rules and builds WinUI, and the GPUI workspace
-is built and tested on all three. `make test` does not reach that workspace, so run its own tests
-when you change it or a crate it links. Source behind a
-platform-specific `#if` needs a build on that platform. See [docs/BRANCHING.md](docs/BRANCHING.md)
-for CI and the README's Prerequisites for the Linux formatting and lint packages.
+the changed files as appropriate. Existing CI automation, required merge checks, architectural
+invariants, and release protections remain in force; this rule removes serial waiting during
+development, not verification or authorization. See [docs/BRANCHING.md](docs/BRANCHING.md)
+and the README's platform prerequisites.
 
 ## 3. Invariants that are not yours to change
 
@@ -391,10 +401,13 @@ of it depends on anyone remembering:
 Several agents may look for bugs at once. What counts is a bug fixed and merged, not a bug found,
 so these hold for every one of them:
 
-- **Finish before finding more.** Before you look for a new bug, list the open fixes, and take the
-  ones you own to the end: up to date with their base, checks green, evidence in the description,
-  marked ready for review. Do not start another while one of yours is still a draft that you could
-  finish. A bug that loses data, stops playback or crashes the app is the exception.
+- **Finish the fix, not the CI wait.** Before a new hunt, list open fixes and leave each one
+  you own in a reviewable state: current base (or a recorded conflict), focused regression and
+  evidence, exact commit or patch, and a clear queued/pending/failed/passed status. Once the fix
+  is prepared, proceed to independent work while CI runs; batch compatible work rather than
+  running the full suite for each edit. Do not invent a passing result, ignore a known failure,
+  or merge contrary to required checks. A bug that loses data, stops playback or crashes the
+  app takes priority. The final release candidate must satisfy section 2 before publication.
 
   ```sh
   gh pr list --state open --search "fix in:title" --limit 100
