@@ -1667,6 +1667,26 @@ fn a_taste_card_reads_likes_and_history_in_either_order() {
 }
 
 #[test]
+fn taste_reads_flat_tracks_then_playable_shelf_cards_in_order() {
+    let (mut state, _) = signed_in();
+    assert!(state.read_taste());
+    let [_, recent] = asked_for_taste(&mut state);
+    let mut page = page_of(&["b", "album", "b", "c"], true);
+    page.tracks = vec![song("flat")];
+    page.shelves[0].items[1].kind = CatalogItemKind::Album;
+    let mut later = page_of(&["b", "d"], true);
+    page.shelves.append(&mut later.shelves);
+    state.hear(Event::Page {
+        request_id: recent,
+        page,
+        entries: vec![],
+        cursor: None,
+    });
+    // Duplicate IDs within one shelf collapse; the same song on a later day remains.
+    assert_eq!(heard(&state.taste()[1]), ["flat", "b", "c", "b", "d"]);
+}
+
+#[test]
 fn a_taste_card_knows_which_list_failed_and_ignores_an_answer_to_an_earlier_one() {
     let (mut state, _) = signed_in();
     state.read_taste();

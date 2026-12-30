@@ -11,7 +11,7 @@ use crate::web_host::protocol::{
     Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
 };
 use goosic_protocol::{ArtistHeader, CatalogPage};
-use goosic_shell_support::catalog::{Card, PageView, Track};
+use goosic_shell_support::catalog::{Card, CardAction, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
 use std::collections::{HashMap, HashSet};
@@ -1025,10 +1025,16 @@ pub(super) fn liked_music_place() -> Place {
 
 /// The songs of a page in their order, whether it lists them or shelves them by day.
 fn songs(page: &CatalogPage) -> Vec<Track> {
-    let page = PageView::from_wire(page);
-    let shelved = page.shelves.iter().flat_map(|shelf| &shelf.cards);
-    let shelved = shelved.filter_map(Card::track).cloned().collect::<Vec<_>>();
-    page.tracks.into_iter().chain(shelved).collect()
+    let PageView {
+        mut tracks, shelves, ..
+    } = PageView::from_wire(page);
+    for shelf in shelves {
+        tracks.extend(shelf.cards.into_iter().filter_map(|card| match card.action {
+            Some(CardAction::Play(track)) => Some(*track),
+            _ => None,
+        }));
+    }
+    tracks
 }
 
 fn liked_music() -> Reader {
