@@ -11,7 +11,7 @@ use crate::web_host::protocol::{
     Change, Code, Command, OwnPlaylist, Privacy, Rating, Reader, Shape,
 };
 use goosic_protocol::{ArtistHeader, CatalogPage};
-use goosic_shell_support::catalog::{CardAction, PageView, Track};
+use goosic_shell_support::catalog::{Card, CardAction, PageView, Track};
 use goosic_shell_support::navigation::{EntityReference, Route};
 use goosic_shell_support::queue_engine;
 use std::collections::{HashMap, HashSet};
