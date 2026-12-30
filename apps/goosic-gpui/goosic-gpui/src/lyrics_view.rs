@@ -527,9 +527,13 @@ impl LyricsView {
                 let dots = self.dots(rest, shown, size, ms, theme, id, window, cx);
                 div().pt(gap).child(dots)
             });
+            // A column keeps the row's negative margin inside the box. Outside it the box would stand
+            // higher than an empty one does in its place.
             rows.push(
                 div()
                     .flex_none()
+                    .flex()
+                    .flex_col()
                     .pb(gap)
                     .children(before)
                     .child(row)
@@ -659,8 +663,7 @@ impl Render for LyricsView {
         let theme = cx.global::<Theme>().clone();
         let state = self.state.read(cx);
         // Whatever shows the words asks for them, so nothing is read for a panel nobody opened.
-        let current = state.current_track().map(|track| track.video_id.as_str());
-        if state.lyrics.video_id.as_deref() != current {
+        if state.lyrics_are_behind() {
             let state = self.state.clone();
             cx.defer(move |cx| {
                 state.update(cx, |state, cx| {
@@ -956,6 +959,82 @@ mod tests {
                 assert_eq!(v.measured.as_ref().unwrap().size, px(points));
                 assert!(!v.follows, "the size does not move what is being read");
             });
+        }
+    }
+
+    /// Sixty lines five seconds apart, with the song at `seconds`.
+    fn long_song(
+        seconds: f64,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<LyricsView>, &mut gpui::VisualTestContext) {
+        let (state, player) = song_with_lyrics(cx);
+        state.update(cx, |state, _| {
+            let mut document = boundary(0);
+            document.lines = (0..60)
+                .flat_map(|line| boundary(line * 5_000).lines)
+                .collect();
+            state.lyrics.words = Words::Found(document.into());
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(state, player, true, cx));
+        view.update(cx, |view, cx| {
+            view.clock.hear(seconds, false, Instant::now());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// A line out of sight is drawn as an empty box. When that took another place than the line, one
+    /// at the edge of what is drawn moved the column, which made it a line again, and so on: the
+    /// words shook for as long as it lay there.
+    #[gpui::test]
+    fn a_line_out_of_sight_takes_the_place_it_has_in_sight(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_song(150., cx);
+        // The first frames give every line its height, and the boxes come after them.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let (near, tops) = view.read_with(cx, |view, _| {
+            let top = |line| view.scroll.bounds_for_item(line).unwrap().top();
+            let near: Vec<_> = (0..60).map(|line| view.is_near(line)).collect();
+            (near, (0..60).map(top).collect::<Vec<_>>())
+        });
+        assert!(near.contains(&true) && near.contains(&false));
+        let every = tops[1] - tops[0];
+        for (line, at) in tops.windows(2).enumerate() {
+            let apart = at[1] - at[0];
+            assert!(
+                (apart - every).abs() < px(0.6),
+                "{line}: {apart:?} {every:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_words_keep_still_wherever_the_column_stops(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_song(150., cx);
+        let mut frame = |away: Option<f32>| {
+            view.update(cx, |view, _| {
+                if let Some(away) = away {
+                    view.follows = false;
+                    view.scroll
+                        .set_offset(gpui::point(px(0.), px(-2500. - away)));
+                }
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            view.read_with(cx, |view, _| view.scroll.bounds_for_item(30).unwrap().top())
+        };
+        for away in 0..110 {
+            frame(Some(away as f32));
+            let stops = [frame(None), frame(None), frame(None)];
+            let shakes = stops.windows(2).any(|at| (at[1] - at[0]).abs() > px(2.));
+            assert!(!shakes, "{away}: {stops:?}");
         }
     }
 

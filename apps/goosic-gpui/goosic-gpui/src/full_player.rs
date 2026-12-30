@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use goosic_gpui::state::{ShellState, Words};
+use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
@@ -147,7 +147,7 @@ impl FullPlayer {
     }
 
     pub fn toggle(&mut self, pane: Panel, cx: &mut Context<Self>) {
-        if pane == Panel::Lyrics && self.missing(cx) {
+        if pane == Panel::Lyrics && self.state.read(cx).has_no_lyrics() {
             self.state.update(cx, |state, cx| {
                 state.say("Lyrics are not available for this song.");
                 cx.notify();
@@ -192,13 +192,6 @@ impl FullPlayer {
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
         true
-    }
-
-    fn missing(&self, cx: &gpui::App) -> bool {
-        matches!(
-            self.state.read(cx).lyrics.words,
-            Words::Missing | Words::Off
-        )
     }
 
     /// The song's name with Like and More, its progress, and the buttons.
@@ -409,7 +402,7 @@ impl Render for FullPlayer {
         // Lyrics nobody has leave the room to the cover.
         let pane = self
             .pane
-            .filter(|pane| *pane != Panel::Lyrics || !self.missing(cx));
+            .filter(|pane| *pane != Panel::Lyrics || !self.state.read(cx).has_no_lyrics());
         let beside = width >= SIDE_BY_SIDE;
         self.last_pane = pane.unwrap_or(self.last_pane);
         // The column opens beside the cover, which moves over for it.

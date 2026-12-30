@@ -110,6 +110,23 @@ fn asks_again(asked: Option<u32>, measured: u32) -> bool {
 }
 
 impl ShellState {
+    /// Whether what is known about lyrics is about another song than the current one. Whoever shows
+    /// them asks for them then.
+    pub fn lyrics_are_behind(&self) -> bool {
+        let current = self.current_track().map(|track| track.video_id.as_str());
+        self.lyrics.video_id.as_deref() != current
+    }
+
+    /// Whether the current song is known to have none to show. What was found about the song before
+    /// it says nothing about this one, while lyrics that are switched off are off for every song.
+    pub fn has_no_lyrics(&self) -> bool {
+        match self.lyrics.words {
+            Words::Missing => !self.lyrics_are_behind(),
+            Words::Off => true,
+            _ => false,
+        }
+    }
+
     /// Finds the current song's lyrics, once per song. `again` asks after a failure.
     /// ShellViewModel.cs:1259 LoadLyricsAsync
     pub fn load_lyrics(&mut self, again: bool) {
@@ -266,6 +283,27 @@ mod tests {
         assert!(state.switch_off(Default::default()));
         // With no service here, the lookup that follows fails; it is asked for again.
         assert_eq!(state.lyrics.words, Words::Failed);
+    }
+
+    #[test]
+    fn what_one_song_lacks_says_nothing_about_the_next() {
+        let song = track("Fixture", "", "3:20");
+        let mut state = ShellState::default();
+        state.play_from_shelf(song.clone());
+        let (ticket, _) = state.lyrics.begin(&song);
+        assert!(!state.has_no_lyrics());
+        assert!(state.lyrics_answered(ticket, LyricsAnswer::Missing));
+        assert!(state.has_no_lyrics() && !state.lyrics_are_behind());
+
+        let other = Track {
+            video_id: "other".into(),
+            ..song
+        };
+        state.play_from_shelf(other);
+        assert!(state.lyrics_are_behind() && !state.has_no_lyrics());
+        // Switched off, there are none for any song.
+        state.lyrics.words = Words::Off;
+        assert!(state.has_no_lyrics());
     }
 
     #[test]

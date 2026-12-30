@@ -4204,6 +4204,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_song_without_lyrics_does_not_hide_those_of_the_next(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Words;
+        let (shell, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        let state = shell.read_with(cx, |s, _| s.state.clone());
+        let play = |id: &str, cx: &mut VisualTestContext| {
+            let track = Track::from_catalog(&song(id)).unwrap();
+            let video_id = track.video_id.clone();
+            state.update(cx, |s, cx| {
+                s.play_from_shelf(track);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            video_id
+        };
+        let lacks = |cx: &mut VisualTestContext| {
+            state.update(cx, |s, cx| {
+                s.lyrics.words = Words::Missing;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let looked_up = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |s, _| {
+                (s.lyrics.video_id.clone(), s.lyrics.words.clone())
+            })
+        };
+        play("without-lyrics", cx);
+        shell.update_in(cx, |s, w, cx| s.enter_full(w, cx));
+        cx.run_until_parked();
+        lacks(cx);
+        assert!(cx.debug_bounds("full-listening-pane").is_none());
+
+        // The open pane comes back and looks for the next song's own. With no service here that
+        // lookup fails, which the pane says.
+        let next = play("next-song", cx);
+        assert!(cx.debug_bounds("full-listening-pane").is_some());
+        assert_eq!(looked_up(cx), (Some(next), Words::Failed));
+
+        // Lyrics that were closed meanwhile open again when they are asked for.
+        lacks(cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |s, _, cx| s.toggle_panel(Panel::Lyrics, cx));
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        let last = play("last-song", cx);
+        assert!(cx.debug_bounds("full-listening-pane").is_none());
+        toggle(cx);
+        assert!(cx.debug_bounds("full-listening-pane").is_some());
+        assert_eq!(looked_up(cx), (Some(last), Words::Failed));
+    }
+
+    #[gpui::test]
     fn full_player_panes_expose_their_pressed_state(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1280.), px(1100.)));
