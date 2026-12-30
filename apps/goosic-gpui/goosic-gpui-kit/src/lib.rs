@@ -51,7 +51,8 @@ pub use components::{
     IconButton, ListRow, OnChange, OnClick, Person, Shelf, Slider, Switch, TextLink, Tile,
 };
 pub use glass::{
-    glass_surface, glass_surface_joined, glass_surface_rounded, set_see_through, GlassJoin,
+    glass_surface, glass_surface_joined, glass_surface_rounded, keep_glass_lit, set_see_through,
+    GlassJoin,
 };
 pub use icons::{icon, Assets, Icon};
 pub use keys::{focus_navigation, focus_region, init, song_has_focus};

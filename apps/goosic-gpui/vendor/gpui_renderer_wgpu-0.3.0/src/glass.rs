@@ -580,6 +580,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         ambient_reflection,
         interaction,
         detail,
+        inactive,
         softness,
         tone,
         button: _,
@@ -628,7 +629,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         let (radius, melt) = (drop.corner_radius.0, drop.melt.0);
         [at.x.0, at.y.0, size.width.0, size.height.0, radius, drop.smoothing, melt]
     });
-    let flags = [glass.order, dark_tint.into(), sidebar_page.is_some().into()];
+    let flags = [glass.order, inactive.into(), dark_tint.into(), sidebar_page.is_some().into()];
     let measures = measures.into_iter().chain(tone.into_iter().flatten()).chain(drop);
     measures.map(f32::to_bits).chain(flags).collect()
 }
@@ -1197,6 +1198,7 @@ impl GlassRenderer {
             .set("u_ambient_reflection", &[params.ambient_reflection])
             .set("u_interaction", &[params.interaction])
             .set("u_detail", &[params.detail])
+            .set("u_inactive", &[if params.inactive { 1.0 } else { 0.0 }])
             .set("u_control_tone", &params.tone[0])
             .set("u_panel_tone", &params.tone[1])
             .set("u_tone_ends", &params.tone[2])

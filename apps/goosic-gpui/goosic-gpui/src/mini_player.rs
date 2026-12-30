@@ -12,9 +12,9 @@ use goosic_gpui::state::ShellState;
 use goosic_gpui::web_host::protocol::Rating;
 use goosic_gpui_kit::motion::{appear, arrive, follow, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    artwork, focus_navigation, glass_surface, hush_tooltips, icon, set_see_through, song_has_focus,
-    themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size, Slider, Space,
-    Switch, TextRole, Theme,
+    artwork, focus_navigation, glass_surface, hush_tooltips, icon, keep_glass_lit, set_see_through,
+    song_has_focus, themed, Artwork, ButtonStyle, Glass, Icon, IconButton, Motion, Radius, Size,
+    Slider, Space, Switch, TextRole, Theme,
 };
 use goosic_shell_support::artwork_field::Scene;
 use goosic_shell_support::immersive;
@@ -1064,6 +1064,8 @@ impl Render for MiniPlayer {
         }
         let clear = backing != Backing::Solid && form == Form::Card;
         set_see_through(window, clear && !system_glass(), cx);
+        // Its menu takes the focus where it has a window of its own.
+        keep_glass_lit(window, self.menus.read(cx).is_open(), cx);
         let glass = if clear && system_glass() {
             (Glass::ClearCircle, Glass::ClearCapsule)
         } else {

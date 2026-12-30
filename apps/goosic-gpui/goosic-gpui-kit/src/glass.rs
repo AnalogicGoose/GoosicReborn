@@ -99,6 +99,34 @@ fn is_see_through(window: &Window, cx: &App) -> bool {
         .is_some_and(|windows| windows.0.contains(&id))
 }
 
+/// The windows whose glass keeps its light while another window is the active one.
+#[derive(Default)]
+struct KeptLit(HashSet<WindowId>);
+
+impl Global for KeptLit {}
+
+/// Says whether the glass of `window` keeps its light while another window is the active one. A menu
+/// with a window of its own and the window it belongs to are in use together, but only one of them
+/// can be active, and on X11 and Wayland that is never the menu.
+pub fn keep_glass_lit(window: &Window, lit: bool, cx: &mut App) {
+    let windows = &mut cx.default_global::<KeptLit>().0;
+    let id = window.window_handle().window_id();
+    if lit {
+        windows.insert(id);
+    } else {
+        windows.remove(&id);
+    }
+}
+
+/// Whether the glass of `window` is that of a window nobody is using, as macOS draws it.
+fn is_unlit(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    !window.is_window_active()
+        && !cx
+            .try_global::<KeptLit>()
+            .is_some_and(|windows| windows.0.contains(&id))
+}
+
 /// SparkGlass's material for a `surface` of this size on a display of this `scale`, and its corner
 /// radius.
 fn glass_params(
@@ -129,6 +157,7 @@ fn glass_params(
         ambient_reflection: built.ambient_reflection,
         interaction: built.interaction,
         detail: built.detail,
+        inactive: built.inactive,
         softness: built.softness,
         tone: built.tone.uniforms(),
         button: matches!(surface, Glass::Capsule | Glass::Control),
@@ -249,6 +278,7 @@ fn glass_with(
         dark: theme.dark,
         slider: theme.glass_tint,
         contrast: theme.increase_contrast,
+        inactive: false,
     };
     let button = matches!(surface, Glass::Capsule | Glass::Control);
     let plain = theme.colors.glass_solid.opacity(surface.plain_opacity());
@@ -261,6 +291,10 @@ fn glass_with(
                 paint_plain(bounds, round, plain, rim, window);
                 return;
             }
+            let look = Look {
+                inactive: is_unlit(window, cx),
+                ..look
+            };
             let scale = window.scale_factor();
             let (mut params, radius) = glass_params(surface, &look, bounds.size, scale);
             params.joins = join.is_some();
@@ -297,6 +331,7 @@ mod tests {
             dark: true,
             slider,
             contrast,
+            inactive: false,
         };
         glass_params(surface, &look, size(px(200.), px(44.)), 2.).0
     }
@@ -312,11 +347,47 @@ mod tests {
     }
 
     #[test]
+    fn glass_loses_its_light_in_a_window_that_is_not_the_active_one() {
+        for surface in [Glass::Card, Glass::PlayerPill, Glass::ClearCapsule] {
+            let params = |inactive| {
+                let look = Look {
+                    dark: true,
+                    slider: 0.5,
+                    inactive,
+                    ..Default::default()
+                };
+                glass_params(surface, &look, size(px(200.), px(44.)), 2.).0
+            };
+            let (active, inactive) = (params(false), params(true));
+            assert!(!active.inactive && active.light_intensity > 0.);
+            assert!(inactive.inactive && inactive.light_intensity == 0.);
+            assert_ne!(active.tone, inactive.tone, "{surface:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_and_its_window_keep_their_light_together(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        assert!(!window.update(|window, cx| is_unlit(window, cx)));
+
+        window.deactivate_window();
+        assert!(window.update(|window, cx| is_unlit(window, cx)));
+
+        window.update(|window, cx| keep_glass_lit(window, true, cx));
+        assert!(!window.update(|window, cx| is_unlit(window, cx)));
+
+        window.update(|window, cx| keep_glass_lit(window, false, cx));
+        assert!(window.update(|window, cx| is_unlit(window, cx)));
+    }
+
+    #[test]
     fn every_surface_keeps_the_designs_radius() {
         let look = Look {
             dark: false,
             slider: 0.5,
-            contrast: false,
+            ..Default::default()
         };
         for surface in [
             Glass::PlayerPill,
