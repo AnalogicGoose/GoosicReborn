@@ -74,6 +74,21 @@ chmod +x Goosic-0.5.0-linux-x86_64.AppImage
 ./Goosic-0.5.0-linux-x86_64.AppImage
 ```
 
+**[Goosic 0.5.1 beta 1](docs/RELEASE_0.5.1-beta.1.md)** is an experimental beta of the next update, with everything merged into development since 0.5.0. Choose **Experimental** in Settings to receive it; the stable download stays 0.5.0. Nobody has used it yet on a real Windows PC or Linux desktop.
+
+| Platform | Status | What to download |
+| :--- | :--- | :--- |
+| **macOS** (Apple silicon &amp; Intel &middot; macOS 14+) | Experimental beta | Universal macOS ZIP |
+| **Windows** (x64 &middot; Windows 10 1809+) | Experimental beta | Setup executable or portable ZIP |
+| **Linux** (x86_64 &middot; glibc 2.35+) | Experimental beta | AppImage |
+
+To run the Linux beta AppImage:
+
+```sh
+chmod +x Goosic-0.5.1-beta.1-linux-x86_64.AppImage
+./Goosic-0.5.1-beta.1-linux-x86_64.AppImage
+```
+
 <details>
 <summary><strong>First-launch notes, checksums &amp; update channels</strong></summary>
 <br />
