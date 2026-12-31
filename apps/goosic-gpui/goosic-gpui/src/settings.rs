@@ -23,7 +23,7 @@ use crate::graphics;
 use crate::menus::Kind;
 use crate::page::{cover, Choice, Insets, OnChoose};
 use crate::power::Power;
-use crate::preferences::{GpuChoice, PerformanceMode, Preferences};
+use crate::preferences::{GlassStyle, GpuChoice, PerformanceMode, Preferences};
 use crate::updater::Updates;
 
 const START_PAGES: [(&str, &str); 4] = [
@@ -37,6 +37,11 @@ const PERFORMANCE_MODES: [PerformanceMode; 3] = [
     PerformanceMode::Auto,
     PerformanceMode::Off,
     PerformanceMode::On,
+];
+const GLASS_STYLES: [(GlassStyle, &str); 3] = [
+    (GlassStyle::Os27, "iOS 27"),
+    (GlassStyle::Os26Clear, "iOS 26 Clear"),
+    (GlassStyle::Os26Tinted, "iOS 26 Tinted"),
 ];
 const CHANNELS: [(&str, &str); 2] = [("stable", "Stable"), ("experimental", "Experimental")];
 
@@ -431,8 +436,31 @@ pub(crate) fn page(
             .on_change(|on, _, cx| keep(cx, |kept| kept.reduce_transparency = on)),
             theme,
         ));
-        // Where the system draws the glass, its own setting says how clear it is.
-        if !theme.performance && !gpui::native_glass() && !theme.reduce_transparency {
+        if !theme.performance && !theme.reduce_transparency {
+            let selected = GLASS_STYLES
+                .iter()
+                .position(|(style, _)| *style == preferences.glass_style)
+                .unwrap_or(0);
+            let labels = GLASS_STYLES.map(|(_, label)| label.into()).to_vec();
+            general.push(row(
+                "Glass style",
+                Some("The glass of iOS 27, or one of the two iOS 26 had."),
+                Segmented::new("glass-style", "Glass style", labels, selected).on_select(
+                    |index, _, cx| {
+                        let (style, _) = GLASS_STYLES[index];
+                        keep(cx, |kept| kept.glass_style = style);
+                    },
+                ),
+                theme,
+            ));
+        }
+        // Where the system draws the glass, its own setting says how clear it is. That of iOS 26
+        // had no slider.
+        if !theme.performance
+            && !gpui::native_glass()
+            && !theme.reduce_transparency
+            && preferences.glass_style == GlassStyle::Os27
+        {
             general.push(row(
                 "Liquid Glass",
                 Some("From clear to tinted."),

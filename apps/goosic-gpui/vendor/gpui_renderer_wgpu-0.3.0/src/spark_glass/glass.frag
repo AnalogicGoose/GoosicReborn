@@ -57,6 +57,8 @@ uniform float u_interaction;
 uniform float u_detail;
 // 1 in a window that is not the active one.
 uniform float u_inactive;
+// 1 for the glass of iOS 26, lit from a corner and without a dark ring.
+uniform float u_classic;
 uniform vec4 u_control_tone;
 uniform vec4 u_panel_tone;
 uniform vec4 u_tone_ends;
@@ -191,6 +193,19 @@ const float OUTLINE_PEAK = 0.92; // `edge_tent` at the centre of that pixel
 const vec2 OUTLINE_TOP = vec2(0.0, 0.667);
 const vec2 OUTLINE_CLEAR = vec2(0.734, -0.494);
 const vec2 OUTLINE_REGULAR = vec2(0.5625, -0.3745);
+
+// The glass of iOS 26 (u_classic), read off Apple's design kit for it and screenshots of iOS 26.1.
+// Its light comes from a corner (u_light_angle is -45), so opposite corners are lit and the other two
+// are not. It is one crisp line with no glow, and no dark ring runs outside the edge. The line keeps
+// its strength within some 45 degrees of the light and is gone by 70.
+const float CLASSIC_LINE = 0.28;
+const vec2 CLASSIC_LINE_WIDTH = vec2(1.2, 2.2);  // px where it starts to fade, and where it is gone
+const vec2 CLASSIC_FACING = vec2(0.35, 0.95);
+const vec2 CLASSIC_CLEAR_GAIN = vec2(0.3, 1.4);  // Clear's line takes the colour beneath: a + b c
+// A panel is a little darker in a band inside its edge: how much, and the px over which that ends.
+const vec3 CLASSIC_BAND = vec3(0.026, 12.0, 26.0);
+const vec2 CLASSIC_BAND_SIDE = vec2(64.0, 100.0);
+const float CLASSIC_BAND_RIGHT = 0.7;  // how much weaker it is on the right
 
 // Share of the softened backdrop kept under the frost, fitted to native
 // captures. The slider decides it (u_detail); a Regular panel keeps none.
@@ -549,6 +564,9 @@ vec3 p3_to_srgb_ext(vec3 c) {
     return p3_to_srgb(c) + max(c - 1.0, 0.0);
 }
 
+// The luma at which the toe of iOS 26's dark controls (u_tone_ends.w) has faded out.
+const float TOE = 0.45;
+
 // Returns the tinted colour still P3-encoded, so the rim light can be added
 // in the same space before the single conversion back to sRGB.
 vec3 layer_tint_p3(vec3 col) {
@@ -558,6 +576,9 @@ vec3 layer_tint_p3(vec3 col) {
     vec3 p3 = srgb_to_p3(col);
     float l = dot(p3, LUMA_709);
     vec3 tinted = tone.x + l * (tone.y + tone.z * l) + (p3 - l) * (tone.w + vivid * l);
+    // A dark control of iOS 26 stays level with a dark page.
+    float dark_page = max(1.0 - l / TOE, 0.0);
+    tinted -= u_classic * (1.0 - panel) * u_tone_ends.w * l * dark_page * dark_page;
     return clamp(tinted, 0.0, 1.0);
 }
 
@@ -646,7 +667,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
 
     vec3 soft = sample_soft(v_px, offset);
     // Without the light every size is soft.
-    float softened = reg_amt * max(panel_share(SOFT_SIDE.x, SOFT_SIDE.y), u_inactive);
+    float softened = reg_amt * max(max(panel_share(SOFT_SIDE.x, SOFT_SIDE.y), u_inactive), u_classic);
     if (softened > 0.0) {
         vec3 softer = texture2D(u_scene_soft, screen_uv(v_px + offset)).rgb;
         soft = mix(soft, softer, softened);
@@ -661,7 +682,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
     // backdrop shows through. Glass seen through glass stays diffuse.
     vec3 finer = soft - blurred;
     vec3 favoured = step(0.0, finer * mix(1.0, -1.0, u_tint_mode));
-    float other = mix(u_detail, WEAK_DETAIL * pow(u_detail, 2.5), reg_amt);
+    float other = mix(u_detail, WEAK_DETAIL * pow(u_detail, 2.5), reg_amt * (1.0 - u_classic));
     vec3 share = mix(vec3(other), vec3(u_detail), favoured) * (1.0 - stack_response);
     vec3 col = blurred + finer * mix(vec3(1.0), share, frost);
 
@@ -700,7 +721,16 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
     vec3 regular_gain = REGULAR_RIM_GAIN * max(1.0 + regular_chroma * rim_chroma, 0.0);
     vec3 gain = mix(clear_gain, regular_gain, reg_amt);
     float shade = body_shading(p, half_size, d, nr, ca, sa) * mix(1.0, BODY_DARK_SCALE, u_tint_mode);
-    tinted *= 1.0 - reg_amt * compact * shade * (1.0 - u_inactive);
+    float band = CLASSIC_BAND.x * (1.0 - smoothstep(CLASSIC_BAND.y, CLASSIC_BAND.z, d))
+        * panel_share(CLASSIC_BAND_SIDE.x, CLASSIC_BAND_SIDE.y)
+        * (1.0 - CLASSIC_BAND_RIGHT * max(n2.x, 0.0));
+    tinted *= 1.0 - reg_amt * mix(compact * shade, band, u_classic) * (1.0 - u_inactive);
+    if (u_classic > 0.5) {
+        line = CLASSIC_LINE * (1.0 - smoothstep(CLASSIC_LINE_WIDTH.x, CLASSIC_LINE_WIDTH.y, d))
+            * smoothstep(CLASSIC_FACING.x, CLASSIC_FACING.y, facing);
+        glow = 0.0;
+        gain = mix(CLASSIC_CLEAR_GAIN.x + CLASSIC_CLEAR_GAIN.y * tinted, vec3(1.0), reg_amt);
+    }
     float strength = light_scale * (1.0 + 0.25 * local_busyness);
     col = p3_to_srgb_ext(tinted + g_light_scale * strength * gain * (line + glow));
 
@@ -757,7 +787,7 @@ void main() {
     if (u_inactive > 0.5) {
         col = layer_inactive_outline(col, sd_fill + chord, nr);
     } else {
-        col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
+        col *= 1.0 - (1.0 - u_classic) * layer_ring(sd_fill + chord, nr, backdrop);
     }
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_opacity);
 }

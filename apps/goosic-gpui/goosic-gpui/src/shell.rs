@@ -1663,8 +1663,10 @@ impl Shell {
         .into_iter()
         .filter(|(shown, ..)| *shown)
         .map(|(_, glass, left, wide)| {
-            let colours =
-                art.map(|(stand, tint)| page_art::over_glass(&self.art, stand, left, tint, theme));
+            // A sheet that floats shows the page's colours through itself and round it.
+            let colours = art
+                .filter(|_| !theme.columns_float())
+                .map(|(stand, tint)| page_art::over_glass(&self.art, stand, left, tint, theme));
             div()
                 .absolute()
                 .top_0()
@@ -2903,6 +2905,10 @@ impl Render for Shell {
                         // Only what is in the panel. A clip is square, and would cut the glass's
                         // shadow into dark corners outside its round ones.
                         .when(floats, |inside| inside.overflow_hidden())
+                        .when(!floats, |inside| {
+                            let inset = goosic_gpui_kit::column_inset(&side_theme);
+                            inside.px(inset).pb(inset)
+                        })
                         .flex()
                         .flex_col()
                         .child(

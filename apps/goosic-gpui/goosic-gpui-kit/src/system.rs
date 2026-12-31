@@ -6,6 +6,7 @@ use std::cell::Cell;
 thread_local! {
     // Everything that asks is drawn on the main thread.
     static WINDOWS_PREVIEW: Cell<bool> = const { Cell::new(false) };
+    static OWN_GLASS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the window's buttons, the keys, the typeface and the layout round them are the Mac's.
@@ -22,7 +23,17 @@ pub fn previews_windows() -> bool {
 pub fn preview_windows(on: bool) {
     let on = on && cfg!(target_os = "macos");
     WINDOWS_PREVIEW.set(on);
-    gpui::hold_off_native_glass(on);
+    hold_off_native_glass();
+}
+
+/// Has SparkGlass draw the glass on a Mac too, for a look AppKit does not have, or gives it back.
+pub fn draw_own_glass(on: bool) {
+    OWN_GLASS.set(on);
+    hold_off_native_glass();
+}
+
+fn hold_off_native_glass() {
+    gpui::hold_off_native_glass(previews_windows() || OWN_GLASS.get());
 }
 
 #[cfg(test)]

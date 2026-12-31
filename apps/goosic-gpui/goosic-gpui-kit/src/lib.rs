@@ -54,7 +54,7 @@ pub use components::{
     IconButton, ListRow, OnChange, OnClick, Person, Shelf, Slider, Switch, TextLink, Tile,
 };
 pub use glass::{
-    glass_surface, glass_surface_joined, glass_surface_moving, glass_surface_rounded,
+    column_inset, glass_surface, glass_surface_joined, glass_surface_moving, glass_surface_rounded,
     keep_glass_lit, set_see_through, GlassJoin,
 };
 pub use icons::{icon, Assets, Icon};

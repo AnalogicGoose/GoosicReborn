@@ -164,7 +164,9 @@ impl Render for Gallery {
                         Switch::new("sw-dark", "Dark appearance", self.dark).on_change(
                             move |dark, _, cx| {
                                 let tint = cx.global::<Theme>().glass_tint;
-                                cx.set_global(Theme::new(dark).with_glass_tint(tint));
+                                let generation = cx.global::<Theme>().glass_generation;
+                                let theme = Theme::new(dark).with_glass_tint(tint);
+                                cx.set_global(theme.with_glass_generation(generation));
                                 this.update(cx, |g, cx| {
                                     g.dark = dark;
                                     cx.notify();
@@ -553,7 +555,9 @@ fn open_reference(picture: std::path::PathBuf, cx: &mut App) {
 pub fn open(cx: &mut App) {
     let dark = std::env::var_os("GOOSIC_KIT_DARK").is_some_and(|v| v == "1");
     let tint = crate::appearance::glass_tint(cx);
-    cx.set_global(Theme::new(dark).with_glass_tint(tint));
+    let style = crate::preferences::Preferences::get(cx).glass_style;
+    let theme = Theme::new(dark).with_glass_tint(tint);
+    cx.set_global(theme.with_glass_generation(style.generation()));
     if let Some(picture) = std::env::var_os("GOOSIC_GLASS_BACKDROP") {
         return open_reference(picture.into(), cx);
     }

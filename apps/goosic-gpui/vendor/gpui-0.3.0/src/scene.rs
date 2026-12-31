@@ -1313,6 +1313,8 @@ pub struct GlassParams {
     pub softness: f32,
     /// Whether the window is not the active one.
     pub inactive: bool,
+    /// Whether this is the glass of iOS 26, lit from a corner and without a dark ring.
+    pub classic: bool,
     /// What becomes of the colours beneath the glass: `spark_glass::Tone::uniforms`.
     pub tone: [[f32; 4]; 3],
     /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
