@@ -132,7 +132,7 @@ impl ShellState {
             let ticket = self.begin_page(route, direction);
             if self.finish_page(ticket, Some(CatalogPage::default())) {
                 let page = self.later_page();
-                self.put_page(page, Vec::new(), play);
+                self.put_page(page, Vec::new(), play, false);
             }
             return Ok(());
         }
@@ -289,7 +289,7 @@ impl ShellState {
         self.page_epoch = self.account_scope();
         self.page_is_personal = true;
         self.next_cursor = cursor;
-        self.put_page(page, entries, play);
+        self.put_page(page, entries, play, false);
         true
     }
 
@@ -319,10 +319,19 @@ impl ShellState {
         self.remember_route();
     }
 
-    fn put_page(&mut self, page: PageView, entries: Vec<Option<String>>, play: Option<bool>) {
+    fn put_page(
+        &mut self,
+        page: PageView,
+        entries: Vec<Option<String>>,
+        play: Option<bool>,
+        preserves_rows: bool,
+    ) {
         self.page = Some(page);
         self.page_cut_short = false;
         self.row_entries = entries;
+        if !preserves_rows {
+            self.rows_changed();
+        }
         if let Some(shuffle) = play {
             self.play_page(shuffle);
         }
@@ -372,6 +381,11 @@ impl ShellState {
     pub fn failed(&self) -> Option<&str> {
         let failed = self.failed.as_ref()?;
         (failed.direction != Direction::Continue).then_some(failed.route.as_str())
+    }
+
+    /// The page on screen: the one on its way in, or that could not be read, takes the other's place.
+    pub fn at(&self) -> &str {
+        self.loading().or(self.failed()).unwrap_or(&self.route)
     }
 
     pub fn loading_more(&self) -> bool {
@@ -514,6 +528,7 @@ impl ShellState {
         }
         let (mut view, mut entries) = self.shown_with(PageView::from_wire(&page), entries);
         let mut cursor = page.next_cursor.filter(|c| !c.is_empty());
+        let mut continued_entry_len = None;
         if request.direction == Direction::Continue {
             let Some(previous) = self.page.as_ref() else {
                 return false;
@@ -525,12 +540,29 @@ impl ShellState {
             }
             view = previous.appending(&view);
             let mut all = std::mem::take(&mut self.row_entries);
+            continued_entry_len = Some(all.len());
             all.append(&mut entries);
             entries = all;
         }
         if matches!(Place::parse(&request.route), Some(Place::Library(_))) {
             view = one_grid(view);
         }
+        // Continuation can reorder a projected artist list even though raw tracks
+        // append. Retain source identity only when the full old projected prefix
+        // (including absence/presence of authoritative entry IDs) is unchanged.
+        let preserves_rows = continued_entry_len.is_some_and(|old_entry_len| {
+            self.route == request.route
+                && self.page.as_ref().is_some_and(|previous| {
+                    let old = previous.listed_tracks();
+                    let new = view.listed_tracks();
+                    new.starts_with(&old)
+                        && entries
+                            .iter()
+                            .skip(old_entry_len)
+                            .take(old.len().saturating_sub(old_entry_len))
+                            .all(Option::is_none)
+                })
+        });
         if origin.personal && request.direction != Direction::Continue {
             let copy = Copy {
                 page: view.clone(),
@@ -543,7 +575,7 @@ impl ShellState {
         self.page_epoch = request.epoch;
         self.page_is_personal = origin.personal;
         self.next_cursor = cursor;
-        self.put_page(view, entries, request.play);
+        self.put_page(view, entries, request.play, preserves_rows);
         true
     }
 }

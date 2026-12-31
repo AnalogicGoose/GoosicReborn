@@ -39,16 +39,18 @@ impl Player {
     }
 
     /// Claims a new lease like any other song. The seek waits for content after any pre-roll.
-    pub fn go_back_to_queue(&mut self, cx: &mut Context<Self>) {
+    pub fn go_back_to_queue(&mut self, place: usize, cx: &mut Context<Self>) {
         if self.account_transition_in_progress(cx) {
             return;
         }
         let back = self.state.update(cx, |state, cx| {
-            let back = state.go_back_to_queue();
+            let back = state.go_back_to_queue(place);
             cx.notify();
             back
         });
         let Some((song, position)) = back else { return };
+        // What was playing is kept in its turn, with its place.
+        self.note_leaving(cx);
         self.place.reset();
         if let Some(position) = position {
             self.place.move_to(position);

@@ -1,12 +1,12 @@
-//! The way back to a queue that another one replaced.
+//! The way back to the queues that others replaced.
 //!
-//! Playing one song from a search or a shelf replaces everything the listener had lined up. The
-//! replaced queue waits here for a while, whole, so that trying a song costs nothing. It waits only
-//! until the new queue has become what they are listening to.
+//! Playing one song from a search or a shelf replaces everything the listener had lined up. A
+//! replaced queue is kept, whole, so that trying a song costs nothing, however briefly it played.
+//! Going back to one keeps the one that was playing in its turn.
 use super::*;
 
-/// How many songs of the new queue may play before the old one is let go.
-pub const WAY_BACK_SONGS: u64 = 3;
+/// How many queues are kept.
+pub const QUEUES_KEPT: usize = 20;
 
 /// A replaced queue, with its order, its station and the entry the listener was on. Entry ids are
 /// never used twice, so the ones in here still name the same rows when it returns.
@@ -23,8 +23,6 @@ pub struct WayBack {
     cleared_on_purpose: bool,
     /// How many plays the engine had asked for when the new queue took over.
     since: u64,
-    /// The same for a later choice that the queue has not answered yet.
-    again: Option<u64>,
 }
 
 impl WayBack {
@@ -37,13 +35,99 @@ impl WayBack {
         self.entries[self.current].id
     }
 
+    pub fn source_key(&self) -> Option<&str> {
+        self.source_key.as_deref()
+    }
+
+    pub fn is_shuffled(&self) -> bool {
+        self.shuffle
+    }
+
+    pub fn is_cleared_on_purpose(&self) -> bool {
+        self.cleared_on_purpose
+    }
+
     pub fn source_title(&self) -> Option<&str> {
         self.source_title.as_deref()
     }
 
-    /// The listener is choosing again while this waits, so the count starts over if that plays.
-    pub fn wait_from(&mut self, queue: &QueueEngine) {
-        self.again = Some(queue.play_sequence);
+    /// Whether it was playing that same list: an album, a playlist.
+    fn is_list(&self, key: Option<&str>) -> bool {
+        key.is_some() && self.source_key.as_deref() == key
+    }
+
+    /// Whether both came from one choice: the same list, or the radio of the same song.
+    fn came_from_where(&self, other: &WayBack) -> bool {
+        let radio_of = |way: &WayBack| {
+            let named = way.source_key.is_none() && way.source_title.is_some();
+            named.then(|| way.entries[0].track.video_id.clone())
+        };
+        self.is_list(other.source_key())
+            || (radio_of(self).is_some() && radio_of(self) == radio_of(other))
+    }
+}
+
+/// The queues that others replaced, the last one first, each with what the shell keeps of it.
+#[derive(Debug)]
+pub struct QueuesLeft<T> {
+    kept: Vec<(WayBack, T)>,
+}
+
+impl<T> Default for QueuesLeft<T> {
+    fn default() -> Self {
+        Self { kept: Vec::new() }
+    }
+}
+
+impl<T> QueuesLeft<T> {
+    pub fn iter(&self) -> impl Iterator<Item = (&WayBack, &T)> {
+        self.kept.iter().map(|(way, with)| (way, with))
+    }
+
+    /// The one left last.
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.kept.first_mut().map(|(_, with)| with)
+    }
+
+    /// Keeps `way` once `queue` has handled what was to replace it. Nothing is kept when that was
+    /// refused. A list that plays again is in reach already, and one choice is listed once, so an
+    /// older place in either is let go.
+    pub fn keep(&mut self, way: WayBack, with: T, queue: &QueueEngine) {
+        if queue.play_sequence <= way.since {
+            return;
+        }
+        self.kept.retain(|(kept, _)| {
+            !kept.is_list(queue.source_key.as_deref()) && !kept.came_from_where(&way)
+        });
+        self.kept.insert(0, (way, with));
+        self.kept.truncate(QUEUES_KEPT);
+    }
+
+    /// Puts one from an earlier run back, after those that are there.
+    pub fn restore(&mut self, way: WayBack, with: T) {
+        if self.kept.len() < QUEUES_KEPT {
+            self.kept.push((way, with));
+        }
+    }
+
+    pub fn take(&mut self, place: usize) -> Option<(WayBack, T)> {
+        (place < self.kept.len()).then(|| self.kept.remove(place))
+    }
+
+    /// Puts back what a Clear took, after what was left since. What the listener has again is not
+    /// listed twice.
+    pub fn put_back(&mut self, cleared: QueuesLeft<T>, queue: &QueueEngine) {
+        for (way, with) in cleared.kept {
+            let again = way.is_list(queue.source_key.as_deref())
+                || self.kept.iter().any(|(kept, _)| kept.came_from_where(&way));
+            if !again {
+                self.restore(way, with);
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty()
     }
 }
 
@@ -65,6 +149,11 @@ impl QueueEngine {
             }
             _ => return None,
         }
+        self.way_back()
+    }
+
+    /// The queue as it is, for another to take its place. Nothing when no song of it is on.
+    pub fn way_back(&self) -> Option<WayBack> {
         Some(WayBack {
             current: self.current.filter(|at| *at < self.entries.len())?,
             entries: self.entries.clone(),
@@ -76,18 +165,34 @@ impl QueueEngine {
             station: self.station.clone(),
             cleared_on_purpose: self.cleared_on_purpose,
             since: self.play_sequence,
-            again: None,
         })
     }
 
-    /// Whether `way` still waits: a new queue has started, and has not played for long.
-    /// Asked after every command, so a choice that was refused leaves the count as it was.
-    pub fn way_back_waits(&self, way: &mut WayBack) -> bool {
-        if let Some(again) = way.again.take().filter(|at| self.play_sequence > *at) {
-            way.since = again;
-        }
-        let played = self.play_sequence.saturating_sub(way.since);
-        (1..=WAY_BACK_SONGS).contains(&played)
+    /// A queue left in an earlier run, with ids for its rows. Nothing when none of them can play. Its
+    /// station is not kept, as a restored queue's is not: more like it is asked for when it runs out.
+    pub fn way_back_to(
+        &mut self,
+        tracks: Vec<QueueTrack>,
+        current: usize,
+        source: (Option<String>, Option<String>),
+        shuffle: bool,
+        cleared_on_purpose: bool,
+    ) -> Option<(WayBack, Vec<Added>)> {
+        let (entries, added, current) = self.admit(tracks, current)?;
+        let upcoming = entries[current + 1..].iter().map(|entry| entry.id);
+        let way = WayBack {
+            current,
+            unshuffled: shuffle.then(|| upcoming.collect()),
+            placed: HashSet::new(),
+            source_title: source.0.filter(|title| !title.is_empty()),
+            source_key: source.1,
+            shuffle,
+            station: None,
+            cleared_on_purpose,
+            since: self.play_sequence,
+            entries,
+        };
+        Some((way, added))
     }
 
     /// Puts the replaced queue back and asks for the song the listener was on. Songs heard in
@@ -218,43 +323,130 @@ mod tests {
         );
     }
 
-    #[test]
-    fn it_waits_for_three_songs_of_the_new_queue() {
-        let mut queue = QueueEngine::with_seed(3);
-        queue.handle(radio("z"));
-        let mut way = replace(&mut queue, album(false));
-        assert!(queue.way_back_waits(&mut way));
-        queue.handle(Command::Next);
-        queue.handle(Command::Next);
-        assert!(queue.way_back_waits(&mut way), "the third song");
-        way.wait_from(&queue);
-        queue.handle(radio("y"));
-        assert!(
-            queue.way_back_waits(&mut way),
-            "another choice counts afresh"
-        );
-        queue.handle(album(false));
-        queue.handle(Command::Next);
-        queue.handle(Command::Next);
-        assert!(!queue.way_back_waits(&mut way));
+    /// Handles `command` and keeps what it replaced.
+    fn leave(
+        left: &mut QueuesLeft<&'static str>,
+        queue: &mut QueueEngine,
+        name: &'static str,
+        command: Command,
+    ) {
+        let way = queue.way_back_from(&command).expect("a queue to leave");
+        queue.handle(command);
+        left.keep(way, name, queue);
+    }
+
+    fn names(left: &QueuesLeft<&'static str>) -> Vec<&'static str> {
+        left.iter().map(|(_, name)| *name).collect()
     }
 
     #[test]
-    fn a_refused_choice_leaves_it_waiting_as_long_as_before() {
-        let mut queue = QueueEngine::with_seed(3);
-        queue.handle(radio("z"));
-        let mut way = replace(&mut queue, album(false));
-        queue.handle(Command::Next);
-        assert!(queue.way_back_waits(&mut way));
+    fn every_queue_left_is_kept_and_the_newest_is_first() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        let songs = [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+            "r", "s", "t", "u", "v",
+        ];
+        queue.handle(radio("a"));
+        for pair in songs.windows(2) {
+            leave(&mut left, &mut queue, pair[0], radio(pair[1]));
+        }
+        let newest: Vec<_> = songs[..21].iter().rev().copied().collect();
+        assert_eq!(names(&left), newest[..QUEUES_KEPT]);
+        // However long the next one plays, they stay.
+        for _ in 0..5 {
+            queue.handle(Command::Next);
+        }
+        assert_eq!(names(&left).len(), QUEUES_KEPT);
+    }
+
+    #[test]
+    fn the_radio_of_one_song_is_listed_once() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        queue.handle(radio("a"));
+        for (name, next) in [("a", "b"), ("b", "a"), ("a again", "c")] {
+            leave(&mut left, &mut queue, name, radio(next));
+        }
+        assert_eq!(names(&left), ["a again", "b"]);
+    }
+
+    #[test]
+    fn what_a_clear_took_comes_back_after_what_was_left_since() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        queue.handle(album(false));
+        for (name, next) in [("album", "a"), ("a", "b"), ("b", "c"), ("c", "d")] {
+            leave(&mut left, &mut queue, name, radio(next));
+        }
+        let cleared = std::mem::take(&mut left);
+        leave(&mut left, &mut queue, "d", radio("b"));
+        leave(&mut left, &mut queue, "b again", album(false));
+        left.put_back(cleared, &queue);
+        // The album plays, and the radio of "b" was left again.
+        assert_eq!(names(&left), ["b again", "d", "c", "a"]);
+    }
+
+    #[test]
+    fn a_queue_from_an_earlier_run_can_be_returned_to() {
+        for shuffle in [false, true] {
+            let mut queue = QueueEngine::with_seed(3);
+            queue.handle(radio("z"));
+            let tracks = ["a", "", "b", "c"].map(song).into();
+            let source = (Some("An album".into()), Some("album:x".into()));
+            let (way, added) = queue
+                .way_back_to(tracks, 2, source, shuffle, false)
+                .unwrap();
+            let inputs: Vec<_> = added.iter().map(|added| added.input).collect();
+            assert_eq!(inputs, [0, 2, 3], "a row with no song is left out");
+            assert_eq!(way.current_entry_id(), added[1].entry);
+            let after = queue.go_back(way).snapshot;
+            assert_eq!((after.entries.len(), after.current), (3, Some(1)));
+            assert_eq!(after.shuffle, shuffle);
+            assert_eq!(after.source_key.as_deref(), Some("album:x"));
+            assert!(queue
+                .way_back_to(vec![song("")], 0, (None, None), false, false)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn a_list_is_kept_once_and_not_while_it_plays() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        queue.handle(album(false));
+        leave(&mut left, &mut queue, "album", radio("a"));
+        leave(&mut left, &mut queue, "a", album(false));
+        assert_eq!(names(&left), ["a"], "it plays again");
+        leave(&mut left, &mut queue, "album", radio("b"));
+        assert_eq!(names(&left), ["album", "a"]);
+    }
+
+    #[test]
+    fn going_back_leaves_a_way_to_what_was_playing() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        queue.handle(album(false));
+        leave(&mut left, &mut queue, "album", radio("a"));
+        let before = queue.snapshot().entries;
+        let was = queue.way_back().unwrap();
+        let (way, _) = left.take(0).unwrap();
+        queue.go_back(way);
+        left.keep(was, "a", &queue);
+        assert_eq!(names(&left), ["a"]);
+        let (way, _) = left.take(0).unwrap();
+        queue.go_back(way);
+        assert_eq!(queue.snapshot().entries, before);
+        assert!(left.is_empty() && left.take(0).is_none());
+    }
+
+    #[test]
+    fn a_refused_choice_leaves_them_as_they_were() {
+        let (mut queue, mut left) = (QueueEngine::with_seed(3), QueuesLeft::default());
+        queue.handle(radio("a"));
+        leave(&mut left, &mut queue, "a", radio("b"));
         let mut gone = song("gone");
         gone.unavailable = true;
-        way.wait_from(&queue);
-        queue.handle(Command::StartRadio { track: gone });
-        assert!(queue.way_back_waits(&mut way), "nothing replaced it");
-        queue.handle(Command::Next);
-        assert!(queue.way_back_waits(&mut way), "the third song");
-        queue.handle(Command::Next);
-        assert!(!queue.way_back_waits(&mut way), "the count went on");
+        let refused = Command::StartRadio { track: gone };
+        let way = queue.way_back_from(&refused).unwrap();
+        queue.handle(refused);
+        left.keep(way, "b", &queue);
+        assert_eq!(names(&left), ["a"]);
     }
 
     #[test]
@@ -264,15 +456,5 @@ mod tests {
         queue.handle(album(false));
         assert!(queue.way_back_from(&album(true)).is_none(), "the same list");
         assert!(queue.way_back_from(&Command::Next).is_none());
-        let refused = Command::Launch {
-            tracks: Vec::new(),
-            start: None,
-            kind: LaunchKind::Ordered,
-            source_title: None,
-            source_key: Some("empty".into()),
-            shuffle: None,
-        };
-        let mut way = replace(&mut queue, refused);
-        assert!(!queue.way_back_waits(&mut way), "nothing took its place");
     }
 }

@@ -20,7 +20,7 @@
 //! rich track objects keyed by those ids; the engine needs only each song's video id and title.
 
 mod way_back;
-pub use way_back::{WayBack, WAY_BACK_SONGS};
+pub use way_back::{QueuesLeft, WayBack, QUEUES_KEPT};
 
 use std::collections::{HashSet, VecDeque};
 
@@ -787,6 +787,34 @@ impl QueueEngine {
     /// asked to play, nothing is remembered as played, and no station is started, so the first
     /// sound still waits for the listener. The saved order is kept as it is, shuffled or not:
     /// it is the order the listener was hearing.
+    /// The rows of a saved queue that may still play, with ids, and where among them the listener
+    /// was. Nothing when none may.
+    fn admit(
+        &mut self,
+        tracks: Vec<QueueTrack>,
+        current: usize,
+    ) -> Option<(Vec<Entry>, Vec<Added>, usize)> {
+        let (mut entries, mut added, mut position) = (Vec::new(), Vec::new(), None);
+        for (input, track) in tracks.into_iter().enumerate() {
+            if track.video_id.is_empty()
+                || track.unavailable
+                || self.refused.contains(&track.video_id)
+            {
+                continue;
+            }
+            // The first row kept at or after the saved position is where the listener was: the
+            // same song, or the one that would have followed it.
+            if position.is_none() && input >= current {
+                position = Some(entries.len());
+            }
+            let id = self.allocate();
+            added.push(Added { input, entry: id });
+            entries.push(Entry { id, track });
+        }
+        let last = entries.len().checked_sub(1)?;
+        Some((entries, added, position.unwrap_or(last)))
+    }
+
     fn restore(
         &mut self,
         out: &mut Output,
@@ -799,27 +827,11 @@ impl QueueEngine {
         if !self.entries.is_empty() {
             return;
         }
-        let mut position = None;
-        for (input, track) in tracks.into_iter().enumerate() {
-            if track.video_id.is_empty()
-                || track.unavailable
-                || self.refused.contains(&track.video_id)
-            {
-                continue;
-            }
-            // The first row kept at or after the saved position is where the listener was: the
-            // same song, or the one that would have followed it.
-            if position.is_none() && input >= current {
-                position = Some(self.entries.len());
-            }
-            let id = self.allocate();
-            out.added.push(Added { input, entry: id });
-            self.entries.push(Entry { id, track });
-        }
-        if self.entries.is_empty() {
+        let Some((entries, added, position)) = self.admit(tracks, current) else {
             return;
-        }
-        let position = position.unwrap_or(self.entries.len() - 1);
+        };
+        self.entries = entries;
+        out.added.extend(added);
 
         self.current = Some(position);
         self.station = None;

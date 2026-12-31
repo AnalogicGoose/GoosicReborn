@@ -24,6 +24,7 @@ fn glass(shape: Bounds<ScaledPixels>, native: bool) -> PaintGlass {
         shape,
         corner_radius: ScaledPixels(10.),
         params: GlassParams::default(),
+        drop: None,
         native,
     }
 }
