@@ -1,7 +1,7 @@
 //! "Who's listening?": every saved account and the guest with a large picture each, to choose from.
 
 use goosic_gpui::state::ShellState;
-use goosic_gpui_kit::{glass_surface, Face, Glass, Icon, Person, Radius, Space, TextLink, Theme};
+use goosic_gpui_kit::{Face, Icon, Opening, Person, Radius, Space, TextLink, Theme};
 use goosic_shell_support::navigation::Route;
 use gpui::{div, prelude::*, px, Context, SharedString, Window};
 
@@ -25,7 +25,7 @@ impl Dialog {
 
     pub(super) fn render_who(
         &self,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -102,7 +102,7 @@ impl Dialog {
             .aria_label(title)
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(px(600.))
             .max_w_full()
@@ -114,7 +114,7 @@ impl Dialog {
             .gap(Space::L)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface(theme))
             .child(
                 div()
                     .relative()

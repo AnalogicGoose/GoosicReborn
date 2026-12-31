@@ -400,7 +400,8 @@ impl Element for UniformList {
                     let is_scrolled_vertically = !scroll_offset.y.is_zero();
                     let max_scroll_offset = padded_bounds.size.height - content_height;
 
-                    if is_scrolled_vertically && scroll_offset.y < max_scroll_offset {
+                    let resting = shared_scroll_offset.borrow().y;
+                    if is_scrolled_vertically && resting < max_scroll_offset.min(Pixels::ZERO) {
                         shared_scroll_offset.borrow_mut().y = max_scroll_offset;
                         scroll_offset.y = max_scroll_offset;
                     }

@@ -10,8 +10,9 @@ use std::time::Duration;
 use crate::shell::Shell;
 use goosic_gpui::state::{Kept, Section, ShellState};
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
+use goosic_gpui_kit::motion::{hover_fill, passed_by, Marker, MarkerStyle};
 use goosic_gpui_kit::{
-    glass_surface, icon, Glass, Icon, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
+    icon, system, themed, Icon, Opening, Radius, Space, TextField, TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::{EntityReference, Route};
@@ -356,6 +357,8 @@ pub struct QuickActions {
     scroll: ScrollHandle,
     finish: Finish,
     focused: bool,
+    /// It has been closed, and is seen leaving.
+    left: bool,
     local_find: Option<FindScope>,
     _subscriptions: Vec<Subscription>,
 }
@@ -401,6 +404,7 @@ impl QuickActions {
             scroll: ScrollHandle::new(),
             finish,
             focused: false,
+            left: false,
             local_find,
             _subscriptions: subscriptions,
         }
@@ -461,7 +465,7 @@ impl QuickActions {
 
     /// The commands that can run now: those the words name, then those they touch on.
     fn commands(&self, query: &str, cx: &App) -> (Vec<&'static Entry>, Vec<&'static Entry>) {
-        let mac = cfg!(target_os = "macos");
+        let mac = system::mac();
         let typed_key = chord::parse_query(query, mac);
         let state = self.state.read(cx);
         let current_find = self
@@ -508,7 +512,8 @@ impl QuickActions {
                 .unwrap_or_else(|| if delta < 0 { hits.len() - 1 } else { 0 });
             self.selected = Some(hits[index].id.clone());
             self.on_find = hits[index].is_find();
-            self.scroll.scroll_to_item(index);
+            // The marker is laid in the list before them.
+            self.scroll.scroll_to_item(index + 1);
             cx.notify();
         }
         cx.stop_propagation();
@@ -532,16 +537,23 @@ impl QuickActions {
         }
     }
 
+    /// Nothing in it answers any more, and it goes back up out of sight.
+    pub fn sink(&mut self, cx: &mut Context<Self>) {
+        self.left = true;
+        cx.notify();
+    }
+
     fn row(
         &self,
         hit: &Hit,
         active: bool,
+        marker: &Marker,
         scale: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (body, detail) = (theme.text(TextRole::Body), theme.text(TextRole::Secondary));
-        let mac = cfg!(target_os = "macos");
+        let mac = system::mac();
         let binding = match hit.chosen {
             Chosen::Run(action) => chord::direct(action, mac).map(|key| chord::hint(key, mac)),
             _ => None,
@@ -584,11 +596,14 @@ impl QuickActions {
             .gap(Space::M)
             .px(Space::S)
             .rounded(Radius::ROW)
-            .when(active, |row| row.bg(theme.colors.selection))
-            .when(!active, |row| {
-                row.hover(|row| row.bg(theme.colors.fill_hover))
+            .when(active, |row| {
+                row.debug_selector(|| "quick-selected".into())
+                    .child(marker.here())
             })
-            .cursor_pointer()
+            .when(!active, |row| {
+                let id = gpui::ElementId::from(hit.id.clone());
+                row.child(hover_fill(&id, Radius::ROW, theme.colors.fill_hover))
+            })
             .child(div().flex_none().child(picture))
             .child(
                 div()
@@ -675,6 +690,12 @@ impl Render for QuickActions {
         };
         let scale = window.scale_factor();
         let mut heading = "";
+        let marker = Marker::default();
+        let fill = MarkerStyle {
+            color: theme.colors.selection,
+            radius: Radius::ROW,
+            shadow: Vec::new(),
+        };
         let rows = hits
             .iter()
             .enumerate()
@@ -692,14 +713,22 @@ impl Render for QuickActions {
                                 .child(hit.heading),
                         )
                     })
-                    .child(self.row(hit, selected == Some(index), scale, &theme, cx))
+                    .child(self.row(hit, selected == Some(index), &marker, scale, &theme, cx))
             })
             .collect::<Vec<_>>();
-        let tall = (window.viewport_size().height - px(180.))
-            .max(px(72.))
-            .min(px(420.));
+        // The room left in the window bounds the whole card; the field and the footer are measured
+        // before the list is given the rest.
+        let left = self.left;
+        // Hung from a fixed height, so the field stays put as the results come and go. It opens out of
+        // the middle of that field.
+        let whole = window.viewport_size();
+        let hangs = (whole.height * 0.14).min(px(120.));
+        let field = gpui::point(whole.width / 2., hangs + px(34.));
+        let opens = Opening::new("quick-opens", !left, (Some(field), field), window, cx).trailing();
         let card = div()
             .id("quick-actions-card")
+            .debug_selector(|| "quick-actions-card".into())
+            .text_color(theme.colors.text_primary)
             .role(Role::Dialog)
             .aria_label("Quick Search")
             .aria_description(
@@ -712,31 +741,38 @@ impl Render for QuickActions {
             .on_action(cx.listener(|palette, _: &FocusPrevious, window, cx| palette.tab_step(-1, window, cx)))
             .occlude()
             .relative()
+            .map(|card| opens.held(card))
             .w_full()
             .max_w(px(560.))
+            .max_h((whole.height - hangs - Space::L).max(px(0.)))
             .gap(Space::M)
             .p(Space::L)
             .rounded(Radius::POPOVER)
             .flex()
             .flex_col()
-            .child(glass_surface(Glass::Card, &theme))
-            .child(div().relative().child(self.field.clone()))
+            .child(opens.surface(&theme))
+            .child(div().relative().flex_none().child(self.field.clone()))
             .child(
                 div()
                     .id("quick-action-results")
+                    .debug_selector(|| "quick-action-results".into())
                     .role(Role::List)
                     .aria_label("Results")
                     .relative()
                     .flex()
                     .flex_col()
-                    .max_h(tall)
+                    .min_h_0()
+                    .max_h(px(420.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .child(marker.track("quick-marker", fill))
                     .children(rows),
             )
             .child(
                 quiet(div())
+                    .debug_selector(|| "quick-action-footer".into())
                     .relative()
+                    .flex_none()
                     .flex()
                     .gap(Space::M)
                     .child(
@@ -753,37 +789,41 @@ impl Render for QuickActions {
                     )
                     .when(looking, |line| line.child("Finding songs…")),
             );
-        deferred(
-            div()
-                .id("quick-actions-scrim")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_start()
-                .justify_center()
-                .px(Space::L)
-                // Hung from a fixed height, so the field stays put as the results come and go.
-                .pt((window.viewport_size().height * 0.14).min(px(120.)))
-                .bg(gpui::black().opacity(0.28))
-                .on_key_down(
-                    cx.listener(|palette, event: &gpui::KeyDownEvent, window, cx| {
-                        let key = &event.keystroke;
-                        if key.key == "escape" && !key.modifiers.modified()
-                            || shortcut(key, cfg!(target_os = "macos"), true, false)
-                                == Some(Shortcut::QuickActions)
-                        {
-                            (palette.finish)(None, window, cx);
-                            cx.stop_propagation();
-                        }
-                        // Unhandled characters must reach the platform input handler.
-                        // Shell::key_pressed declines them while the palette is open.
-                    }),
-                )
-                .child(card),
-        )
+        deferred(themed(
+            theme.clone(),
+            passed_by(
+                left,
+                div()
+                    .id("quick-actions-scrim")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .flex()
+                    .items_start()
+                    .justify_center()
+                    .px(Space::L)
+                    .pt(hangs)
+                    .bg(gpui::black().opacity(0.28 * opens.part()))
+                    .on_key_down(
+                        cx.listener(|palette, event: &gpui::KeyDownEvent, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "escape" && !key.modifiers.modified()
+                                || shortcut(key, system::mac(), true, false)
+                                    == Some(Shortcut::QuickActions)
+                            {
+                                (palette.finish)(None, window, cx);
+                                cx.stop_propagation();
+                            }
+                            // Unhandled characters must reach the platform input handler.
+                            // Shell::key_pressed declines them while the palette is open.
+                        }),
+                    )
+                    .children(opens.glass(false, &theme))
+                    .child(opens.within(card)),
+            ),
+        ))
         .priority(2)
     }
 }

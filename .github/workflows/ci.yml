@@ -1,18 +1,17 @@
 name: CI
 
-# Work branches are checked once per pull request update. Push checks cover the
-# deployed and integrated trees, including direct syncs into the Linux track.
+# Automatic full CI is reserved for a release train: a canonical release lane
+# push, a pull request into that lane (freeze/fix), or deployment into main.
+# Ordinary development pushes/PRs and weekly cache-only runs do not start CI.
+# The Release workflow verifies the tagged deployment; manual dispatch remains
+# available for an explicitly requested test or cache refresh.
 on:
     push:
-        branches: [main, development, "release/[0-9]+.[0-9]+", platform/linux, feature/gpui-shell]
+        branches: ["release/[0-9]+.[0-9]+"]
     pull_request:
-    # Only the default branch writes the build caches, and the default branch is `main`,
-    # which builds solely at a deployment. A cache nobody refreshes is a cache nobody has, so
-    # give `main` a reason to build: a scheduled run rebuilds it after a dependency bump
-    # changes the key, and `workflow_dispatch` does it on demand. Scheduled runs always use
-    # the default branch, which is exactly the branch that needs to hold the cache.
-    schedule:
-        -   cron: "17 4 * * 1"
+        branches: [main, "release/[0-9]+.[0-9]+"]
+        # The default branch may receive a workflow-only sync, not a deployment.
+        paths-ignore: [".github/workflows/ci.yml"]
     workflow_dispatch:
 
 # A second push to the same branch makes the first run pointless. Cancel it.
@@ -206,6 +205,23 @@ jobs:
                     else
                         echo "only=false" >> "$GITHUB_OUTPUT"
                     fi
+
+    # GitHub credits a commit to whoever owns its email address, so a made-up one can make a
+    # stranger a contributor for good. Its own job, so it also runs when the builds are skipped.
+    commit-identity:
+        name: Commit identity
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v7
+                with:
+                    fetch-depth: 0
+            -   run: python3 tools/test-commit-identity.py
+            -   name: Check who the new commits are signed as
+                env:
+                    BASE: ${{ github.event.pull_request.base.sha }}
+                    HEAD: ${{ github.event.pull_request.head.sha }}
+                run: python3 tools/check-commit-identity.py "$BASE" "$HEAD"
 
     shell-javascript:
         name: Shell JavaScript (offline)

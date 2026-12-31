@@ -7,6 +7,9 @@ use goosic_shell_support::navigation::Route;
 use goosic_shell_support::queue_engine::Command;
 use goosic_shell_support::saved_queue::SavedQueue;
 
+/// See [`ShellState::queue_version`].
+pub type QueueVersion = (u64, Option<u64>, bool, u64);
+
 impl ShellState {
     /// Reads who is signed in and what they chose, then opens the first page. Until both have
     /// answered nothing opens, so no page is read as the wrong person. `place` overrides where.
@@ -168,6 +171,7 @@ impl ShellState {
         if let Some(saved) = saved {
             if let Some(command) = saved.restore_command(account.as_deref()) {
                 self.dispatch(command, saved.tracks);
+                self.restore_ways_back(saved.left);
             }
         }
     }
@@ -183,7 +187,7 @@ impl ShellState {
 
     /// Changes whenever what could be written does, including when an account
     /// is confirmed after a failed read. No save is scheduled while it is unknown.
-    pub fn queue_version(&self) -> Option<(u64, Option<u64>, bool)> {
+    pub fn queue_version(&self) -> Option<QueueVersion> {
         if !self.can_save_queue() {
             return None;
         }
@@ -194,6 +198,7 @@ impl ShellState {
             self.queue.revision(),
             entry,
             self.queue.cleared_on_purpose(),
+            self.ways_back_version,
         ))
     }
 
@@ -218,7 +223,7 @@ impl ShellState {
         );
         Some(saved.map(|mut saved| {
             saved.cleared_on_purpose = self.queue.cleared_on_purpose();
-            saved.to_json()
+            saved.with_left(self.left_queues()).to_json()
         }))
     }
 }

@@ -55,6 +55,8 @@ uniform float u_interaction;
 
 // The share of the backdrop that shows through the frost with its detail.
 uniform float u_detail;
+// 1 in a window that is not the active one.
+uniform float u_inactive;
 uniform vec4 u_control_tone;
 uniform vec4 u_panel_tone;
 uniform vec4 u_tone_ends;
@@ -73,6 +75,16 @@ uniform vec2 u_merge_center;
 uniform vec2 u_merge_size;
 uniform float u_merge_radius;
 uniform float u_merge_smoothing;
+// GOOSIC-SPIKE: how far apart, in px, the two still reach for each other. Closer than half of it they
+// are joined by a neck; at 0 they only touch.
+uniform float u_merge_melt;
+
+// GOOSIC-SPIKE: the shape this pixel belongs to. See find_shape().
+vec2 g_center;
+vec2 g_size;
+float g_radius;
+float g_smoothing;
+float g_merge;
 
 const vec3 INTERACTION_GLOW_COLOR = vec3(1.0, 0.98, 0.9); // warm white — reads as "lit", not "tinted"
 
@@ -171,6 +183,15 @@ const vec3 HAIRLINE_CURVE = vec3(0.830, 1.0, 0.491);
 const vec3 HAIRLINE_FALLOFF = vec3(2.23, 4.24, 1.436);
 const float RING_REACH = 2.4;
 
+// In a window that is not the active one (u_inactive) no light falls on the glass. What is left of
+// its edge is a stroke in the pixel outside it, all the way round: full where the edge faces a side,
+// this share of it where it faces up or down (Clear, Regular). It darkens the frost, or the glass
+// where that is darker, by a + b t for a brightness t.
+const float OUTLINE_PEAK = 0.92; // `edge_tent` at the centre of that pixel
+const vec2 OUTLINE_TOP = vec2(0.0, 0.667);
+const vec2 OUTLINE_CLEAR = vec2(0.734, -0.494);
+const vec2 OUTLINE_REGULAR = vec2(0.5625, -0.3745);
+
 // Share of the softened backdrop kept under the frost, fitted to native
 // captures. The slider decides it (u_detail); a Regular panel keeps none.
 const float SOFT_TAP = 0.65;
@@ -217,7 +238,15 @@ float sd_shape_ex(vec2 p, vec2 half_size, float radius, float smoothing) {
 // merged_sd_shape() below; kept as a thin wrapper so nothing else has to
 // change.
 float sd_shape(vec2 p, vec2 half_size, float radius) {
-    return sd_shape_ex(p, half_size, radius, u_smoothing);
+    return sd_shape_ex(p, half_size, radius, g_smoothing);
+}
+
+// GOOSIC-SPIKE: how far a pixel at these distances from the two shapes belongs to the second.
+float merge_share(float sd_a, float sd_b) {
+    if (u_merge_melt < 1e-3) {
+        return sd_b < sd_a ? 1.0 : 0.0;
+    }
+    return 1.0 - clamp(0.5 + 0.5 * (sd_b - sd_a) / u_merge_melt, 0.0, 1.0);
 }
 
 // Phase 9.3 — Shared/Merged SDF. Drop-in replacement for sd_shape() used
@@ -232,19 +261,38 @@ float sd_shape(vec2 p, vec2 half_size, float radius) {
 // local offset relative to shape B's own center, so the blend is
 // consistent across every variant this function gets called with.
 float merged_sd_shape(vec2 p, vec2 half_size, float radius) {
-    float sd_a = sd_shape(p, half_size, radius);
     if (u_merge <= 0.0) {
-        return sd_a;
+        return sd_shape(p, half_size, radius);
     }
-    vec2 p_b = p + u_center - u_merge_center;
-    float sd_b = sd_shape_ex(p_b, u_merge_size * 0.5, u_merge_radius, u_merge_smoothing);
-    // Polynomial smooth-min (Inigo Quilez) — k is the blend radius in px,
-    // fixed rather than tunable for now since it's a visual constant, not
-    // a per-material knob; revisit if a product needs it configurable.
-    float k = 40.0;
-    float h = clamp(0.5 + 0.5 * (sd_b - sd_a) / k, 0.0, 1.0);
-    float merged = mix(sd_b, sd_a, h) - k * h * (1.0 - h);
-    return mix(sd_a, merged, u_merge);
+    // GOOSIC-SPIKE: `p` is measured from the shape this pixel takes its size from, which can lie
+    // between the two, so both are found from where they are.
+    vec2 at = p + g_center;
+    float sd_a = sd_shape_ex(at - u_center, u_size * 0.5, u_radius, u_smoothing);
+    float sd_b = sd_shape_ex(at - u_merge_center, u_merge_size * 0.5, u_merge_radius, u_merge_smoothing);
+    float h = merge_share(sd_a, sd_b);
+    return mix(sd_a, sd_b, h) - u_merge_melt * h * (1.0 - h);
+}
+
+// GOOSIC-SPIKE: takes this pixel's size, corner and centre from the shape it belongs to, and where
+// the two melt together from a blend in step with the outline's, as SparkGlass's `lens.hlsl` does.
+void find_shape() {
+    g_center = u_center;
+    g_size = u_size;
+    g_radius = u_radius;
+    g_smoothing = u_smoothing;
+    g_merge = 0.0;
+    if (u_merge <= 0.0) {
+        return;
+    }
+    float sd_a = sd_shape_ex(v_px - u_center, u_size * 0.5, u_radius, u_smoothing);
+    float sd_b = sd_shape_ex(v_px - u_merge_center, u_merge_size * 0.5, u_merge_radius, u_merge_smoothing);
+    float share = merge_share(sd_a, sd_b);
+    g_center = mix(u_center, u_merge_center, share);
+    g_size = mix(u_size, u_merge_size, share);
+    g_radius = mix(u_radius, u_merge_radius, share);
+    g_smoothing = mix(u_smoothing, u_merge_smoothing, share);
+    // Leaves out the corner corrections made for a single shape.
+    g_merge = share > 0.0 && share < 1.0 ? 1.0 : 0.0;
 }
 
 // Native draws the capsule from a flattened path. Where the eased join
@@ -266,7 +314,7 @@ const float CORNER_GAP_SMOOTHING = 0.6;
 float corner_fix(vec2 p, vec2 half_size, float radius, float smoothing) {
     float short_side = min(half_size.x, half_size.y);
     float r = clamp(radius * (1.0 + smoothing), 0.0, short_side);
-    if (u_merge > 0.0 || r <= 0.0 || radius >= short_side) return 0.0;
+    if (g_merge > 0.0 || r <= 0.0 || radius >= short_side) return 0.0;
     vec2 q = abs(p) - half_size + r;
     if (q.x <= 0.0 || q.y <= 0.0) return 0.0;
     float n = 2.0 + 2.4 * smoothing;
@@ -287,7 +335,7 @@ float corner_fix(vec2 p, vec2 half_size, float radius, float smoothing) {
 
 float join_chord(vec2 p, vec2 half_size, float radius) {
     float short_side = min(half_size.x, half_size.y);
-    if (u_merge > 0.0 || radius < short_side) {
+    if (g_merge > 0.0 || radius < short_side) {
         return 0.0;
     }
     float r = short_side;
@@ -327,8 +375,8 @@ vec2 screen_uv(vec2 px) {
 vec2 shape_normal(vec2 p, vec2 half_size) {
     vec2 e = vec2(0.5, 0.0);
     vec2 n2 = vec2(
-        merged_sd_shape(p + e.xy, half_size, u_radius) - merged_sd_shape(p - e.xy, half_size, u_radius),
-        merged_sd_shape(p + e.yx, half_size, u_radius) - merged_sd_shape(p - e.yx, half_size, u_radius)
+        merged_sd_shape(p + e.xy, half_size, g_radius) - merged_sd_shape(p - e.xy, half_size, g_radius),
+        merged_sd_shape(p + e.yx, half_size, g_radius) - merged_sd_shape(p - e.yx, half_size, g_radius)
     );
     float n2_len = length(n2);
     return n2_len > 1e-5 ? n2 / n2_len : vec2(0.0);
@@ -372,13 +420,13 @@ vec3 sample_soft(vec2 px, vec2 offset) {
 // How much of a panel a surface is, by its narrow side in points: none up to `from`, all at `full`.
 const float CONTROL_SIDE = 64.0;
 float panel_share(float from, float full) {
-    float side = 0.5 * min(u_size.x, u_size.y) / calibration_scale();
+    float side = 0.5 * min(g_size.x, g_size.y) / calibration_scale();
     return clamp((side - from) / max(full - from, 1.0), 0.0, 1.0);
 }
 
 // How far the detail beneath the glass moves, by the distance from the edge (see `LENS`).
 float lens(float d) {
-    float side = 0.5 * min(u_size.x, u_size.y) / calibration_scale();
+    float side = 0.5 * min(g_size.x, g_size.y) / calibration_scale();
     vec2 growth = mix(CLEAR_LENS_SIZE, REGULAR_LENS_SIZE, regular_amount());
     float full_side = mix(LENS_FULL_SIDE.x, LENS_FULL_SIDE.y, regular_amount());
     float reach = LENS.y * min(side / full_side, 1.0);
@@ -389,7 +437,7 @@ float lens(float d) {
 // Sizes are compared at the calibration scale, like the compact factor in
 // layer_glass: 0 for a 640x498 panel, 1 for a 380x88 control.
 float compact_amount() {
-    return 1.0 - smoothstep(88.0, 498.0, min(u_size.x, u_size.y) / calibration_scale());
+    return 1.0 - smoothstep(88.0, 498.0, min(g_size.x, g_size.y) / calibration_scale());
 }
 
 float layer_shadow(vec2 p, vec2 half_size, float coverage) {
@@ -399,7 +447,7 @@ float layer_shadow(vec2 p, vec2 half_size, float coverage) {
     float panel = mix(PANEL_LIGHT_SHADOW_OPACITY, PANEL_DARK_SHADOW_OPACITY, u_tint_mode);
     float opacity = reg_amt * mix(panel, CONTROL_SHADOW_OPACITY, compact);
     float sigma = mix(PANEL_SHADOW_SIGMA, CONTROL_SHADOW_SIGMA, compact) * scale;
-    float sd = merged_sd_shape(p - vec2(0.0, SHADOW_OFFSET * scale), half_size, u_radius);
+    float sd = merged_sd_shape(p - vec2(0.0, SHADOW_OFFSET * scale), half_size, g_radius);
     return u_shadow * opacity * blurred_coverage(sd, sigma) * (1.0 - coverage);
 }
 
@@ -410,7 +458,7 @@ float large_regular() {
 
 // 1 for a card's continuous corners, 0 for a circular arc.
 float continuous_corner() {
-    return clamp(u_smoothing / CORNER_GAP_SMOOTHING, 0.0, 1.0);
+    return clamp(g_smoothing / CORNER_GAP_SMOOTHING, 0.0, 1.0);
 }
 
 // Strength of an edge line where the edge faces it by `facing`: full on a straight run squarely
@@ -427,16 +475,21 @@ float by_kind(vec3 value) {
     return mix(mix(value.x, value.y, large_regular()), value.z, continuous_corner());
 }
 
-// Dark ring around the edge, applied to the composited pixel.
-float layer_ring(float sd, vec2 nr, vec3 backdrop) {
-    float reg_amt = regular_amount();
-    float t = dot(backdrop, vec3(0.2126, 0.7152, 0.0722));
+// The profile across the edge of the stroke just outside it.
+float edge_tent(float sd) {
     float s = sd / calibration_scale();
     // On a display of one pixel a point the lines are thinner than a pixel, which would break them
     // up on a curve: they stay as wide as at 2x there and get fainter instead.
     float thin = min(calibration_scale(), 1.0);
     float reach = s > RING_CENTER ? RING_OUTER : RING_INNER;
-    float tent = thin * clamp(1.0 - thin * abs(s - RING_CENTER) / reach, 0.0, 1.0);
+    return thin * clamp(1.0 - thin * abs(s - RING_CENTER) / reach, 0.0, 1.0);
+}
+
+// Dark ring around the edge, applied to the composited pixel.
+float layer_ring(float sd, vec2 nr, vec3 backdrop) {
+    float reg_amt = regular_amount();
+    float t = dot(backdrop, vec3(0.2126, 0.7152, 0.0722));
+    float tent = edge_tent(sd);
     vec2 strength = mix(RING_CLEAR, mix(RING_LIGHT, RING_DARK, u_tint_mode), reg_amt);
     float ring = max(strength.x + strength.y * t, 0.0)
         * edge_strength(abs(nr.x), by_kind(RING_CURVE), by_kind(RING_FALLOFF));
@@ -514,6 +567,17 @@ vec3 clear_rim_gain(vec3 p3) {
     return (1.376 + 2.427 * p3) * (1.0 - smoothstep(0.654, 1.0, p3));
 }
 
+// The edge of glass in a window that is not the active one, over the composited pixel. Like the tint
+// it works on P3-encoded values, on what the glass blurs and not on the backdrop itself.
+vec3 layer_inactive_outline(vec3 col, float sd, vec2 nr) {
+    float stroke = min(edge_tent(sd) / OUTLINE_PEAK, 1.0)
+        * mix(mix(OUTLINE_TOP.x, OUTLINE_TOP.y, regular_amount()), 1.0, nr.x * nr.x);
+    vec3 frost = texture2D(u_scene_blur, screen_uv(v_px)).rgb;
+    vec3 darker = min(srgb_to_p3(frost), layer_tint_p3(frost));
+    vec2 strength = mix(OUTLINE_CLEAR, OUTLINE_REGULAR, regular_amount());
+    return mix(col, p3_to_srgb(darker * (1.0 - max(strength.x + strength.y * darker, 0.0))), stroke);
+}
+
 // ---------------------------------------------------------------------------
 // Capa 2: "Glass Effect"
 // ---------------------------------------------------------------------------
@@ -581,7 +645,8 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
     vec2 frost_offset = -n2 * (FROST_LENS * (1.0 - t) * scale);
 
     vec3 soft = sample_soft(v_px, offset);
-    float softened = reg_amt * panel_share(SOFT_SIDE.x, SOFT_SIDE.y);
+    // Without the light every size is soft.
+    float softened = reg_amt * max(panel_share(SOFT_SIDE.x, SOFT_SIDE.y), u_inactive);
     if (softened > 0.0) {
         vec3 softer = texture2D(u_scene_soft, screen_uv(v_px + offset)).rgb;
         soft = mix(soft, softer, softened);
@@ -635,7 +700,7 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
     vec3 regular_gain = REGULAR_RIM_GAIN * max(1.0 + regular_chroma * rim_chroma, 0.0);
     vec3 gain = mix(clear_gain, regular_gain, reg_amt);
     float shade = body_shading(p, half_size, d, nr, ca, sa) * mix(1.0, BODY_DARK_SCALE, u_tint_mode);
-    tinted *= 1.0 - reg_amt * compact * shade;
+    tinted *= 1.0 - reg_amt * compact * shade * (1.0 - u_inactive);
     float strength = light_scale * (1.0 + 0.25 * local_busyness);
     col = p3_to_srgb_ext(tinted + g_light_scale * strength * gain * (line + glow));
 
@@ -660,11 +725,12 @@ vec3 layer_glass(vec2 p, vec2 half_size, float sd, float outline, vec2 n2) {
 }
 
 void main() {
-    vec2 half_size = u_size * 0.5;
-    vec2 p = v_px - u_center;
-    float sd = merged_sd_shape(p, half_size, u_radius);
-    float chord = join_chord(p, half_size, u_radius);
-    float sd_fill = sd + corner_fix(p, half_size, u_radius, u_smoothing);
+    find_shape();
+    vec2 half_size = g_size * 0.5;
+    vec2 p = v_px - g_center;
+    float sd = merged_sd_shape(p, half_size, g_radius);
+    float chord = join_chord(p, half_size, g_radius);
+    float sd_fill = sd + corner_fix(p, half_size, g_radius, g_smoothing);
     float sd_edge = sd_fill + JOIN_CHORD_DEPTH * chord;
     float coverage = hard_coverage(sd_edge);
     g_light_scale = coverage > 0.0 ? hard_coverage(sd_fill + chord) / coverage : 1.0;
@@ -688,6 +754,10 @@ void main() {
     if (coverage > 0.0) {
         col = mix(backdrop, layer_glass(p, half_size, sd, sd_fill, n2), coverage);
     }
-    col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
+    if (u_inactive > 0.5) {
+        col = layer_inactive_outline(col, sd_fill + chord, nr);
+    } else {
+        col *= 1.0 - layer_ring(sd_fill + chord, nr, backdrop);
+    }
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_opacity);
 }

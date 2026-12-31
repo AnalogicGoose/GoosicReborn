@@ -1,16 +1,21 @@
 //! The sidebar: the Mac's list, docked or floating over the page, and what it collapses to: a glass
 //! capsule of the same destinations in the same order, floating over the page (UI_DESIGN.md).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use goosic_gpui::state::{Place, Section, ShellState, LIKED_MUSIC};
-use goosic_gpui_kit::motion::{Marker, MarkerStyle};
+use goosic_gpui_kit::motion::{Marker, MarkerStyle, Rows};
+use goosic_gpui_kit::unfold::{morphed, stage};
 use goosic_gpui_kit::{
-    focus_region, glass_surface, AccountRow, Artwork, ButtonStyle, Glass, Icon, IconButton,
-    ListRow, Radius, Size, Space, TextRole, Theme,
+    focus_region, glass_surface, glass_surface_moving, system, AccountRow, Artwork, ButtonStyle,
+    Glass, Icon, IconButton, ListRow, Origin, Radius, Size, Space, TextRole, Theme,
 };
 use goosic_shell_support::navigation::{EntityReference, Route};
-use gpui::{div, prelude::*, px, AnyElement, App, Role, SharedString, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, size, AnyElement, App, Bounds, Pixels, Role, SharedString,
+    Window,
+};
 
 use crate::carry::{carries, Carried, Landing};
 use crate::page::cover;
@@ -354,7 +359,7 @@ impl Who {
         self
     }
 
-    pub fn of(state: &ShellState) -> Who {
+    pub fn of(state: &ShellState, form: Form) -> Who {
         let account = state.account();
         let scope = pin_scope(state);
         // Only an account that is signed in, now, has a membership to speak of.
@@ -398,7 +403,9 @@ impl Who {
             pinned: Vec::new(),
             // Do not let private cached title/cover rows appear as ordinary shortcuts
             // while the profile or its owned-playlist snapshot is uncertain.
-            playlists: if scope.is_some()
+            // The rail draws pins, but never ordinary owned playlist rows.
+            playlists: if form != Form::Rail
+                && scope.is_some()
                 && state.library.playlists_are == goosic_gpui::state::Playlists::Known
             {
                 state
@@ -425,11 +432,13 @@ pub enum Form {
 }
 
 /// Where a floating panel starts: at the inset, but on the Mac below the window's own buttons.
-const TOP: gpui::Pixels = if cfg!(target_os = "macos") {
-    px(44.)
-} else {
-    Size::SIDEBAR_INSET
-};
+fn top() -> gpui::Pixels {
+    if system::mac() {
+        px(44.)
+    } else {
+        Size::SIDEBAR_INSET
+    }
+}
 
 /// The account's circle under the rail.
 const ACCOUNT: gpui::Pixels = px(44.);
@@ -437,11 +446,49 @@ const ACCOUNT: gpui::Pixels = px(44.);
 /// Where the button that expands the rail is: after the window's own buttons on the Mac, and over
 /// the rail where they are at the other end.
 pub fn rail_button(window: &Window) -> gpui::Pixels {
-    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+    if system::mac() && !window.is_fullscreen() {
         px(80.)
     } else {
         Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - Size::MIN_HIT_TARGET) / 2.
     }
+}
+
+/// Where the rail's capsule was last drawn. It is as tall as its entries, so the panel that grows
+/// out of it has to be told.
+#[derive(Clone, Default)]
+pub struct RailPlace(Rc<Cell<Option<Bounds<Pixels>>>>);
+
+impl RailPlace {
+    /// Marks its parent as the capsule.
+    fn here(&self) -> impl IntoElement {
+        let place = self.0.clone();
+        canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+    }
+
+    fn capsule(&self, window: &Window) -> (Bounds<Pixels>, Pixels) {
+        let foot = window.viewport_size().height - Size::SIDEBAR_INSET - ACCOUNT - Space::S;
+        let mut place = self.0.get().unwrap_or_else(|| {
+            let corner = point(Size::SIDEBAR_INSET, Size::TITLE_BAR);
+            Bounds::new(corner, size(Size::SIDEBAR_RAIL, foot - Size::TITLE_BAR))
+        });
+        // The window may have become shorter since.
+        place.size.height = place.size.height.min(foot - place.top()).max(px(0.));
+        (place, Size::SIDEBAR_RAIL / 2.)
+    }
+}
+
+/// The floating panel, which the capsule spreads into.
+fn floating_panel(window: &Window) -> (Bounds<Pixels>, Pixels) {
+    let corner = point(Size::SIDEBAR_INSET, top());
+    let tall = window.viewport_size().height - top() - Size::SIDEBAR_INSET;
+    (
+        Bounds::new(corner, size(Size::SIDEBAR_WIDTH, tall.max(px(0.)))),
+        Radius::SIDEBAR,
+    )
 }
 
 type OnOpen = Rc<dyn Fn(Destination, &mut Window, &mut App)>;
@@ -451,8 +498,10 @@ type OnMenu = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Sidebar {
     pub form: Form,
-    /// How far it has come out, from 0 to 1.
+    /// How far it has come out, from 0 to 1 and, on a spring, a little past it. The rail and the
+    /// floating panel are one piece of glass: as far as one has come out, the other has gone in.
     pub shown: f32,
+    pub rail_place: RailPlace,
     pub width: gpui::Pixels,
     pub current: Option<Place>,
     pub visibility: SidebarVisibility,
@@ -464,6 +513,8 @@ pub struct Sidebar {
     /// Expands the rail, or collapses the panel to it.
     pub on_menu: OnMenu,
     pub on_account: OnMenu,
+    /// What the account's menu comes out of.
+    pub account_origin: Origin,
 }
 
 impl Sidebar {
@@ -515,10 +566,11 @@ impl Sidebar {
     /// The account's own playlists, with their covers, under All Playlists.
     fn playlists<'a>(
         &'a self,
-        rows: &'a [PlaylistRow],
+        own: &'a [PlaylistRow],
         mark: &'a Marker,
+        rows: &'a Rows,
     ) -> impl Iterator<Item = AnyElement> + 'a {
-        rows.iter().map(move |(id, title, picture)| {
+        own.iter().map(move |(id, title, picture)| {
             let to = Destination::Playlist(id.clone(), title.clone());
             let here = self.current.as_ref();
             let open = self.on_open.clone();
@@ -533,13 +585,17 @@ impl Sidebar {
                 .selected(here.is_some_and(|here| to.leads_to(here)))
                 .on_click(move |_, window, cx| open(to.clone(), window, cx));
             let carry = SharedString::from(format!("carry-own-{id}"));
-            carries(div().child(row), carry, carried).into_any_element()
+            let row = carries(div().child(row), carry, carried);
+            let place = SharedString::from(format!("own-{id}"));
+            rows.row(place, div().flex_none().child(row))
+                .into_any_element()
         })
     }
 
     fn pins<'a>(
         &'a self,
         mark: &'a Marker,
+        rows: &'a Rows,
         over: gpui::Hsla,
     ) -> impl Iterator<Item = AnyElement> + 'a {
         let scope = self.who.scope.as_ref();
@@ -587,7 +643,13 @@ impl Sidebar {
                 let carry = SharedString::from(format!("carry-{id}"));
                 let row = div().debug_selector(move || id).flex_none().child(row);
                 let row = self.lands(row, Landing::Pins(Some(key.clone())), over);
-                Some(carries(row, carry, carried).into_any_element())
+                // A playlist is the same row as among the others, and slides up from there.
+                let place = match key {
+                    PinKey::Playlist(id) => format!("own-{id}"),
+                    _ => carry.to_string(),
+                };
+                let row = carries(row, carry, carried);
+                Some(rows.row(SharedString::from(place), row).into_any_element())
             })
     }
 
@@ -595,6 +657,8 @@ impl Sidebar {
         let rail = self.form == Form::Rail;
         let header = theme.text(TextRole::SidebarHeader);
         let mark = Marker::default();
+        // Pinning something moves all that is under it.
+        let rows = Rows::default();
         let over = theme.colors.fill_strong;
         let fill = MarkerStyle {
             color: theme.colors.selection,
@@ -622,6 +686,7 @@ impl Sidebar {
             })
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
+            .child(rows.begin("destinations-rows"))
             .child(mark.track("marker", fill));
         let group_heading = |label: &'static str| {
             div()
@@ -645,36 +710,33 @@ impl Sidebar {
                 continue;
             }
             if let (Some(heading), false) = (heading, rail) {
-                list = list.child(group_heading(heading));
+                list = list.child(rows.row(*heading, group_heading(heading)));
             }
             list = list.children(visible.map(|entry| {
                 let row = div().flex_none().child(self.row(entry, &mark));
-                if entry.to == Destination::ListenLater {
+                let row = if entry.to == Destination::ListenLater {
                     self.lands(row, Landing::ListenLater, over)
                 } else {
                     row
-                }
+                };
+                rows.row(entry.label, row)
             }));
             if heading.is_none() && !self.who.pinned.is_empty() {
                 if !rail {
-                    list = list.child(
-                        group_heading("Pins")
-                            .id("pins-heading")
-                            .role(Role::Heading)
-                            .aria_label("Pins")
-                            .aria_level(2),
-                    );
+                    let heading = group_heading("Pins")
+                        .id("pins-heading")
+                        .role(Role::Heading)
+                        .aria_label("Pins")
+                        .aria_level(2);
+                    list = list.child(rows.row("Pins", heading));
                 }
-                list = list.children(self.pins(&mark, over));
+                list = list.children(self.pins(&mark, &rows, over));
             }
         }
         // Anywhere else in the list pins it after the others, so the first pin has a place to go.
         let list = self.lands(list, Landing::Pins(None), theme.colors.fill);
         list.when(!rail, |list| {
-            list.children(
-                self.playlists(&self.who.playlists, &mark)
-                    .map(|row| div().flex_none().child(row)),
-            )
+            list.children(self.playlists(&self.who.playlists, &mark, &rows))
         })
     }
 
@@ -685,7 +747,9 @@ impl Sidebar {
         let (menu, account) = (self.on_menu.clone(), self.on_account.clone());
         let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
         let picture = cover(self.who.picture.as_deref(), Size::AVATAR, self.scale);
-        let slide = -Space::XL * (1. - self.shown);
+        // The glass gathers first, and what is in it comes as it closes round.
+        let (shown, held) = (self.shown, stage(self.shown, 0.4, 0.85));
+        let place = self.rail_place.clone();
         let entry = Size::MIN_HIT_TARGET;
         div()
             .h_full()
@@ -694,7 +758,7 @@ impl Sidebar {
                     .absolute()
                     .top((Size::TITLE_BAR - entry) / 2.)
                     .left(rail_button(window))
-                    .opacity(self.shown)
+                    .opacity(held)
                     .occlude()
                     .child(
                         IconButton::new("menu", Icon::Sidebar, "Expand sidebar")
@@ -706,9 +770,8 @@ impl Sidebar {
                     .absolute()
                     .top(Size::TITLE_BAR)
                     .bottom(Size::SIDEBAR_INSET + ACCOUNT + Space::S)
-                    .left(Size::SIDEBAR_INSET + slide)
+                    .left(Size::SIDEBAR_INSET)
                     .w(Size::SIDEBAR_RAIL)
-                    .opacity(self.shown)
                     .flex()
                     .flex_col()
                     .child(
@@ -719,16 +782,34 @@ impl Sidebar {
                             .min_h_0()
                             .rounded(Size::SIDEBAR_RAIL / 2.)
                             .occlude()
-                            .child(glass_surface(Glass::Rail, theme))
-                            .child(self.destinations(theme)),
+                            .child(place.here())
+                            .child(if shown == 1. {
+                                glass_surface(Glass::Rail, theme)
+                            } else {
+                                veiled(
+                                    stage(shown, 0.1, 0.5),
+                                    glass_surface_moving(Glass::Rail, theme, move |to, _, w| {
+                                        let round = Size::SIDEBAR_RAIL / 2.;
+                                        morphed(floating_panel(w), (to, round), shown)
+                                    }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_h_0()
+                                    .opacity(held)
+                                    .child(self.destinations(theme)),
+                            ),
                     ),
             )
             .child(
                 div()
                     .absolute()
                     .bottom(Size::SIDEBAR_INSET)
-                    .left(Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - ACCOUNT) / 2. + slide)
-                    .opacity(self.shown)
+                    .left(Size::SIDEBAR_INSET + (Size::SIDEBAR_RAIL - ACCOUNT) / 2.)
+                    .opacity(held)
                     .rounded_full()
                     .occlude()
                     .child(
@@ -743,6 +824,7 @@ impl Sidebar {
                         )
                         .size(ACCOUNT)
                         .style(ButtonStyle::Glass)
+                        .origin(&self.account_origin)
                         .on_click(move |_, window, cx| account(window, cx)),
                     )
                     .when(matches!(picture, Artwork::Image(_)), |circle| {
@@ -769,7 +851,9 @@ impl Sidebar {
         let docked = self.form == Form::Docked;
         let edit = self.on_open.clone();
         let name = self.who.name.clone().unwrap_or_else(|| "Guest".into());
-        let mut who = AccountRow::new("account", name, self.who.detail).badged(self.who.premium);
+        let mut who = AccountRow::new("account", name, self.who.detail)
+            .badged(self.who.premium)
+            .origin(&self.account_origin);
         if let art @ Artwork::Image(_) = cover(self.who.picture.as_deref(), px(32.), self.scale) {
             who = who.picture(art);
         }
@@ -826,6 +910,18 @@ impl Sidebar {
     }
 }
 
+/// Something as large as its parent, drawn this strongly.
+fn veiled(alpha: f32, child: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .opacity(alpha)
+        .child(child)
+        .into_any_element()
+}
+
 impl RenderOnce for Sidebar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
@@ -861,10 +957,9 @@ impl RenderOnce for Sidebar {
                         .w(self.width)
                 } else {
                     panel
-                        .top(TOP)
+                        .top(top())
                         .bottom(Size::SIDEBAR_INSET)
-                        .left(Size::SIDEBAR_INSET - Space::XL * away)
-                        .opacity(self.shown)
+                        .left(Size::SIDEBAR_INSET)
                         .w(self.width)
                         .rounded(Radius::SIDEBAR)
                 }
@@ -873,10 +968,45 @@ impl RenderOnce for Sidebar {
             .occlude()
             // Docked, its glass is drawn with the page, whose colours it takes.
             .when(!docked, |panel| {
-                panel.child(glass_surface(Glass::SidebarOverlay, &theme))
+                if self.shown == 1. {
+                    return panel.child(glass_surface(Glass::SidebarOverlay, &theme));
+                }
+                let (shown, place) = (self.shown, self.rail_place.clone());
+                panel.child(veiled(
+                    stage(shown, 0.05, 0.4),
+                    glass_surface_moving(Glass::SidebarOverlay, &theme, move |to, round, w| {
+                        morphed(place.capsule(w), (to, round), shown)
+                    }),
+                ))
             })
             .text_color(theme.colors.text_primary)
-            .child(self.panel(&theme, window, cx))
+            .child({
+                // Docked, its words are gone before it slides beneath the rail's icons. Floating, they
+                // wait for the glass and are seen only through it.
+                let words = div()
+                    .size_full()
+                    .opacity(stage(self.shown, 0.45, 0.95))
+                    .child(self.panel(&theme, window, cx));
+                if docked || self.shown == 1. {
+                    div().relative().size_full().child(words)
+                } else {
+                    let (rest, round) = floating_panel(window);
+                    let capsule = self.rail_place.capsule(window);
+                    let (glass, _) = morphed(capsule, (rest, round), self.shown);
+                    let away = glass.origin - rest.origin;
+                    let place = |at: gpui::Point<Pixels>, size: gpui::Size<Pixels>| {
+                        div()
+                            .absolute()
+                            .left(at.x)
+                            .top(at.y)
+                            .w(size.width)
+                            .h(size.height)
+                    };
+                    place(away, glass.size)
+                        .overflow_hidden()
+                        .child(place(point(-away.x, -away.y), rest.size).child(words))
+                }
+            })
             .into_any_element()
     }
 }
@@ -892,16 +1022,19 @@ mod tests {
         use goosic_protocol::{AccountSummary, AccountsSnapshot};
 
         let mut state = ShellState::default();
-        assert_eq!(Who::of(&state).name.as_deref(), Some("Checking accounts…"));
+        assert_eq!(
+            Who::of(&state, Form::Docked).name.as_deref(),
+            Some("Checking accounts…")
+        );
         state.accounts_failed = true;
         assert_eq!(
-            Who::of(&state).name.as_deref(),
+            Who::of(&state, Form::Docked).name.as_deref(),
             Some("Accounts unavailable")
         );
 
         state.accounts = Some(AccountsSnapshot::default());
         state.accounts_failed = false;
-        let guest = Who::of(&state);
+        let guest = Who::of(&state, Form::Docked);
         assert!(guest.name.is_none());
         assert_eq!(guest.detail, "Browsing as a guest");
 
@@ -917,24 +1050,24 @@ mod tests {
                 avatar_url: None,
             }],
         });
-        let account = Who::of(&state);
+        let account = Who::of(&state, Form::Docked);
         assert_eq!(account.name.as_deref(), Some("Example"));
         // Nothing is claimed until the account's page has said.
         assert_eq!((account.detail, account.premium), ("", false));
         state.library.premium = Some(true);
-        let premium = Who::of(&state);
+        let premium = Who::of(&state, Form::Docked);
         assert_eq!((premium.detail, premium.premium), ("Premium", true));
         state.library.premium = Some(false);
-        let free = Who::of(&state);
+        let free = Who::of(&state, Form::Docked);
         assert_eq!((free.detail, free.premium), ("Free account", false));
         state.library.premium = Some(true);
         state.session_expired = true;
-        let ended = Who::of(&state);
+        let ended = Who::of(&state, Form::Docked);
         assert_eq!((ended.detail, ended.premium), ("Session ended", false));
         state.session_expired = false;
 
         state.accounts_failed = true;
-        let cached = Who::of(&state);
+        let cached = Who::of(&state, Form::Docked);
         assert_eq!(cached.name.as_deref(), Some("Example"));
         assert_eq!(cached.detail, "Account status unavailable");
     }
@@ -947,6 +1080,7 @@ mod tests {
             div().w(px(220.)).h_full().child(Sidebar {
                 form: Form::Docked,
                 shown: 1.,
+                rail_place: RailPlace::default(),
                 width: px(220.),
                 current: None,
                 who: Who::default(),
@@ -956,6 +1090,7 @@ mod tests {
                 on_land: Rc::new(|_, _, _, _| {}),
                 on_menu: Rc::new(move |_, _| pressed.set(pressed.get() + 1)),
                 on_account: Rc::new(|_, _| {}),
+                account_origin: Origin::default(),
             })
         }
     }
@@ -1093,6 +1228,33 @@ mod tests {
     }
 
     #[test]
+    fn the_rail_skips_owned_rows_but_keeps_the_same_scoped_pins() {
+        let mut state = signed_fixture();
+        state.library.playlists[0].thumbnail = Some("synthetic-cover".into());
+        let pins = mixed_fixture(&state);
+
+        let docked = Who::of(&state, Form::Docked).with_pins(&state, &pins);
+        let overlay = Who::of(&state, Form::Overlay).with_pins(&state, &pins);
+        let rail = Who::of(&state, Form::Rail).with_pins(&state, &pins);
+
+        assert_eq!(docked.playlists.len(), 1);
+        assert_eq!(docked.playlists, overlay.playlists);
+        assert!(rail.playlists.is_empty());
+        assert_eq!(rail.pinned, docked.pinned);
+        assert_eq!(rail.pinned, overlay.pinned);
+        assert_eq!(rail.pinned.len(), 3);
+        assert_eq!(rail.pinned[1].1, "Live playlist");
+        assert_eq!(rail.pinned[1].2.as_deref(), Some("synthetic-cover"));
+        assert_eq!(rail.scope, docked.scope);
+
+        state.accounts_failed = true;
+        let blocked = Who::of(&state, Form::Rail).with_pins(&state, &pins);
+        assert!(blocked.scope.is_none());
+        assert!(blocked.playlists.is_empty());
+        assert!(blocked.pinned.is_empty());
+    }
+
+    #[test]
     fn typed_pins_keep_order_live_playlist_titles_and_confirmed_profile() {
         use goosic_gpui::state::Playlists;
         let mut state = signed_fixture();
@@ -1105,7 +1267,9 @@ mod tests {
         let artist = PinKey::artist(FIXTURE_ARTIST).unwrap();
         let playlist = PinKey::playlist("PL_a").unwrap();
         let missing = PinKey::playlist("PL_missing").unwrap();
-        let who = |state: &ShellState, pins: &SidebarPins| Who::of(state).with_pins(state, pins);
+        let who = |state: &ShellState, pins: &SidebarPins| {
+            Who::of(state, Form::Docked).with_pins(state, pins)
+        };
         let w = who(&state, &pins);
         assert_eq!(
             w.pinned,
@@ -1224,12 +1388,13 @@ mod tests {
             div().size_full().child(Sidebar {
                 form: self.form,
                 shown: 1.,
+                rail_place: RailPlace::default(),
                 width: Size::SIDEBAR_WIDTH,
                 current: Some(Place::Entity {
                     entity: EntityReference::Album(FIXTURE_ALBUM.into()),
                     title: "A more recent name".into(),
                 }),
-                who: Who::of(state).with_pins(state, &self.pins),
+                who: Who::of(state, self.form).with_pins(state, &self.pins),
                 visibility,
                 scale: 1.,
                 on_open: Rc::new(move |destination, _, _| opened.borrow_mut().push(destination)),
@@ -1238,6 +1403,7 @@ mod tests {
                 }),
                 on_menu: Rc::new(|_, _| {}),
                 on_account: Rc::new(|_, _| {}),
+                account_origin: Origin::default(),
             })
         }
     }

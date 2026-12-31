@@ -204,6 +204,7 @@ impl ShellState {
     fn redraw_later(&mut self) {
         if Place::parse(&self.route) == Some(Place::ListenLater) && self.page.is_some() {
             self.page = Some(self.later_page());
+            self.rows_changed();
         }
     }
 }
