@@ -140,6 +140,7 @@ impl Drag {
 #[derive(IntoElement)]
 pub struct Timeline {
     id: ElementId,
+    seek_identity: Option<ElementId>,
     position: f64,
     duration: f64,
     format: fn(f64) -> String,
@@ -157,6 +158,7 @@ impl Timeline {
     ) -> Self {
         Self {
             id: id.into(),
+            seek_identity: None,
             position,
             duration: duration.max(0.),
             format,
@@ -168,6 +170,13 @@ impl Timeline {
     /// The full and the mini player's: thicker, with the times always under it.
     pub fn large(mut self) -> Self {
         self.large = true;
+        self
+    }
+
+    /// The recording/lease identity of the current seek target. Changing it drops a
+    /// previous drag and its accessibility node without changing hover or focus state.
+    pub fn seek_identity(mut self, identity: impl Into<ElementId>) -> Self {
+        self.seek_identity = Some(identity.into());
         self
     }
 
@@ -193,7 +202,8 @@ impl RenderOnce for Timeline {
             Some(seek) => Rc::new(move |at, window, cx| seek(at as f64 * duration, window, cx)),
             None => Rc::new(|_, _, _| {}),
         };
-        let drag = Drag::new(&self.id, Rc::new(|_, _, _| {}), released, window, cx);
+        let interaction_id = self.seek_identity.unwrap_or_else(|| self.id.clone());
+        let drag = Drag::new(&interaction_id, Rc::new(|_, _, _| {}), released, window, cx);
         let held = *drag.held.read(cx);
         let position = held
             .map_or(self.position, |at| at as f64 * duration)
@@ -231,7 +241,7 @@ impl RenderOnce for Timeline {
         };
 
         let mut line = div()
-            .id(self.id)
+            .id(interaction_id)
             .role(if seekable.is_some() {
                 Role::Slider
             } else {
@@ -270,6 +280,7 @@ impl RenderOnce for Timeline {
             .when(shows_times, |row| row.child(label(format(position))))
             .child(
                 div()
+                    .debug_selector(|| "timeline-track".into())
                     .relative()
                     .flex_1()
                     .h_full()

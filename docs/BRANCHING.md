@@ -26,9 +26,20 @@ long-lived branch history intact.
 
 ## CI
 
-Work branches run CI on pull requests. Push checks run on `development`, the release
-branches, `main` and `platform/linux`, where the integrated trees live. A newer run for the same ref cancels the
-older one.
+**Release-only automatic CI.** The CI build/test workflow runs automatically on pushes to
+canonical `release/<x.y>` lanes and pull requests targeting those lanes or deployment to `main`.
+Ordinary development PRs and pushes do not start CI; the scheduled cache-only run is removed.
+The Release workflow still tests the tagged deployment before drafting packages. Manual CI
+dispatch and explicit test-build branches remain available. A newer CI run on the same ref
+cancels the older one. The release-train guard runs for release-lane PRs and carry-forward PRs,
+not routine development work; feed, pruning and packaging workflows keep their existing roles.
+
+**Batch-first development, full final verification.** Agents may continue independent work,
+do small targeted checks as useful, preserve regression evidence, and group compatible changes.
+Never report an unrun check as passing. Do not knowingly carry a failed fix forward or bypass
+required merge checks. Before publishing, the exact final combined release candidate must pass
+all required tests and acceptance gates in [RELEASING.md](RELEASING.md), using only the
+documented exact-tree reuse rules.
 
 CI tests GitHub's proposed merge. It compares that tree with the PR base and selects suites
 from the changed paths. Documentation-only changes skip app builds. A change confined to
@@ -62,9 +73,9 @@ that full version-freeze stamp; the release workflow tests it in full (see
 [RELEASING.md](RELEASING.md#why-a-release-is-fast)). A full run is always available through
 manual dispatch.
 
-The default branch writes shared build caches and runs weekly to refresh them. Feature
-branches and pull requests restore those caches. Scheduled and manually dispatched builds
-ignore passing-tree tags so the scheduled run can refresh the caches.
+The default branch can write shared build caches during an explicitly requested manual CI
+run. Release PRs restore available caches, and release packaging continues to refresh its own
+caches. Manual dispatch ignores passing-tree tags; there is no automatic weekly refresh.
 
 ## Deployment
 

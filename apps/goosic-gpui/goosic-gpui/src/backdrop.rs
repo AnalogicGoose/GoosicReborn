@@ -32,9 +32,13 @@ const SIGMA: f32 = 0.08;
 
 #[derive(Default)]
 pub struct Backdrop {
+    /// The validated source on the last draw, before resizing to the backdrop bucket.
+    raw_url: Option<String>,
     url: Option<String>,
     attempt: Attempt,
     image: Option<Arc<RenderImage>>,
+    /// Its darkest and its brightest part.
+    ends: Option<[Hsla; 2]>,
     /// The last song's, until the next has faded in over it.
     before: Option<Arc<RenderImage>>,
     changed: Option<Instant>,
@@ -79,6 +83,7 @@ impl Backdrop {
 
     fn forget_source(&mut self, failed: bool, window: &mut Window, cx: &mut App) {
         self.evict_failure(failed, cx);
+        self.raw_url = None;
         self.url = None;
         self.drop_pixels(window, cx);
     }
@@ -108,37 +113,45 @@ impl Backdrop {
     /// Holds the blurred cover for `url`, asking for the cover when it is not here yet. The window
     /// is drawn again once it arrives, and the last one stays until then.
     pub fn show(&mut self, url: Option<&str>, window: &mut Window, cx: &mut App) {
-        let wanted = url.and_then(|url| sized_artwork_url(url, 226));
-        if url.is_some() && wanted.is_none() {
-            self.evict_failure(self.attempt.failed(), cx);
-            self.url = None;
-            self.fail(window, cx);
-            return;
-        }
-        if self.url != wanted {
-            self.evict_failure(self.attempt.failed(), cx);
-            self.attempt.source_changed();
-            if let Some(old) = self.image.take() {
-                if let Some(older) = self.before.replace(old) {
-                    cx.drop_image(older, Some(window));
-                }
+        // The backdrop stays behind ordinary scrolling and resizing. The same validated
+        // input can reuse its canonical URL rather than parsing and resizing each frame.
+        if !matches!((self.raw_url.as_deref(), url), (Some(old), Some(new)) if old == new) {
+            let wanted = url.and_then(|url| sized_artwork_url(url, 226));
+            if url.is_some() && wanted.is_none() {
+                self.evict_failure(self.attempt.failed(), cx);
+                self.raw_url = None;
+                self.url = None;
+                self.fail(window, cx);
+                return;
             }
-            self.changed = wanted.is_none().then(Instant::now);
-            self.url = wanted;
+            self.raw_url = url.map(str::to_owned);
+            if self.url != wanted {
+                self.evict_failure(self.attempt.failed(), cx);
+                self.attempt.source_changed();
+                if let Some(old) = self.image.take() {
+                    if let Some(older) = self.before.replace(old) {
+                        cx.drop_image(older, Some(window));
+                    }
+                }
+                self.changed = wanted.is_none().then(Instant::now);
+                self.url = wanted;
+            }
         }
         if self.attempt.failed() {
             self.drop_pixels(window, cx);
             return;
         }
-        if let Some(url) = self.url.clone().filter(|_| self.image.is_none()) {
-            let resource = Resource::Uri(url.into());
+        if let Some(url) = self.url.as_ref().filter(|_| self.image.is_none()) {
+            let resource = Resource::Uri(url.clone().into());
             match window.use_asset::<ImgResourceLoader>(&resource, cx) {
                 Some(Ok(cover)) => {
                     cx.remove_asset::<ImgResourceLoader>(&resource);
                     let size = cover.size(0);
                     let (width, height) =
                         (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-                    self.image = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height)
+                    let pixels = blurred(cover.as_bytes(0).unwrap_or(&[]), width, height);
+                    self.ends = pixels.as_deref().and_then(ends);
+                    self.image = pixels
                         .and_then(|pixels| {
                             image::RgbaImage::from_raw(EDGE as u32, EDGE as u32, pixels)
                         })
@@ -228,6 +241,14 @@ impl Backdrop {
         veil(scrolled, size, &sheets)
     }
 
+    /// What the page's words are hardest to read on, while a picture is behind them: its brightest
+    /// part under light words and its darkest under dark ones, as it is seen through `tint`.
+    pub fn hardest(&self, tint: Hsla, dark: bool) -> Option<Hsla> {
+        let shown = self.image.is_some() && !self.attempt.failed();
+        let ends = self.ends.filter(|_| shown)?;
+        Some(ends[usize::from(dark)].blend(tint))
+    }
+
     /// From nothing, or to nothing, the tint comes and goes with the picture.
     fn shown(&self) -> Option<f32> {
         match (&self.before, &self.image) {
@@ -267,6 +288,20 @@ impl Backdrop {
                 .into_any_element(),
         )
     }
+}
+
+/// The darkest and the brightest of these pixels, which are stored blue first.
+fn ends(pixels: &[u8]) -> Option<[Hsla; 2]> {
+    let light = |p: &&[u8]| 722 * p[0] as u32 + 7152 * p[1] as u32 + 2126 * p[2] as u32;
+    let colour = |p: &[u8]| {
+        let [b, g, r] = [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.);
+        Hsla::from(gpui::Rgba { r, g, b, a: 1. })
+    };
+    let all = || pixels.chunks_exact(4);
+    Some([
+        colour(all().min_by_key(light)?),
+        colour(all().max_by_key(light)?),
+    ])
 }
 
 /// A square, opaque, blurred copy of a picture of four-byte pixels, whatever their order.
@@ -419,6 +454,30 @@ mod tests {
             assert_eq!(page.art.part, 1.); // reduced motion, no old ghost
         });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let (picture, serial) = page.read_with(cx, |page, _| {
+            assert_eq!(page.art.raw_url.as_deref(), Some(NEXT));
+            (
+                page.art.image.as_ref().unwrap().clone(),
+                page.art.attempt.serial(),
+            )
+        });
+        // A redraw or another size of the same source must retain the decoded picture,
+        // while a different raw URL still goes through the existing validation/size rule.
+        const ALIAS: &str = "https://lh3.googleusercontent.com/synthetic-next=s320";
+        for url in [NEXT, NEXT, ALIAS, ALIAS] {
+            page.update(cx, |page, cx| {
+                page.url = url;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| {
+                assert_eq!(page.art.raw_url.as_deref(), Some(url));
+                assert_eq!(page.art.url.as_deref(), Some(NEXT));
+                assert_eq!(page.art.attempt.serial(), serial);
+                assert!(Arc::ptr_eq(page.art.image.as_ref().unwrap(), &picture));
+            });
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         mode.store(2, Ordering::SeqCst);
         page.update(cx, |page, cx| {
             page.url = MALFORMED;
@@ -436,7 +495,8 @@ mod tests {
         });
         cx.run_until_parked();
         page.read_with(cx, |page, _| {
-            assert!(page.art.image.is_none() && page.art.before.is_none())
+            assert!(page.art.image.is_none() && page.art.before.is_none());
+            assert!(page.art.raw_url.is_none());
         });
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }

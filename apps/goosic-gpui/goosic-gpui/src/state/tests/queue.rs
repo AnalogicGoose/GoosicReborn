@@ -78,6 +78,30 @@ fn visible_queue_rows_preserve_occurrences() {
 }
 
 #[test]
+fn borrowed_queue_identity_matches_the_display_snapshot_after_edits() {
+    let mut state = album(&["a", "a", "c"]);
+    state.play_from_page(1);
+    let check = |state: &ShellState| {
+        let snapshot = state.queue();
+        assert_eq!(state.queue_entries().collect::<Vec<_>>(), snapshot.entries);
+        assert_eq!(state.queue_revision(), snapshot.revision);
+        assert_eq!(
+            state.queue_current_entry(),
+            snapshot
+                .current
+                .and_then(|at| snapshot.entries.get(at))
+                .copied()
+        );
+    };
+    check(&state);
+    let order = state.queue().entries;
+    state.move_in_queue(order[0], 2);
+    check(&state);
+    state.remove_from_queue(order[0]);
+    check(&state);
+}
+
+#[test]
 fn artist_continuations_list_count_and_queue_each_top_song_once() {
     use goosic_protocol::{ArtistHeader, CatalogShelf, ShelfLayout};
 
@@ -118,6 +142,18 @@ fn artist_continuations_list_count_and_queue_each_top_song_once() {
         .collect();
     assert_eq!(ids, ["a", "b", "c", "d", "e"]);
     assert_eq!(state.song_count().as_deref(), Some("5 songs"));
+    {
+        let (tracks, rows) = state.listed_rows();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(state.listed_song_count(&tracks).as_deref(), Some("5 songs"));
+    }
+    state.track_filter = "a".into();
+    {
+        let (tracks, rows) = state.listed_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(state.listed_song_count(&tracks).as_deref(), Some("5 songs"));
+    }
+    state.track_filter.clear();
     assert!(state.page.as_ref().unwrap().listed_shelves().is_empty());
     state.play_page(false);
     assert_eq!(played(&mut state), ["a"]);
@@ -125,8 +161,55 @@ fn artist_continuations_list_count_and_queue_each_top_song_once() {
 }
 
 #[test]
+fn continuation_that_reorders_artist_projection_invalidates_old_rows() {
+    use goosic_protocol::{ArtistHeader, CatalogShelf, ShelfLayout};
+
+    let mut state = ShellState::default();
+    let route = Place::Entity {
+        entity: EntityReference::Artist("UCartist".into()),
+        title: "Test artist".into(),
+    }
+    .key();
+    let first = state.begin_page(route.clone(), Direction::Push);
+    assert!(state.finish_page(
+        first,
+        Some(CatalogPage {
+            artist: Some(ArtistHeader::default()),
+            tracks: vec![song("a")],
+            shelves: vec![CatalogShelf {
+                id: "top".into(),
+                title: "Top songs".into(),
+                items: vec![song("a"), song("b")],
+                layout: ShelfLayout::List,
+            }],
+            next_cursor: Some("more".into()),
+            ..Default::default()
+        })
+    ));
+    let revision = state.row_revision();
+    let next = state.begin_page(route, Direction::Continue);
+    assert!(state.finish_page(
+        next,
+        Some(CatalogPage {
+            tracks: vec![song("c")],
+            ..Default::default()
+        })
+    ));
+    let (tracks, _) = state.listed_view();
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|t| t.video_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "c", "b"]
+    );
+    assert_ne!(state.row_revision(), revision);
+}
+
+#[test]
 fn continued_playlists_keep_intentional_duplicate_songs() {
     let mut state = showing(EntityReference::Playlist("PL-1".into()), &["a", "b"]);
+    let revision = state.row_revision();
     let next = state.begin_page(state.route.clone(), Direction::Continue);
     assert!(state.finish_page(
         next,
@@ -135,9 +218,54 @@ fn continued_playlists_keep_intentional_duplicate_songs() {
             ..Default::default()
         })
     ));
+    assert_eq!(
+        state.row_revision(),
+        revision,
+        "append-only keeps exact old occurrences"
+    );
     state.play_page(false);
     assert_eq!(upcoming(&state), ["b", "b", "c"]);
     assert_eq!(state.song_count().as_deref(), Some("4 songs"));
+}
+
+#[test]
+fn implicit_natural_view_matches_shared_order_and_materialized_occurrences() {
+    use goosic_shell_support::track_order::TrackOrder;
+
+    let mut state = showing(
+        EntityReference::Playlist("PL-1".into()),
+        &["b", "a", "b", "c"],
+    );
+    state.next_cursor = Some("more".into());
+    for order in TrackOrder::ALL {
+        for filter in ["", "  ", "b", "nothing"] {
+            state.track_order = order;
+            state.track_filter = filter.into();
+            let (tracks, projected) = state.listed_view();
+            assert_eq!(projected.is_none(), !state.is_reordered());
+            let expected = order.rows(&tracks, filter);
+            let actual = projected.unwrap_or_else(|| (0..tracks.len()).collect());
+            assert_eq!(actual, expected, "{order:?}, {filter:?}");
+            assert_eq!(state.listed_rows().1, expected);
+            let occurrences: Vec<_> = state.rows().into_iter().map(|(index, _)| index).collect();
+            assert_eq!(occurrences, expected);
+            assert_eq!(
+                state.listed_song_count(&tracks).as_deref(),
+                Some("4+ songs")
+            );
+        }
+    }
+
+    state.track_order = TrackOrder::Custom;
+    state.track_filter = "b".into();
+    let (_, rows) = state.listed_view();
+    assert_eq!(rows, Some(vec![0, 2]), "both repeated occurrences remain");
+    state.track_filter = "nothing".into();
+    assert_eq!(state.listed_view().1, Some(Vec::new()));
+    let no_page = ShellState::default();
+    assert!(no_page.listed_view().0.is_empty());
+    assert!(no_page.listed_view().1.is_none());
+    assert!(no_page.listed_rows().1.is_empty());
 }
 
 #[test]

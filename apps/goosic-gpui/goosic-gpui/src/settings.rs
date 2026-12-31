@@ -9,7 +9,8 @@ pub(crate) fn open_sidebar_editor(cx: &mut gpui::App) {
 
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::{
-    AccountRow, Button, Icon, IconButton, Radius, Segmented, Slider, Space, Switch, TextRole, Theme,
+    AccountRow, Button, Icon, IconButton, Origin, Radius, Segmented, Slider, Space, Switch,
+    TextRole, Theme,
 };
 use goosic_shell_support::christmas::greeting_offered;
 use goosic_shell_support::update_feed::releases_page;
@@ -431,10 +432,7 @@ pub(crate) fn page(
             theme,
         ));
         // Where the system draws the glass, its own setting says how clear it is.
-        if !theme.performance
-            && !gpui::NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
-            && !theme.reduce_transparency
-        {
+        if !theme.performance && !gpui::native_glass() && !theme.reduce_transparency {
             general.push(row(
                 "Liquid Glass",
                 Some("From clear to tinted."),
@@ -700,6 +698,7 @@ pub(crate) fn page(
             }
             let (id, manage) = (account.id.clone(), account.id.clone());
             let (to, open) = (entity.clone(), choose.clone());
+            let origin = Origin::default();
             let name = account.display_name.clone();
             div()
                 .flex()
@@ -731,9 +730,11 @@ pub(crate) fn page(
                         format!("More for {name}"),
                     )
                     .disabled(busy)
+                    .origin(&origin)
                     .on_click(move |event, window, cx| {
                         let menu = Kind::Manage(manage.clone());
-                        open(Choice::Menu(menu, event.position(), false), window, cx)
+                        let spot = origin.spot(event.position());
+                        open(Choice::Menu(menu, spot, false), window, cx)
                     }),
                 )
                 .into_any_element()
@@ -808,6 +809,16 @@ pub(crate) fn page(
             .on_change(|on, _, cx| keep(cx, |kept| kept.debug_mode = on)),
         theme,
     )];
+    if preferences.debug_mode && cfg!(target_os = "macos") {
+        advanced.push(row(
+            "Preview Windows",
+            Some("Use the glass, keys, window buttons and font Goosic has on Windows. Graphics drivers, media controls and sign-in stay the Mac's."),
+            Switch::new("preview-windows", "Preview Windows", preferences.windows_preview)
+                .bare()
+                .on_change(|on, _, cx| keep(cx, |kept| kept.windows_preview = on)),
+            theme,
+        ));
+    }
     if preferences.debug_mode {
         let folder = crate::paths::settings_folder();
         advanced.push(row(

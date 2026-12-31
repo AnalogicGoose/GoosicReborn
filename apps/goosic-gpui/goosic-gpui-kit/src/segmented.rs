@@ -156,6 +156,11 @@ impl RenderOnce for Segmented {
 
         capsule.when_some(on_select, move |capsule, handler| {
             capsule.on_key_down(move |event, window, cx| {
+                // As with the slider and timeline, modified arrows belong to the window:
+                // previous/next track, seeking and Back are not category selection.
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
                 if let Some(next) = step_selection(selected, count, event.keystroke.key.as_str()) {
                     handler(next, window, cx);
                     cx.stop_propagation();
@@ -168,6 +173,72 @@ impl RenderOnce for Segmented {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn focused_segmented_control_leaves_modified_arrows_to_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Heard {
+            selected: Vec<usize>,
+            window: Vec<gpui::Keystroke>,
+        }
+
+        struct Picker {
+            focus: gpui::FocusHandle,
+            heard: Rc<RefCell<Heard>>,
+        }
+
+        impl Render for Picker {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let selected = self.heard.clone();
+                let heard = self.heard.clone();
+                crate::focus_navigation(div().id("fixture").track_focus(&self.focus))
+                    .size_full()
+                    .on_key_down(move |event, _, _| {
+                        heard.borrow_mut().window.push(event.keystroke.clone());
+                    })
+                    .child(
+                        Segmented::new(
+                            "fixture-category",
+                            "Search category",
+                            vec!["Songs".into(), "Videos".into(), "Albums".into()],
+                            1,
+                        )
+                        .on_select(move |index, _, _| selected.borrow_mut().selected.push(index)),
+                    )
+            }
+        }
+
+        let heard = Rc::new(RefCell::new(Heard::default()));
+        let (_, cx) = cx.add_window_view({
+            let heard = heard.clone();
+            move |window, cx| {
+                crate::init(cx);
+                let mut theme = Theme::new(false);
+                theme.reduce_motion = true;
+                cx.set_global(theme);
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Picker { focus, heard }
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        let picker = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("focusable picker");
+        cx.simulate_keystrokes("right ctrl-right cmd-left shift-left alt-left");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(picker));
+        let heard = heard.borrow();
+        assert_eq!(heard.selected, [2]);
+        assert_eq!(heard.window.len(), 4);
+        assert!(heard.window.iter().all(|key| key.modifiers.modified()));
+    }
 
     #[test]
     fn arrows_step_and_stop_at_the_ends() {

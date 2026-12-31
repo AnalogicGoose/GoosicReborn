@@ -63,7 +63,7 @@ pub struct Session {
     discord: Presence,
     on_air: crate::on_air::Output,
     on_air_account: Option<uuid::Uuid>,
-    queue_saved: Option<(u64, Option<u64>, bool)>,
+    queue_saved: Option<goosic_gpui::state::QueueVersion>,
     saving: Option<Task<()>>,
     main: Option<WindowHandle<Shell>>,
     opening_main: bool,
@@ -328,7 +328,7 @@ impl Session {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Goosic".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(19.), px(19.))),
+                    traffic_light_position: Some(crate::frame::WINDOW_BUTTONS),
                 }),
                 app_id: Some(APP_ID.into()),
                 window_decorations: Some(gpui::WindowDecorations::Client),
@@ -734,6 +734,12 @@ impl Session {
     }
 
     fn refresh_on_air(&mut self, cx: &mut Context<Self>) {
+        // With no permission and the view already off, sync would do nothing.
+        // Startup/explicit-off clears, retries and quit are the writer's own work.
+        // A retained account or enabled view must still go through scope cleanup.
+        if self.on_air_account.is_none() && !cx.global::<crate::on_air::View>().enabled {
+            return;
+        }
         let scope = self.on_air_scope(cx);
         let allowed = scope.is_some() && scope == self.on_air_account;
         if !allowed {
@@ -870,7 +876,7 @@ fn mini_window(bounds: Bounds<Pixels>) -> WindowOptions {
             title: Some("Goosic Mini Player".into()),
             appears_transparent: true,
             // In the middle of the card's header, where they come out with its controls.
-            traffic_light_position: Some(gpui::point(Space::L, px(23.))),
+            traffic_light_position: Some(crate::mini_player::WINDOW_BUTTONS),
         }),
         // Without it, a Linux desktop shows the mini player as an app of its own, with no icon,
         // and on Wayland pressing the mini player's button again cannot bring it to the front.
@@ -992,6 +998,21 @@ mod tests {
             }
         };
         wait_for(cx, "");
+        session.update(cx, |session, cx| {
+            let revision = session.on_air.revision();
+            assert!(session.on_air_account.is_none());
+            assert!(!cx.global::<crate::on_air::View>().enabled);
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(session.on_air.revision(), revision);
+
+            // Off is not enough to skip permission cleanup if a prior scope is retained.
+            session.on_air_account = Some(uuid::Uuid::from_u128(999));
+            session.refresh_on_air(cx);
+            assert!(session.on_air_account.is_none());
+            assert_eq!(session.on_air.revision(), revision);
+        });
         state.update(cx, |state, cx| {
             state.accounts = Some(AccountsSnapshot::default());
             state.accounts_failed = false;
@@ -1019,6 +1040,18 @@ mod tests {
         wait_for(cx, "");
         session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "Evening Water · The Harbor Lights");
+        session.update(cx, |session, cx| {
+            let revision = session.on_air.revision();
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(
+                session.on_air.revision(),
+                revision,
+                "same caption needs no new job"
+            );
+            assert!(cx.global::<crate::on_air::View>().enabled);
+        });
         let send = |cx: &mut TestAppContext, sequence, progress| {
             player.update(cx, |player, cx| player.accept(sequence, progress, cx));
             cx.run_until_parked();
@@ -1045,8 +1078,19 @@ mod tests {
         assert!(cx.read(|cx| cx.global::<crate::on_air::View>().enabled));
         send(cx, 6, Progress::at("playing", 6.));
         wait_for(cx, "Evening Water · The Harbor Lights");
-        session.update(cx, |session, cx| session.set_on_air(false, cx));
-        wait_for(cx, "");
+        session.update(cx, |session, cx| {
+            let before = session.on_air.revision();
+            session.set_on_air(false, cx);
+            let clearing = session.on_air.revision();
+            assert!(clearing > before, "explicit off queued its clear");
+            assert!(session.on_air_account.is_none());
+            assert!(!cx.global::<crate::on_air::View>().enabled);
+            for _ in 0..3 {
+                session.refresh_on_air(cx);
+            }
+            assert_eq!(session.on_air.revision(), clearing);
+        });
+        wait_for(cx, ""); // The already queued clear still reaches the file.
         session.update(cx, |session, cx| session.set_on_air(true, cx));
         wait_for(cx, "Evening Water · The Harbor Lights");
         // Simulate a different account snapshot even if no preceding busy state was observable.

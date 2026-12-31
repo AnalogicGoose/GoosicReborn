@@ -14,6 +14,9 @@ on:
 jobs:
     lane:
         name: Keep features out of a release
+        # Canonical lane PRs and release carry-forward need the guard. Ordinary
+        # development PRs are open and do not spend a runner on release checks.
+        if: startsWith(github.base_ref, 'release/') || (github.base_ref == 'development' && startsWith(github.head_ref, 'release/'))
         runs-on: ubuntu-latest
         steps:
             -   uses: actions/checkout@v7

@@ -11,12 +11,12 @@ mod who;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use goosic_gpui::state::ShellState;
+use goosic_gpui::state::{PlaylistIntent, ShellState};
 use goosic_gpui::web_host::protocol::Privacy;
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
-use goosic_gpui_kit::motion::appear;
+use goosic_gpui_kit::motion::passed_by;
 use goosic_gpui_kit::{
-    glass_surface, Button, ButtonStyle, Glass, Motion, Radius, Segmented, Size, Space, TextField,
+    themed, Button, ButtonStyle, Opening, Radius, Segmented, Size, Space, TextField,
     TextFieldEvent, TextRole, Theme,
 };
 use goosic_shell_support::catalog::Track;
@@ -138,6 +138,101 @@ mod playlist_intent_tests {
             )
         )));
     }
+    #[gpui::test]
+    fn rename_and_delete_require_the_original_owned_playlist_account(cx: &mut TestAppContext) {
+        use goosic_gpui::state::Playlists;
+        use goosic_gpui::web_host::protocol::OwnPlaylist;
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let playlist = || OwnPlaylist {
+            id: "PL_fixture".into(),
+            title: "Mine".into(),
+            subtitle: String::new(),
+            thumbnail: None,
+        };
+        for rename in [true, false] {
+            for changed in [true, false] {
+                let state = cx.new(|_| ShellState::default());
+                state.update(cx, |state, _| {
+                    state.accounts = Some(account(false));
+                    state.hear(Event::Ready {
+                        engine: Engine::WKWebView,
+                    });
+                    state.library.playlists_are = Playlists::Known;
+                    state.library.playlists = vec![playlist()];
+                    state.take_orders();
+                });
+                let ask = if rename {
+                    Ask::Rename("PL_fixture".into(), "Mine".into())
+                } else {
+                    Ask::Delete("PL_fixture".into(), "Mine".into())
+                };
+                let (dialog, view) = cx.add_window_view(|window, cx| {
+                    Dialog::new(ask, state.clone(), Rc::new(|_, _| {}), window, cx)
+                });
+                view.run_until_parked();
+                dialog.update(view, |dialog, cx| {
+                    if let Some(field) = &dialog.field {
+                        field.update(cx, |field, cx| field.set_text("Renamed", cx));
+                    }
+                });
+                assert!(dialog.read_with(view, |dialog, cx| dialog.edit_ready(state.read(cx))));
+                if changed {
+                    state.update(view, |state, cx| {
+                        state.accounts = Some(account(true));
+                        state.hear(Event::Ready {
+                            engine: Engine::WKWebView,
+                        });
+                        // Even if the new scope still offers this same playlist ID,
+                        // the earlier confirmation must not authorize it.
+                        state.library.playlists_are = Playlists::Known;
+                        state.library.playlists = vec![playlist()];
+                        state.take_orders();
+                        cx.notify();
+                    });
+                    view.run_until_parked();
+                    assert!(state.read_with(view, |state, _| {
+                        state.playlist_intent().is_some()
+                            && crate::sidebar::own(state, "PL_fixture")
+                    }));
+                    assert!(!dialog.read_with(view, |dialog, cx| dialog.edit_ready(state.read(cx))));
+                }
+
+                // Invoke the dialog's real confirmation path; this fixture has no web host.
+                dialog.update_in(view, |dialog, window, cx| dialog.accept(window, cx));
+                view.run_until_parked();
+                let commands = state.update(view, |state, _| {
+                    state
+                        .take_orders()
+                        .into_iter()
+                        .filter_map(|order| match order {
+                            Order::Host(Command::Change { change, .. }) => Some(change),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if changed {
+                    assert!(commands.is_empty(), "a stale mutation was sent");
+                } else if rename {
+                    assert!(matches!(
+                        commands.as_slice(),
+                        [Change::RenamePlaylist { playlist_id, title }]
+                            if playlist_id == "PL_fixture" && title == "Renamed"
+                    ));
+                } else {
+                    assert!(matches!(
+                        commands.as_slice(),
+                        [Change::DeletePlaylist { playlist_id }] if playlist_id == "PL_fixture"
+                    ));
+                }
+                view.update(|window, _| window.remove_window());
+            }
+        }
+    }
 }
 
 const PRIVACIES: [(Privacy, &str); 3] = [
@@ -148,6 +243,8 @@ const PRIVACIES: [(Privacy, &str); 3] = [
 
 pub struct Dialog {
     ask: Ask,
+    /// A destructive/editing question belongs to the verified owner that opened it.
+    edit_intent: Option<PlaylistIntent>,
     state: Entity<ShellState>,
     field: Option<Entity<TextField>>,
     privacy: usize,
@@ -166,6 +263,10 @@ pub struct Dialog {
     archive_reader_focus: FocusHandle,
     focus: FocusHandle,
     focused: bool,
+    /// Where it was asked for with the pointer, which it opens out of.
+    from: Option<gpui::Point<Pixels>>,
+    /// It has been closed, and is seen leaving.
+    left: bool,
     /// It was given the keyboard back, in the middle of whatever was being typed.
     handed_back: bool,
     on_close: Rc<dyn Fn(&mut Window, &mut gpui::App)>,
@@ -297,6 +398,15 @@ impl Dialog {
             }
             ask => ask,
         };
+        let edit_intent = match &ask {
+            Ask::Rename(id, _) | Ask::Delete(id, _)
+                if state.read(cx).sidebar_pin_scope().is_some()
+                    && crate::sidebar::own(state.read(cx), id) =>
+            {
+                state.read(cx).playlist_intent()
+            }
+            _ => None,
+        };
         let name = match &ask {
             Ask::NewPlaylist(..) => Some(String::new()),
             Ask::Rename(_, name) => Some(name.clone()),
@@ -310,6 +420,14 @@ impl Dialog {
         let mut subscriptions = Vec::new();
         if matches!(ask, Ask::NewPlaylist(..) | Ask::Who) {
             subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        }
+        if matches!(ask, Ask::Rename(..) | Ask::Delete(..)) {
+            subscriptions.push(cx.observe(&state, |dialog, state, cx| {
+                if !dialog.edit_ready(state.read(cx)) {
+                    // A later return to this account must not revive the old confirmation.
+                    dialog.edit_intent = None;
+                }
+            }));
         }
         if let Some(field) = &field {
             subscriptions.push(
@@ -360,10 +478,11 @@ impl Dialog {
         };
         let nav_scroll = ScrollHandle::new();
         if let Some(a) = &archive {
-            nav_scroll.scroll_to_item(a.selected);
+            nav_scroll.scroll_to_item(changelog::row_of(a.selected));
         }
         Self {
             ask,
+            edit_intent,
             state,
             field,
             privacy: 0,
@@ -380,6 +499,8 @@ impl Dialog {
             archive_reader_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             focused: false,
+            from: None,
+            left: false,
             handed_back: false,
             on_close,
             _subscriptions: subscriptions,
@@ -447,19 +568,36 @@ impl Dialog {
         !(self.handed_back && matches!(self.ask, Ask::Delete(..) | Ask::SignOut(..)))
     }
 
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.left {
+            return;
+        }
         let close = self.on_close.clone();
-        let dialog = cx.entity();
-        window.defer(cx, move |window, cx| {
-            // Its pictures would stay in the window's memory after it.
-            dialog.update(cx, |dialog, cx| {
-                dialog.stage.rest(window, cx);
-                if let Some(greeting) = &mut dialog.greeting {
-                    greeting.rest(window, cx);
-                }
-            });
-            close(window, cx)
-        });
+        window.defer(cx, move |window, cx| close(window, cx));
+    }
+
+    /// Whether it is seen leaving once it is closed. The greeting has left by then in its own way.
+    pub fn sinks(&self) -> bool {
+        !matches!(self.ask, Ask::Christmas)
+    }
+
+    /// Where it was asked for with the pointer. Without that it opens out of its own middle.
+    pub fn opens_from(&mut self, at: Option<gpui::Point<Pixels>>) {
+        self.from = at;
+    }
+
+    /// Nothing in it answers any more, and it goes back into where it came from.
+    pub fn sink(&mut self, cx: &mut Context<Self>) {
+        self.left = true;
+        cx.notify();
+    }
+
+    /// Lets go of its pictures, which would stay in the window's memory after it.
+    pub fn rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage.rest(window, cx);
+        if let Some(greeting) = &mut self.greeting {
+            greeting.rest(window, cx);
+        }
     }
 
     fn name(&self, cx: &gpui::App) -> String {
@@ -482,8 +620,29 @@ impl Dialog {
         }
     }
 
+    fn edit_ready(&self, state: &ShellState) -> bool {
+        match &self.ask {
+            Ask::Rename(id, _) | Ask::Delete(id, _) => {
+                self.edit_intent
+                    .as_ref()
+                    .is_some_and(|intent| state.playlist_intent_live(intent))
+                    && state.sidebar_pin_scope().is_some()
+                    && crate::sidebar::own(state, id)
+            }
+            _ => true,
+        }
+    }
+
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready(cx) || self.leave(cx) {
+            return;
+        }
+        if !self.edit_ready(self.state.read(cx)) {
+            self.state.update(cx, |state, cx| {
+                state.say("The account or playlist changed. Open the playlist action again.");
+                cx.notify();
+            });
+            self.close(window, cx);
             return;
         }
         let name = self.name(cx);
@@ -635,72 +794,91 @@ impl Render for Dialog {
             window.focus(&focus, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let shown = appear("dialog-shown", Motion::Popup, window, cx);
+        let left = self.left;
+        let whole = window.viewport_size();
+        let middle = gpui::point(whole.width / 2., whole.height / 2.);
+        let from = (self.from, middle);
+        let opens = &Opening::new("dialog-opens", !left, from, window, cx).trailing();
         let card = match &self.ask {
             Ask::TasteCard(..) => self
-                .render_taste_card(shown, &theme, window, cx)
+                .render_taste_card(opens, &theme, window, cx)
                 .into_any_element(),
             Ask::Who => self
-                .render_who(shown, &theme, window, cx)
+                .render_who(opens, &theme, window, cx)
                 .into_any_element(),
-            Ask::WhatsNew => self.render_whats_new(shown, &theme, cx).into_any_element(),
+            Ask::WhatsNew => self
+                .render_whats_new(opens, &theme, window, cx)
+                .into_any_element(),
             Ask::Changelog => self
-                .render_changelog(shown, &theme, window, cx)
+                .render_changelog(opens, &theme, window, cx)
                 .into_any_element(),
             Ask::Christmas => self.render_christmas(&theme, window, cx).into_any_element(),
             Ask::Announcement(news) => self
-                .render_announcement((**news).clone(), shown, &theme, cx)
+                .render_announcement((**news).clone(), opens, &theme, cx)
                 .into_any_element(),
             #[cfg(not(target_os = "macos"))]
             Ask::Update(offer) => self
-                .render_update(offer.clone(), shown, &theme, cx)
+                .render_update(offer.clone(), opens, &theme, cx)
                 .into_any_element(),
-            _ => self.render_standard(shown, &theme, cx).into_any_element(),
+            _ => self.render_standard(opens, &theme, cx).into_any_element(),
         };
         // The Changelog covers most of the page, so the page steps further back. The greeting
         // covers all of it, and comes and goes in its own time.
-        let (scrim, shown) = match self.ask {
-            Ask::Christmas => (0., 1.),
-            Ask::Changelog => (0.4, shown),
-            _ => (0.28, shown),
-        };
-        deferred(
-            div()
-                .id("dialog-scrim")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .bg(gpui::black().opacity(scrim))
-                .justify_center()
-                .opacity(shown)
-                .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
-                    dialog.move_focus(true, window, cx);
-                    cx.stop_propagation();
-                }))
-                .on_action(cx.listener(|dialog, _: &FocusPrevious, window, cx| {
-                    dialog.move_focus(false, window, cx);
-                    cx.stop_propagation();
-                }))
-                .on_key_down(
-                    cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "escape" => dialog.dismiss(window, cx),
-                            "enter" if dialog.focus.is_focused(window) && dialog.takes_return() => {
-                                dialog.accept(window, cx)
-                            }
-                            // Ordinary character events must reach GPUI's input handler. The
-                            // underlying shell declines window shortcuts while the modal is open.
-                            _ => return,
-                        }
+        let scrim = match self.ask {
+            Ask::Christmas => 0.,
+            Ask::Changelog => 0.4,
+            _ => 0.28,
+        } * opens.part();
+        deferred(themed(
+            theme.clone(),
+            passed_by(
+                left,
+                div()
+                    .id("dialog-scrim")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .bg(gpui::black().opacity(scrim))
+                    .justify_center()
+                    .on_action(cx.listener(|dialog, _: &FocusNext, window, cx| {
+                        dialog.move_focus(true, window, cx);
                         cx.stop_propagation();
+                    }))
+                    .on_action(cx.listener(|dialog, _: &FocusPrevious, window, cx| {
+                        dialog.move_focus(false, window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_key_down(
+                        cx.listener(|dialog, event: &gpui::KeyDownEvent, window, cx| {
+                            match event.keystroke.key.as_str() {
+                                "escape" => dialog.dismiss(window, cx),
+                                "enter"
+                                    if dialog.focus.is_focused(window) && dialog.takes_return() =>
+                                {
+                                    dialog.accept(window, cx)
+                                }
+                                // Ordinary character events must reach GPUI's input handler. The
+                                // underlying shell declines window shortcuts while the modal is open.
+                                _ => return,
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .map(|scrim| match self.sinks() {
+                        true => {
+                            let raised = matches!(self.ask, Ask::Changelog);
+                            scrim
+                                .children(opens.glass(raised, &theme))
+                                .child(opens.within(card))
+                        }
+                        false => scrim.child(card),
                     }),
-                )
-                .child(card),
-        )
+            ),
+        ))
         .priority(2)
     }
 }
@@ -708,7 +886,7 @@ impl Render for Dialog {
 impl Dialog {
     fn render_standard(
         &self,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -759,7 +937,7 @@ impl Dialog {
             .when_some(detail.clone(), |card, detail| card.aria_description(detail))
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(px(380.))
             .p(px(20.))
@@ -768,7 +946,7 @@ impl Dialog {
             .gap(Space::M)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface_to_read(theme))
             .child(
                 div()
                     .relative()
@@ -811,9 +989,12 @@ impl Dialog {
                     .justify_end()
                     .gap(Space::S)
                     .child(
-                        Button::new("cancel", "Cancel").on_click(
-                            cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
-                        ),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "dialog-cancel".into())
+                            .child(Button::new("cancel", "Cancel").on_click(
+                                cx.listener(|dialog, _, window, cx| dialog.close(window, cx)),
+                            )),
                     )
                     .child(
                         Button::new("accept", accept)
@@ -828,7 +1009,7 @@ impl Dialog {
 
     fn render_taste_card(
         &self,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -842,7 +1023,7 @@ impl Dialog {
             .aria_label("Taste Card")
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(width)
             .max_w_full()
@@ -854,7 +1035,7 @@ impl Dialog {
             .gap(Space::L)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface(theme))
             .children(self.taste_card.clone().map(|pane| {
                 div()
                     .id("taste-card-content")
@@ -876,8 +1057,9 @@ impl Dialog {
 
     fn render_whats_new(
         &self,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let channel = default_channel(self.state.read(cx));
@@ -894,19 +1076,24 @@ impl Dialog {
             .aria_label(notes.headline.clone())
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
+            .debug_selector(|| "whats-new".into())
             .w(px(540.))
+            .max_w(window.viewport_size().width - Space::L * 2.)
+            // In a short window the notes scroll sooner, so the headline and the buttons stay in it.
+            .max_h(window.viewport_size().height - Space::L * 2.)
             .p(px(20.))
             .flex()
             .flex_col()
             .gap(Space::M)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface_to_read(theme))
             .child(
                 div()
                     .relative()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -946,6 +1133,7 @@ impl Dialog {
                         .id("whats-new-scroll")
                         .relative()
                         .max_h(px(380.))
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .pr(Space::S)
@@ -957,7 +1145,9 @@ impl Dialog {
             })
             .child(
                 div()
+                    .debug_selector(|| "whats-new-buttons".into())
                     .relative()
+                    .flex_none()
                     .flex()
                     .justify_between()
                     .items_center()
@@ -988,7 +1178,7 @@ impl Dialog {
     fn render_update(
         &self,
         offer: FeedOffer,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1103,7 +1293,7 @@ impl Dialog {
             .aria_description(detail.clone())
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(px(440.))
             .p(px(20.))
@@ -1112,7 +1302,7 @@ impl Dialog {
             .gap(Space::M)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface_to_read(theme))
             .child(
                 div()
                     .relative()

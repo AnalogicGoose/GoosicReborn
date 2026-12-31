@@ -6219,8 +6219,8 @@ dependencies = [
 
 [[package]]
 name = "spark_glass"
-version = "0.6.0"
-source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=latest#5639c141b88979b5e1a4d0685a8bff064adcd5d4"
+version = "0.7.0"
+source = "git+https://github.com/AnalogicGoose/SparkGlass?tag=latest#3b73a26dafcba05ba72f6f1aa0cc8b95d7865659"
 dependencies = [
  "glam",
  "windows 0.101.0",

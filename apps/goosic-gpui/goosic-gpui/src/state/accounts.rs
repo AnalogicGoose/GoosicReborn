@@ -790,6 +790,7 @@ impl ShellState {
         if changed {
             self.pending = None;
             self.page = None;
+            self.rows_changed();
             self.page_failed = false;
             self.failed = None;
             self.advertisement = false;

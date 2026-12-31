@@ -14,8 +14,7 @@ const BUNDLED_FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/IBMPlexSans-Italic.ttf"),
 ];
 
-/// AG Pro's faces, which the Mac neither registers nor carries.
-#[cfg(not(target_os = "macos"))]
+/// AG Pro's faces. The Mac registers them only to show what Windows would.
 const AG_PRO: &[&[u8]] = &[
     include_bytes!("../assets/fonts/ag-pro/AGPro-Regular.ttf"),
     include_bytes!("../assets/fonts/ag-pro/AGPro-Italic.ttf"),
@@ -25,14 +24,23 @@ const AG_PRO: &[&[u8]] = &[
     include_bytes!("../assets/fonts/ag-pro/AGProDisplay-SemiBold.ttf"),
     include_bytes!("../assets/fonts/ag-pro/AGProDisplay-Bold.ttf"),
 ];
-#[cfg(target_os = "macos")]
-const AG_PRO: &[&[u8]] = &[];
 
 /// Registers bundled fonts with GPUI's text system before any window opens.
 pub fn install(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(bundled()) {
         log::warn!("failed to load bundled fonts: {error:#}");
     }
+}
+
+/// Registers what the Windows shell is set in, on a Mac that is about to show it.
+pub fn add_for_preview(cx: &App) {
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let faces = AG_PRO.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
+        if let Err(error) = cx.text_system().add_fonts(faces) {
+            log::warn!("failed to load the Windows preview's fonts: {error:#}");
+        }
+    });
 }
 
 /// The faces a picture made to be shared is set in (dialog/taste_poster.rs), so that it looks the
@@ -57,7 +65,7 @@ impl AssetSource for PosterFonts {
 fn bundled() -> Vec<Cow<'static, [u8]>> {
     BUNDLED_FONTS
         .iter()
-        .chain(AG_PRO)
+        .chain(AG_PRO.iter().filter(|_| cfg!(not(target_os = "macos"))))
         .map(|bytes| Cow::Borrowed(*bytes))
         .collect()
 }
@@ -69,9 +77,13 @@ mod tests {
     #[test]
     fn bundled_fonts_are_valid_truetype_files() {
         let fonts = bundled();
-        assert_eq!(fonts.len(), 5 + AG_PRO.len());
-        assert_eq!(AG_PRO.len(), if cfg!(target_os = "macos") { 0 } else { 7 });
-        for bytes in fonts {
+        let ours = if cfg!(target_os = "macos") { 0 } else { 7 };
+        assert_eq!(fonts.len(), 5 + ours);
+        for bytes in fonts
+            .iter()
+            .map(|face| &face[..])
+            .chain(AG_PRO.iter().copied())
+        {
             assert!(bytes.len() > 100_000, "unexpectedly small font payload");
             assert_eq!(
                 &bytes[..4],

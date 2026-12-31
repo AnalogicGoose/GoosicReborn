@@ -147,26 +147,36 @@ impl ShellState {
 
     /// The library's playlists, albums and artists whose names fit `query`.
     pub fn quick_library(&self, query: &str) -> Vec<Kept> {
-        let playlists = self.library.playlists.iter().map(|list| Kept {
-            entity: EntityReference::Playlist(list.id.clone()),
-            title: list.title.clone(),
-            subtitle: "Your playlist".into(),
-            thumbnail: list.thumbnail.clone(),
-        });
+        let named = |title: &str| fit(query, title, "") == Some(Fit::Name);
+        // Only matching destinations need owned metadata. A sparse query may visit
+        // every loaded card before finding the four results we can actually show.
+        let playlists = self
+            .library
+            .playlists
+            .iter()
+            .filter(|list| named(&list.title))
+            .map(|list| Kept {
+                entity: EntityReference::Playlist(list.id.clone()),
+                title: list.title.clone(),
+                subtitle: "Your playlist".into(),
+                thumbnail: list.thumbnail.clone(),
+            });
         let shelf = |section| self.library.shelves.get(&section).into_iter().flatten();
         let cards = shelf(Section::Albums).chain(shelf(Section::Artists));
         playlists
-            .chain(cards.filter_map(kept))
-            .filter(|kept| fit(query, &kept.title, "") == Some(Fit::Name))
+            .chain(cards.filter_map(|card| kept(card, &named)))
             .take(FROM_LIBRARY)
             .collect()
     }
 }
 
-fn kept(card: &Card) -> Option<Kept> {
+fn kept(card: &Card, named: impl FnOnce(&str) -> bool) -> Option<Kept> {
     let Some(CardAction::Show(entity)) = &card.action else {
         return None;
     };
+    if !named(&card.title) {
+        return None;
+    }
     Some(Kept {
         entity: entity.clone(),
         title: card.title.clone(),
@@ -179,6 +189,127 @@ fn kept(card: &Card) -> Option<Kept> {
 mod tests {
     use super::*;
     use goosic_protocol::CatalogItem;
+
+    #[test]
+    fn quick_library_keeps_only_first_named_hits_in_playlist_album_artist_order() {
+        use crate::web_host::protocol::OwnPlaylist;
+
+        let mut state = ShellState::default();
+        let playlist = |id: &str, title: &str| OwnPlaylist {
+            id: id.into(),
+            title: title.into(),
+            subtitle: "Not the Quick Search label".into(),
+            thumbnail: Some(format!("synthetic-{id}")),
+        };
+        let card = |id: &str, title: &str, action| Card {
+            id: id.into(),
+            title: title.into(),
+            subtitle: "Not the Quick Search label".into(),
+            action,
+            thumbnail: Some(format!("synthetic-{id}")),
+            color: None,
+        };
+        // A sparse query has to inspect a large prefix before the first named match.
+        state.library.playlists = (0..128)
+            .map(|i| playlist(&format!("other-{i}"), "Unrelated"))
+            .collect();
+        state.library.playlists.extend([
+            playlist("loose", "HighTide"),
+            playlist("playlist", "Tide playlist"),
+        ]);
+        let playable = Track::from_catalog(&found(&["Tide song"]).unwrap().tracks[0]).unwrap();
+        state.library.shelves.insert(
+            Section::Albums,
+            vec![
+                card("inert", "Tide inert", None),
+                card(
+                    "song",
+                    "Tide song",
+                    Some(CardAction::Play(Box::new(playable))),
+                ),
+                card(
+                    "album-a",
+                    "Tide album A",
+                    Some(CardAction::Show(EntityReference::Album("album-a".into()))),
+                ),
+                card(
+                    "album-b",
+                    "Tide album B",
+                    Some(CardAction::Show(EntityReference::Album("album-b".into()))),
+                ),
+            ],
+        );
+        state.library.shelves.insert(
+            Section::Artists,
+            vec![
+                card(
+                    "artist",
+                    "Tide artist",
+                    Some(CardAction::Show(EntityReference::Artist("artist".into()))),
+                ),
+                card(
+                    "fifth",
+                    "Tide fifth",
+                    Some(CardAction::Show(EntityReference::Artist("fifth".into()))),
+                ),
+                card(
+                    "late",
+                    "Late Horizon",
+                    Some(CardAction::Show(EntityReference::Artist("late".into()))),
+                ),
+            ],
+        );
+        let result = |entity: EntityReference, title: &str, subtitle: &str, id: &str| Kept {
+            entity,
+            title: title.into(),
+            subtitle: subtitle.into(),
+            thumbnail: Some(format!("synthetic-{id}")),
+        };
+        assert_eq!(
+            state.quick_library("tIDE"),
+            [
+                result(
+                    EntityReference::Playlist("playlist".into()),
+                    "Tide playlist",
+                    "Your playlist",
+                    "playlist",
+                ),
+                result(
+                    EntityReference::Album("album-a".into()),
+                    "Tide album A",
+                    "Album in your library",
+                    "album-a",
+                ),
+                result(
+                    EntityReference::Album("album-b".into()),
+                    "Tide album B",
+                    "Album in your library",
+                    "album-b",
+                ),
+                result(
+                    EntityReference::Artist("artist".into()),
+                    "Tide artist",
+                    "Artist in your library",
+                    "artist",
+                ),
+            ]
+        );
+        assert_eq!(
+            state.quick_library("late hor"),
+            [result(
+                EntityReference::Artist("late".into()),
+                "Late Horizon",
+                "Artist in your library",
+                "late",
+            )]
+        );
+        assert!(state.quick_library("not present").is_empty());
+        assert!(
+            state.quick_library("ide").is_empty(),
+            "loose hits are not offered"
+        );
+        assert!(state.quick_library("").is_empty());
+    }
 
     fn found(ids: &[&str]) -> Option<CatalogPage> {
         let tracks = ids.iter().map(|id| CatalogItem {

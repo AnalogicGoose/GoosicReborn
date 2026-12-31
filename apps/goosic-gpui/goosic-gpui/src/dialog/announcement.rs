@@ -1,6 +1,6 @@
 //! The card for one announcement: its title, its words and at most one link to Goosic's pages.
 
-use goosic_gpui_kit::{glass_surface, Button, ButtonStyle, Glass, Radius, Space, TextRole, Theme};
+use goosic_gpui_kit::{Button, ButtonStyle, Opening, Radius, Space, TextRole, Theme};
 use goosic_shell_support::announcements::Announcement;
 use gpui::{div, prelude::*, px, Context};
 
@@ -10,7 +10,7 @@ impl Dialog {
     pub(super) fn render_announcement(
         &self,
         news: Announcement,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -22,7 +22,7 @@ impl Dialog {
             .aria_label(news.title.clone())
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(px(440.))
             .max_w_full()
@@ -32,7 +32,7 @@ impl Dialog {
             .gap(Space::M)
             .rounded(Radius::POPOVER)
             .text_color(theme.colors.text_primary)
-            .child(glass_surface(Glass::Card, theme))
+            .child(opens.surface_to_read(theme))
             .child(
                 div()
                     .relative()

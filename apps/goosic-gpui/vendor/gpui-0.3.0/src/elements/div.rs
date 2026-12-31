@@ -2425,7 +2425,7 @@ impl Interactivity {
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             window.set_focus_handle(focus_handle, cx);
 
-            if window.a11y.is_active() {
+            if window.tells_a11y() {
                 if let Some(global_id) = global_id {
                     let node_id = global_id.accesskit_node_id();
                     window.a11y.set_focusable(node_id, focus_handle.id);
@@ -2443,7 +2443,7 @@ impl Interactivity {
             }
         }
 
-        if self.report_active_descendant_focus && window.a11y.is_active() {
+        if self.report_active_descendant_focus && window.tells_a11y() {
             if let Some(global_id) = global_id {
                 window
                     .a11y
@@ -2667,9 +2667,15 @@ impl Interactivity {
                 window.with_element_opacity(style.opacity, |window| {
                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                         window.with_text_style(style.text_style().cloned(), |window| {
+                            let shade_mask = window.shade_mask();
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
                                 |window| {
+                                    // GOOSIC-SPIKE: `Window::with_text_shade`.
+                                    let scrolls = [style.overflow.x, style.overflow.y]
+                                        .contains(&Overflow::Scroll);
+                                    let held = if scrolls { window.shade_mask() } else { shade_mask };
+                                    window.with_shade_mask(held, |window| {
                                     window.with_tab_group(tab_group, |window| {
                                         // Register the container's own focus handle *inside* its
                                         // tab group, so that focusing the container and then
@@ -2720,7 +2726,7 @@ impl Interactivity {
 
                                         self.paint_keyboard_listeners(window, cx);
 
-                                        if window.a11y.is_active() {
+                                        if window.tells_a11y() {
                                             if let Some(global_id) = global_id {
                                                 if !self.a11y_action_listeners.is_empty() {
                                                     let node_id = global_id.accesskit_node_id();
@@ -2750,6 +2756,7 @@ impl Interactivity {
                                             }
                                         }
                                     })
+})
                                 },
                             );
                         });

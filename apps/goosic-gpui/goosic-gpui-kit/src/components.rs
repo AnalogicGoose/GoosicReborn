@@ -21,7 +21,10 @@ use gpui::{
 use crate::glass::glass_surface;
 use crate::icons::{icon, Icon};
 use crate::keys::{is_space, SONG};
-use crate::motion::{self, blend, follow, follow_after, hover_fill, touched, Marker, Touched};
+use crate::motion::{
+    self, blend, follow, follow_after, hover_fill, touched, Marker, Pointed, Touched,
+};
+use crate::origin::Origin;
 use crate::overlay::tooltip;
 use crate::timeline::Drag;
 use crate::tokens::{
@@ -129,7 +132,13 @@ pub(crate) fn draw_glyph(glyph: Glyph, size: Pixels, color: Hsla) -> gpui::AnyEl
 
 /// The glyph under a press: smaller and fainter until it is let go, then springing back
 /// (NativeMacPlayerButtonStyle). Only its drawing changes, never the layout.
-fn pressed_glyph(which: Icon, size: Pixels, color: Hsla, scale: f32, alpha: f32) -> gpui::Svg {
+pub(crate) fn pressed_glyph(
+    which: Icon,
+    size: Pixels,
+    color: Hsla,
+    scale: f32,
+    alpha: f32,
+) -> gpui::Svg {
     let at = Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
     icon(which)
         .size(size)
@@ -232,6 +241,7 @@ pub struct Button {
     disabled: bool,
     answer: Option<(SharedString, bool)>,
     on_click: Option<OnClick>,
+    origin: Option<Origin>,
 }
 
 impl Button {
@@ -246,6 +256,7 @@ impl Button {
             disabled: false,
             answer: None,
             on_click: None,
+            origin: None,
         }
     }
 
@@ -279,6 +290,12 @@ impl Button {
     /// A disabled button stays in the accessibility tree and says it is unavailable.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Marks the button as what the menu it opens comes out of.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
         self
     }
 
@@ -330,7 +347,8 @@ impl RenderOnce for Button {
                 button.w(width).h(Size::TRANSPORT).flex_none()
             })
             .text_color(fg)
-            .when_some(fill, |button, fill| button.bg(fill));
+            .when_some(fill, |button, fill| button.bg(fill))
+            .children(self.origin.map(|origin| origin.mark(radius)));
         if self.style == ButtonStyle::Glass {
             let glass = if self.capsule.is_some() {
                 Glass::Capsule
@@ -424,6 +442,7 @@ pub struct IconButton {
     disabled: bool,
     shown: f32,
     on_click: Option<OnClick>,
+    origin: Option<Origin>,
 }
 
 impl IconButton {
@@ -445,6 +464,7 @@ impl IconButton {
             disabled: false,
             shown: 1.,
             on_click: None,
+            origin: None,
         }
     }
 
@@ -501,6 +521,12 @@ impl IconButton {
         self
     }
 
+    /// Marks the button as what the menu it opens comes out of.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -553,6 +579,7 @@ impl RenderOnce for IconButton {
             // The accent is the text colour, so a pressed toggle is told apart by its fill.
             .when(chosen > 0., |button| button.bg(fill.opacity(chosen)))
             .opacity(self.shown)
+            .children(self.origin.map(|origin| origin.mark(self.size / 2.)))
             .tooltip(tooltip(self.label.clone()));
         if self.style == ButtonStyle::Glass {
             button = button.child(glass_surface(Glass::Control, &theme));
@@ -738,7 +765,7 @@ impl RenderOnce for Slider {
         let filled: Hsla = theme.colors.accent;
         // The thumb is always shown on a value slider; a timeline shows it while hovered, as
         // the Mac and Windows players do.
-        let group: SharedString = format!("slider-{:?}", self.id).into();
+        let pointed = Pointed::default();
         let thumb = div()
             .absolute()
             .top(track_height / 2. - px(6.))
@@ -747,12 +774,13 @@ impl RenderOnce for Slider {
             .size(px(12.))
             .rounded_full()
             .bg(theme.colors.accent)
-            .shadow_sm()
-            .when(self.seek, |thumb| {
-                thumb
-                    .opacity(0.)
-                    .group_hover(group.clone(), |style| style.opacity(1.))
-            });
+            .shadow_sm();
+        let thumb = if self.seek {
+            let whole = div().absolute().top_0().left_0().size_full().child(thumb);
+            pointed.lights("thumb", (0., 1.), whole).into_any_element()
+        } else {
+            thumb.into_any_element()
+        };
         let on_change = self.on_change;
         let moved: OnChange<f32> = on_change
             .clone()
@@ -784,7 +812,6 @@ impl RenderOnce for Slider {
         let mut slider = div()
             .id(self.id)
             .role(Role::Slider)
-            .group(group)
             .aria_label(self.label)
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(0.)
@@ -797,6 +824,7 @@ impl RenderOnce for Slider {
             .items_center()
             .min_h(Size::MIN_HIT_TARGET)
             .w_full()
+            .child(pointed.watch())
             .child(track)
             .when(ring, |slider| {
                 slider.child(focus_ring(&theme, Radius::CONTROL))
@@ -858,6 +886,18 @@ pub enum Artwork {
 }
 
 impl Artwork {
+    /// Whether both are known to be the same picture, or nothing says that they are not.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let source = |art: &Self| match art {
+            Self::Image(ImageSource::Resource(from))
+            | Self::WholeImage(ImageSource::Resource(from)) => Some(from.clone()),
+            _ => None,
+        };
+        source(self) == source(other)
+    }
+}
+
+impl Artwork {
     pub fn keep_whole(self) -> Self {
         match self {
             Self::Image(source) => Self::WholeImage(source),
@@ -871,104 +911,6 @@ impl Artwork {
         } else {
             ObjectFit::Cover
         }
-    }
-}
-
-/// A small glass card that leads back to something: a picture, two lines, and a cross to put it
-/// away. The card and the cross are two controls, each with its own tab stop.
-#[derive(IntoElement)]
-pub struct ReturnChip {
-    id: ElementId,
-    title: SharedString,
-    detail: SharedString,
-    art: Artwork,
-    on_click: OnClick,
-    on_dismiss: OnClick,
-}
-
-impl ReturnChip {
-    pub fn new(
-        id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        detail: impl Into<SharedString>,
-        art: Artwork,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            detail: detail.into(),
-            art,
-            on_click: std::rc::Rc::new(on_click),
-            on_dismiss: std::rc::Rc::new(on_dismiss),
-        }
-    }
-}
-
-impl RenderOnce for ReturnChip {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
-        let (focus, ring) = focus_state(&self.id, window, cx);
-        let (touch, watch) = touched(&self.id, window, cx);
-        let label = match self.detail.is_empty() {
-            true => self.title.clone(),
-            false => format!("{}. {}", self.title, self.detail).into(),
-        };
-        let line = |role: TextRole, words: SharedString| {
-            text(role, &theme)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(words)
-        };
-        let dismiss = (self.id.clone(), "dismiss");
-        let on_dismiss = self.on_dismiss;
-        let on_click = self.on_click;
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(Space::XS)
-            .pr(Space::S)
-            .max_w_full()
-            .rounded(Radius::POPOVER)
-            .occlude()
-            .child(glass_surface(Glass::Card, &theme))
-            .child(
-                div()
-                    .id(self.id)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(Space::M)
-                    .min_w_0()
-                    .p(Space::S)
-                    .rounded(Radius::POPOVER)
-                    .cursor_pointer()
-                    .track_focus(&focus)
-                    .children(light(theme.colors.fill_hover, Radius::POPOVER, touch))
-                    .child(watch)
-                    .on_click(move |event, window, cx| on_click(event, window, cx))
-                    .child(artwork(self.art, Size::ROW_ARTWORK, false, &theme))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(line(TextRole::Body, self.title))
-                            .when(!self.detail.is_empty(), |words| {
-                                words.child(line(TextRole::Secondary, self.detail))
-                            }),
-                    )
-                    .when(ring, |chip| chip.child(focus_ring(&theme, Radius::POPOVER))),
-            )
-            .child(
-                IconButton::new(dismiss, Icon::Close, "Stay with this queue")
-                    .on_click(move |event, window, cx| on_dismiss(event, window, cx)),
-            )
     }
 }
 
@@ -1044,6 +986,8 @@ pub fn picture(
             .object_fit(fit)
             .w(width)
             .h(height)
+            // Its own proportions would otherwise win over a height that is not in them.
+            .aspect_ratio(width / height.max(px(1.)))
             .rounded(radius)
             .flex_none()
             // Shown until the picture arrives, and kept if it never does.
@@ -1098,6 +1042,7 @@ impl RenderOnce for TextLink {
         let theme = cx.global::<Theme>().clone();
         let (focus, ring) = focus_state(&self.id, window, cx);
         let on_click = self.on_click;
+        let pointed = Pointed::default();
         div()
             .id(self.id)
             .role(Role::Link)
@@ -1106,8 +1051,8 @@ impl RenderOnce for TextLink {
             .cursor_pointer()
             .track_focus(&focus)
             .on_click(move |event, window, cx| on_click(event, window, cx))
-            .hover(|link| link.opacity(0.7))
-            .child(div().truncate().child(self.text))
+            .child(pointed.watch())
+            .child(pointed.lights("words", (1., 0.7), div().truncate().child(self.text)))
             .when(ring, |link| link.child(focus_ring(&theme, Radius::CONTROL)))
     }
 }
@@ -1125,6 +1070,7 @@ pub struct Card {
     position: Option<(usize, usize)>,
     badge: Option<Icon>,
     on_click: Option<OnClick>,
+    origin: Option<Origin>,
     later: Option<(bool, OnClick)>,
 }
 
@@ -1142,6 +1088,7 @@ impl Card {
             position: None,
             badge: None,
             on_click: None,
+            origin: None,
             later: None,
         }
     }
@@ -1197,6 +1144,12 @@ impl Card {
     /// Where it sits on its shelf, one-based, and how many the shelf has loaded.
     pub fn position(mut self, index: usize, of: usize) -> Self {
         self.position = Some((index, of));
+        self
+    }
+
+    /// Marks the artwork as what the menu it opens comes out of.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
         self
     }
 
@@ -1315,7 +1268,7 @@ impl RenderOnce for Card {
                     .items_center()
                     .justify_center()
                     .child(picture(
-                        self.art,
+                        self.art.clone(),
                         (self.width * scale, self.size * scale),
                         if self.round {
                             self.size / 2.
@@ -1324,6 +1277,14 @@ impl RenderOnce for Card {
                         },
                         &theme,
                     ))
+                    .children(self.origin.map(|origin| {
+                        let radius = if self.round {
+                            self.size / 2.
+                        } else {
+                            Radius::ARTWORK
+                        };
+                        origin.mark_picture(self.art, radius)
+                    }))
                     .children(badge)
                     .children(later),
             )
@@ -1471,23 +1432,24 @@ impl RenderOnce for Shelf {
                 .read(cx)
                 .clone(),
         };
-        // Where an arrow is taking it: from, to and since when. Scrolling it by hand ends that.
+        // Where an arrow is taking it, and past cards how wide. Scrolling it by hand ends that.
         let course = window.use_keyed_state((self.id.clone(), "course"), cx, |_, _| {
-            None::<(Pixels, Pixels, Instant, Pixels)>
+            None::<(motion::Course, Pixels)>
         });
-        if let Some((from, to, since, stride)) = *course.read(cx) {
+        if let Some((going, stride)) = *course.read(cx) {
             if stride != self.stride {
                 // Don't complete a scroll animation calibrated to the old density.
                 course.update(cx, |course, _| *course = None);
             } else {
-                let part = Motion::Shelf
-                    .progress(since.elapsed())
-                    .filter(|_| !theme.reduce_motion);
-                let x = from + (to - from) * part.unwrap_or(1.);
-                handle.set_offset(point(x, handle.offset().y));
-                match part {
-                    Some(_) => window.request_animation_frame(),
-                    None => course.update(cx, |course, _| *course = None),
+                let (x, arrived) = match theme.reduce_motion {
+                    true => (going.to(), true),
+                    false => going.at(Instant::now()),
+                };
+                handle.set_offset(point(px(x), handle.offset().y));
+                if arrived {
+                    course.update(cx, |course, _| *course = None);
+                } else {
+                    window.request_animation_frame();
                 }
             }
         }
@@ -1514,12 +1476,13 @@ impl RenderOnce for Shelf {
             .shelf_arrow()
             .disabled(at_end)
             .on_click(move |_, _, cx| {
-                let now = handle.offset().x;
+                let here = motion::Course::resting(handle.offset().x.into());
                 course.update(cx, |course, cx| {
-                    // Pressed again on the way, it goes on from where it was going.
-                    let from = course.map_or(now, |(_, to, _, _)| to);
-                    let to = arrow_offset(from, handle.max_offset().x, cards, stride);
-                    *course = Some((now, to, Instant::now(), stride));
+                    // Pressed again on the way, it goes on from where it was going, as fast.
+                    let mut going = course.map_or(here, |(going, _)| going);
+                    let to = arrow_offset(px(going.to()), handle.max_offset().x, cards, stride);
+                    going.turn(to.into(), Motion::Shelf, Duration::ZERO, Instant::now());
+                    *course = Some((going, stride));
                     cx.notify();
                 });
             })
@@ -1710,6 +1673,7 @@ pub struct ListRow {
     position: Option<(usize, usize)>,
     song: bool,
     on_click: Option<OnClick>,
+    origin: Option<Origin>,
     later: Option<(bool, OnClick)>,
     actions: Vec<(Icon, SharedString, OnClick)>,
 }
@@ -1735,6 +1699,7 @@ impl ListRow {
             position: None,
             song: false,
             on_click: None,
+            origin: None,
             later: None,
             actions: Vec::new(),
         }
@@ -1848,6 +1813,12 @@ impl ListRow {
         self
     }
 
+    /// Marks the artwork as what the menu it opens comes out of.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -1890,27 +1861,23 @@ impl RenderOnce for ListRow {
             .into_iter()
             .map(|(icon, label, press)| {
                 let color = theme.colors.text_primary;
-                crate::track_row::row_button((id.clone(), label.clone()), icon, label, color, press)
+                let id = (id.clone(), label.clone());
+                let button = crate::track_row::row_button(id, icon, label.clone(), color, press);
+                // It is there only while the pointer is over the row.
+                motion::arrive(label, px(0.), button).as_light()
             })
             .collect();
-        let group: SharedString = format!("list-row-{id:?}").into();
+        let pointed = Pointed::default();
         let later = self.later.map(|(saved, press)| {
             let color = theme.colors.text_primary;
-            div()
-                .opacity(0.)
-                .group_hover(group.clone(), |clock| clock.opacity(1.))
-                .child(crate::track_row::later_button(
-                    (id.clone(), "later"),
-                    saved,
-                    color,
-                    press,
-                ))
+            let clock = crate::track_row::later_button((id.clone(), "later"), saved, color, press);
+            pointed.lights("later", (0., 1.), clock)
         });
         div()
             .id(self.id)
-            .when(later.is_some(), |row| row.group(group))
             .role(Role::ListItem)
             .relative()
+            .when(later.is_some(), |row| row.child(pointed.watch()))
             .aria_label(self.title.clone())
             .aria_selected(self.selected)
             .when_some(self.subtitle.clone(), |row, subtitle| {
@@ -1963,7 +1930,18 @@ impl RenderOnce for ListRow {
                 })
             })
             .when_some(self.leading, |row, (art, round)| {
-                row.child(artwork(art, self.artwork_size, round, &theme))
+                let radius = if round {
+                    self.artwork_size / 2.
+                } else {
+                    Radius::ARTWORK
+                };
+                row.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(artwork(art.clone(), self.artwork_size, round, &theme))
+                        .children(self.origin.map(|origin| origin.mark_picture(art, radius))),
+                )
             })
             .when(!self.compact, |row| {
                 row.child(
@@ -2151,6 +2129,7 @@ pub struct AccountRow {
     badged: bool,
     picture: Option<Artwork>,
     on_click: Option<OnClick>,
+    origin: Option<Origin>,
 }
 
 impl AccountRow {
@@ -2166,6 +2145,7 @@ impl AccountRow {
             badged: false,
             picture: None,
             on_click: None,
+            origin: None,
         }
     }
 
@@ -2177,6 +2157,12 @@ impl AccountRow {
 
     pub fn picture(mut self, picture: Artwork) -> Self {
         self.picture = Some(picture);
+        self
+    }
+
+    /// Marks the picture as what the menu it opens comes out of.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
         self
     }
 
@@ -2197,6 +2183,7 @@ impl RenderOnce for AccountRow {
         let id = self.id.clone();
         // Without one it only names the account, as in Settings.
         let opens = self.on_click.is_some();
+        let shown = self.picture.clone();
         let picture = portrait(
             self.picture.unwrap_or(Artwork::Empty),
             &self.name,
@@ -2224,7 +2211,16 @@ impl RenderOnce for AccountRow {
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .child(picture)
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(picture)
+                    .children(self.origin.map(|origin| match shown {
+                        Some(picture) => origin.mark_picture(picture, Size::AVATAR / 2.),
+                        None => origin.mark(Size::AVATAR / 2.),
+                    })),
+            )
             .child(
                 div()
                     .flex()
