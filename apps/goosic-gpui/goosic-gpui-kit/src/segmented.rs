@@ -130,7 +130,6 @@ impl RenderOnce for Segmented {
                 .h(Size::CONTROL_HEIGHT)
                 .px(Space::M)
                 .rounded_full()
-                .cursor_pointer()
                 .text_size(style.size)
                 .line_height(style.line_height)
                 .font_weight(style.weight)

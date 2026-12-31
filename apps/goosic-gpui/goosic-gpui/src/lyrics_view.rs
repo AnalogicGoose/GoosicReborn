@@ -549,20 +549,17 @@ impl LyricsView {
                 .child(words);
             if can_seek {
                 let document = document.clone();
-                row = row
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.seek_revision != seek_revision
-                            || !view.can_seek_document(&document, cx)
-                        {
-                            return;
-                        }
-                        view.come_back();
-                        view.player.update(cx, |player, cx| {
-                            player.seek(at.max(0) as f64 / 1000., cx);
-                        });
-                        cx.notify();
-                    }));
+                row = row.on_click(cx.listener(move |view, _, _, cx| {
+                    if view.seek_revision != seek_revision || !view.can_seek_document(&document, cx)
+                    {
+                        return;
+                    }
+                    view.come_back();
+                    view.player.update(cx, |player, cx| {
+                        player.seek(at.max(0) as f64 / 1000., cx);
+                    });
+                    cx.notify();
+                }));
             }
             let mut before = None;
             if let Some(first) = introduction.filter(|_| index == 0) {

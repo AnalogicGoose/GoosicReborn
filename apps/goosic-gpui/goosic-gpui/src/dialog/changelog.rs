@@ -480,7 +480,6 @@ impl Dialog {
                             .rounded_full()
                             .flex()
                             .items_center()
-                            .cursor_pointer()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .relative()
@@ -580,7 +579,6 @@ impl Dialog {
                     .h(px(32.))
                     .px(Space::M)
                     .rounded(Radius::SIDEBAR_ROW)
-                    .cursor_pointer()
                     .when(active, |r| {
                         r.child(mark.here()).font_weight(FontWeight::SEMIBOLD)
                     })

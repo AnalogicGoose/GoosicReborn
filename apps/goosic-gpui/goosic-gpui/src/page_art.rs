@@ -46,8 +46,10 @@ pub struct Behind<'a> {
 /// scrolls: making them for each step of a scroll cost the window its frame rate.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stand {
-    /// How far up they have gone with the page.
+    /// How far up they have gone with the page: below nothing while it is pulled past its top.
     up: Pixels,
+    /// How far above the window they begin, for that.
+    head: Pixels,
     /// Their height, with what comes into the window as they do.
     height: Pixels,
     /// Where they begin in the window, and how wide they are.
@@ -70,6 +72,9 @@ const WITHOUT: usize = 1;
 /// they are not yet.
 const UNDER: usize = 1;
 
+/// Further than a page can be pulled or thrown past its top.
+const HEAD: Pixels = px(72.);
+
 impl Stand {
     /// Those that go with a cover until its `foot` has left the window, and then stay.
     fn scrolled(
@@ -79,8 +84,9 @@ impl Stand {
         (left, width): (Pixels, Pixels),
     ) -> Self {
         Self {
-            up: scrolled.clamp(px(0.), foot),
-            height: window + foot,
+            up: scrolled.clamp(-HEAD, foot),
+            head: HEAD,
+            height: HEAD + window + foot,
             left,
             width,
             kept: 1.,
@@ -122,7 +128,7 @@ impl Stand {
         let with = (self.kept > 0.).then(|| bleed.made(WITH)).flatten();
         div()
             .absolute()
-            .top(-self.up)
+            .top(-self.up - self.head)
             .left(self.left - left)
             .w(self.width)
             .h(self.height)
@@ -321,14 +327,14 @@ pub fn collection(
         width: across,
         height: units(stand.height),
         // The room for it: a video's picture lies in the middle of that.
-        cover: fitted((at, y), side, 1.),
+        cover: fitted((at, y + stand.head), side, 1.),
         continues: units(side),
         words_x: Some(if stacked {
             2. * across
         } else {
             units(at + side + GAP)
         }),
-        controls_y: units(y + side + BELOW),
+        controls_y: units(stand.head + y + side + BELOW),
         plain: true,
         strength: 1.,
         seconds: 0.,
@@ -345,7 +351,7 @@ pub fn collection(
     let over = |child| {
         div()
             .absolute()
-            .top(-stand.up)
+            .top(-stand.up - stand.head)
             .left(stand.left)
             .w(stand.width)
             .h(stand.height)
@@ -363,7 +369,7 @@ pub fn collection(
         .debug_selector(|| "page-cover".into())
         .absolute()
         .left(at)
-        .top(y)
+        .top(y + stand.head)
         .child(bleed.picture((side, side)));
     let layer = div()
         .absolute()
@@ -415,6 +421,7 @@ pub fn artist(
     // The colours let go of the picture as it does, or a blurred copy of it would stay behind.
     let stand = Stand {
         up: px(0.),
+        head: px(0.),
         height: window.viewport_size().height,
         left: px(0.),
         width: window.viewport_size().width,
@@ -443,13 +450,15 @@ mod tests {
         let up =
             |scrolled| Stand::scrolled(px(scrolled), px(400.), px(800.), (px(0.), px(900.))).up;
         assert_eq!(up(0.), px(0.));
-        assert_eq!(up(-30.), px(0.));
+        // Pulled past its top the page takes them along, and there is always enough above.
+        assert_eq!(up(-30.), px(-30.));
+        assert_eq!(up(-500.), -HEAD);
         assert_eq!(up(101.5), px(101.5));
         assert_eq!(up(9000.), px(400.));
         // They still reach the window's foot then.
         assert_eq!(
             Stand::scrolled(px(9000.), px(400.), px(800.), (px(0.), px(900.))).height,
-            px(1200.)
+            HEAD + px(1200.)
         );
     }
 

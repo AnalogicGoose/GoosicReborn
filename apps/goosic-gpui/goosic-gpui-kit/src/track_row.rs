@@ -208,7 +208,6 @@ pub(crate) fn row_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .cursor_pointer()
         .tooltip(crate::tooltip(label))
         .child(draw_glyph(icon.into(), px(17.), color))
         .on_click(move |event, window, cx| {

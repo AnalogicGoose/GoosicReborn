@@ -1236,8 +1236,16 @@ table above reads:
 - **Reduce transparency:** replaces glass with solid surfaces for readability. While active (either by the app switch or the system setting), the `Liquid Glass` slider is hidden from Settings › General.
 - **Graphics:** on computers with more than one physical GPU, Settings › General offers a segmented control with `Auto` (prefers discrete graphics while plugged in and integrated graphics on battery, falling back safely if a surface cannot be configured) followed by each detected hardware GPU. It is hidden on single-GPU machines and on Apple Silicon Macs, which keep the renderer’s platform default without a separate adapter discovery scan. GPU choice takes effect on restart; changing power sources does not switch the running renderer.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
-  down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
+  down a page never slides a shelf. Past an end the content stretches and springs back as an
+  `NSScrollView`'s does, at the numbers measured from one on macOS 27.3: fingers pull it a fourteenth
+  of the way they go, a fling carries on over the end by its speed and comes back within about half a
+  second, and what is left of that fling does nothing more. The notches of a mouse wheel stop at the
+  end, and a page that fits its window does not stretch. A cover's colours go with the page. On a touchscreen a finger scrolls and drags sliders, and a long
   press opens the menu a right click does.
+- **Pointer:** it stays an arrow over buttons, rows, cards and links, as in the Mac's own apps. Only
+  text that can be edited and the window's edges change it.
+- **Buttons over a cover:** a nearly solid disc in the appearance's own shade, without a rim, as the
+  Mac's regular material looks there. The cover barely shows through it.
 - **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
 
 The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an earlier build that
@@ -1262,12 +1270,13 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   expands as a temporary overlay, the Mac's list on a floating panel.
 - **Artist pages:** the picture runs under the rail to the window's edge. Only a docked sidebar, a
   column of its own, begins it further in.
-- **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
-  slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
-  its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
-  system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
-  and not the regular glass of a control, which is lighter and takes in no colour. Beside an album,
-  a playlist or an artist the docked sidebar carries the page's own colours over it.
+- **Sidebar material:** regular glass, the same as the player's, square and without a shadow where
+  the sidebar is docked. The SwiftUI shell's sidebar is that glass, and the owner asked on December
+  30, 2026 for this one to match it: it follows the Liquid Glass setting, so towards clear a cover is
+  still made out beneath it and towards tinted it is only soft colour. An earlier build asked AppKit
+  for the glass of a split view's sidebar, which ignores that setting. The side panel is the same.
+  AppKit draws it on macOS and SparkGlass elsewhere. Beside an album, a playlist or an artist the
+  docked sidebar carries the page's own colours over it.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which

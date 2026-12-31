@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use goosic_gpui_kit::{Motion, Theme};
 use gpui::{
-    div, img, prelude::*, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit, Pixels, RenderImage,
-    Resource, Window,
+    div, img, prelude::*, relative, AnyElement, App, Hsla, ImgResourceLoader, ObjectFit, Pixels,
+    RenderImage, Resource, Window,
 };
 
 use crate::artwork::sized_artwork_url;
@@ -219,12 +219,7 @@ impl Backdrop {
         let flat = |colour: Hsla| move || div().size_full().bg(colour).into_any_element();
         let picture = |image: &Arc<RenderImage>| {
             let image = image.clone();
-            move || {
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Fill)
-                    .into_any_element()
-            }
+            move || stretched(&image).into_any_element()
         };
         let (under, over) = (flat(page), flat(Hsla { a: 1., ..tint }));
         let before = self.before.as_ref().map(picture);
@@ -265,16 +260,7 @@ impl Backdrop {
             return None;
         }
         let whole = || div().absolute().top_0().left_0().size_full();
-        let draw = |image: &Arc<RenderImage>| {
-            whole().child(
-                img(image.clone())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
-        };
+        let draw = |image: &Arc<RenderImage>| whole().overflow_hidden().child(stretched(image));
         let shown = self.shown()?;
         Some(
             whole()
@@ -288,6 +274,21 @@ impl Backdrop {
                 .into_any_element(),
         )
     }
+}
+
+/// The picture over all of its parent and a little past every side of it, which the parent cuts off.
+/// So few pixels over a whole window are each many wide, and the outer half of the last ones is mixed
+/// with the nothing beyond the picture: left in the window, it is seen as a rim around it.
+fn stretched(image: &Arc<RenderImage>) -> gpui::Img {
+    /// How far past each side, as a part of the parent: one of the picture's own pixels.
+    const PAST: f32 = 1. / (EDGE as f32 - 2.);
+    img(image.clone())
+        .absolute()
+        .top(relative(-PAST))
+        .left(relative(-PAST))
+        .w(relative(1. + 2. * PAST))
+        .h(relative(1. + 2. * PAST))
+        .object_fit(ObjectFit::Fill)
 }
 
 /// The darkest and the brightest of these pixels, which are stored blue first.
@@ -389,6 +390,35 @@ mod tests {
             div()
                 .size_full()
                 .children(self.art.layer(gpui::black().opacity(0.55)))
+        }
+    }
+
+    struct Stretched(Arc<RenderImage>);
+
+    impl gpui::Render for Stretched {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let picture = stretched(&self.0).debug_selector(|| "picture".into());
+            div().relative().size_full().child(picture)
+        }
+    }
+
+    #[gpui::test]
+    fn the_pictures_own_edge_is_outside_the_window(cx: &mut gpui::TestAppContext) {
+        let edge = EDGE as u32;
+        let picture = image::RgbaImage::from_pixel(edge, edge, image::Rgba([255; 4]));
+        let picture = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
+        let (_, cx) = cx.add_window_view(|_, _| Stretched(picture));
+        for (width, height) in [(552., 560.), (1280., 800.), (3840., 2160.)] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+            let drawn = cx.debug_bounds("picture").unwrap();
+            // Half of one of its pixels is mixed with what is beyond it.
+            let (across, down) = (
+                drawn.size.width / EDGE as f32,
+                drawn.size.height / EDGE as f32,
+            );
+            assert!(drawn.left() <= -across / 2. && drawn.right() >= gpui::px(width) + across / 2.);
+            assert!(drawn.top() <= -down / 2. && drawn.bottom() >= gpui::px(height) + down / 2.);
         }
     }
 
