@@ -11,6 +11,11 @@ actions!(goosic_kit, [FocusNext, FocusPrevious]);
 
 /// Binds the kit's keys: focus movement and the text field's editing keys.
 pub fn init(cx: &mut App) {
+    // Asked at each layout, so the system's setting and the app's own both hold at once.
+    cx.stretch_scrolling_when(|cx| {
+        !cx.try_global::<crate::Theme>()
+            .is_some_and(|theme| theme.reduce_motion)
+    });
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),

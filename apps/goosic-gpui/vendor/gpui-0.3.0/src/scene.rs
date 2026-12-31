@@ -88,7 +88,7 @@ impl Scene {
                     return 0;
                 }
                 if layer == 0
-                    || layer < MAX_GLASS_LAYERS && self.covers(glass.shape, since, glass.order)
+                    || layer < MAX_GLASS_LAYERS && self.covers(glass.covered(), since, glass.order)
                 {
                     layer += 1;
                     since = glass.order;
@@ -1311,13 +1311,33 @@ pub struct GlassParams {
     pub detail: f32,
     /// How softly that detail shows: the sigma of a Gaussian. At 0 the shader softens it by itself.
     pub softness: f32,
+    /// Whether the window is not the active one.
+    pub inactive: bool,
     /// What becomes of the colours beneath the glass: `spark_glass::Tone::uniforms`.
     pub tone: [[f32; 4]; 3],
     /// A button's glass, whatever its width. See [`Scene::is_button_in_page`].
     pub button: bool,
     pub sidebar_page: Option<[f32; 3]>,
+    /// Whether this glass is one a [`GlassDrop`] comes out of, at any time. The platform's own has
+    /// to be made for that, and making it anew as the drop comes would be seen.
+    pub joins: bool,
     /// How opaque the whole surface is; `paint_glass` sets it from the element's opacity.
     pub opacity: f32,
+}
+
+/// GOOSIC-SPIKE: a shape that is one glass with another. See [`PaintGlass::drop`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassDrop<P: Clone + Debug + Default + PartialEq> {
+    /// Where it is.
+    pub shape: Bounds<P>,
+    /// How round its corners are.
+    pub corner_radius: P,
+    /// The `smoothing` of its corners: see [`GlassParams`].
+    pub smoothing: f32,
+    /// How far the two reach for each other. They are joined by a neck while the gap between them
+    /// is under half of this, and at 0 they are two plain shapes. Bring it to 0 as one goes wholly
+    /// inside the other, or it swells the edge.
+    pub melt: P,
 }
 
 /// GOOSIC-SPIKE: how far a glass surface reaches outside its shape: its drop shadow, outline
@@ -1338,6 +1358,8 @@ pub struct PaintGlass {
     pub shape: Bounds<ScaledPixels>,
     pub corner_radius: ScaledPixels,
     pub params: GlassParams,
+    /// A second shape of the same glass, which the first joins and lets go of like liquid.
+    pub drop: Option<GlassDrop<ScaledPixels>>,
     /// The platform draws this glass itself, with a view of its own between two layers of the
     /// scene. Its `bounds` cover the window, so everything painted before it lies in a layer
     /// beneath it and everything painted after it in one above.
@@ -1347,9 +1369,30 @@ pub struct PaintGlass {
 /// GOOSIC-SPIKE: set by a platform that has a glass of its own to draw [`PaintGlass`] with.
 pub static NATIVE_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+std::thread_local! {
+    static NATIVE_GLASS_HELD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// GOOSIC-SPIKE: whether the platform draws the glass of the scenes this thread makes.
+pub fn native_glass() -> bool {
+    !NATIVE_GLASS_HELD_OFF.get() && NATIVE_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// GOOSIC-SPIKE: has GPUI draw glass itself where the platform could, as it does elsewhere.
+pub fn hold_off_native_glass(held: bool) {
+    NATIVE_GLASS_HELD_OFF.set(held);
+}
+
 /// GOOSIC-SPIKE: the most layers a scene is split into above its first. Glass over the content
 /// of another glass, such as a menu over the player, needs a layer more.
 pub const MAX_GLASS_LAYERS: usize = 3;
+
+impl PaintGlass {
+    /// Everything this glass covers, its drop included.
+    pub fn covered(&self) -> Bounds<ScaledPixels> {
+        self.drop.map_or(self.shape, |drop| self.shape.union(&drop.shape))
+    }
+}
 
 impl From<PaintGlass> for Primitive {
     fn from(glass: PaintGlass) -> Self {

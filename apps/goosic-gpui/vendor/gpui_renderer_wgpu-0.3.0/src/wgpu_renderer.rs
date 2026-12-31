@@ -384,6 +384,8 @@ pub struct WgpuRenderer {
     glass_layers: Vec<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
     /// GOOSIC-SPIKE: what the window's own surface, and then each of `glass_layers`, last showed.
     shown: Vec<Shown>,
+    /// GOOSIC-SPIKE: whether a picture is finished before it is presented.
+    pub finishes_first: bool,
 }
 
 impl WgpuRenderer {
@@ -717,6 +719,7 @@ impl WgpuRenderer {
             needs_redraw: false,
             glass_layers: Vec::new(),
             shown: Vec::new(),
+            finishes_first: false,
         })
     }
 }
@@ -1425,6 +1428,17 @@ impl WgpuRenderer {
             return false;
         }
 
+        if self.finishes_first {
+            // What is presented with a transaction and is not finished by then is shown a frame
+            // after the rest of it. One that takes this long is late whatever is done.
+            let finished = core.resources.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_millis(16)),
+            });
+            if let Err(error) = finished {
+                log::debug!("presented before it was finished: {error}");
+            }
+        }
         for frame in frame.into_iter().chain(above.into_iter().flatten()) {
             core.resources.queue.present(frame);
         }

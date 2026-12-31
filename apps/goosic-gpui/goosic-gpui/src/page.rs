@@ -5,22 +5,23 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use goosic_gpui::state::{Place, Section};
+use goosic_gpui::state::{Place, Section, ShellState};
 use goosic_gpui_kit::decor::{HeroHeader, Skeleton};
 use goosic_gpui_kit::motion::arrive;
 use goosic_gpui_kit::sight::{span, Built};
 use goosic_gpui_kit::tokens::{ARRIVAL_HEADING_RISE, ARRIVAL_ITEM_RISE, TAB_RISE};
 use goosic_gpui_kit::{
     picture, themed, Artwork, Button, ButtonStyle, Card, Glass, Icon, IconButton, Lead, ListRow,
-    Segmented, Shelf, Sight, Size, Space, TextField, TextLink, TextRole, Theme, Tile, TrackRow,
-    UNAVAILABLE_OPACITY,
+    Origin, Segmented, Shelf, Sight, Size, Space, Spot, TextField, TextLink, TextRole, Theme, Tile,
+    TrackRow, UNAVAILABLE_OPACITY,
 };
 use goosic_shell_support::catalog::{self, CardAction, PageView, Track};
 use goosic_shell_support::listen_later::{Item, ListenLater};
 use goosic_shell_support::navigation::{EntityReference, SearchFilter};
+use goosic_shell_support::sidebar_pins::PinScope;
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, Point,
-    ScrollHandle, SharedString, Window,
+    div, prelude::*, px, rgb, AnyElement, App, ElementId, Entity, FontWeight, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::artwork::{pixels_for, sized_artwork_url, track_picture};
@@ -43,14 +44,14 @@ pub enum Choice {
     /// A song on a shelf, which starts a station.
     Station(Box<Track>),
     /// The song at this row of the page's own list, which plays on from there.
-    Row(usize),
+    Row(DrawnSong),
     PlayPage,
     ShufflePage,
     /// Pause or resume the page's own list, which is playing already.
     Toggle,
     About,
-    /// A menu at a point, which is its lower corner when it opens upwards.
-    Menu(Kind, Point<Pixels>, bool),
+    /// A menu at a point, which is its lower corner when it opens upwards, and what it comes out of.
+    Menu(Kind, Spot, bool),
     Ask(Ask),
     /// One of the library's lists.
     Section(Section),
@@ -78,6 +79,77 @@ pub enum Choice {
     Shortcut(Shortcut),
 }
 
+/// A direct play action belongs to the rendered source occurrence, not the displayed
+/// index (which changes when the listener sorts or filters the page).
+#[derive(Clone)]
+pub struct DrawnSong {
+    route: SharedString,
+    owner: Option<Rc<PinScope>>,
+    revision: u64,
+    place: usize,
+    entry: Option<String>,
+    track: Box<Track>,
+}
+
+impl DrawnSong {
+    pub fn play(&self, state: &mut ShellState) {
+        let exact = (|| {
+            if state.route.as_str() != &*self.route
+                || state.loading().is_some()
+                || state.failed().is_some()
+                || state.changing_account()
+                || (self.owner.is_none() && self.revision != state.row_revision())
+                || state.sidebar_pin_scope().as_ref() != self.owner.as_deref()
+            {
+                return None;
+            }
+            let place = if let Some(entry) = self.entry.as_deref() {
+                let mut matches = state
+                    .row_entries()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| id.as_deref() == Some(entry));
+                let (place, _) = matches.next()?;
+                if matches.next().is_some() {
+                    return None; // A contradictory entry list cannot identify one occurrence.
+                }
+                place
+            } else {
+                // Without an authoritative entry ID, only an unchanged source list proves
+                // this occurrence. A new page or an in-place edit invalidates the old action.
+                if self.revision != state.row_revision()
+                    || state
+                        .row_entries()
+                        .get(self.place)
+                        .is_some_and(Option::is_some)
+                {
+                    return None;
+                }
+                self.place
+            };
+            let row = state.page_row(place, &self.track)?;
+            if state.place_of(&row) != Some(place) {
+                return None;
+            }
+            let (tracks, order) = state.listed_view();
+            if tracks.get(place).is_none()
+                || order.as_ref().is_some_and(|rows| !rows.contains(&place))
+            {
+                return None; // Do not fall back to another copy hidden/shown by Find.
+            }
+            Some(row)
+        })();
+        if let Some(row) = exact {
+            state.play_row(&row);
+        } else {
+            state.say(format!(
+                "The list changed. Choose “{}” again.",
+                self.track.title
+            ));
+        }
+    }
+}
+
 pub type OnChoose = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
 fn chosen(action: &CardAction, title: &str) -> Choice {
@@ -91,6 +163,8 @@ pub struct LibraryTools<'a> {
     pub field: &'a Entity<TextField>,
     pub query: &'a str,
     pub sorted: Option<Rc<[usize]>>,
+    /// Cached original positions for the current query and order, if either is active.
+    pub positions: Option<Rc<[usize]>>,
     /// The rest of the section is being read, so that all of it is sorted.
     pub sorting: bool,
 }
@@ -101,7 +175,11 @@ pub struct Showing<'a> {
     pub page: &'a PageView,
     /// The page's songs, and which of them are shown, as they are ordered and searched.
     pub tracks: &'a [Track],
-    pub rows: &'a [usize],
+    /// None means the tracks' natural order, not an empty result.
+    pub rows: Option<&'a [usize]>,
+    pub row_entries: &'a [Option<String>],
+    pub row_revision: u64,
+    pub route: &'a str,
     /// Read-only map of the complete (or explicitly partial) album.
     /// Which of the page is near enough to the window to build.
     pub sight: &'a Sight,
@@ -133,6 +211,10 @@ pub struct Showing<'a> {
 }
 
 impl Showing<'_> {
+    fn row_count(&self) -> usize {
+        self.rows.map_or(self.tracks.len(), <[usize]>::len)
+    }
+
     fn sounding(&self) -> bool {
         self.queued && self.current.is_some_and(|(_, sounding)| sounding)
     }
@@ -209,12 +291,23 @@ fn rows(
     key: &str,
     title: &str,
     showing: &Showing,
-    (tracks, order): (&[Track], &[usize]),
+    (tracks, order): (&[Track], Option<&[usize]>),
     station: bool,
     choose: &OnChoose,
     theme: &Theme,
 ) -> impl IntoElement {
-    let count = order.len();
+    let count = order.map_or(tracks.len(), <[usize]>::len);
+    let route = SharedString::from(showing.route.to_owned());
+    let owner = showing
+        .pin_context
+        .as_ref()
+        .map(|context| Rc::new(context.scope().clone()));
+    let owner_id = owner.as_ref().map(|scope| {
+        SharedString::from(format!(
+            "{}:{}:{}",
+            scope.profile, scope.epoch, scope.account_id
+        ))
+    });
     let entity = match showing.place {
         Place::Entity { entity, .. } => Some(entity),
         _ => None,
@@ -238,8 +331,12 @@ fn rows(
         .child(watch)
         .children(room(above))
         .children(built.map(|i| {
-            let (place, track) = (order[i], &tracks[order[i]]);
+            let place = order.map_or(i, |positions| positions[i]);
+            let track = &tracks[place];
             let song = Box::new(track.clone());
+            let entry = (!station)
+                .then(|| showing.row_entries.get(place).cloned().flatten())
+                .flatten();
             let menu = if station {
                 Kind::Song(song, From::List)
             } else {
@@ -248,6 +345,40 @@ fn rows(
             let opens = choose.clone();
             let choose = choose.clone();
             let song = station.then(|| track.clone());
+            let drawn = (!station).then(|| DrawnSong {
+                route: route.clone(),
+                owner: owner.clone(),
+                revision: showing.row_revision,
+                place,
+                entry: entry.clone(),
+                track: Box::new(track.clone()),
+            });
+            // The original index preserves separate repetitions without scanning the list.
+            // A new unnamed source list, or a different named entry, gets a new UI identity.
+            let (kind, occurrence) = match entry.as_deref() {
+                Some(entry) => ("entry", entry.to_owned()),
+                None if station => ("station", String::new()),
+                None => ("source", showing.row_revision.to_string()),
+            };
+            let id = ElementId::NamedInteger(
+                format!(
+                    "{key}-row:{kind}:{}:{}:{}",
+                    track.video_id.len(),
+                    track.video_id,
+                    occurrence,
+                )
+                .into(),
+                place as u64,
+            );
+            let id = if station {
+                id
+            } else {
+                (id, route.clone()).into()
+            };
+            let id = match &owner_id {
+                Some(owner) => (id, owner.clone()).into(),
+                None => id,
+            };
             let lead = if numbered {
                 Lead::Number(i + 1)
             } else {
@@ -258,18 +389,20 @@ fn rows(
             } else {
                 track.secondary_text()
             };
+            let origin = Origin::default();
             let row = TrackRow::new(
-                ElementId::NamedInteger(format!("{key}-row").into(), i as u64),
+                id.clone(),
                 track.title.clone(),
                 lead,
                 move |_, window, cx| {
-                    let choice = match &song {
-                        Some(song) => Choice::Station(Box::new(song.clone())),
-                        None => Choice::Row(i),
-                    };
-                    choose(choice, window, cx)
+                    if let Some(song) = &song {
+                        choose(Choice::Station(Box::new(song.clone())), window, cx);
+                    } else if let Some(drawn) = &drawn {
+                        choose(Choice::Row(drawn.clone()), window, cx);
+                    }
                 },
             )
+            .origin(&origin)
             .detail(detail)
             .duration(track.duration.clone())
             .explicit(track.explicit)
@@ -296,8 +429,11 @@ fn rows(
             } else {
                 row
             };
-            let id = ElementId::NamedInteger(format!("{key}-carry").into(), i as u64);
-            carries(with_menu(row, menu, &opens), id, carried)
+            carries(
+                with_menu(row, menu, &origin, &opens),
+                (id, "carry"),
+                carried,
+            )
         }))
         .children(room(below))
 }
@@ -329,6 +465,41 @@ fn card_height(shelf: &catalog::Shelf, size: Pixels, theme: &Theme) -> Pixels {
     Card::height(subtitle, theme) - Size::CARD + size
 }
 
+/// A card keeps keyboard, hover and accessibility identity when its source position moves,
+/// but not when that position is filled by another item. Wire and continuation shelves
+/// already deduplicate by Card::id; the local Listen Later shelf uses its unique item keys.
+fn catalog_card_id(
+    key: &str,
+    shelf: &catalog::Shelf,
+    card: &catalog::Card,
+    scope_id: Option<&SharedString>,
+) -> ElementId {
+    let (kind, target) = match card.action.as_ref() {
+        Some(CardAction::Show(EntityReference::Album(id))) => ("album", id.as_str()),
+        Some(CardAction::Show(EntityReference::Artist(id))) => ("artist", id.as_str()),
+        Some(CardAction::Show(EntityReference::Playlist(id))) => ("playlist", id.as_str()),
+        Some(CardAction::Show(EntityReference::Category(id))) => ("category", id.as_str()),
+        Some(CardAction::Play(track)) => ("play", track.video_id.as_str()),
+        None => ("inert", ""),
+    };
+    // Length prefixes make opaque IDs unambiguous, including punctuation in the IDs.
+    let id = ElementId::Name(
+        format!(
+            "{key}-card:{}:{}:{}:{}:{kind}:{target}",
+            shelf.id.len(),
+            shelf.id,
+            card.id.len(),
+            card.id,
+        )
+        .into(),
+    );
+    // The same private route can be repopulated after an account switch.
+    match scope_id {
+        Some(scope) => (id, scope.clone()).into(),
+        None => id,
+    }
+}
+
 /// The `built` cards of a shelf, in a row or in a grid.
 fn cards<'a>(
     key: &'a str,
@@ -342,6 +513,14 @@ fn cards<'a>(
     later: &'a ListenLater,
 ) -> impl Iterator<Item = AnyElement> + 'a {
     let count = order.map_or(shelf.cards.len(), <[usize]>::len);
+    // Format this shelf's verified owner once, not for every built card.
+    let scope_id = pin_context.map(|context| {
+        let scope = context.scope();
+        SharedString::from(format!(
+            "{}:{}:{}",
+            scope.profile, scope.epoch, scope.account_id,
+        ))
+    });
     built.map(move |i| {
         let original = order.map_or(i, |rows| rows[i]);
         let card = &shelf.cards[original];
@@ -357,14 +536,13 @@ fn cards<'a>(
             }
             _ => cover(card.thumbnail.as_deref(), art, scale),
         };
-        let mut view = Card::new(
-            ElementId::NamedInteger(format!("{key}-card").into(), original as u64),
-            card.title.clone(),
-            artwork,
-        )
-        .size(size)
-        .round(artist)
-        .position(i + 1, count);
+        let origin = Origin::default();
+        let id = catalog_card_id(key, shelf, card, scope_id.as_ref());
+        let mut view = Card::new(id.clone(), card.title.clone(), artwork)
+            .origin(&origin)
+            .size(size)
+            .round(artist)
+            .position(i + 1, count);
         view = match &card.action {
             Some(CardAction::Play(_)) => view.badge(Icon::Play),
             Some(CardAction::Show(_)) => view.badge(Icon::Forward),
@@ -403,14 +581,11 @@ fn cards<'a>(
         }
         let (press, title) = (choose.clone(), card.title.clone());
         view = view.on_click(move |_, window, cx| press(chosen(&action, &title), window, cx));
-        let view = with_menu(view, menu, choose)
+        let view = with_menu(view, menu, &origin, choose)
             .flex_none()
             .when(unavailable, |card| card.opacity(UNAVAILABLE_OPACITY));
         match carried {
-            Some(carried) => {
-                let id = ElementId::NamedInteger(format!("{key}-carry").into(), original as u64);
-                carries(view, id, carried).into_any_element()
-            }
+            Some(carried) => carries(view, (id, "carry"), carried).into_any_element(),
             None => view.into_any_element(),
         }
     })
@@ -511,8 +686,7 @@ fn found(
         .child(heading(format!("{key}-title"), &section.title, theme))
         .map(|list| match tracks {
             Some(tracks) => {
-                let order: Vec<_> = (0..tracks.len()).collect();
-                let songs = (&tracks[..], &order[..]);
+                let songs = (&tracks[..], None);
                 list.child(rows(
                     &key,
                     &section.title,
@@ -664,7 +838,9 @@ fn pick(
         line = unavailable_line(&line);
     }
     let art = track_cover(track, Size::TRACK_COLUMN_ARTWORK, scale);
+    let origin = Origin::default();
     let row = ListRow::new(id, track.title.clone())
+        .origin(&origin)
         .subtitle(line)
         .artwork(art, false)
         .position(at.0, at.1)
@@ -674,7 +850,8 @@ fn pick(
             keep(Choice::Later(Box::new(kept.clone())), window, cx)
         })
         .pick();
-    let row = with_menu(row, Kind::Song(Box::new(track.clone()), From::List), &opens);
+    let menu = Kind::Song(Box::new(track.clone()), From::List);
+    let row = with_menu(row, menu, &origin, &opens);
     div()
         .when(track.unavailable, |row| row.opacity(UNAVAILABLE_OPACITY))
         .child(carries(row, carry, carried))
@@ -836,11 +1013,13 @@ fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
             .unwrap_or(Kind::Page),
         _ => Kind::Page,
     };
+    let origin = Origin::default();
     IconButton::new("page-more", Icon::More, "More")
+        .origin(&origin)
         .style(ButtonStyle::Glass)
         .size(Size::TRANSPORT)
         .on_click(move |event, window, cx| {
-            let menu = Choice::Menu(menu.clone(), event.position(), false);
+            let menu = Choice::Menu(menu.clone(), origin.spot(event.position()), false);
             choose(menu, window, cx)
         })
 }
@@ -848,6 +1027,7 @@ fn page_more(showing: &Showing, choose: &OnChoose) -> impl IntoElement {
 /// Finding and sorting, above a playlist's songs.
 fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> impl IntoElement {
     let choose = choose.clone();
+    let origin = Origin::default();
     div()
         .flex()
         .flex_wrap()
@@ -858,8 +1038,9 @@ fn tools(field: &Entity<TextField>, order: &'static str, choose: &OnChoose) -> i
         .child(
             Button::new("sort", format!("Sort: {order}"))
                 .icon(Icon::Sort)
+                .origin(&origin)
                 .on_click(move |event, window, cx| {
-                    let menu = Choice::Menu(Kind::Order, event.position(), false);
+                    let menu = Choice::Menu(Kind::Order, origin.spot(event.position()), false);
                     choose(menu, window, cx)
                 }),
         )
@@ -968,7 +1149,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             .font_weight(FontWeight::MEDIUM)
             // The accent is not readable over every cover's colours.
             .text_color(if frameless {
-                gpui::white().opacity(0.85)
+                theme.colors.text_primary.opacity(0.85)
             } else {
                 theme.colors.accent
             })
@@ -989,7 +1170,7 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
     let (play, shuffle) = (choose.clone(), choose.clone());
     let queued = showing.queued;
     let sounding = showing.sounding();
-    let empty = showing.rows.is_empty();
+    let empty = showing.row_count() == 0;
     let actions = div()
         .flex()
         .flex_wrap()
@@ -1078,7 +1259,8 @@ fn collection(showing: &Showing, kind: &str, choose: &OnChoose, theme: &Theme) -
             ))
     };
     let art = match showing.art {
-        Some(art) => page_art::slot(size, stacked).child(art.picture((size, size))),
+        // The cover lies behind the page with its colours.
+        Some(_) => page_art::slot(size, stacked),
         None => framed(),
     };
     div()
@@ -1129,11 +1311,12 @@ fn artist_control_colors(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
 pub fn artist(
     name: &str,
     showing: Option<&Showing>,
+    (width, side): (Pixels, Pixels),
     height: Pixels,
     choose: &OnChoose,
     theme: &Theme,
 ) -> AnyElement {
-    let hero = HeroHeader::new("hero", name.to_owned(), height);
+    let hero = HeroHeader::new("hero", name.to_owned(), height).room(width, side);
     let play_size = px(72.);
     // HeroHeader places its audience under the heading with a 10-point gap. Reserve
     // that single-line space using layout, not a blank or fabricated accessible string.
@@ -1265,6 +1448,7 @@ pub fn about(page: &PageView, height: Pixels, theme: &Theme) -> impl IntoElement
     let line = theme.text(TextRole::Body);
     div()
         .id("about-text")
+        .debug_selector(|| "about-text".into())
         .relative()
         .w(px(420.))
         .max_h(height)
@@ -1302,10 +1486,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
         let tools = showing.library_tools.as_ref();
         let query = tools.map_or("", |tools| tools.query.trim());
         let filtering = !query.is_empty();
-        let matches = goosic_shell_support::catalog::visible_library_cards(
-            tools.and_then(|tools| tools.sorted.as_deref()),
-            shelf.and_then(|s| s.matching_library_cards(query)),
-        );
+        let matches = tools.and_then(|tools| tools.positions.as_deref());
         let count = matches.as_ref().map_or_else(
             || shelf.map_or(0, |s| s.cards.len()),
             |positions| positions.len(),
@@ -1347,6 +1528,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
             .when_some(tools, |body, tools| {
                 let clear = choose.clone();
                 let sort = choose.clone();
+                let origin = Origin::default();
                 body.child(
                     div()
                         .flex()
@@ -1361,8 +1543,9 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                                 bar.child(
                                     Button::new("library-sort", format!("Sort: {order}"))
                                         .icon(Icon::Sort)
+                                        .origin(&origin)
                                         .on_click(move |event, window, cx| {
-                                            let at = event.position();
+                                            let at = origin.spot(event.position());
                                             sort(
                                                 Choice::Menu(Kind::LibraryOrder, at, false),
                                                 window,
@@ -1399,7 +1582,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     .child(label)
             }))
             .children(shelf.filter(|_| count > 0).map(|shelf| {
-                let grid = grid("library", shelf, matches.as_deref(), showing, choose, theme);
+                let grid = grid("library", shelf, matches, showing, choose, theme);
                 // The four lists share the page, so what their cards keep is told apart here.
                 div()
                     .id(("library-list", *section as u64))
@@ -1484,7 +1667,7 @@ pub fn loaded(showing: &Showing, choose: &OnChoose, theme: &Theme) -> Vec<AnyEle
                     .find
                     .map(|(field, order)| tools(field, order, choose)),
             )
-            .when(showing.rows.is_empty(), |list| {
+            .when(showing.row_count() == 0, |list| {
                 list.child(
                     div()
                         .py(Space::XL)
@@ -1695,6 +1878,178 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidden_drawn_song_does_not_play_a_visible_duplicate() {
+        let mut state = ShellState::default();
+        state.route = Place::Entity {
+            entity: EntityReference::Album("album".into()),
+            title: "Fixture".into(),
+        }
+        .key();
+        let track = |title: &str| Track {
+            id: "same-id".into(),
+            video_id: "same-video".into(),
+            title: title.into(),
+            artist: String::new(),
+            artist_id: None,
+            album: String::new(),
+            album_id: None,
+            subtitle: String::new(),
+            duration: String::new(),
+            explicit: false,
+            unavailable: false,
+            is_video: false,
+            thumbnail: None,
+        };
+        state.page = Some(PageView {
+            id: "album".into(),
+            title: "Fixture".into(),
+            subtitle: String::new(),
+            shelves: Vec::new(),
+            tracks: vec![track("First copy"), track("Second copy")],
+            all_tracks_id: None,
+            truncated: false,
+            artist: None,
+            thumbnail: None,
+        });
+        let drawn = DrawnSong {
+            route: state.route.clone().into(),
+            owner: None,
+            revision: state.row_revision(),
+            place: 1,
+            entry: None,
+            track: Box::new(track("Second copy")),
+        };
+        state.track_filter = "first".into();
+        drawn.play(&mut state);
+        assert!(state.queue().entries.is_empty());
+        assert!(matches!(
+            state.take_orders().as_slice(),
+            [goosic_gpui::state::Order::Say(_)]
+        ));
+        state.track_filter.clear();
+        drawn.play(&mut state);
+        assert_eq!(state.queue().current, Some(1));
+    }
+
+    #[test]
+    fn explicit_song_entry_moves_but_unnamed_occurrences_expire_with_the_source() {
+        use goosic_gpui::state::Order;
+        use goosic_gpui::web_host::protocol::{Command, Engine, Event};
+        use goosic_protocol::{
+            AccountSummary, AccountsSnapshot, CatalogItem, CatalogItemKind, CatalogPage,
+        };
+
+        let mut state = ShellState::default();
+        state.accounts = Some(AccountsSnapshot {
+            epoch: 1,
+            active_account_id: Some("listener".into()),
+            accounts: vec![AccountSummary {
+                id: "listener".into(),
+                webkit_profile_id: "22222222-2222-4222-8222-222222222222".into(),
+                display_name: "Listener".into(),
+                email: None,
+                channel: None,
+                avatar_url: None,
+            }],
+        });
+        state.hear(Event::Ready {
+            engine: Engine::WKWebView,
+        });
+        let read = |state: &mut ShellState, songs: &[&str], entries: &[&str]| {
+            state
+                .open_entity(EntityReference::Playlist("PL1".into()), "Mix".into())
+                .unwrap();
+            let request_id = state
+                .take_orders()
+                .into_iter()
+                .find_map(|order| match order {
+                    Order::Host(Command::Read { request_id, .. }) => Some(request_id),
+                    _ => None,
+                })
+                .unwrap();
+            state.hear(Event::Page {
+                request_id,
+                page: Box::new(CatalogPage {
+                    tracks: songs
+                        .iter()
+                        .map(|id| CatalogItem {
+                            kind: CatalogItemKind::Song,
+                            id: (*id).into(),
+                            title: (*id).into(),
+                            subtitle: String::new(),
+                            artist: None,
+                            artist_id: None,
+                            album: None,
+                            album_id: None,
+                            duration: None,
+                            thumbnail: None,
+                            video_id: Some((*id).into()),
+                            explicit: false,
+                            unavailable: false,
+                            color: None,
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                entries: entries.iter().map(|entry| Some((*entry).into())).collect(),
+                cursor: None,
+            });
+            state.take_orders();
+        };
+        let draw = |state: &ShellState, place: usize| DrawnSong {
+            route: state.route.clone().into(),
+            owner: state.sidebar_pin_scope().map(Rc::new),
+            revision: state.row_revision(),
+            place,
+            entry: state.row_entries().get(place).cloned().flatten(),
+            track: Box::new(state.listed_view().0[place].clone()),
+        };
+        read(&mut state, &["a", "a", "b"], &["one", "two", "three"]);
+        let named = draw(&state, 1);
+        read(&mut state, &["a", "b", "a"], &["one", "three", "two"]);
+        named.play(&mut state);
+        assert_eq!(state.queue().current, Some(2));
+        let before = state.queue();
+        read(&mut state, &["a", "b"], &["one", "three"]);
+        named.play(&mut state);
+        assert_eq!(
+            state.queue(),
+            before,
+            "do not substitute the other named copy"
+        );
+
+        read(&mut state, &["a", "a"], &[]);
+        let unnamed = draw(&state, 1);
+        read(&mut state, &["a", "a"], &[]);
+        assert_ne!(state.row_revision(), unnamed.revision);
+        unnamed.play(&mut state);
+        assert_eq!(
+            state.queue(),
+            before,
+            "the old unnamed occurrence is unproven"
+        );
+        draw(&state, 1).play(&mut state);
+        assert_eq!(state.queue().current, Some(1));
+
+        // Failed account metadata yields no confirmed owner scope, never proof
+        // that a named occurrence in a replaced source still belongs to us.
+        state.accounts_failed = true;
+        read(&mut state, &["a", "a"], &["one", "two"]);
+        let unverified = draw(&state, 0);
+        assert!(unverified.owner.is_none());
+        let before = state.queue();
+        read(&mut state, &["a", "a"], &["one", "two"]);
+        unverified.play(&mut state);
+        assert_eq!(state.queue(), before);
+        draw(&state, 0).play(&mut state);
+        assert_eq!(
+            state.queue().current,
+            Some(0),
+            "fresh unverified rows still play"
+        );
+    }
+
+    #[test]
     fn empty_collections_and_library_keep_their_template() {
         let empty = PageView {
             id: "fixture".into(),
@@ -1778,7 +2133,10 @@ mod tests {
                 place: &place,
                 page: &page,
                 tracks: &page.tracks,
-                rows: &[],
+                rows: Some(&[]),
+                row_entries: &[],
+                row_revision: 0,
+                route: "",
                 sight: &sight,
                 taste: None,
                 kept: Some(false),
@@ -1804,6 +2162,7 @@ mod tests {
             div().size_full().underline().child(artist(
                 &page.title,
                 (!matches!(self, Self::Pending)).then_some(&showing),
+                (width, px(32.)),
                 height,
                 &choose,
                 &theme,

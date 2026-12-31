@@ -7,8 +7,8 @@
 use goosic_gpui::state::ShellState;
 use goosic_gpui_kit::motion::{appear, follow, touched};
 use goosic_gpui_kit::{
-    artwork, glass_surface, icon, tooltip, Artwork, Glass, Icon, IconButton, Motion, Radius, Size,
-    Slider, Space, TextRole, Theme, Timeline,
+    artwork, glass_surface, glass_surface_joined, icon, tooltip, Artwork, Glass, GlassJoin, Icon,
+    IconButton, Motion, Origin, Radius, Size, Slider, Space, TextRole, Theme, Timeline,
 };
 use goosic_shell_support::catalog::Track;
 use goosic_shell_support::navigation::RepeatMode;
@@ -86,23 +86,27 @@ fn artist_options(
     let navigation = Kind::TrackNavigation(Box::new(track.clone()));
     let context = Kind::Song(Box::new(track.clone()), From::Player);
     let popup = choose.clone();
+    let origin = Origin::default();
+    let pressed = origin.clone();
     with_menu(
         line.id("now-playing-artist")
+            .relative()
+            .child(origin.mark(Radius::ROW))
             .debug_selector(|| "now-playing-artist".into())
             .role(Role::Button)
             .aria_label(format!("Album and artist options for {subtitle}"))
             .tooltip(tooltip("Go to Album or Artist"))
-            .cursor_pointer()
             .tab_index(0)
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 popup(
-                    Choice::Menu(navigation.clone(), event.position(), true),
+                    Choice::Menu(navigation.clone(), pressed.spot(event.position()), true),
                     window,
                     cx,
                 );
             }),
         context,
+        &origin,
         choose,
     )
     .min_w_0()
@@ -125,12 +129,36 @@ pub fn timeline(player: &Entity<Player>, cx: &App) -> Timeline {
         playing.duration(),
         time_text,
     );
+    let (Some(generation), Some(song)) = (playing.presentation_generation(cx), &playing.song)
+    else {
+        return line;
+    };
     if !playing.can_seek() {
         return line;
     }
+    // A new recording/request gets its own drag state and native accessibility node.
+    // Samples and duration corrections within the same acknowledged lease do not.
+    let request = playing.artwork_request();
+    let video = song.video_id.clone();
     let seek = player.clone();
-    line.on_seek(move |to, _, cx| {
-        seek.update(cx, |player, cx| player.seek(to, cx));
+    line.seek_identity(gpui::ElementId::NamedInteger(
+        format!("timeline-seek:{request}:{video}").into(),
+        generation,
+    ))
+    .on_seek(move |to, _, cx| {
+        seek.update(cx, |player, cx| {
+            // A release/SetValue queued before a redraw still belongs to its old lease.
+            if player.presentation_generation(cx) == Some(generation)
+                && player.artwork_request() == request
+                && player
+                    .song
+                    .as_ref()
+                    .is_some_and(|song| song.video_id == video)
+                && player.can_seek()
+            {
+                player.seek(to, cx);
+            }
+        });
     })
 }
 
@@ -270,6 +298,8 @@ pub struct PlayerBar {
     /// What the panel beside the page shows.
     pub panel: Option<Panel>,
     pub choose: OnChoose,
+    /// The drop that comes out of its glass.
+    pub join: GlassJoin,
 }
 
 impl RenderOnce for PlayerBar {
@@ -362,7 +392,6 @@ impl RenderOnce for PlayerBar {
                                     .role(Role::Button)
                                     .aria_label("Open the full-screen player")
                                     .tooltip(tooltip("Full-Screen Player"))
-                                    .cursor_pointer()
                                     .tab_index(0)
                                     .on_click(move |_, window, cx| {
                                         choose(Choice::FullPlayer, window, cx)
@@ -389,14 +418,24 @@ impl RenderOnce for PlayerBar {
                             .opacity(changed)
                             .child(
                                 div()
-                                    .text_size(name.size)
-                                    .line_height(px(18.))
-                                    .font_weight(name.weight)
-                                    .text_color(name.color)
-                                    .truncate()
-                                    .child(title),
-                            )
-                            .when(!subtitle.is_empty(), |words| words.child(subtitle_line)),
+                                    .self_start()
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .relative()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .text_size(name.size)
+                                            .line_height(px(18.))
+                                            .font_weight(name.weight)
+                                            .text_color(name.color)
+                                            .truncate()
+                                            .child(title),
+                                    )
+                                    .when(!subtitle.is_empty(), |words| words.child(subtitle_line)),
+                            ),
                     ),
             )
             .child(timeline);
@@ -413,10 +452,13 @@ impl RenderOnce for PlayerBar {
         };
         let more = || {
             let choose = self.choose.clone();
-            panel_button("more", Icon::More, "More").on_click(move |event, window, cx| {
-                let menu = Choice::Menu(Kind::Player, event.position(), true);
-                choose(menu, window, cx)
-            })
+            let origin = Origin::default();
+            panel_button("more", Icon::More, "More")
+                .origin(&origin)
+                .on_click(move |event, window, cx| {
+                    let menu = Choice::Menu(Kind::Player, origin.spot(event.position()), true);
+                    choose(menu, window, cx)
+                })
         };
         let side = |panel: Panel| {
             let shown = self.panel == Some(panel);
@@ -525,12 +567,13 @@ impl RenderOnce for PlayerBar {
             } else {
                 Radius::PLAYER
             })
-            .child(glass_surface(
+            .child(glass_surface_joined(
                 if stacked {
                     Glass::PlayerStacked
                 } else {
                     Glass::PlayerPill
                 },
+                &self.join,
                 &theme,
             ));
         if stacked {
@@ -649,6 +692,15 @@ mod tests {
         choices.borrow_mut().clear();
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert!(matches!(
+            choices.borrow().last(),
+            Some(Choice::Menu(Kind::Song(track, From::Player), _, false)) if track.video_id == "song"
+        ));
+        // Context handlers can open the same captured song again, without consuming
+        // the metadata handed to the first mouse event.
+        choices.borrow_mut().clear();
+        cx.simulate_keystrokes("shift-f10");
         cx.run_until_parked();
         assert!(matches!(
             choices.borrow().last(),
