@@ -2551,7 +2551,7 @@ impl Interactivity {
         bounds: Bounds<Pixels>,
         style: &Style,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Point<Pixels> {
         fn round_to_two_decimals(pixels: Pixels) -> Pixels {
             const ROUNDING_FACTOR: f32 = 100.0;
@@ -2616,7 +2616,10 @@ impl Interactivity {
             // GOOSIC: what is drawn may stand past an end; the offset itself does not.
             let mut stretched = Point::default();
             if let Some(ongoing_scroll) = &self.ongoing_scroll {
+                let stretches = cx.scrolling_stretches();
                 let stretch = &mut ongoing_scroll.borrow_mut().stretch;
+                stretch.x.stretches(stretches);
+                stretch.y.stretches(stretches);
                 stretch.x.lay_out(scroll_max.x, bounds.size.width);
                 stretch.y.lay_out(scroll_max.y, bounds.size.height);
                 let now = gpui_scheduler::Instant::now();

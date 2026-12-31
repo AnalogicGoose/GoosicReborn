@@ -51,7 +51,7 @@ A long artist name fits in two lines, clear of the portrait. What's New always k
 
 The sidebar follows the Liquid Glass setting.
 
-Sidebar and side-panel glass now follow the Liquid Glass setting, as the SwiftUI app's did. The pointer stays an arrow over buttons, rows, cards and links, and changes only over editable text and window edges. Scrolling stretches past the end of a page and springs back, and a mouse wheel stops at the end. Buttons over a cover are nearly solid discs without a rim. On Windows and Linux, floating glass goes flat while you are in another app, as it does on a Mac.
+Sidebar and side-panel glass now follow the Liquid Glass setting, as the SwiftUI app's did. The pointer stays an arrow over buttons, rows, cards and links, and changes only over editable text and window edges. Scrolling stretches past the end of a page and springs back, and a mouse wheel stops at the end. With Reduce Motion on, nothing stretches. Buttons over a cover are nearly solid discs without a rim. On Windows and Linux, floating glass goes flat while you are in another app, as it does on a Mac.
 
 ## Keyboard and queue details
 

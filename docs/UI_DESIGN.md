@@ -1240,8 +1240,10 @@ table above reads:
   `NSScrollView`'s does, at the numbers measured from one on macOS 27.3: fingers pull it a fourteenth
   of the way they go, a fling carries on over the end by its speed and comes back within about half a
   second, and what is left of that fling does nothing more. The notches of a mouse wheel stop at the
-  end, and a page that fits its window does not stretch. A cover's colours go with the page. On a touchscreen a finger scrolls and drags sliders, and a long
-  press opens the menu a right click does.
+  end, and a page that fits its window does not stretch. With Reduce
+  Motion on, from the system or the app, nothing stretches and a bounce under way ends. A cover's
+  colours go with the page. On a touchscreen a finger scrolls and drags sliders, and a long press
+  opens the menu a right click does.
 - **Pointer:** it stays an arrow over buttons, rows, cards and links, as in the Mac's own apps. Only
   text that can be edited and the window's edges change it.
 - **Buttons over a cover:** a nearly solid disc in the appearance's own shade, without a rim, as the
