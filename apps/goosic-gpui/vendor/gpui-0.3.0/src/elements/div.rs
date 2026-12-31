@@ -2613,7 +2613,20 @@ impl Interactivity {
                 scroll_handle_state.bounds = bounds;
             }
 
-            *scroll_offset
+            // GOOSIC: what is drawn may stand past an end; the offset itself does not.
+            let mut stretched = Point::default();
+            if let Some(ongoing_scroll) = &self.ongoing_scroll {
+                let stretch = &mut ongoing_scroll.borrow_mut().stretch;
+                stretch.x.lay_out(scroll_max.x, bounds.size.width);
+                stretch.y.lay_out(scroll_max.y, bounds.size.height);
+                let now = gpui_scheduler::Instant::now();
+                let (x, y) = (stretch.x.shown(now), stretch.y.shown(now));
+                stretched = point(x.0, y.0);
+                if x.1 || y.1 {
+                    window.request_animation_frame();
+                }
+            }
+            *scroll_offset + stretched
         } else {
             Point::default()
         }
@@ -3477,6 +3490,17 @@ impl Interactivity {
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                // GOOSIC: fingers may lift over another scroller than the one they pulled.
+                let now = gpui_scheduler::Instant::now();
+                if phase == DispatchPhase::Bubble
+                    && matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                    && let Some(ongoing_scroll) = &ongoing_scroll
+                {
+                    let stretch = &mut ongoing_scroll.borrow_mut().stretch;
+                    if stretch.x.end(now) | stretch.y.end(now) {
+                        cx.notify(current_view);
+                    }
+                }
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
@@ -3516,9 +3540,24 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    scroll_offset.y += delta_y;
-                    scroll_offset.x += delta_x;
-                    if *scroll_offset != old_scroll_offset {
+                    // GOOSIC: past an end the content stretches and springs back (`Stretch`).
+                    let mut stretches = false;
+                    if let Some(ongoing_scroll) = &ongoing_scroll {
+                        let stretch = &mut ongoing_scroll.borrow_mut().stretch;
+                        let precise = event.delta.precise();
+                        let before = (stretch.x.shown(now), stretch.y.shown(now));
+                        if event.touch_phase == TouchPhase::Started {
+                            stretch.x.begin(now);
+                            stretch.y.begin(now);
+                        }
+                        scroll_offset.x = stretch.x.scroll(scroll_offset.x, delta_x, precise, now);
+                        scroll_offset.y = stretch.y.scroll(scroll_offset.y, delta_y, precise, now);
+                        stretches = before != (stretch.x.shown(now), stretch.y.shown(now));
+                    } else {
+                        scroll_offset.y += delta_y;
+                        scroll_offset.x += delta_x;
+                    }
+                    if stretches || *scroll_offset != old_scroll_offset {
                         cx.notify(current_view);
                     }
                 }
@@ -4416,6 +4455,15 @@ impl ScrollHandle {
     /// Get the maximum scroll offset.
     pub fn max_offset(&self) -> Point<Pixels> {
         self.0.borrow().max_offset
+    }
+
+    /// GOOSIC: how far past its ends the content is drawn, while fingers pull it there or it
+    /// springs back. Not part of [`Self::offset`].
+    pub fn stretch(&self) -> Point<Pixels> {
+        let now = gpui_scheduler::Instant::now();
+        let state = self.0.borrow();
+        let stretch = &mut state.ongoing_scroll.borrow_mut().stretch;
+        point(stretch.x.shown(now).0, stretch.y.shown(now).0)
     }
 
     /// Get the top child that's scrolled into view.

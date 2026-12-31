@@ -45,6 +45,157 @@ fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
 pub struct OngoingScroll {
     last_event: Option<Instant>,
     axis: Option<Axis>,
+    /// GOOSIC: how far each axis is pulled past its end.
+    pub(crate) stretch: Point<Stretch>,
+}
+
+/// GOOSIC: what a scroller does past its ends, as an `NSScrollView` does it. Fitted on 2026-12-30
+/// to one on macOS 27.3 that was fed the same finger and momentum events: fingers pull the content
+/// a fourteenth of the way they go, and it comes back along a critically damped spring that starts
+/// at the speed the end was reached with. The offset itself never leaves its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Stretch {
+    /// How far the content scrolls and how long the view is, once laid out.
+    range: Option<(f32, f32)>,
+    /// How far fingers have gone past the end: positive before the start, negative after the end.
+    pull: f32,
+    spring: Option<Spring>,
+    fingers: bool,
+    /// The rest of a fling that has already reached the end, by the sign it came with.
+    spent: f32,
+    velocity: f32,
+    last_event: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spring {
+    began: Instant,
+    from: f32,
+    push: f32,
+}
+
+impl Stretch {
+    const PULL: f32 = 0.0725;
+    const DECAY: f32 = 12.5;
+    const PUSH: f32 = 0.28;
+    const FASTEST: f32 = 8000.;
+    /// Fingers that rested this long before they lifted throw nothing.
+    const RESTED: Duration = Duration::from_millis(50);
+
+    pub(crate) fn lay_out(&mut self, max: Pixels, view: Pixels) {
+        self.range = Some((max.into(), view.into()));
+        if max <= Pixels::ZERO {
+            self.pull = 0.;
+            self.spring = None;
+        }
+    }
+
+    /// How far past its end the content stands, and whether it is on its way back.
+    pub(crate) fn shown(&mut self, now: Instant) -> (Pixels, bool) {
+        if let Some(spring) = self.spring {
+            let t = now.saturating_duration_since(spring.began).as_secs_f32();
+            let at = (spring.from + spring.push * t) * (-Self::DECAY * t).exp();
+            if at.abs() >= 0.25 || t < 0.1 {
+                return (Pixels::from(at), true);
+            }
+            self.spring = None;
+        }
+        (Pixels::from(self.pulled()), false)
+    }
+
+    fn pulled(&self) -> f32 {
+        let view = self.range.map_or(0., |(_, view)| view);
+        if self.pull == 0. || view <= 0. {
+            return 0.;
+        }
+        let way = self.pull.abs() * Self::PULL;
+        (way * view / (way + view)).copysign(self.pull)
+    }
+
+    pub(crate) fn begin(&mut self, now: Instant) {
+        let (at, _) = self.shown(now);
+        let (at, view) = (f32::from(at), self.range.map_or(0., |(_, view)| view));
+        // Caught on its way back, it stays under the fingers where it is.
+        self.pull = if at == 0. || view <= at.abs() {
+            0.
+        } else {
+            (at.abs() * view / (view - at.abs()) / Self::PULL).copysign(at)
+        };
+        self.spring = None;
+        self.fingers = true;
+        self.spent = 0.;
+        self.velocity = 0.;
+        self.last_event = Some(now);
+    }
+
+    /// The fingers have lifted. True when the content has somewhere to go back to.
+    pub(crate) fn end(&mut self, now: Instant) -> bool {
+        self.fingers = false;
+        if self.pull == 0. {
+            return false;
+        }
+        let rested = self
+            .last_event
+            .is_none_or(|last| now.saturating_duration_since(last) > Self::RESTED);
+        let outward = self.velocity * self.pull.signum();
+        let push = if rested { 0. } else { outward.max(0.) * Self::PUSH };
+        self.spring = Some(Spring {
+            began: now,
+            from: self.pulled(),
+            push: push.copysign(self.pull),
+        });
+        self.spent = self.pull.signum();
+        self.pull = 0.;
+        true
+    }
+
+    /// Moves `offset` by `delta` and keeps what goes past an end. `precise` is false for the
+    /// notches of a wheel, which stop there.
+    pub(crate) fn scroll(&mut self, offset: Pixels, delta: Pixels, precise: bool, now: Instant) -> Pixels {
+        let Some((max, _)) = self.range else {
+            return offset + delta;
+        };
+        let (offset, delta) = (f32::from(offset), f32::from(delta));
+        if delta == 0. {
+            return Pixels::from(offset);
+        }
+        if precise {
+            let since = self.last_event.map_or(0.008, |last| {
+                now.saturating_duration_since(last).as_secs_f32()
+            });
+            let speed = (delta / since.clamp(0.004, 0.1)).clamp(-Self::FASTEST, Self::FASTEST);
+            self.velocity = if since > 0.1 || self.velocity * speed <= 0. {
+                speed
+            } else {
+                (self.velocity + speed) / 2.
+            };
+            self.last_event = Some(now);
+        }
+        if self.spent != 0. {
+            if self.spent * delta > 0. {
+                return Pixels::from(offset);
+            }
+            // A fling never turns round, so this is another movement.
+            self.spent = 0.;
+            self.spring = None;
+        }
+        let to = offset + self.pull + delta;
+        let within = to.clamp(-max.max(0.), 0.);
+        let past = to - within;
+        if !precise || max <= 0. {
+            self.pull = 0.;
+        } else if self.fingers {
+            self.pull = past;
+        } else if past != 0. {
+            self.spring = Some(Spring {
+                began: now,
+                from: 0.,
+                push: self.velocity.abs().copysign(past) * Self::PUSH,
+            });
+            self.spent = past.signum();
+        }
+        Pixels::from(within)
+    }
 }
 
 impl OngoingScroll {

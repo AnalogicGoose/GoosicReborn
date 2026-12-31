@@ -14,68 +14,25 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, Bounds, BoxShadow,
-    Corners, GlassDrop, GlassParams, Global, Hsla, Pixels, Size, Window, WindowId,
+    Corners, Div, GlassDrop, GlassParams, Global, Hsla, Pixels, Size, Window, WindowId,
 };
 use spark_glass::Look;
 
 use crate::tokens::{Glass, Theme};
 
-/// How far the sidebar softens what lies beneath it, in points.
-const SIDEBAR_BLUR: f32 = 14.5;
-
-fn sidebar_params(page: gpui::Rgba, dark: bool, docked: bool, scale: f32) -> GlassParams {
-    GlassParams {
-        frost: SIDEBAR_BLUR * scale,
-        dark_tint: dark,
-        shadow: if docked { 0. } else { 1. },
-        tint: 1.,
-        sidebar_page: Some([page.r, page.g, page.b]),
-        opacity: 1.,
-        ..Default::default()
-    }
-}
-
-/// The sidebar's material (vendor/gpui_renderer_wgpu-0.3.0/src/sidebar.frag). It is not regular
-/// glass: what lies beneath it becomes soft colour, and the covers beside it glow into its edge.
-fn sidebar_surface(surface: Glass, theme: &Theme) -> AnyElement {
-    let docked = matches!(surface, Glass::Sidebar | Glass::SidePanel);
-    let radius = surface.solid_radius().unwrap_or(px(0.)).max(px(0.5));
-    let page = gpui::Rgba::from(theme.colors.background);
-    let dark = theme.dark;
-    div()
+/// The hairline round a surface. Docked, a column has one only where it meets the page.
+fn column_edge(surface: Glass, theme: &Theme) -> Option<Div> {
+    let edge = div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let params = sidebar_params(page, dark, docked, window.scale_factor());
-                    window.paint_glass(bounds, radius, params);
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child({
-            let edge = div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .border_color(theme.colors.glass_border);
-            if surface == Glass::SidePanel {
-                edge.border_l_1()
-            } else if docked {
-                edge.border_r_1()
-            } else {
-                edge.border_1().rounded(radius)
-            }
-        })
-        .into_any_element()
+        .border_color(theme.colors.glass_border);
+    match surface {
+        Glass::Sidebar => Some(edge.border_r_1()),
+        Glass::SidePanel => Some(edge.border_l_1()),
+        _ => None,
+    }
 }
 
 /// The windows the desktop shows through.
@@ -238,7 +195,6 @@ pub fn glass_surface_moving(
     place: impl Fn(Bounds<Pixels>, Pixels, &Window) -> (Bounds<Pixels>, Pixels) + 'static,
 ) -> AnyElement {
     let theme = theme.clone();
-    let sidebar = matches!(surface, Glass::Sidebar | Glass::SidebarOverlay);
     let look = Look {
         dark: theme.dark,
         slider: theme.glass_tint,
@@ -253,10 +209,7 @@ pub fn glass_surface_moving(
                 ..look
             };
             let scale = window.scale_factor();
-            let round = match surface.solid_radius() {
-                Some(radius) if sidebar => radius,
-                _ => glass_params(surface, &look, rest.size, scale).1,
-            };
+            let round = glass_params(surface, &look, rest.size, scale).1;
             let (bounds, radius) = place(rest, round, window);
             let rim = theme.colors.glass_border;
             let mut fill = theme.colors.glass_solid;
@@ -265,15 +218,6 @@ pub fn glass_surface_moving(
                     fill.a *= surface.plain_opacity();
                 }
                 window.paint_quad(quad(bounds, radius, fill, px(1.), rim, BorderStyle::Solid));
-            } else if sidebar {
-                let page = gpui::Rgba::from(theme.colors.background);
-                window.paint_glass(
-                    bounds,
-                    radius,
-                    sidebar_params(page, theme.dark, false, scale),
-                );
-                let clear = gpui::transparent_black();
-                window.paint_quad(quad(bounds, radius, clear, px(1.), rim, BorderStyle::Solid));
             } else if is_see_through(window, cx) {
                 paint_plain(
                     bounds,
@@ -364,12 +308,6 @@ fn glass_with(
         }
         .into_any_element();
     }
-    if matches!(
-        surface,
-        Glass::Sidebar | Glass::SidebarOverlay | Glass::SidePanel
-    ) {
-        return sidebar_surface(surface, theme);
-    }
     let design_radius = corner.or(surface.solid_radius());
     let look = Look {
         dark: theme.dark,
@@ -380,7 +318,7 @@ fn glass_with(
     let button = matches!(surface, Glass::Capsule | Glass::Control);
     let plain = theme.colors.glass_solid.opacity(surface.plain_opacity());
     let rim = theme.colors.glass_border;
-    canvas(
+    let glass = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             if !button && is_see_through(window, cx) {
@@ -432,8 +370,18 @@ fn glass_with(
     .absolute()
     .top_0()
     .left_0()
-    .size_full()
-    .into_any_element()
+    .size_full();
+    match column_edge(surface, theme) {
+        Some(edge) => div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(glass)
+            .child(edge)
+            .into_any_element(),
+        None => glass.into_any_element(),
+    }
 }
 
 #[cfg(test)]
@@ -472,7 +420,14 @@ mod tests {
 
     #[test]
     fn glass_follows_the_slider_and_the_contrast() {
-        for surface in [Glass::Card, Glass::PlayerPill, Glass::ClearCapsule] {
+        for surface in [
+            Glass::Card,
+            Glass::PlayerPill,
+            Glass::ClearCapsule,
+            Glass::Sidebar,
+            Glass::SidebarOverlay,
+            Glass::SidePanel,
+        ] {
             let middle = params(surface, 0.5, false);
             for (slider, contrast) in [(0., false), (1., false), (0.5, true)] {
                 assert_ne!(params(surface, slider, contrast), middle, "{surface:?}");

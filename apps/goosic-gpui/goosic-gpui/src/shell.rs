@@ -1778,7 +1778,8 @@ impl Shell {
         // moment they are asked for. A collection with no cover, or whose cover never comes, is an
         // ordinary page.
         let hero_height = px(hero::height(f32::from(hero_width).into()) as f32);
-        let scrolled = -self.scroll.offset().y;
+        // Pulled past its top, the page takes what is behind it along.
+        let scrolled = -(self.scroll.offset().y + self.scroll.stretch().y.max(px(0.)));
         let asked = match Place::parse(&key) {
             Some(Place::Entity { entity, .. }) => Some(entity),
             _ => None,

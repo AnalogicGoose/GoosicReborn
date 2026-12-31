@@ -604,7 +604,6 @@ impl QuickActions {
                 let id = gpui::ElementId::from(hit.id.clone());
                 row.child(hover_fill(&id, Radius::ROW, theme.colors.fill_hover))
             })
-            .cursor_pointer()
             .child(div().flex_none().child(picture))
             .child(
                 div()

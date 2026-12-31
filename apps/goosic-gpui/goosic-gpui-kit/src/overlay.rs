@@ -1269,7 +1269,7 @@ impl RenderOnce for Menu {
             } else {
                 let action = item.on_click;
                 let dismiss = dismiss.clone();
-                row.cursor_pointer().on_click(move |_, window, cx| {
+                row.on_click(move |_, window, cx| {
                     if let Some(action) = &action {
                         action(window, cx);
                     }
