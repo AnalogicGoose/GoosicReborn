@@ -1155,7 +1155,8 @@ table above reads:
   edit text, media controls, sign-in, the tray and the graphics driver stay the Mac's, so it does not replace a
   check on Windows. Turning debug mode off ends it. What asks which system's ways to follow asks
   `goosic_gpui_kit::system::mac`; only what calls a system's API asks for the system itself.
-- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
+- **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, unless a glass style of iOS 26 is
+  chosen, and SparkGlass presets elsewhere,
   drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
   button that scrolls with the page is a translucent fill with a hairline, whatever its width and
   whichever of the two draws the glass. AppKit's stands between layers of the window, and with some
@@ -1380,6 +1381,15 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   sharp detail through, and towards tinted it darkens in dark mode and lightens in light mode. The
   curve was measured from macOS 27.3 at five positions. Until it is moved in Settings, a Mac's own
   value is followed, and elsewhere the middle.
+- **Glass style:** Settings › General offers the glass of iOS 27, which is the default, and the two of
+  iOS 26, Clear and Tinted (the owner, December 30, 2026). Those are lit from the top left corner and
+  the one opposite, have no dark outline and no slider, which is hidden while one is chosen. A docked
+  sidebar or side panel is then a rounded sheet that stands 8 points inside its column, with its rows
+  inside the sheet and an album's or artist's own colours round and through it rather than laid over
+  it. AppKit has only the glass of the system it comes with, so on a Mac SparkGlass draws these two,
+  and nothing else about the app changes. Under reduced transparency and in Performance mode the row
+  is hidden and the surfaces are as they were. The tones were taken from pictures of iOS 26 and macOS
+  26; a large tinted surface over a bright page is an estimate.
 - **Scrolled pages** fade out over the 52 points at the top, and run off the bottom edge.
 - **Back** sits in the top band, level with the window's buttons, and only on a page that another
   page opened. A page the sidebar leads to has none.

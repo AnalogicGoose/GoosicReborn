@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::full_player::FullPane;
 use crate::lyric_text_size::LyricTextSize;
+use goosic_gpui_kit::tokens::Generation;
 use goosic_shell_support::{sidebar_pins::SidebarPins, sidebar_visibility::SidebarVisibility};
 use gpui::{App, Global};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -64,6 +65,27 @@ impl<'de> Deserialize<'de> for PerformanceMode {
     }
 }
 
+/// Whose Liquid Glass Goosic draws.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlassStyle {
+    /// That of iOS 27 and macOS 27, with its slider.
+    #[default]
+    Os27,
+    Os26Clear,
+    Os26Tinted,
+}
+
+impl GlassStyle {
+    pub fn generation(self) -> Generation {
+        match self {
+            Self::Os27 => Generation::Os27,
+            Self::Os26Clear => Generation::Os26Clear,
+            Self::Os26Tinted => Generation::Os26Tinted,
+        }
+    }
+}
+
 /// Which physical GPU Goosic should prefer when opening its renderer.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
@@ -106,6 +128,8 @@ pub struct Preferences {
     pub lyric_text_size: LyricTextSize,
     /// The Liquid Glass slider, from clear (0) to tinted (1). Nothing until it is moved.
     pub glass_tint: Option<f32>,
+    /// Whose glass it is. The slider is that of iOS 27.
+    pub glass_style: GlassStyle,
     /// Glass is drawn solid.
     pub reduce_transparency: bool,
     /// Glass is a plain tint, and decoration that only costs power is left out.
@@ -159,6 +183,7 @@ impl Default for Preferences {
             full_player_pane: FullPane::Lyrics,
             lyric_text_size: LyricTextSize::Standard,
             glass_tint: None,
+            glass_style: GlassStyle::default(),
             reduce_transparency: false,
             performance_mode: PerformanceMode::Auto,
             graphics: GpuChoice::Auto,
@@ -494,6 +519,7 @@ mod tests {
             library_by_title: true,
             full_player_pane: FullPane::UpNext,
             glass_tint: Some(0.25),
+            glass_style: GlassStyle::Os26Tinted,
             close_to_tray: false,
             last_seen_version: Some("0.5.0-beta.2".into()),
             greeted_christmas: Some(2026),
@@ -536,7 +562,7 @@ mod tests {
         let path = folder.join("shell.json");
         std::fs::write(
             &path,
-            br#"{"recentSearches":["one"],"glassTint":0.25,"reduceTransparency":true,
+            br#"{"recentSearches":["one"],"glassTint":0.25,"glassStyle":"os99","reduceTransparency":true,
                 "performanceMode":"auto","graphics":"auto","workspaceLayout":"unknown","fullPlayerStart":"unknown","debugMode":true,"discordStatus":true,
                 "closeToTray":false,"lastSeenVersion":"0.5.0-beta.2","greetedChristmas":2026}"#,
         )
@@ -559,6 +585,7 @@ mod tests {
                 full_player_pane: FullPane::Lyrics,
                 lyric_text_size: LyricTextSize::Standard,
                 glass_tint: Some(0.25),
+                glass_style: GlassStyle::Os27,
                 reduce_transparency: true,
                 performance_mode: PerformanceMode::Auto,
                 graphics: GpuChoice::Auto,

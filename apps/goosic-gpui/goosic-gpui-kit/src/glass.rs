@@ -16,12 +16,18 @@ use gpui::{
     canvas, div, point, prelude::*, px, quad, AnyElement, App, BorderStyle, Bounds, BoxShadow,
     Corners, Div, GlassDrop, GlassParams, Global, Hsla, Pixels, Size, Window, WindowId,
 };
+#[cfg(test)]
+use spark_glass::Generation;
 use spark_glass::Look;
 
 use crate::tokens::{Glass, Theme};
 
 /// The hairline round a surface. Docked, a column has one only where it meets the page.
 fn column_edge(surface: Glass, theme: &Theme) -> Option<Div> {
+    // One that floats has the edge of its own glass.
+    if theme.columns_float() {
+        return None;
+    }
     let edge = div()
         .absolute()
         .top_0()
@@ -119,6 +125,7 @@ fn glass_params(
         interaction: built.interaction,
         detail: built.detail,
         inactive: built.inactive,
+        classic: built.classic,
         softness: built.softness,
         tone: built.tone.uniforms(),
         button: matches!(surface, Glass::Capsule | Glass::Control),
@@ -130,6 +137,27 @@ fn glass_params(
         params,
         surface.solid_radius().unwrap_or_default().max(px(radius)),
     )
+}
+
+/// How far inside its column a docked sidebar or side panel is drawn, and so must be what it holds.
+pub fn column_inset(theme: &Theme) -> Pixels {
+    if !theme.columns_float() {
+        return px(0.);
+    }
+    let look = Look {
+        generation: theme.glass_generation,
+        ..Default::default()
+    };
+    let column = Bounds::new(Default::default(), gpui::size(px(200.), px(800.)));
+    placed(Glass::Sidebar, &look, column).origin.x
+}
+
+/// Where the glass of a `surface` that fills these bounds is.
+fn placed(surface: Glass, look: &Look, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (at, size) = (bounds.origin, bounds.size);
+    let bounds = [at.x, at.y, size.width, size.height].map(f32::from);
+    let [x, y, width, height] = surface.material().placed(bounds, look).map(px);
+    Bounds::new(point(x, y), gpui::size(width, height))
 }
 
 pub fn glass_surface(surface: Glass, theme: &Theme) -> AnyElement {
@@ -200,6 +228,7 @@ pub fn glass_surface_moving(
         slider: theme.glass_tint,
         contrast: theme.increase_contrast,
         inactive: false,
+        generation: theme.glass_generation,
     };
     canvas(
         |_, _, _| {},
@@ -314,6 +343,7 @@ fn glass_with(
         slider: theme.glass_tint,
         contrast: theme.increase_contrast,
         inactive: false,
+        generation: theme.glass_generation,
     };
     let button = matches!(surface, Glass::Capsule | Glass::Control);
     let plain = theme.colors.glass_solid.opacity(surface.plain_opacity());
@@ -330,6 +360,7 @@ fn glass_with(
                 inactive: is_unlit(window, cx),
                 ..look
             };
+            let bounds = placed(surface, &look, bounds);
             let scale = window.scale_factor();
             let (mut params, radius) = glass_params(surface, &look, bounds.size, scale);
             params.joins = join.is_some();
@@ -394,7 +425,7 @@ mod tests {
             dark: true,
             slider,
             contrast,
-            inactive: false,
+            ..Default::default()
         };
         glass_params(surface, &look, size(px(200.), px(44.)), 2.).0
     }
@@ -433,6 +464,34 @@ mod tests {
                 assert_ne!(params(surface, slider, contrast), middle, "{surface:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_glass_of_ios_26_is_lit_from_a_corner_and_its_columns_float() {
+        let mut theme = Theme::new(false);
+        let column = Bounds::new(point(px(0.), px(0.)), size(px(212.), px(800.)));
+        for generation in Generation::ALL {
+            theme.glass_generation = generation;
+            let look = Look {
+                generation,
+                ..Default::default()
+            };
+            let old = generation != Generation::Os27;
+            assert_eq!(theme.columns_float(), old);
+            for surface in [Glass::Sidebar, Glass::SidePanel] {
+                assert_eq!(column_edge(surface, &theme).is_none(), old);
+                let (params, radius) = glass_params(surface, &look, column.size, 2.);
+                assert_eq!(params.classic, old);
+                assert_eq!(params.light_angle == 0., !old);
+                assert_eq!(radius > px(1.), old, "{surface:?}");
+                let inset = if old { px(8.) } else { px(0.) };
+                assert_eq!(placed(surface, &look, column), column.inset(inset));
+            }
+            assert_eq!(placed(Glass::Card, &look, column), column);
+        }
+        // Drawn solid, it is a plain column again.
+        theme.reduce_transparency = true;
+        assert!(!theme.columns_float() && column_edge(Glass::Sidebar, &theme).is_some());
     }
 
     #[test]
