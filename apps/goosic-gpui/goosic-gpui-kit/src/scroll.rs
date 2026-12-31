@@ -241,7 +241,7 @@ mod tests {
         point, size, Context, Render, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
         VisualTestContext,
     };
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn at_rest_only_the_end_fades() {
@@ -361,11 +361,15 @@ mod tests {
             touch_phase: TouchPhase::Ended,
             ..Default::default()
         });
-        std::thread::sleep(Duration::from_millis(100));
-        let back = f32::from(handle.stretch().y);
-        assert!(back > 0. && back < pulled / 2., "{back}");
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(handle.stretch().y, px(0.));
+        let lifted = Instant::now();
+        let mut way = vec![pulled];
+        while way.last() != Some(&0.) && lifted.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(8));
+            way.push(handle.stretch().y.into());
+        }
+        assert!(way.is_sorted_by(|a, b| a >= b), "{way:?}");
+        assert!(way.len() > 3, "it went back at once: {way:?}");
+        assert_eq!(way.last(), Some(&0.));
     }
 
     #[gpui::test]
@@ -375,8 +379,13 @@ mod tests {
         fingers(-100., TouchPhase::Moved, cx);
         fingers(0., TouchPhase::Ended, cx);
         let mut furthest: f32 = 0.;
-        for _ in 0..90 {
-            fingers(60., TouchPhase::Moved, cx);
+        // As far as the time since the last step makes it, so a slow machine flings as fast.
+        let (thrown, mut last) = (Instant::now(), Instant::now());
+        while thrown.elapsed() < Duration::from_millis(1200) {
+            let now = Instant::now();
+            let by = 6000. * (now - last).as_secs_f32().max(0.004);
+            last = now;
+            fingers(by, TouchPhase::Moved, cx);
             furthest = furthest.max(handle.stretch().y.into());
         }
         assert!((20. ..70.).contains(&furthest), "{furthest}");

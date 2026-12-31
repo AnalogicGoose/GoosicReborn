@@ -1202,7 +1202,10 @@ mod tests {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            view.read_with(cx, |view, _| view.scroll.bounds_for_item(30).unwrap().top())
+            // Within the column, which slides into place when it first appears.
+            view.read_with(cx, |view, _| {
+                view.scroll.bounds_for_item(30).unwrap().top() - view.scroll.bounds().top()
+            })
         };
         for away in 0..110 {
             frame(Some(away as f32));
