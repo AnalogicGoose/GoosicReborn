@@ -1,6 +1,7 @@
 //! The theme a window is drawn with: the system's light or dark unless the listener chose one, how
 //! tinted glass is, and the motion and transparency they asked for.
 
+use goosic_gpui_kit::tokens::Generation;
 use goosic_gpui_kit::Theme;
 use goosic_protocol::SettingsSnapshot;
 use gpui::{App, Window, WindowAppearance};
@@ -26,7 +27,9 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
         system_dark,
     );
     let preferences = Preferences::get(cx);
-    let mut theme = Theme::new(dark).with_glass_tint(glass_tint(cx));
+    let mut theme = Theme::new(dark)
+        .with_glass_tint(glass_tint(cx))
+        .with_glass_generation(preferences.glass_style.generation());
     // The system and the listener's own switches each only ask for more.
     let system = System::get(cx);
     theme.reduce_motion =
@@ -67,7 +70,8 @@ fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
     }
 }
 
-/// Shows the Windows shell on a Mac while a developer asks for it. Leaving debug mode ends it.
+/// Settles who draws the glass, and shows the Windows shell on a Mac while a developer asks for it.
+/// Leaving debug mode ends that.
 pub fn preview_windows(cx: &App) {
     let kept = Preferences::get(cx);
     let on = kept.debug_mode && kept.windows_preview;
@@ -75,13 +79,18 @@ pub fn preview_windows(cx: &App) {
         crate::fonts::add_for_preview(cx);
     }
     goosic_gpui_kit::system::preview_windows(on);
+    // AppKit has only the glass of the system it comes with.
+    let own = kept.glass_style.generation() != Generation::Os27;
+    goosic_gpui_kit::system::draw_own_glass(own);
 }
 
 /// The theme again, after a preference it is made of has changed.
 pub fn changed(cx: &mut App) {
     preview_windows(cx);
     let old = cx.global::<Theme>();
-    let mut theme = Theme::new(old.dark).with_glass_tint(glass_tint(cx));
+    let mut theme = Theme::new(old.dark)
+        .with_glass_tint(glass_tint(cx))
+        .with_glass_generation(Preferences::get(cx).glass_style.generation());
     theme.reduce_motion = old.reduce_motion;
     theme.increase_contrast = old.increase_contrast;
     theme.reduce_transparency =
@@ -269,6 +278,26 @@ mod tests {
             assert_eq!(set(cx, true, true), "Ctrl+K");
             assert_eq!(goosic_gpui_kit::ui_font(), "AG Pro");
             assert_eq!(set(cx, true, false), "\u{2318}K");
+        });
+    }
+
+    #[gpui::test]
+    fn the_glass_of_ios_26_is_sparkglass_and_keeps_the_macs_ways(cx: &mut gpui::TestAppContext) {
+        use crate::preferences::GlassStyle;
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            cx.set_global(theme(false, None, cx));
+            for style in [GlassStyle::Os26Clear, GlassStyle::Os26Tinted] {
+                Preferences::change(cx, |kept| kept.glass_style = style);
+                changed(cx);
+                assert_eq!(cx.global::<Theme>().glass_generation, style.generation());
+                assert_eq!(theme(true, None, cx).glass_generation, style.generation());
+                assert!(!gpui::native_glass());
+                assert_eq!(goosic_gpui_kit::system::mac(), cfg!(target_os = "macos"));
+            }
+            Preferences::change(cx, |kept| kept.glass_style = GlassStyle::Os27);
+            changed(cx);
+            assert_eq!(cx.global::<Theme>().glass_generation, Generation::Os27);
         });
     }
 }

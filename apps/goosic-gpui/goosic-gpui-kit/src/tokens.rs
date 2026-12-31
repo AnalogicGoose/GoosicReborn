@@ -11,6 +11,7 @@
 //! colours that remain are content: artwork, browse categories, Settings tiles, the artist tint.
 
 use gpui::{px, rgb, rgba, FontWeight, Global, Hsla, Pixels};
+pub use spark_glass::Generation;
 
 /// The theme every component reads, set once with `cx.set_global` and replaced when the system
 /// appearance or an accessibility setting changes.
@@ -29,6 +30,8 @@ pub struct Theme {
     /// The Liquid Glass slider, from 0 (clear) to 1 (tinted), as in macOS's Appearance settings
     /// and the GTK shell's. See [`Theme::with_glass_tint`].
     pub glass_tint: f32,
+    /// Whose Liquid Glass is drawn. That of iOS 26 has no slider.
+    pub glass_generation: Generation,
     /// Removes blur and edge fades; strengthens scrims and borders.
     pub increase_contrast: bool,
     /// What lies, softly, behind each line of words that stand on a picture and not on a colour.
@@ -50,6 +53,7 @@ impl Theme {
             reduce_transparency: false,
             performance: false,
             glass_tint: 0.5,
+            glass_generation: Generation::default(),
             increase_contrast: false,
             words_shade: None,
         }
@@ -77,6 +81,17 @@ impl Theme {
             0.5
         };
         self
+    }
+
+    pub fn with_glass_generation(mut self, generation: Generation) -> Self {
+        self.glass_generation = generation;
+        self
+    }
+
+    /// Whether a docked sidebar or side panel is a sheet of glass that floats in its column, as in
+    /// iOS 26, rather than the column itself.
+    pub fn columns_float(&self) -> bool {
+        self.glass_generation != Generation::Os27 && !self.reduce_transparency && !self.performance
     }
 
     /// The size, weight, line height and colour of a role.

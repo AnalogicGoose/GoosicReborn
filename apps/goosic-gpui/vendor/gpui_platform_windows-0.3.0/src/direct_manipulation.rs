@@ -138,6 +138,8 @@ impl Drop for DirectManipulationHandler {
 enum GestureKind {
     None,
     Scroll,
+    // GOOSIC-SPIKE: native momentum after the contact has ended.
+    Glide,
     Pinch,
 }
 
@@ -175,6 +177,7 @@ impl DirectManipulationEventHandler {
         let position = self.mouse_position();
         let modifiers = current_modifiers();
         match self.gesture_kind.get() {
+            GestureKind::Glide => {}
             GestureKind::Scroll => {
                 self.pending_events
                     .borrow_mut()
@@ -221,6 +224,13 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
     ) -> windows_core::Result<()> {
         if current == previous {
             return Ok(());
+        }
+
+        // GOOSIC-SPIKE: match AppKit by ending contact before momentum deltas.
+        // Keep the transform baseline so the first glide frame only moves by its own delta.
+        if current == DIRECTMANIPULATION_INERTIA && self.gesture_kind.get() == GestureKind::Scroll {
+            self.end_gesture();
+            self.gesture_kind.set(GestureKind::Glide);
         }
 
         // A new gesture interrupted inertia, so end the old sequence.
@@ -326,9 +336,15 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         }
 
         match self.gesture_kind.get() {
-            GestureKind::Scroll => {
-                let dx = x_offset - last_x;
-                let dy = y_offset - last_y;
+            GestureKind::Scroll | GestureKind::Glide => {
+                // GOOSIC-SPIKE: boost only the native glide, preserving one-to-one contact.
+                let gain = if self.gesture_kind.get() == GestureKind::Glide {
+                    1.35
+                } else {
+                    1.0
+                };
+                let dx = (x_offset - last_x) * gain;
+                let dy = (y_offset - last_y) * gain;
                 let touch_phase = self.scroll_phase.get();
                 self.scroll_phase.set(TouchPhase::Moved);
                 self.pending_events

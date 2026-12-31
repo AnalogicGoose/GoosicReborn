@@ -581,6 +581,7 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         interaction,
         detail,
         inactive,
+        classic,
         softness,
         tone,
         button: _,
@@ -629,7 +630,13 @@ pub(crate) fn fingerprint(glass: &PaintGlass) -> Vec<u32> {
         let (radius, melt) = (drop.corner_radius.0, drop.melt.0);
         [at.x.0, at.y.0, size.width.0, size.height.0, radius, drop.smoothing, melt]
     });
-    let flags = [glass.order, inactive.into(), dark_tint.into(), sidebar_page.is_some().into()];
+    let flags = [
+        glass.order,
+        inactive.into(),
+        classic.into(),
+        dark_tint.into(),
+        sidebar_page.is_some().into(),
+    ];
     let measures = measures.into_iter().chain(tone.into_iter().flatten()).chain(drop);
     measures.map(f32::to_bits).chain(flags).collect()
 }
@@ -656,6 +663,16 @@ fn level(sigma_px: f32) -> usize {
 /// Whether a glass shows detail softer than the shader makes it by itself.
 fn shows_soft(params: &GlassParams) -> bool {
     params.softness > 0. && params.detail > 0.
+}
+
+/// Where the glasses of a group, and what each reads, need the soft copy of the backdrop. Alike
+/// glasses share their blurs, but a large one shows no detail while a small one beside it does.
+fn soft_regions(shown: &[(&PaintGlass, Reach)]) -> Vec<Region> {
+    shown
+        .iter()
+        .filter(|(glass, _)| shows_soft(&glass.params))
+        .map(|(_, reach)| reach.region)
+        .collect()
 }
 
 /// How far from a glass its blur takes in the frame.
@@ -1029,12 +1046,13 @@ impl GlassRenderer {
                 .collect();
             return Some(Prepared { sidebar, draws });
         }
-        if shows_soft(&params) {
+        let detailed = soft_regions(&shown);
+        if !detailed.is_empty() {
             let sigma = params.softness / 2.;
             let reach = (3. * sigma + 2.) * 2.;
             let scratch = &targets.levels[0].1;
-            self.shrink_into(encoder, &targets.scene, &targets.soft, 0., &regions, reach, 2.);
-            self.gauss(encoder, &targets.soft, scratch, sigma, &regions, 2.);
+            self.shrink_into(encoder, &targets.scene, &targets.soft, 0., &detailed, reach, 2.);
+            self.gauss(encoder, &targets.soft, scratch, sigma, &detailed, 2.);
         }
 
         let stacked: Vec<_> = regions
@@ -1199,6 +1217,7 @@ impl GlassRenderer {
             .set("u_interaction", &[params.interaction])
             .set("u_detail", &[params.detail])
             .set("u_inactive", &[if params.inactive { 1.0 } else { 0.0 }])
+            .set("u_classic", &[if params.classic { 1.0 } else { 0.0 }])
             .set("u_control_tone", &params.tone[0])
             .set("u_panel_tone", &params.tone[1])
             .set("u_tone_ends", &params.tone[2])
@@ -1317,6 +1336,44 @@ mod tests {
         let disjoint_groups = GlassRenderer::groups(&[a, disjoint]);
         assert_eq!(disjoint_groups.len(), 1);
         assert_eq!(disjoint_groups[0].len(), 2);
+    }
+
+    #[test]
+    fn a_glass_that_shows_detail_has_it_beside_one_that_shows_none() {
+        // A large sheet and a small control of iOS 26 blur alike, so they are drawn together.
+        let make = |x: f32, detail: f32| PaintGlass {
+            order: 1,
+            shape: gpui::Bounds::new(
+                gpui::point(gpui::ScaledPixels(x), gpui::ScaledPixels(0.)),
+                gpui::size(gpui::ScaledPixels(100.), gpui::ScaledPixels(40.)),
+            ),
+            content_mask: gpui::ContentMask {
+                bounds: gpui::Bounds::new(
+                    Default::default(),
+                    gpui::size(gpui::ScaledPixels(800.), gpui::ScaledPixels(600.)),
+                ),
+            },
+            corner_radius: gpui::ScaledPixels(12.),
+            params: GlassParams {
+                frost: 16.,
+                softness: 4.,
+                detail,
+                ..Default::default()
+            },
+            drop: None,
+            native: false,
+        };
+        let (sheet, control) = (make(0., 0.), make(400., 1.));
+        for glasses in [[sheet, control], [control, sheet]] {
+            let groups = GlassRenderer::groups(&glasses);
+            assert_eq!(groups.len(), 1);
+            let shown: Vec<_> = groups[0]
+                .iter()
+                .map(|glass| (*glass, GlassRenderer::reach(glass, (800., 600.)).unwrap()))
+                .collect();
+            let wanted = GlassRenderer::reach(&control, (800., 600.)).unwrap().region;
+            assert_eq!(soft_regions(&shown), [wanted]);
+        }
     }
 
     #[test]
