@@ -638,7 +638,6 @@ impl Render for FullPlayer {
                     cover
                         .role(gpui::Role::Button)
                         .aria_label("Close the full-screen player")
-                        .cursor_pointer()
                         .on_click(move |_, window, cx| exit(Choice::FullPlayer, window, cx))
                 })
                 .child(self.cover.picture(size))

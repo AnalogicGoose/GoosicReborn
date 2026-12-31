@@ -298,7 +298,6 @@ impl Search {
                             .p(Space::L)
                             .rounded(Radius::POPOVER)
                             .bg(theme.colors.fill)
-                            .cursor_pointer()
                             .relative()
                             .child(hover_fill(&id, Radius::POPOVER, hover))
                             .focus_visible(move |card| card.bg(hover))
@@ -393,7 +392,6 @@ impl Search {
                     linear_color_stop(from, 0.),
                     linear_color_stop(to, 1.),
                 ))
-                .cursor_pointer()
                 .child(hover_fill(
                     &title.into(),
                     Radius::POPOVER,

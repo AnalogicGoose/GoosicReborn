@@ -237,6 +237,11 @@ impl RenderOnce for ScrollView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{
+        point, size, Context, Render, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
+        VisualTestContext,
+    };
+    use std::time::Duration;
 
     #[test]
     fn at_rest_only_the_end_fades() {
@@ -300,5 +305,95 @@ mod tests {
         for available in [452., 400., 436.] {
             assert_eq!(player_bottom_inset(px(available)), px(130.));
         }
+    }
+
+    struct Long(ScrollHandle);
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("long")
+                    .size_full()
+                    .track_scroll(&self.0)
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(div().h(px(4000.))),
+            )
+        }
+    }
+
+    /// A page 800 points high, and a way to move two fingers on it.
+    fn long(cx: &mut TestAppContext) -> (ScrollHandle, &mut VisualTestContext) {
+        let handle = ScrollHandle::new();
+        let kept = handle.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Long(kept));
+        cx.simulate_resize(size(px(500.), px(800.)));
+        (handle, cx)
+    }
+
+    fn fingers(by: f32, touch_phase: TouchPhase, cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(200.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            touch_phase,
+            ..Default::default()
+        });
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    /// The numbers are an `NSScrollView`'s, 800 points high and given the same movements.
+    #[gpui::test]
+    fn fingers_pull_a_page_past_its_end_and_it_springs_back(cx: &mut TestAppContext) {
+        let (handle, cx) = long(cx);
+        fingers(0., TouchPhase::Started, cx);
+        for _ in 0..31 {
+            fingers(20., TouchPhase::Moved, cx);
+        }
+        let pulled = f32::from(handle.stretch().y);
+        assert!((pulled - 42.).abs() < 2., "{pulled}");
+        assert_eq!(handle.offset().y, px(0.), "the place itself never leaves");
+
+        // Lifted over something else, it still comes back.
+        std::thread::sleep(Duration::from_millis(60));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(-50.), px(-50.)),
+            touch_phase: TouchPhase::Ended,
+            ..Default::default()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let back = f32::from(handle.stretch().y);
+        assert!(back > 0. && back < pulled / 2., "{back}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(handle.stretch().y, px(0.));
+    }
+
+    #[gpui::test]
+    fn a_fling_bounces_once_and_turns_round_freely(cx: &mut TestAppContext) {
+        let (handle, cx) = long(cx);
+        fingers(0., TouchPhase::Started, cx);
+        fingers(-100., TouchPhase::Moved, cx);
+        fingers(0., TouchPhase::Ended, cx);
+        let mut furthest: f32 = 0.;
+        for _ in 0..90 {
+            fingers(60., TouchPhase::Moved, cx);
+            furthest = furthest.max(handle.stretch().y.into());
+        }
+        assert!((20. ..70.).contains(&furthest), "{furthest}");
+        assert_eq!(handle.offset().y, px(0.));
+        assert_eq!(handle.stretch().y, px(0.), "what is left of it is spent");
+        fingers(-30., TouchPhase::Moved, cx);
+        assert_eq!(handle.offset().y, px(-30.));
+    }
+
+    #[gpui::test]
+    fn a_wheel_stops_at_the_end(cx: &mut TestAppContext) {
+        let (handle, cx) = long(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(200.), px(200.)),
+            delta: ScrollDelta::Lines(point(0., 5.)),
+            ..Default::default()
+        });
+        assert_eq!((handle.offset().y, handle.stretch().y), (px(0.), px(0.)));
     }
 }

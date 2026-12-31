@@ -1467,7 +1467,6 @@ impl Pane {
                             .justify_center()
                             .rounded(radius)
                             .bg(gpui::black().opacity(0.55))
-                            .cursor_pointer()
                             .opacity(0.)
                             .hover(|style| style.opacity(pose.beside))
                             .focus_visible(|style| style.opacity(1.))

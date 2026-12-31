@@ -313,7 +313,6 @@ impl RenderOnce for Timeline {
             };
             let (keys, forward, back) = (by.clone(), by.clone(), by);
             line = line
-                .cursor_pointer()
                 .track_focus(&focus)
                 .on_mouse_down(MouseButton::Left, drag.press())
                 .on_key_down(move |event, window, cx| {

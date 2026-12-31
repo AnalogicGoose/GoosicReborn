@@ -471,7 +471,6 @@ impl RenderOnce for ReturnMenu {
                 .flex()
                 .items_center()
                 .rounded(row_radius)
-                .cursor_pointer()
                 .track_focus(focus)
         };
         let opened = self.opened;
@@ -776,7 +775,6 @@ impl RenderOnce for ReturnMenu {
                             .left_0()
                             .size_full()
                             .rounded(radius)
-                            .cursor_pointer()
                             .track_focus(&circle_focus)
                             .child(watch)
                             .on_click(move |_, window, cx| on_open(true, window, cx))

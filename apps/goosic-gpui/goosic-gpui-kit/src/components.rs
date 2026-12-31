@@ -385,7 +385,6 @@ impl RenderOnce for Button {
         };
         button
             .child(watch)
-            .cursor_pointer()
             .track_focus(&focus)
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
@@ -601,7 +600,6 @@ impl RenderOnce for IconButton {
         button
             .children(light(hover, self.size / 2., touch))
             .child(watch)
-            .cursor_pointer()
             .track_focus(&focus)
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
@@ -685,7 +683,6 @@ impl RenderOnce for Switch {
             .aria_label(self.label.clone())
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .track_focus(&focus)
-            .cursor_pointer()
             .flex()
             .items_center()
             .justify_between()
@@ -834,7 +831,6 @@ impl RenderOnce for Slider {
             let keys = handler.clone();
             let down = handler;
             slider = slider
-                .cursor_pointer()
                 .on_key_down(move |event, window, cx| {
                     // Modified arrows belong to the window's transport shortcuts, not the slider.
                     if event.keystroke.modifiers.modified() {
@@ -1048,7 +1044,6 @@ impl RenderOnce for TextLink {
             .role(Role::Link)
             .aria_label(self.text.clone())
             .relative()
-            .cursor_pointer()
             .track_focus(&focus)
             .on_click(move |event, window, cx| on_click(event, window, cx))
             .child(pointed.watch())
@@ -1162,6 +1157,17 @@ impl Card {
     }
 }
 
+/// The fill of a round button over a cover, and the colour of its glyph.
+fn cover_disc(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    let (fill, mark) = if theme.dark {
+        (gpui::rgb(0x343434), gpui::white())
+    } else {
+        (gpui::rgb(0xf6f6f6), gpui::black().opacity(0.85))
+    };
+    let shows = if theme.reduce_transparency { 1. } else { 0.94 };
+    (gpui::Hsla::from(fill).opacity(shows), mark)
+}
+
 impl RenderOnce for Card {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
@@ -1176,9 +1182,9 @@ impl RenderOnce for Card {
         };
         // The Mac shrinks the whole card; a cover this large needs less to say as much.
         let scale = touch.scale(0.96);
-        // White on a dark disc in either theme, as over a song's artwork: a cover can be any colour,
-        // and the page's own fill is too light to be seen on one.
-        let disc = gpui::black().opacity(if theme.reduce_transparency { 1. } else { 0.55 });
+        // The Mac's regular material: nearly solid, with only a breath of the cover's colour in it
+        // and no rim (measured on the SwiftUI shell's Play button).
+        let (disc, mark) = cover_disc(&theme);
         let badge = self
             .badge
             .filter(|_| touch.hover > 0. && !self.round)
@@ -1194,12 +1200,10 @@ impl RenderOnce for Card {
                     .rounded_full()
                     .opacity(touch.hover)
                     .bg(disc)
-                    .border_1()
-                    .border_color(gpui::white().opacity(0.14))
                     .child(pressed_glyph(
                         which,
                         px(18.),
-                        gpui::white(),
+                        mark,
                         0.7 + 0.3 * touch.hover,
                         1.,
                     ))
@@ -1218,7 +1222,7 @@ impl RenderOnce for Card {
                     .child(crate::track_row::later_button(
                         (self.id.clone(), "later"),
                         saved,
-                        gpui::white(),
+                        mark,
                         press,
                     ))
             });
@@ -1238,9 +1242,7 @@ impl RenderOnce for Card {
             .flex_col()
             .flex_none()
             .w(self.width)
-            .when(interactive, |card| {
-                card.cursor_pointer().track_focus(&focus)
-            })
+            .when(interactive, |card| card.track_focus(&focus))
             .when_some(on_click, |card, handler| {
                 card.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -1612,7 +1614,6 @@ impl RenderOnce for Tile {
             .bg(theme.colors.fill)
             .when_some(self.on_click, |tile, handler| {
                 tile.child(hover_fill(&id, Radius::CONTROL, hover))
-                    .cursor_pointer()
                     .track_focus(&focus)
                     .on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -1906,7 +1907,6 @@ impl RenderOnce for ListRow {
             .when(self.compact, |row| row.tooltip(tooltip(self.title.clone())))
             .when(on_click.is_some(), |row| {
                 row.child(hover_fill(&id, radius, hover))
-                    .cursor_pointer()
                     .track_focus(&focus)
                     .when(song, |row| row.key_context(SONG))
             })
@@ -2079,7 +2079,6 @@ impl RenderOnce for Person {
                     return tile.aria_disabled(true).opacity(0.4);
                 }
                 tile.track_focus(&focus)
-                    .cursor_pointer()
                     .child(hover_fill(&id, Radius::POPOVER, theme.colors.fill_hover))
                     .when_some(self.on_click, |tile, handler| {
                         tile.on_click(move |event, window, cx| handler(event, window, cx))
@@ -2204,7 +2203,6 @@ impl RenderOnce for AccountRow {
             .rounded(Radius::ROW)
             .when(opens, |row| {
                 row.child(hover_fill(&id, Radius::ROW, hover))
-                    .cursor_pointer()
                     .track_focus(&focus)
             })
             .when(ring, |row| row.child(focus_ring(&theme, Radius::ROW)))

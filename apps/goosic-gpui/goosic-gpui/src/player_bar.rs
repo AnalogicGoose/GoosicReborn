@@ -96,7 +96,6 @@ fn artist_options(
             .role(Role::Button)
             .aria_label(format!("Album and artist options for {subtitle}"))
             .tooltip(tooltip("Go to Album or Artist"))
-            .cursor_pointer()
             .tab_index(0)
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
@@ -393,7 +392,6 @@ impl RenderOnce for PlayerBar {
                                     .role(Role::Button)
                                     .aria_label("Open the full-screen player")
                                     .tooltip(tooltip("Full-Screen Player"))
-                                    .cursor_pointer()
                                     .tab_index(0)
                                     .on_click(move |_, window, cx| {
                                         choose(Choice::FullPlayer, window, cx)
