@@ -863,7 +863,11 @@ impl Sidebar {
             .flex()
             .flex_col()
             .when(docked, |panel| {
-                panel.child(crate::frame::drag_band("sidebar-band", window, cx))
+                let inset = goosic_gpui_kit::column_inset(theme);
+                panel
+                    .px(inset)
+                    .pb(inset)
+                    .child(crate::frame::drag_band("sidebar-band", window, cx))
             })
             .child(
                 div()
