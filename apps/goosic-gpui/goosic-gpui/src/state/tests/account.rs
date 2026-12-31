@@ -122,6 +122,59 @@ fn shown(state: &ShellState) -> Vec<String> {
 }
 
 #[test]
+fn known_playlist_rows_match_the_single_lookup_and_keep_opening_order() {
+    let mut state = ShellState::default();
+    let playlist = |id: &str, title: &str| OwnPlaylist {
+        id: id.into(),
+        title: title.into(),
+        subtitle: String::new(),
+        thumbnail: None,
+    };
+    state.library.playlists = vec![
+        playlist("VLPL2", "First two"),
+        playlist("PL1", "One"),
+        playlist("PL2", "Duplicate two"),
+    ];
+    let ids = ["PL1", "PL2", "VLPL2", "PL_missing"].map(str::to_owned);
+    state.library.playlists_are = Playlists::Known;
+    let check = |state: &ShellState| {
+        for (expected, (id, live)) in ids.iter().zip(state.known_owned_playlist_rows(&ids)) {
+            assert_eq!(id, expected.as_str());
+            assert_eq!(
+                live.map(|playlist| playlist.title.as_str()),
+                state
+                    .own_playlist(id)
+                    .map(|playlist| playlist.title.as_str())
+            );
+        }
+    };
+    check(&state);
+    assert_eq!(
+        state
+            .known_owned_playlist_rows(&ids)
+            .map(|(_, live)| live.map(|playlist| playlist.title.as_str()))
+            .collect::<Vec<_>>(),
+        [Some("One"), Some("First two"), Some("First two"), None]
+    );
+    state.library.playlists.swap(0, 2);
+    state.library.playlists.remove(1);
+    check(&state);
+    assert_eq!(
+        state
+            .known_owned_playlist_rows(&ids)
+            .map(|(_, live)| live.map(|playlist| playlist.title.as_str()))
+            .collect::<Vec<_>>(),
+        [None, Some("Duplicate two"), Some("Duplicate two"), None]
+    );
+    for status in [Playlists::Unknown, Playlists::Failed] {
+        state.library.playlists_are = status;
+        let rows: Vec<_> = state.known_owned_playlist_rows(&ids).collect();
+        assert_eq!(rows.len(), ids.len());
+        assert!(rows.iter().all(|(_, live)| live.is_none()));
+    }
+}
+
+#[test]
 fn playlist_menu_and_create_intents_cannot_cross_a_real_account_snapshot_transition() {
     use crate::web_host::protocol::Privacy;
     use goosic_shell_support::catalog::Track;
@@ -950,6 +1003,7 @@ fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() 
     answer(&mut state, &["a", "b"], &["1", "2"], None);
     state.refresh_page();
     let stale = asked(&mut state);
+    let before_rows = state.row_revision();
     state.remove_from_page_playlist(1).unwrap();
     let removal = asked(&mut state);
     state.hear(Event::Changed {
@@ -958,6 +1012,7 @@ fn acknowledged_removal_supersedes_an_older_refresh_without_resurrecting_rows() 
         playlists: Vec::new(),
     });
     assert_eq!(shown(&state), ["a"]);
+    assert_ne!(state.row_revision(), before_rows);
     assert!(state.refreshing());
     let fresh = asked(&mut state);
     assert_ne!(stale, fresh);
@@ -1664,6 +1719,26 @@ fn a_taste_card_reads_likes_and_history_in_either_order() {
     assert_eq!(heard(&state.taste()[1]), ["b", "c"]);
     state.forget_taste();
     assert_eq!(*state.taste(), [Heard::Unasked, Heard::Unasked]);
+}
+
+#[test]
+fn taste_reads_flat_tracks_then_playable_shelf_cards_in_order() {
+    let (mut state, _) = signed_in();
+    assert!(state.read_taste());
+    let [_, recent] = asked_for_taste(&mut state);
+    let mut page = page_of(&["b", "album", "b", "c"], true);
+    page.tracks = vec![song("flat")];
+    page.shelves[0].items[1].kind = CatalogItemKind::Album;
+    let mut later = page_of(&["b", "d"], true);
+    page.shelves.append(&mut later.shelves);
+    state.hear(Event::Page {
+        request_id: recent,
+        page,
+        entries: vec![],
+        cursor: None,
+    });
+    // Duplicate IDs within one shelf collapse; the same song on a later day remains.
+    assert_eq!(heard(&state.taste()[1]), ["flat", "b", "c", "b", "d"]);
 }
 
 #[test]

@@ -20,6 +20,6 @@ The shared Rust lyrics_motion module now owns sweep spans, supplied-end rest bou
 interludes and row-motion values. Swift and C# retain tested copies while bridge adoption
 remains pending. GTK still draws whole lines; native motion is tracked in parity issue #159.
 
-The exact LRCLIB lookup still wins over a word-timed search result for the same recording.
-Changing source ranking is separate shared-service work. Do not promise word timing for
+The exact LRCLIB lookup gives way to a better timed copy of the same recording, as
+[LYRICS_TIMING.md](LYRICS_TIMING.md) describes. Do not promise word timing for
 any named song without inspecting the provider's current recording response.

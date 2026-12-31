@@ -54,19 +54,33 @@ pub fn bring_back(window: &Window, cx: &App) {
 }
 
 /// Close, Minimise and Zoom, `shown` of the way. The mini player has them only while it is
-/// pointed at.
-pub fn fade_window_buttons(window: &Window, shown: f32) {
-    let Some(window) = native(window) else {
+/// pointed at. `place` is where the window has them.
+pub fn fade_window_buttons(window: &Window, shown: f32, place: gpui::Point<gpui::Pixels>) {
+    let Some(native) = native(window) else {
         return;
     };
+    // One that cannot be seen would still take a press.
+    let hidden = shown <= 0. && goosic_gpui_kit::system::previews_windows();
+    let mut returns = false;
     for button in [
         NSWindowButton::CloseButton,
         NSWindowButton::MiniaturizeButton,
         NSWindowButton::ZoomButton,
     ] {
-        if let Some(button) = window.standardWindowButton(button) {
+        if let Some(button) = native.standardWindowButton(button) {
             button.setAlphaValue(shown.into());
+            if button.isHidden() != hidden {
+                returns |= !hidden;
+                button.setHidden(hidden);
+            }
         }
+    }
+    if returns {
+        // AppKit lays out a button that comes back, in its own place, once this frame is done.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, _| window.set_traffic_light_position(place));
+            window.refresh();
+        });
     }
 }
 

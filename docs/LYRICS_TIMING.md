@@ -5,7 +5,17 @@ Goosic reads LRCLIB's `lyricsfile` response field using the
 A usable Lyricsfile takes priority over legacy LRC/plain fields. Lookup and search can now
 return real word or segment timing automatically when a contributor supplied it; coverage is
 not universal. Search prefers usable word timing, then line timing, plain lyrics and
-instrumental records. The exact recording lookup still takes priority over search.
+instrumental records.
+
+The exact recording lookup is asked first, but its answer is not always the last word. LRCLIB holds
+a song many times over, and the copy whose title and album fit best may have no timing at all while
+the copies beside it follow every word. So when the exact match does not follow every word, search
+is asked as well, for at most four seconds, and a copy timed more closely replaces it. That copy
+must be within two seconds of the recording's length and share at least seven tenths of its
+different words, which lets contributors spell and break lines their own way but turns away a
+remix, a translation or another song. When no copy qualifies, or the search fails, the exact match
+is shown as it always was. An exact match that already follows every word, or is instrumental,
+costs no second request.
 
 Search is also length-aware. LRCLIB lists every recording of a song, and the richest timing is
 often a live, extended or video version whose lines land seconds away from the studio track.

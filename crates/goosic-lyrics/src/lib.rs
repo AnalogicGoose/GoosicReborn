@@ -12,6 +12,7 @@
 mod lyricsfile;
 pub mod parse;
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// inside the shell's 20-second request deadline.
 const EXACT_TIMEOUT: Duration = Duration::from_secs(6);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long lyrics that are already in hand wait for a better timed copy of themselves.
+const BETTER_TIMING_TIMEOUT: Duration = Duration::from_secs(4);
 /// Lyrics documents are small; anything larger is not lyrics.
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 /// Keeps one lyrics document inside a protocol frame.
@@ -47,6 +50,9 @@ const LENGTH_MATCH_WINDOW_SECONDS: f64 = 2.0;
 /// the first chorus on, and lyrics highlighted at the wrong moment are worse than lyrics that
 /// are plainly not following along, so beyond this the text is kept and the timing is dropped.
 const SYNC_DRIFT_TOLERANCE_SECONDS: f64 = 3.0;
+/// How much of the words two records must share to be the same lyrics. Contributors spell and break
+/// lines differently, and a translation, a remix or another song shares far less.
+const SAME_WORDS: f64 = 0.7;
 
 #[derive(Debug, Error)]
 pub enum LyricsError {
@@ -225,6 +231,66 @@ fn best_search_result(
         .map(|(_, _, record)| record)
 }
 
+/// How closely a document follows the song: 2 word by word, 1 line by line, 0 not at all.
+fn timing(document: &LyricsDocument) -> u8 {
+    if !document.synced {
+        0
+    } else if document.lines.iter().any(|line| !line.words.is_empty()) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The different words of a document, without case or punctuation.
+fn vocabulary(document: &LyricsDocument) -> HashSet<String> {
+    document
+        .lines
+        .iter()
+        .flat_map(|line| line.text.split_whitespace())
+        .map(|word| {
+            word.chars()
+                .filter(|letter| letter.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// `exact`, or the copy among `searched` of the same recording that is timed more closely.
+///
+/// LRCLIB holds a song many times over, and the copy whose title and album fit best may have no
+/// timing while the others follow every word. Another copy is taken only when it is as long as the
+/// recording and says the same words, because timing for another version is worse than none.
+fn better_timed(
+    exact: LrclibRecord,
+    searched: Vec<LrclibRecord>,
+    query_seconds: Option<u32>,
+) -> LrclibRecord {
+    let Some(document) = LyricsClient::document_for(&exact, query_seconds) else {
+        return exact;
+    };
+    let length = query_seconds.or_else(|| {
+        let known = exact.duration.filter(|value| value.is_finite());
+        known.map(|value| value.round() as u32)
+    });
+    let words = vocabulary(&document);
+    let alike = searched
+        .into_iter()
+        .filter(|record| LengthFit::of(record.duration, length) == LengthFit::Match)
+        .filter(|record| {
+            LyricsClient::document_ref(record).is_some_and(|other| {
+                let other_words = vocabulary(&other);
+                let shared = words.intersection(&other_words).count() as f64;
+                timing(&other) > timing(&document)
+                    && shared >= SAME_WORDS * words.len().max(other_words.len()) as f64
+            })
+        })
+        .collect();
+    best_search_result(alike, length).unwrap_or(exact)
+}
+
 /// Removes timing from a document, keeping its words.
 ///
 /// Plain text from the record is preferred because it keeps the contributor's own line breaks;
@@ -326,7 +392,7 @@ impl LyricsClient {
 
         let record = self.fetch(query, title)?;
         let document =
-            Self::document_for(record, query.duration_seconds).ok_or(LyricsError::NotFound)?;
+            Self::document_for(&record, query.duration_seconds).ok_or(LyricsError::NotFound)?;
         if let Ok(mut slot) = self.cached.lock() {
             *slot = Some((key, document.clone()));
         }
@@ -334,8 +400,8 @@ impl LyricsClient {
     }
 
     /// The document for a record, with timing withheld when the record is for another length.
-    fn document_for(record: LrclibRecord, query_seconds: Option<u32>) -> Option<LyricsDocument> {
-        let document = Self::document_ref(&record)?;
+    fn document_for(record: &LrclibRecord, query_seconds: Option<u32>) -> Option<LyricsDocument> {
+        let document = Self::document_ref(record)?;
         let drifted = match (
             record.duration.filter(|value| value.is_finite()),
             query_seconds,
@@ -353,7 +419,8 @@ impl LyricsClient {
 
     fn fetch(&self, query: &LyricsQuery, title: &str) -> Result<LrclibRecord, LyricsError> {
         // The exact endpoint matches on title, artist, album, and length together. It is tried
-        // first because it returns the right recording; search is the fallback when it misses.
+        // first because it returns the right recording. Search is the fallback when it misses, and
+        // finds a better timed copy when it hits one that does not follow every word.
         let mut exact_failure = None;
         if !query.artist.trim().is_empty() {
             let mut request = self
@@ -369,7 +436,17 @@ impl LyricsClient {
             }
             let request = request.config().timeout_global(Some(EXACT_TIMEOUT)).build();
             match self.send(request) {
-                Ok(Some(record)) if Self::document_ref(&record).is_some() => return Ok(record),
+                Ok(Some(record)) if Self::document_ref(&record).is_some() => {
+                    let follows_words = Self::document_for(&record, query.duration_seconds)
+                        .is_some_and(|document| timing(&document) == 2);
+                    if follows_words || record.instrumental {
+                        return Ok(record);
+                    }
+                    // These lyrics are good already, so a failed search takes nothing away.
+                    let searched = self.search(query, title, BETTER_TIMING_TIMEOUT);
+                    let searched = searched.unwrap_or_default();
+                    return Ok(better_timed(record, searched, query.duration_seconds));
+                }
                 Ok(Some(_)) | Ok(None) | Err(LyricsError::Upstream(404)) => {}
                 // A slow or failing exact lookup used to end the whole request, so the shell
                 // said "unavailable" for lyrics that search would have found in a moment.
@@ -378,28 +455,8 @@ impl LyricsClient {
             }
         }
 
-        let mut request = self.agent.get(&format!("{BASE_URL}/search")).query(
-            "track_name",
-            title_without_feature_credit(title).unwrap_or(title),
-        );
-        if !query.artist.trim().is_empty() {
-            request = request.query("artist_name", query.artist.trim());
-        }
-        let request = request
-            .config()
-            .timeout_global(Some(SEARCH_TIMEOUT))
-            .build();
-        let searched = request
-            .call()
-            .map_err(Self::transport_error)
-            .and_then(|mut response| {
-                response
-                    .body_mut()
-                    .with_config()
-                    .limit(MAX_RESPONSE_BYTES)
-                    .read_json::<Vec<LrclibRecord>>()
-                    .map_err(|error| LyricsError::Decode(error.to_string()))
-            })
+        let searched = self
+            .search(query, title, SEARCH_TIMEOUT)
             .and_then(|records| {
                 best_search_result(records, query.duration_seconds).ok_or(LyricsError::NotFound)
             });
@@ -410,6 +467,33 @@ impl LyricsClient {
             (Err(LyricsError::NotFound), Some(failure)) => Err(failure),
             (Err(error), _) => Err(error),
         }
+    }
+
+    /// Every record LRCLIB lists for the song, whatever its album and length.
+    fn search(
+        &self,
+        query: &LyricsQuery,
+        title: &str,
+        timeout: Duration,
+    ) -> Result<Vec<LrclibRecord>, LyricsError> {
+        let mut request = self.agent.get(&format!("{BASE_URL}/search")).query(
+            "track_name",
+            title_without_feature_credit(title).unwrap_or(title),
+        );
+        if !query.artist.trim().is_empty() {
+            request = request.query("artist_name", query.artist.trim());
+        }
+        request
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(Self::transport_error)?
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_json()
+            .map_err(|error| LyricsError::Decode(error.to_string()))
     }
 
     fn send(
@@ -822,14 +906,14 @@ mod tests {
             record(Some("[00:01.00]Timed"), Some("Plain one\nPlain two"), false),
             Some(240.0),
         );
-        let document = LyricsClient::document_for(both, Some(222)).unwrap();
+        let document = LyricsClient::document_for(&both, Some(222)).unwrap();
         assert!(!document.synced);
         assert_eq!(document.lines.len(), 2);
         assert!(document.lines.iter().all(|line| line.at_ms < 0));
         assert_eq!(document.lines[0].text, "Plain one");
 
         let only_synced = with_duration(record(Some("[00:01.00]Timed"), None, false), Some(240.0));
-        let document = LyricsClient::document_for(only_synced, Some(222)).unwrap();
+        let document = LyricsClient::document_for(&only_synced, Some(222)).unwrap();
         assert!(!document.synced);
         assert_eq!(document.lines[0].text, "Timed");
         assert_eq!(document.lines[0].at_ms, -1);
@@ -838,22 +922,68 @@ mod tests {
     #[test]
     fn timing_within_the_tolerance_or_without_a_length_stays_synced() {
         let near = with_duration(record(Some("[00:01.00]Timed"), None, false), Some(224.5));
-        assert!(LyricsClient::document_for(near, Some(222)).unwrap().synced);
+        assert!(LyricsClient::document_for(&near, Some(222)).unwrap().synced);
         let unknown = record(Some("[00:01.00]Timed"), None, false);
         assert!(
-            LyricsClient::document_for(unknown, Some(222))
+            LyricsClient::document_for(&unknown, Some(222))
                 .unwrap()
                 .synced
         );
         let far = with_duration(record(Some("[00:01.00]Timed"), None, false), Some(500.0));
-        assert!(LyricsClient::document_for(far, None).unwrap().synced);
+        assert!(LyricsClient::document_for(&far, None).unwrap().synced);
     }
 
     #[test]
     fn an_instrumental_is_untouched_by_the_drift_rule() {
         let instrumental = with_duration(record(None, None, true), Some(500.0));
-        let document = LyricsClient::document_for(instrumental, Some(222)).unwrap();
+        let document = LyricsClient::document_for(&instrumental, Some(222)).unwrap();
         assert!(document.lines[0].text.contains("Instrumental"));
+    }
+
+    fn worded(seconds: f64) -> LrclibRecord {
+        let mut record = record(None, None, false);
+        record.lyricsfile = Some(lyricsfile::tests::WORDS.into());
+        with_duration(record, Some(seconds))
+    }
+
+    #[test]
+    fn a_better_timed_copy_of_the_same_recording_replaces_the_exact_match() {
+        let plain = || with_duration(record(None, Some("Hello, WORLD!"), false), Some(222.0));
+        let line = || {
+            let synced = record(Some("[00:01.00]Hello world"), None, false);
+            with_duration(synced, Some(221.0))
+        };
+        let chosen = |exact, searched, seconds| {
+            let record = better_timed(exact, searched, seconds);
+            timing(&LyricsClient::document_for(&record, seconds).unwrap())
+        };
+        assert_eq!(chosen(plain(), vec![line(), worded(223.0)], Some(222)), 2);
+        assert_eq!(chosen(plain(), vec![plain(), line()], Some(222)), 1);
+        assert_eq!(chosen(line(), vec![worded(222.0)], Some(222)), 2);
+        // The exact match says how long the recording is when the query does not.
+        assert_eq!(chosen(plain(), vec![worded(222.0)], None), 2);
+        assert_eq!(chosen(plain(), vec![worded(300.0)], None), 0);
+    }
+
+    #[test]
+    fn the_exact_match_stays_when_no_copy_is_the_same_and_better() {
+        let exact = || with_duration(record(None, Some("Hello world"), false), Some(222.0));
+        let other = with_duration(
+            record(Some("[00:01.00]Hola mundo entero"), None, false),
+            Some(222.0),
+        );
+        let unknown = record(Some("[00:01.00]Hello world"), None, false);
+        for searched in [
+            Vec::new(),
+            vec![exact()],
+            vec![other],
+            vec![unknown],
+            vec![worded(226.0)],
+        ] {
+            let kept = better_timed(exact(), searched, Some(222));
+            assert_eq!(kept.plain_lyrics.as_deref(), Some("Hello world"));
+            assert!(kept.lyricsfile.is_none() && kept.synced_lyrics.is_none());
+        }
     }
 
     #[test]

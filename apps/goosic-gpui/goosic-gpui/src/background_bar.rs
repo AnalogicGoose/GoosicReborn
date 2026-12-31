@@ -173,6 +173,26 @@ pub fn bar(
                             ),
                     )
                     .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Space::S)
+                            .child(
+                                div()
+                                    .text_size(detail.size)
+                                    .text_color(detail.color)
+                                    .child("Blur"),
+                            )
+                            .child(div().w(px(110.)).child({
+                                let backgrounds = backgrounds.clone();
+                                Slider::new("photo-blur", "Blur photo", preferences.photo_blur)
+                                    .on_change(move |to, _, cx| {
+                                        keep(cx, |kept| kept.photo_blur = to);
+                                        backgrounds.update(cx, |all, cx| all.soften(cx));
+                                    })
+                            })),
+                    )
+                    .child(
                         Button::new("change-photo", "Change…")
                             .disabled(busy.is_some())
                             .on_click(act(Backgrounds::choose)),

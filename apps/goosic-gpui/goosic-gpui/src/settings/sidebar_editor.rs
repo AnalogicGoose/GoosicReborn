@@ -2,6 +2,8 @@
 //! optional destination hidden. Actions below change only local, presentation preferences.
 use super::*;
 use crate::sidebar::{self, PinEdit};
+use goosic_gpui_kit::motion::arrive;
+use goosic_gpui_kit::tokens::TAB_RISE;
 use goosic_shell_support::sidebar_pins::{Pin, PinKey, PinScope, LIMIT};
 use gpui::{Bounds, ClickEvent, FocusHandle, Global, Pixels, RenderOnce};
 use std::{cell::Cell, rc::Rc};
@@ -184,7 +186,7 @@ fn build(
     frame: Option<&DestinationFrame>,
     pin: Option<&PinKey>,
 ) -> AnyElement {
-    let mut editor = div().flex().flex_col().child(row(
+    let head = div().flex().flex_col().child(row(
         "Sidebar",
         Some("Choose your destinations and arrange pinned music on this device."),
         DestinationFrame::wrapper(frame.filter(|_| pin.is_none()))
@@ -204,8 +206,13 @@ fn build(
         theme,
     ));
     if !opened {
-        return editor.into_any_element();
+        return head.into_any_element();
     }
+    let opens = |rows: gpui::Div| {
+        head.child(arrive("sidebar-editor-opens", -TAB_RISE, rows).as_tab())
+            .into_any_element()
+    };
+    let mut editor = div().flex().flex_col();
     let prefs = Preferences::get(cx);
     editor = editor.child(row(
         "Always available",
@@ -261,14 +268,12 @@ fn build(
     ));
     let live = state.read(cx);
     let Some(owner) = sidebar::pin_scope(live) else {
-        return editor
-            .child(row(
-                "Pinned music",
-                Some("Available after your signed-in account is confirmed."),
-                div(),
-                theme,
-            ))
-            .into_any_element();
+        return opens(editor.child(row(
+            "Pinned music",
+            Some("Available after your signed-in account is confirmed."),
+            div(),
+            theme,
+        )));
     };
     let stored = prefs.sidebar_playlist_pins.list(owner.profile);
     // Share one captured typed order among buttons, not a copy per row.
@@ -414,7 +419,7 @@ fn build(
             theme,
         ));
     }
-    editor.into_any_element()
+    opens(editor)
 }
 
 #[cfg(test)]

@@ -7,7 +7,8 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Pixels, Role, Shared
 use crate::components::{draw_glyph, focus_ring, focus_state, picture, Artwork, OnClick};
 use crate::icons::Icon;
 use crate::keys::{is_space, SONG};
-use crate::motion::hover_fill;
+use crate::motion::{hover_fill, Pointed};
+use crate::origin::Origin;
 use crate::tokens::{Radius, Size, Space, TextRole, Theme};
 
 /// What a row leads with.
@@ -35,6 +36,7 @@ pub struct TrackRow {
     position: (usize, usize),
     on_play: OnClick,
     later: Option<(bool, OnClick)>,
+    origin: Option<Origin>,
 }
 
 /// The mark of an explicit song, in the colour of the text beside it.
@@ -75,6 +77,7 @@ impl TrackRow {
             position: (1, 1),
             on_play: Rc::new(on_play),
             later: None,
+            origin: None,
         }
     }
 
@@ -91,6 +94,13 @@ impl TrackRow {
             Size::ROW_ARTWORK
         };
         words.max(lead) + padding(numbered) * 2. + LINE
+    }
+
+    /// Marks the cover as what the menu it opens comes out of. A number is not a surface: that
+    /// row's menu comes out of the pointer.
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        self.origin = Some(origin.clone());
+        self
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
@@ -184,9 +194,12 @@ pub(crate) fn row_button(
     color: gpui::Hsla,
     press: OnClick,
 ) -> gpui::Stateful<gpui::Div> {
-    let label = label.into();
+    let (id, label) = (id.into(), label.into());
+    let fill = hover_fill(&id, Size::MIN_HIT_TARGET / 2., color.opacity(0.14));
     div()
         .id(id)
+        .relative()
+        .child(fill)
         .role(Role::Button)
         .aria_label(label.clone())
         .flex_none()
@@ -195,8 +208,6 @@ pub(crate) fn row_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .cursor_pointer()
-        .hover(|button| button.bg(color.opacity(0.14)))
         .tooltip(crate::tooltip(label))
         .child(draw_glyph(icon.into(), px(17.), color))
         .on_click(move |event, window, cx| {
@@ -212,7 +223,7 @@ impl RenderOnce for TrackRow {
         let (focus, ring) = focus_state(&self.id, window, cx);
         let chosen = focus.is_focused(window);
         let hover = colors.fill_hover;
-        let group: SharedString = format!("row-{:?}", self.id).into();
+        let pointed = Pointed::default();
         let small = theme.text(TextRole::Secondary);
         let quiet = |text: SharedString| {
             div()
@@ -264,32 +275,42 @@ impl RenderOnce for TrackRow {
             .w(width)
             .h(if numbered { NUMBER_HEIGHT } else { width })
             .child(match self.lead {
-                Lead::Number(number) => div()
-                    .when(playing, |n| n.opacity(0.))
-                    .when(!unavailable, |n| {
-                        n.group_hover(group.clone(), |n| n.opacity(0.))
-                    })
-                    .child(quiet(number.to_string().into()))
-                    .into_any_element(),
+                Lead::Number(number) => {
+                    let rests = if playing { 0. } else { 1. };
+                    let lit = if unavailable { rests } else { 0. };
+                    let number = quiet(number.to_string().into());
+                    pointed
+                        .lights("number", (rests, lit), number)
+                        .into_any_element()
+                }
                 Lead::Cover(art) => picture(art, (width, width), Radius::ROW_ARTWORK, &theme),
             })
             .child(match speaker {
                 Some(speaker) => over()
                     .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
-                    .child(speaker),
+                    .child(speaker)
+                    .into_any_element(),
                 // An album's number stays; a cover is marked, as YouTube Music marks it.
-                None if unavailable => over().when(!numbered, |shade| {
-                    shade
-                        .debug_selector(|| "track-unavailable".into())
-                        .bg(gpui::black().opacity(0.55))
-                        .child(draw_glyph(Icon::Info.into(), px(18.), mark))
-                }),
-                None => over()
-                    .opacity(0.)
-                    .group_hover(group.clone(), |shade| shade.opacity(1.))
-                    .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
-                    .child(draw_glyph(Icon::Play.into(), px(18.), mark)),
+                None if unavailable => over()
+                    .when(!numbered, |shade| {
+                        shade
+                            .debug_selector(|| "track-unavailable".into())
+                            .bg(gpui::black().opacity(0.55))
+                            .child(draw_glyph(Icon::Info.into(), px(18.), mark))
+                    })
+                    .into_any_element(),
+                None => {
+                    let shade = over()
+                        .when(!numbered, |shade| shade.bg(gpui::black().opacity(0.35)))
+                        .child(draw_glyph(Icon::Play.into(), px(18.), mark));
+                    pointed.lights("shade", (0., 1.), shade).into_any_element()
+                }
             })
+            .children(
+                self.origin
+                    .filter(|_| !numbered)
+                    .map(|origin| origin.mark(Radius::ROW_ARTWORK)),
+            )
             .on_click(move |event, window, cx| {
                 // The second press of a double-click has already been answered by the first.
                 if event.click_count() == 1 {
@@ -358,24 +379,15 @@ impl RenderOnce for TrackRow {
 
         let play = self.on_play;
         let id = self.id.clone();
+        let clockless = unavailable && self.later.is_none();
         let later = self.later.map(|(saved, press)| {
-            div()
-                .when(!chosen, |clock| {
-                    clock
-                        .opacity(0.)
-                        .group_hover(group.clone(), |clock| clock.opacity(1.))
-                })
-                .child(later_button(
-                    (id.clone(), "later"),
-                    saved,
-                    colors.text_primary,
-                    press,
-                ))
+            let rests = if chosen { 1. } else { 0. };
+            let clock = later_button((id.clone(), "later"), saved, colors.text_primary, press);
+            pointed.lights("later", (rests, 1.), clock)
         });
         let row = div()
             .id(self.id)
             .debug_selector(|| "track-row".into())
-            .group(group)
             .role(Role::ListItem)
             .aria_label(self.title)
             .aria_description(announced)
@@ -383,6 +395,7 @@ impl RenderOnce for TrackRow {
             .aria_position_in_set(self.position.0)
             .aria_size_of_set(self.position.1)
             .relative()
+            .child(pointed.watch())
             .flex()
             .items_center()
             .gap(Space::M)
@@ -419,9 +432,18 @@ impl RenderOnce for TrackRow {
             .child(lead)
             .child(words)
             .when_some(self.album, |row, album| {
-                row.child(quiet(album).flex_1().min_w_0())
+                row.child(
+                    quiet(album)
+                        .debug_selector(|| "track-album".into())
+                        .flex_1()
+                        .min_w_0(),
+                )
             })
             .children(later)
+            // A song that cannot be played has no such button, and its album stays in its column.
+            .when(clockless, |row| {
+                row.child(div().flex_none().w(Size::MIN_HIT_TARGET))
+            })
             .child(
                 quiet(self.duration)
                     .flex_none()
@@ -438,5 +460,45 @@ impl RenderOnce for TrackRow {
                     .bg(colors.hairline.opacity(0.6)),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_album_keeps_its_column_in_a_song_that_cannot_be_played(cx: &mut gpui::TestAppContext) {
+        struct Song {
+            unavailable: bool,
+        }
+
+        impl Render for Song {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let row = TrackRow::new("song", "Title", Lead::Number(1), |_, _, _| {})
+                    .album("Album")
+                    .duration("3:20")
+                    .unavailable(self.unavailable);
+                div().w(px(700.)).child(if self.unavailable {
+                    row
+                } else {
+                    row.later(false, |_, _, _| {})
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_global(Theme::new(false));
+        });
+        let (song, cx) = cx.add_window_view(|_, _| Song { unavailable: false });
+        cx.run_until_parked();
+        let column = cx.debug_bounds("track-album").expect("album");
+        song.update(cx, |song, cx| {
+            song.unavailable = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("track-album"), Some(column));
     }
 }
