@@ -61,6 +61,8 @@ pub(crate) struct Stretch {
     pull: f32,
     spring: Option<Spring>,
     fingers: bool,
+    /// Whether the content stops at its ends instead, for a listener who asked for less motion.
+    still: bool,
     /// The rest of a fling that has already reached the end, by the sign it came with.
     spent: f32,
     velocity: f32,
@@ -81,6 +83,14 @@ impl Stretch {
     const FASTEST: f32 = 8000.;
     /// Fingers that rested this long before they lifted throw nothing.
     const RESTED: Duration = Duration::from_millis(50);
+
+    pub(crate) fn stretches(&mut self, stretches: bool) {
+        self.still = !stretches;
+        if self.still {
+            self.pull = 0.;
+            self.spring = None;
+        }
+    }
 
     pub(crate) fn lay_out(&mut self, max: Pixels, view: Pixels) {
         self.range = Some((max.into(), view.into()));
@@ -158,6 +168,9 @@ impl Stretch {
         let (offset, delta) = (f32::from(offset), f32::from(delta));
         if delta == 0. {
             return Pixels::from(offset);
+        }
+        if self.still {
+            return Pixels::from((offset + delta).clamp(-max.max(0.), 0.));
         }
         if precise {
             let since = self.last_event.map_or(0.008, |last| {

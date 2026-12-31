@@ -1068,6 +1068,8 @@ pub struct App {
     pub(crate) accessibility_force_disabled: bool,
     pending_updates: usize,
     quit_mode: QuitMode,
+    // GOOSIC: see `App::stretch_scrolling_when`.
+    scroll_stretches: fn(&App) -> bool,
     quitting: bool,
 
     // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
@@ -1177,6 +1179,7 @@ impl App {
                 #[cfg(any(feature = "inspector", debug_assertions))]
                 inspector_element_registry: InspectorElementRegistry::default(),
                 quit_mode: QuitMode::default(),
+                scroll_stretches: |_| true,
                 quitting: false,
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
@@ -2388,6 +2391,16 @@ impl App {
     /// By default, [`QuitMode::Default`] is used.
     pub fn set_quit_mode(&mut self, mode: QuitMode) {
         self.quit_mode = mode;
+    }
+
+    /// GOOSIC: asks `stretches` at every layout whether content may stretch past the end of a
+    /// scroller, so that a preference for less motion holds at once, a bounce under way included.
+    pub fn stretch_scrolling_when(&mut self, stretches: fn(&App) -> bool) {
+        self.scroll_stretches = stretches;
+    }
+
+    pub(crate) fn scrolling_stretches(&self) -> bool {
+        (self.scroll_stretches)(self)
     }
 
     /// Sets whether the application participates in the system's foreground UI.

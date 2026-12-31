@@ -405,4 +405,40 @@ mod tests {
         });
         assert_eq!((handle.offset().y, handle.stretch().y), (px(0.), px(0.)));
     }
+
+    /// Reduce Motion, from the system or the app, also ends a bounce that is under way.
+    #[gpui::test]
+    fn with_less_motion_a_page_stops_at_its_end(cx: &mut TestAppContext) {
+        let theme = |less| {
+            let mut theme = crate::Theme::new(true);
+            theme.reduce_motion = less;
+            theme
+        };
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_global(theme(false));
+        });
+        let (handle, cx) = long(cx);
+        fingers(0., TouchPhase::Started, cx);
+        fingers(400., TouchPhase::Moved, cx);
+        assert!(handle.stretch().y > px(0.));
+        fingers(0., TouchPhase::Ended, cx);
+        cx.update(|window, cx| {
+            cx.set_global(theme(true));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(handle.stretch().y, px(0.), "the bounce under way");
+
+        fingers(0., TouchPhase::Started, cx);
+        fingers(-100., TouchPhase::Moved, cx);
+        assert_eq!(handle.offset().y, px(-100.), "it still scrolls");
+        for _ in 0..20 {
+            fingers(60., TouchPhase::Moved, cx);
+            assert_eq!(handle.stretch().y, px(0.));
+        }
+        fingers(0., TouchPhase::Ended, cx);
+        fingers(60., TouchPhase::Moved, cx);
+        assert_eq!((handle.offset().y, handle.stretch().y), (px(0.), px(0.)));
+    }
 }
