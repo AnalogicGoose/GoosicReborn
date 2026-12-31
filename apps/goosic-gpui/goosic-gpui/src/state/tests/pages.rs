@@ -38,18 +38,26 @@ fn page() -> CatalogPage {
 #[test]
 fn song_count_marks_incomplete_pages() {
     let mut state = ShellState::default();
+    let assert_count = |state: &ShellState, expected: Option<&str>| {
+        let (tracks, rows) = state.listed_rows();
+        assert!(rows.is_empty(), "the Find filter matches nothing");
+        assert_eq!(state.song_count().as_deref(), expected);
+        assert_eq!(state.listed_song_count(&tracks).as_deref(), expected);
+    };
+    state.track_filter = "nonexistent synthetic title".into();
+    assert_count(&state, None);
     let mut cursor_page = page();
     cursor_page.next_cursor = Some("next".into());
     state.next_cursor = Some("next".into());
     state.page = Some(PageView::from_wire(&cursor_page));
-    assert_eq!(state.song_count().as_deref(), Some("100+ songs"));
+    assert_count(&state, Some("100+ songs"));
 
     let mut truncated_page = page();
     truncated_page.truncated = true;
     state.next_cursor = None;
     state.page = Some(PageView::from_wire(&truncated_page));
-    assert_eq!(state.song_count().as_deref(), Some("100+ songs"));
+    assert_count(&state, Some("100+ songs"));
 
     state.page = Some(PageView::from_wire(&page()));
-    assert_eq!(state.song_count().as_deref(), Some("100 songs"));
+    assert_count(&state, Some("100 songs"));
 }

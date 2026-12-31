@@ -39,6 +39,25 @@ pub fn theme(system_dark: bool, settings: Option<&SettingsSnapshot>, cx: &App) -
     theme
 }
 
+/// Has the system draw its own parts of the windows as the listener chose: the window buttons, and
+/// the panels it opens. Without this a light window has the buttons of a dark one while the system is
+/// dark. It follows the system again when that is what was chosen.
+pub fn dress_windows(settings: Option<&SettingsSnapshot>, cx: &App) {
+    let held = std::env::var("GOOSIC_KIT_DARK").ok();
+    let chosen = settings.map_or("system", |settings| settings.theme.as_str());
+    cx.set_window_appearance(forced(held.as_deref(), chosen));
+}
+
+/// The appearance that is not the system's to decide.
+fn forced(held: Option<&str>, chosen: &str) -> Option<WindowAppearance> {
+    let (if_dark, if_light) = (is_dark(held, chosen, true), is_dark(held, chosen, false));
+    (if_dark == if_light).then_some(if if_dark {
+        WindowAppearance::Dark
+    } else {
+        WindowAppearance::Light
+    })
+}
+
 fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
     match (held, chosen) {
         (Some(held), _) => held == "1",
@@ -48,8 +67,19 @@ fn is_dark(held: Option<&str>, chosen: &str, system: bool) -> bool {
     }
 }
 
+/// Shows the Windows shell on a Mac while a developer asks for it. Leaving debug mode ends it.
+pub fn preview_windows(cx: &App) {
+    let kept = Preferences::get(cx);
+    let on = kept.debug_mode && kept.windows_preview;
+    if on && cfg!(target_os = "macos") {
+        crate::fonts::add_for_preview(cx);
+    }
+    goosic_gpui_kit::system::preview_windows(on);
+}
+
 /// The theme again, after a preference it is made of has changed.
 pub fn changed(cx: &mut App) {
+    preview_windows(cx);
     let old = cx.global::<Theme>();
     let mut theme = Theme::new(old.dark).with_glass_tint(glass_tint(cx));
     theme.reduce_motion = old.reduce_motion;
@@ -112,6 +142,14 @@ mod tests {
         assert_eq!(parse_tint("-1"), Some(0.));
         assert_eq!(parse_tint("NaN"), None);
         assert_eq!(parse_tint("junk"), None);
+    }
+
+    #[test]
+    fn a_chosen_theme_is_the_windows_too_and_the_system_has_the_rest() {
+        assert_eq!(forced(None, "light"), Some(WindowAppearance::Light));
+        assert_eq!(forced(None, "dark"), Some(WindowAppearance::Dark));
+        assert_eq!(forced(None, "system"), None);
+        assert_eq!(forced(Some("0"), "dark"), Some(WindowAppearance::Light));
     }
 
     #[gpui::test]
@@ -211,5 +249,26 @@ mod tests {
         assert!(!is_dark(None, "light", true));
         assert!(is_dark(None, "system", true) && !is_dark(None, "system", false));
         assert!(!is_dark(Some("0"), "dark", true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_windows_preview_lasts_while_debug_mode_does(cx: &mut gpui::TestAppContext) {
+        use crate::shortcuts::hint;
+        let set = |cx: &mut App, debug: bool, preview: bool| {
+            Preferences::change(cx, |kept| {
+                kept.debug_mode = debug;
+                kept.windows_preview = preview;
+            });
+            preview_windows(cx);
+            hint("K")
+        };
+        cx.update(|cx| {
+            Preferences::hold(cx);
+            assert_eq!(set(cx, false, true), "\u{2318}K");
+            assert_eq!(set(cx, true, true), "Ctrl+K");
+            assert_eq!(goosic_gpui_kit::ui_font(), "AG Pro");
+            assert_eq!(set(cx, true, false), "\u{2318}K");
+        });
     }
 }

@@ -72,7 +72,11 @@ Use semantic primary, secondary and tertiary text colors. Primary text contains 
 important state; secondary text contains artist, album, counts and descriptive metadata;
 tertiary text contains quieter supporting information. Color alone cannot indicate playing,
 selected, expired, disabled or error states. System, Light and Dark remain distinct theme
-choices. Materials must remain readable over both pale and dark artwork.
+choices. Materials must remain readable over both pale and dark artwork. A dialog with sentences
+to read, such as What's New, an announcement or a question, lays its solid colour at four fifths
+between the glass and the words, so that secondary text keeps a contrast of 4.5 to 1 over a strong
+cover. Menus and cards of pictures stay clear. When the listener chooses Light or Dark in Goosic,
+the parts of the window the system draws, such as the Mac's window buttons, take that theme too.
 
 Native translucency is the preferred treatment where it is supported. macOS uses Liquid Glass
 on macOS 26 and native materials on earlier supported versions. Windows uses its supported
@@ -156,7 +160,9 @@ The full player opens the way it was left: the cover alone, the lyrics or Up Nex
 this device, so it holds after a restart too, and there is no setting and no command for it because
 closing the player already says how the listener likes it. Until it has been changed once, it opens
 with the lyrics. A song with no published words shows its cover, without changing what is kept, and
-the next song that has words shows them again. The separate player window has a view of its own and
+the next song that has words shows them again. While a song's words are looked for the pane stays as it
+is, so it never opens only to close. Pressing Lyrics on a song that has none opens the pane all the
+same: it looks once more and says what it found, because a button that only refuses teaches nothing. The separate player window has a view of its own and
 does not change this one. An earlier version's **Full Player opens to** setting is read once, as the
 way it was left.
 
@@ -258,7 +264,10 @@ A pin is dragged up and down to reorder it, and let go over a page it is unpinne
 says before the button is released. Escape gives a drag up. The list lights where a drop would
 count, and a drop that cannot count says why. A song, album or playlist dropped on **Listen Later**
 is kept there. Without dragging, More and context menus offer **Pin to sidebar**, and Move up, Move
-down and Unpin are in the editor.
+down and Unpin are in the editor. The playing song's More pins its album or its artist, since the full
+player covers the pages they would be pinned from, and a notice says so because it covers the sidebar
+too. When a pin comes or goes, the rows under it slide to their new places and the new one lights up
+in its own. Nothing in the sidebar jumps.
 
 One **Pins** group below Home holds up to 30 mixed items in the chosen order. The expanded rows identify both title and type, and the
 rail uses the corresponding glyph and a type-specific tooltip.
@@ -370,7 +379,7 @@ checked again at activation, and the same-account operation still uses the curre
 
 The browsing background (GPUI) is changed on the page it changes. Home carries a **Background**
 button beside its title, and it opens a small glass bar above the player with Artwork, Solid and
-Photo; a photo adds Fill and Fit, a Dim slider, Change and Remove. Every choice shows on the real
+Photo; a photo adds Fill and Fit, Dim and Blur sliders, Change and Remove. Every choice shows on the real
 page at once, so there is no preview to apply or cancel: Done, Escape or leaving the browsing
 pages only puts the bar away. A picture dropped anywhere on the window becomes the background and
 opens the same bar. Settings has one row, which leads to Home with the bar open, because a
@@ -384,11 +393,35 @@ The photo is a still local JPEG or PNG. Goosic keeps a bounded copy without meta
 device, prepared off-thread, and an import that fails leaves the current background as it was.
 The copy is kept at full brightness and dimmed as it is drawn. The first dimming is chosen from how
 bright the picture is, so that white text reads over it, and the listener may then move it either
-way. **Fill** keeps a center crop; **Fit** shows the whole picture without stretching. Choosing
+way. **Blur** starts at none and softens the photo until only its light and colors are left, for a
+picture too busy to read over. It is made off-thread from the kept copy, which stays sharp, and the
+last blur stays on screen until the next is ready. A new photo starts without one. **Fill** keeps a center crop; **Fit** shows the whole picture without stretching. Choosing
 Artwork or Solid puts the photo aside rather than deleting it; only Remove deletes the copy.
 
+The player's glass shows what is under it nearly as it is, and covers pass under it. Its quieter words
+are therefore nearly as strong as its others instead of a grey. Nothing is put behind words that stand on
+glass, in the player, the sidebar or the lyrics panel: the glass already softens what is under them, and
+a shade on top of it is seen as a smudge (owner, 2026-12-30).
+
+A menu, a dialog, Quick Search and an artist's About are glass too, and on a page with colors of its own they take that page's
+light or dark words rather than the window's. Light glass over a dark page is a murky grey on which
+neither reads. What is closing keeps the words it opened with, whatever page comes next.
+
+The quieter words of an album, artist or playlist page, and of the player over it, are as strong as
+the page's colour makes them be: enough for 4.5:1 where the colour allows it, and nearly as strong as
+the others on one so bright that white itself falls short. The light a cover spreads over its page is
+made finer than it is worked out and rounded by chance, because a fade that slow shows as stripes when
+all of its pixels take the same step together.
+
+A page over the playing song's blurred cover keeps the window's own light or dark words. Its quieter
+ones are as strong as the hardest part of that cover makes them be, its brightest under light words
+and its darkest under dark ones, because a grey made for a plain page is lost there.
+
 Text over a photo uses the dark appearance whatever the system appearance is, as pages over
-artwork do. No photo belongs behind Settings, an album, playlist, artist, full player or mini
+artwork do. Where the photo is bright its words also have a soft shade behind each line, only as dark
+as the part of the photo under that line asks for. Over a calm or dark part there is none, so it is
+not seen as a patch, and the listener can leave the photo at full brightness. It goes away as the
+photo is dimmed. No photo belongs behind Settings, an album, playlist, artist, full player or mini
 player, even while their artwork loads. High contrast and reduced transparency use the ordinary
 solid canvas instead. Performance mode keeps the photo, because a still picture costs nothing to
 hold on screen. A photo changes no playback behavior, requests no network resource and adds no
@@ -396,7 +429,7 @@ animation loop. Native platform visual, drop and picker acceptance is still requ
 
 - On each desktop, use an invented local test image, not a downloaded album cover. Choose it
   with the native picker, cancel the picker once, and drop it on the window from the system's file
-  manager. Reopening Goosic keeps the photo, its framing and its dimming. Check the original
+  manager. Reopening Goosic keeps the photo, its framing, its dimming and its blur. Check the original
   file hash is unchanged.
 - Check dark and light appearance, increased contrast, reduced transparency, Performance and
   reduced motion. The photo must disappear for increased contrast and reduced transparency, and
@@ -417,16 +450,29 @@ remain honest about partial data, including a '+' where completeness is unknown.
 pages append with their real cursor rather than presenting the first page as the whole list.
 
 Playing something new never costs the listener the queue they had. In GPUI, when a choice replaces
-a queue, the old one waits as a small glass chip over the player's left end: **Back to** and where
-the queue came from, then the song and how far into it they were. One press brings the whole queue
-back, in its order, with its radio, at that moment in the song. It works whatever was playing,
-because the listener should not have to know the difference between a radio and an album, and
-nobody has to announce beforehand that they are only trying a song. Songs tried one after another
-all lead back to the same first queue. The chip leaves when it is dismissed or when a fourth song of
-the new queue starts, since by then that is what they are listening to. Choosing another row of
-the list already playing replaces nothing. Going back waits for an advertisement like any other
-change of song, and the way back is forgotten when the account changes or Goosic quits. The rule is
-`WayBack` in `goosic-shell-support`.
+a queue, the old one waits in a small circle of glass at the player's left end, with the cover of
+the song it was left on. A press opens the circle into a menu over the player with the last twenty
+queues, the newest first: where each came from, then the song and how far into it they were. The menu
+scrolls when they do not all fit, and then ends in half a row, which says that there are more. The
+circle always shows the newest, so it keeps up with the listener and is never about something they
+left long ago. Under the queues, **Clear** forgets them, which also puts the circle away. A
+list kept between launches is too much to lose to one press, so the notice that says it was cleared
+offers **Undo**, and nothing in the menu answers a press until its words can be read, nor the second
+press of a double click on the circle. The
+player keeps the middle of the window while the circle fits beside it, and gives way where it does
+not; where the player is stacked, the circle stands above its left end.
+
+Going back brings the whole queue back, in its order, with its radio, at that moment in the song. What
+was playing is kept in its turn, so two queues can be swapped as often as the listener likes, and going
+back is never a choice to regret. It works whatever was playing, because the listener should not have
+to know the difference between a radio and an album, and nobody has to announce beforehand that they
+are only trying a song. Every queue left is kept, however briefly it
+played: leaving out those that were only tried made the circle seem stuck to somebody going from song
+to song. An album, a playlist or the radio of one song is listed once, and an album or a playlist not
+while it is the one that plays. Choosing another row of the list already playing replaces nothing. Going back waits for an
+advertisement like any other change of song, and the queues are forgotten when the account changes.
+They are kept between launches beside the current queue, for the account they were built under, at most
+200 songs of each around the one it was left on. The rule is `QueuesLeft` in `goosic-shell-support`.
 
 **Listen Later** (GPUI) keeps something for another time in one press. Pointing at a song, an album
 or a playlist shows a clock, on its row or over its cover; pressing it saves, and a check in its
@@ -457,27 +503,29 @@ Opening a card from a filtered Library section and immediately choosing Back res
 query. This temporary return point belongs to the same signed-in session. A new visit, a
 different navigation path or an account change starts clean; no list of results is saved.
 
-In GPUI the cover of an album or a playlist has no frame, and all of it is shown. The full player's
-fade takes a fifth of each side, which is too much of a cover this small, so here the fade is outside
-the picture: its outermost edge is drawn out past all four sides, goes out of focus at once and fades
-over about a quarter of the cover's width. Only the edge is drawn out. A mirror image would show a
-sleeve's printed frame, or a face, a second time. The words keep clear of most of that fade.
+In GPUI an album's or a playlist's page is lit by its cover. Every part of the cover's border throws its
+own colour outward, so the page beside a pink edge is pink and below a gold one gold. Next to the cover
+it is that part's colour as it is there, further out the parts run into one another, and all of it
+gains light and loses colour the further it goes, as light does. It lies behind everything, from the
+window's top to its foot and under the sidebar and the player, and it is still, because a page is read.
+What is drawn over a cover's background often reaches the border and is mostly darker, as hair is. It
+would throw a shadow, and was seen as a smudge around the cover, so there the page has the colours of
+the background on either side of it. The cover has no frame: it stays sharp until it fades into the page
+at a rounded edge, and it scrolls with the words beside it.
 
-Behind it is a field of the cover's own colours. It fills the whole page, starts from the colours at
-the cover's borders and changes gradually away from them. It is still, whether or not the collection
-is playing, because a page is read while music plays and the full player already moves. The cover is
-part of the page and scrolls with the words beside it, and the colours stay with it until it has
-gone, leaving no blurred copy of it behind the songs. The field is made once for a page and only
-moved, or on an artist's page faded, as it scrolls: making it for each step cost the window its frame
-rate. The docked sidebar and the side panel show the
-same field, a step darker, over their glass: the glass alone keeps the depth of what is beneath it
-and little of its hue, and stood beside the page as a grey column. What slides beneath them still
-shows through faintly, except with reduced transparency or in Performance mode, where they are solid.
-Their words are the page's, white, in either theme. The page is drawn in the dark appearance
-whatever the app's theme, and the field is held to one depth throughout so that white text can be
-read anywhere on it. A pale cover therefore stands out from its page more than a deep one does. The
-maker's name is white rather than the accent, which not every cover leaves readable. A cover with
-black borders gives a black page, and needs nothing drawn out. The words stand beside the cover, or
+The words suit the colour most of the border has. On one too light for white words, which would have less
+than three times its light, they are dark, and the page is drawn in the light appearance, whatever the
+app's theme. Otherwise they are white, in the dark appearance. All of a page has the same words, so a
+part of the border that is much darker or lighter than the rest is brought near enough for them, and a
+page with white words gains only the light there is room for. What floats
+over the page on glass of its own, which is the player, the rail and the way back, takes the same
+appearance, because its glass shows the same colour. The docked sidebar and the side panel show the
+colour over their glass, a step darker, or a hint darker where the words are dark. The glass alone keeps
+the depth of what is beneath it and little of its hue, and stood beside the page as a grey column. What
+slides beneath them still shows through faintly, except with reduced transparency or in Performance
+mode, where they are solid. The maker's name has the words' colour rather than the accent, which not
+every cover leaves readable. A cover with black borders gives a black page. The rule for the colour and
+for the words is `goosic_shell_support::artwork_field`. The words stand beside the cover, or
 under it where there is no room. A collection with no cover, or whose cover cannot be loaded, keeps
 the ordinary page and a framed placeholder. The SwiftUI and WinUI shells keep framed covers until the
 GPUI shell replaces them.
@@ -684,7 +732,7 @@ within the available pane below its own heading. The enclosing inspector or mini
 already reserves clearance from transport chrome; the empty state adds no fictitious second
 inset and remains readable in the short expanded mini player. Lyrics loading, missing and
 failure messages likewise center in their own pane, keeping the existing **Try Again** action
-visible and reachable when a lookup fails.
+visible and reachable when a lookup fails or finds nothing.
 
 Typing while Up Next is open finds a song in it by title and artist; there is no button for it, and
 Space still pauses. **Previous match** and **Next match** scroll to matching entries without
@@ -728,7 +776,10 @@ line is available to keyboard and assistive users as well as through pointer inp
 lines use the Music-like soft blur, reduced opacity, subtle scale and viewport edge fades;
 the active line stays sharp and prominent. Manual scrolling suspends following and makes
 context sharp for exploration. A compact Resume lyrics action appears only while following
-is suspended, without permanently displacing the lyric viewport. Keyboard-focused or hovered
+is suspended, without permanently displacing the lyric viewport. Choosing a line, or resuming, takes
+the column there on the same spring as the next line does; it never jumps, except as the lyrics open.
+A line out of sight may be drawn as an empty box, but the box takes exactly the line's place, or the
+words shake while one lies at the edge of what is drawn. Keyboard-focused or hovered
 lines stay readable, and increased contrast removes blur and edge fades. Unsynced lyrics stay
 sharp. Resume does not start another playback session. The active line can use a subtle glow and
 lift, while contextual blur increases with distance. Word highlighting requires real timestamps supplied by a source, including LRCLIB Lyricsfile.
@@ -738,15 +789,13 @@ the timing contract and current native adoption.
 
 Full player is an immersive artwork-led surface with a dark readable treatment, even when the
 browser is light. Its backdrop is the cover's own colours at their full depth, never veiled in grey, so a vivid
-cover gives a vivid field. The cover has no frame. In GPUI the complete picture fits above the
-transport, centred on the controls and clear of the window buttons. Its colour continues to the
-window edges. A portrait keeps its top and bottom and a video keeps its width. The sharp image
-fades on all four sides, with a little more room for the fade in the corners. Only the soft foot
-can pass under the track name. The background darkens gradually behind Lyrics and Up Next.
-With both closed, the artwork and controls stay centered, including when the window crosses
-the wide-layout breakpoint. Pausing leaves the cover in place.
+cover gives a vivid field. The cover has no frame. In GPUI the cover and the controls under it are
+one group, in the middle of the window's leading half beside Lyrics or Up Next, and in the middle
+of the window with both closed. The complete picture is shown and stays sharp: a portrait keeps its
+top and bottom and a video keeps its width. The whole window is one picture made from the cover,
+and nothing in it changes where the words begin. Pausing leaves the cover in place.
 
-The shared `immersive` module positions the columns. GPUI uses `fitted_cover` within that layout.
+The shared `immersive` module positions the parts, and GPUI's layout is its `stage`.
 The native SwiftUI player still starts its cover at the top leading corner and crops portraits
 to a square. The WinUI shell keeps its framed cover until the GPUI shell replaces it.
 Lyrics or Queue occupy the trailing column; the queue
@@ -755,7 +804,9 @@ On the Mac, Close and mini-player actions are grouped at the top leading edge, a
 bottom trailing capsule. Top and bottom chrome share material and
 appearance. The top capsules are clear glass, as Music's are: a light wash and rim over the
 background, never a dark plate. The volume lies under the transport, filled white rather than with the system
-accent.
+accent. In GPUI it has a clear capsule of its own at the top trailing edge, beside the caption
+buttons where a system has them there, and the lyrics' text size stands beside the bottom capsule.
+The two top capsules are dimmed a little inside, so that their white symbols show on a white cover.
 Like and More are clear glass circles to match. Windows, which has no Liquid Glass, draws
 the same capsule and circles as a translucent white fill and rim. Full-player lyrics on macOS scale
 from 36 to 48 points with window height. Windows uses 48 points. The side panel stays at 25.
@@ -786,18 +837,36 @@ changed source can retry it. An account/profile transition or blocked session re
 old pixels before requesting any other cover, and a late decode cannot restore the
 previous attempt. Reduced motion settles a successful replacement at once.
 
-The artwork and backdrop read as one picture. GPUI samples the nearest part of each border
-from a softly blurred copy of the full cover. A red sleeve on the left continues as red beside
-it, even when the other side is green. If at least four fifths of each of the four borders are
-nearly black, the whole backdrop stays black and still. A narrow fade keeps bright lettering
-near those edges visible. A single dark side or a pair of letterbox bars keeps the colour field.
-On colourful covers the fade spans the outer fifth of the shorter dimension. The colours
-continue for a full player column beyond the artwork, losing detail close to the edge so that
-stripes do not stretch behind the controls. The backdrop limits highlights behind white text.
-In the GPUI shell the two sides of the cover look alike: the light beside its leading edge is kept
-as far beside its trailing one, and returns to the readable limit before the words. A colourful
-cover does not fade at its foot. It carries on under the name and timeline, out of focus and no
-lighter than white words can be read on, the way an artist's banner carries on down its page.
+The artwork and backdrop read as one picture. In GPUI the cover carries on past its own edge the
+way Apple's extended wallpapers do. Nobody should be able to say where it ends, so nothing changes
+at the edge itself. The detail begins to fade about an eighth of the way in, over a copy of the
+cover in the same place that is out of focus, and is gone by the edge. It fades and is not only
+blurred, because a title near the edge can then still be read, if faintly. The part that stays sharp
+is a squircle and not a square, since straight sides are found at once even in a blur, so lettering
+pressed into a corner is what is lost. Past the edge the colours along it flow outwards as heat
+would. Nothing in the cover is seen twice: a reflection, or a second and larger copy behind the
+first, repeats a face or a word beside itself. Further out the cover's own colours spread over the
+rest of the window. They start with those of the nearest side and go back across the cover with
+distance, so the far side of the window has the colours of the cover's far side. If at least four
+fifths of each of the four borders are nearly black, the whole backdrop stays that dark and still. In
+GPUI it is the border's own near-black and not pure black, which would show where the cover ends. A
+single dark side or a pair of letterbox bars keeps the colour field.
+
+One song gives way to the next as one picture too. In GPUI the last cover draws back a little while
+the next comes from slightly closer and settles, each on its own colours, and at every moment of the
+change neither has an edge. The colours quicken as they change and take a few seconds to calm down.
+The name goes up out of its place as the next rises into it, with the artist just behind. Songs skipped
+quickly do not cut a change short: the cover on its way in arrives, faster, and only the last one
+asked for follows it. With reduced motion the next song is simply there.
+
+An album's or a playlist's page has the same cover without an edge, over the same colours, still
+instead of drifting. The shade there is deeper than the full player's, because the words are small and
+many, and it too lies over the cover and the colours as one. All of it goes up with the page.
+
+White words have to be readable on this, and the darkening that takes is one shade over the cover
+and its colours together. It is never a darker area behind the words. The shade begins well inside
+the cover, takes nearly half the window to come in, and is as strong as the cover's lightest large
+parts need, so a dark cover has none. It comes in the same way towards the controls.
 The GPUI shell draws this field with `artwork_field` in `goosic-shell-support` at up to
 30 frames per second during playback. The native SwiftUI player mirrors the edges once per
 cover and moves the colours beneath them.
@@ -967,7 +1036,7 @@ have short specific messages and an actionable recovery where one exists. Do not
 WebView errors, protocol codes, bridge tokens or stack traces in normal product flows; technical
 detail belongs in Debug Mode and safe logs.
 
-Notices float above the player, centred over it rather than over the window, without covering its controls. A song with no line under its title keeps the row's height and stands its title in the middle. Important errors and expiring
+Notices float above the player, centred over it rather than over the window, without covering its controls. In GPUI's full player they stand at the window's foot, under the controls. A song with no line under its title keeps the row's height and stands its title in the middle. Important errors and expiring
 sessions are perceivable without relying on a disappearing animation. Do not show success
 before a confirmed mutation, turn an advertisement into an unexplained playback failure, or
 use saved content to imply a successful refresh.
@@ -1079,6 +1148,13 @@ table above reads:
   frame to the application, where it also draws the edges to resize by.
   What scrolls under the band has faded out before it reaches the buttons there, whatever the page
   stands on: its plain colour, the song's artwork, a photo, or an album's or artist's own colours.
+- **Preview Windows:** in debug mode, Settings on the Mac offers a switch that draws and works the
+  shell as on Windows, at once and without a restart: SparkGlass and its slider, AG Pro, the Control
+  keys and how they are written, Goosic's own Minimize, Maximize and Close, and the places that
+  follow from them. It is for finding faults in the shared shell early. The menu bar, the keys that
+  edit text, media controls, sign-in, the tray and the graphics driver stay the Mac's, so it does not replace a
+  check on Windows. Turning debug mode off ends it. What asks which system's ways to follow asks
+  `goosic_gpui_kit::system::mac`; only what calls a system's API asks for the system itself.
 - **Floating chrome:** AppKit's Liquid Glass on macOS 26 and later, SparkGlass presets elsewhere,
   drawn as a solid surface under reduced transparency. Only what floats over the page is glass. A
   button that scrolls with the page is a translucent fill with a hairline, whatever its width and
@@ -1087,25 +1163,91 @@ table above reads:
   and flickered; SparkGlass has no such fault, and follows so that a page looks the same on every
   system. SparkGlass follows AppKit's glass at every position of the Liquid Glass slider, in light,
   dark and increased contrast; what it looks like is changed in the SparkGlass repository, never
-  here. The button that appears on a cover under the pointer is white on a dark disc in either
+  here. In a window that is not the active one the light goes off the glass and a thin dark outline
+  is left, at once and without a fade, as AppKit's does. A menu with a window of its own and the
+  mini player it belongs to keep their light together. The sidebar does not change yet. The button that appears on a cover under the pointer is white on a dark disc in either
   theme, because that fill cannot be seen on every cover.
 - **Icons:** one set for every system, drawn for Goosic after the vocabulary the Mac takes from
   SF Symbols, which may not be shipped off Apple's platforms.
-- **Motion:** the kit's named motions (`Motion` in `tokens.rs`), which take the Mac's durations and
-  springs. Page sections rise into place, the sidebar's and the segmented controls' markers travel,
+- **Motion:** the kit's named motions (`Motion` in `tokens.rs`). They follow Apple's
+  [Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/). Whatever moves or
+  changes size is on a spring, described by how long it takes and how much it bounces, because a spring
+  is the only curve that never breaks off its speed. It sets off from rest and comes to rest slowly.
+  Interrupted, as when a menu is closed while it opens, a shelf's arrow is pressed twice or the next
+  lyric line comes early, it goes on at the speed it had (`Course`), so nothing halts and starts again.
+  What waits its turn, such as a lyric row, goes on with what it was doing until then. A spring does not
+  bounce unless that says something: 0 for pages, panels, markers and closing, 0.15 for what should
+  feel brisk, up to 0.3 for what is thrown or lands, and never more. Only light and colour that cross
+  once, such as the backdrop and the glint, ease in and out. The springs' durations here stand in for
+  the Mac's curves named above at the same pace; a spring is given as its period, so its number differs.
+  Page sections rise into place, the sidebar's and the segmented controls' markers travel,
   panels, menus, dialogs and notices enter and leave, controls light and give under a press, and the
-  lyrics follow the Mac's per-row spring. Text cannot be blurred here, so a distant lyric line is
-  drawn a few times around its place to soften it, and the sung line's glow is made the same way;
-  each word lifts and a held word's letters swell and glow in turn, as on the Mac
-  (`lyrics_motion`). The column fades towards its ends a line at a time. The full player's artwork
-  moves only while its song plays in the active window. Nothing asks for a frame once it has
-  settled, and reduced motion settles at once.
+  lyrics follow the Mac's per-row spring. The way back is one drop of the player's glass
+  (`return_menu.rs`). It stretches the player's end, is held by a neck that thins, and snaps free.
+  Opening, it moves as iOS's own buttons do when they open into a menu, measured frame by frame. It
+  swells, leaves the player on another neck, and grows both ways as it rises, round
+  until it lands. It arrives a little high and a tenth too large and settles once, glass and rows as
+  one piece. Closing, the rows go first. At rest the two are apart. The player paints both
+  (`GlassJoin`), because two glasses drawn apart cannot run into each other. It paints them as one
+  only while they touch or a neck holds them. The larger a glass is the more it softens and tints
+  what lies beneath it, so one glass made of both would change the player for as long as its menu
+  was open. Apart, each has the material of its own size. macOS makes that change in one step
+  rather than by degrees, so the menu has to let go while it is small, or the player is seen to
+  change with it. Its foot therefore rises on a path of its own, whatever the height of the menu,
+  and the neck thins and breaks by itself at well under that size. It is never cut. How strongly joined glass
+  bends what lies beneath it follows its thinnest part, so the drop is never thinner than the player
+  while they are one: drawing itself in made everything seen through the player jump. The player must
+  look the same in every frame of the opening and the closing. A light runs once
+  around its rim when it arrives, is pointed at or opens. Its name comes up above it, clear of the
+  player's buttons. Everything else that opens is the same liquid (`unfold.rs`). A menu comes
+  out of what it belongs to (`origin.rs`) in one blend from the one to the other, never in stages. Its glass begins as the
+  artwork of the card or the row that was pressed, wherever on it that was: in exactly that shape and
+  carrying that very picture. Its place, its size, how round it is and all it holds are then always the
+  same part of the way to the menu. The picture dissolves early, before the rows can be read, as the words, icons, faces and ticks come up
+  through it, small and soft at first and always as large in the glass as they will be in the menu, so
+  that none is ever cut off. A button or, as on an album's numbered rows, the pointer has no picture to
+  begin as, and there the glass grows out of next to nothing. A new control that opens a menu marks
+  its `Origin`. The glass itself is never faded: short of opaque, AppKit's does not blur, and it would
+  pop as it got there. It runs a little past its place once and settles. The rows themselves are laid
+  out from the first frame, so the pointer and the keyboard never wait. Closed, it goes the same way
+  back into the artwork or the button, as a picture that takes no press. The rail and the panel it expands into are one
+  piece of glass: collapsing, the panel gathers into the capsule, and expanding, the capsule spreads
+  into the panel. What a docked sidebar takes from the page still moves without a swing. A
+  closing menu asks, at every frame, whether what it came out of is still drawn. If it is, the menu folds
+  into it wherever it is by then, even if the page has scrolled. If it is gone, covered, half out of
+  sight or shows another picture, for whatever reason, the menu lets go of the picture and folds into
+  nothing where it was opened. No kind of page or choice is named for this, so a new one needs nothing.
+  Dialogs, Quick Search, the recent searches and notices are glass that grows in the same way
+  (`Opening` in `overlay.rs`): a dialog out of the press that asked for it, or out of its own middle
+  when it comes by itself, Quick Search out of its field, a notice out of the player. What they hold
+  comes up as the glass grows, and is never seen past its edge. What closes is seen leaving, but it is
+  out of the way at once: presses go through it and it holds no keyboard. A floating side panel comes in on
+  a spring of the same family. A row of Up Next that is moved slides to its new place, a row's fill and its buttons light and dim
+  under the pointer instead of switching, and tooltips fade in. The mini player's menu has a window of
+  its own, and folds away before that window closes where the window leaves room round it; where the
+  window itself is the menu's surface, as on Windows, it closes at once. No system bends an app's own drawing in
+  its glass, so what moving glass holds is bent, softened and faded towards its edge by the kit, the same on all three (`lens.rs`). Text
+  cannot be blurred here, so a distant lyric line is drawn a few times around its place to soften
+  it, and the sung line's glow is made the same way; each word lifts and a held word's letters swell
+  and glow in turn, as on the Mac (`lyrics_motion`). The column fades towards its ends a line at a
+  time. The full player's artwork moves only while its song plays in the active window. Nothing asks
+  for a frame once it has settled, and reduced motion settles at once.
 - **Performance mode:** a three-option segmented control (`Auto`, `Off`, `On`) in Settings › General on every system, defaulting to `Auto` (follows the system Low Power Mode on macOS; active on battery, off on AC or desktop machines without a battery on Windows/Linux). Glass becomes a plain tint of the solid surface's colour that lets a little through (97 percent opaque; 60 for a round control or a control over artwork), with the same shape and hairline and no blur, lens or shadow. Lyrics keep their shading and the light that crosses the sung line, in half as many steps, and go without the softening and the glow. The full player's colours hold still. While Performance mode is active, the `Liquid Glass` slider is hidden from Settings › General. On macOS the `Reduce transparency` switch remains editable, so its separate accessibility preference survives changes in system Low Power Mode; on Windows/Linux it remains hidden when Performance mode is active (system-level Reduce Transparency still applies). Layout, controls and page motion do not change; Reduce Motion is a separate choice. It takes over WinUI's Efficiency mode, whose setting is brought over on the first start.
 - **Reduce transparency:** replaces glass with solid surfaces for readability. While active (either by the app switch or the system setting), the `Liquid Glass` slider is hidden from Settings › General.
 - **Graphics:** on computers with more than one physical GPU, Settings › General offers a segmented control with `Auto` (prefers discrete graphics while plugged in and integrated graphics on battery, falling back safely if a surface cannot be configured) followed by each detected hardware GPU. It is hidden on single-GPU machines and on Apple Silicon Macs, which keep the renderer’s platform default without a separate adapter discovery scan. GPU choice takes effect on restart; changing power sources does not switch the running renderer.
 - **Scrolling and touch:** a wheel or trackpad moves only the axis it is scrolled along, so moving
-  down a page never slides a shelf. On a touchscreen a finger scrolls and drags sliders, and a long
-  press opens the menu a right click does.
+  down a page never slides a shelf. Past an end the content stretches and springs back as an
+  `NSScrollView`'s does, at the numbers measured from one on macOS 27.3: fingers pull it a fourteenth
+  of the way they go, a fling carries on over the end by its speed and comes back within about half a
+  second, and what is left of that fling does nothing more. The notches of a mouse wheel stop at the
+  end, and a page that fits its window does not stretch. With Reduce
+  Motion on, from the system or the app, nothing stretches and a bounce under way ends. A cover's
+  colours go with the page. On a touchscreen a finger scrolls and drags sliders, and a long press
+  opens the menu a right click does.
+- **Pointer:** it stays an arrow over buttons, rows, cards and links, as in the Mac's own apps. Only
+  text that can be edited and the window's edges change it.
+- **Buttons over a cover:** a nearly solid disc in the appearance's own shade, without a rim, as the
+  Mac's regular material looks there. The cover barely shows through it.
 - **Accessibility:** AccessKit, which reaches UI Automation and AT-SPI.
 
 The owner decided on 2026-12-20 that this shell takes the Mac's design whole: an earlier build that
@@ -1130,12 +1272,13 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   expands as a temporary overlay, the Mac's list on a floating panel.
 - **Artist pages:** the picture runs under the rail to the window's edge. Only a docked sidebar, a
   column of its own, begins it further in.
-- **Sidebar material:** not the glass of the player. As on the Mac it has no lens and no rim: what
-  slides beneath it becomes soft colour (a 14.5-point blur), and the covers beside it glow in from
-  its trailing edge over about 80 points. The Liquid Glass slider does not touch it. Where the
-  system draws the glass it is AppKit's own sidebar glass, the kind a split view gives its sidebar,
-  and not the regular glass of a control, which is lighter and takes in no colour. Beside an album,
-  a playlist or an artist the docked sidebar carries the page's own colours over it.
+- **Sidebar material:** regular glass, the same as the player's, square and without a shadow where
+  the sidebar is docked. The SwiftUI shell's sidebar is that glass, and the owner asked on December
+  30, 2026 for this one to match it: it follows the Liquid Glass setting, so towards clear a cover is
+  still made out beneath it and towards tinted it is only soft colour. An earlier build asked AppKit
+  for the glass of a split view's sidebar, which ignores that setting. The side panel is the same.
+  AppKit draws it on macOS and SparkGlass elsewhere. Beside an album, a playlist or an artist the
+  docked sidebar carries the page's own colours over it.
 - **Search:** the Mac's page, with the field and the category picker floating over the results. Off
   the Mac they start below the title band, where the window's own buttons are. Songs are a list down
   the page, as on the Mac. The albums, artists or playlists of a chosen category are a grid, which
@@ -1145,8 +1288,13 @@ small: that the sidebar gives way to icons in a narrow window. How those look is
   trailing edge, with the switch between the two at its top. The page and the player make room for
   it. Below 820 points of window width it floats over the page instead and stops above the player,
   whose buttons close it.
-- **Full player:** dark in either appearance. GPUI cannot mask a picture, so the cover's
-  dissolving edges are drawn into a copy of it once for each song. Below 860 points of window width
+- **Full player:** dark in either appearance. GPUI cannot mask a picture, so the cover and the
+  margin it carries on into are drawn into a copy of it once for each song. The colours beyond are
+  the field behind that copy, and both follow the same rule in `artwork_field`, so they meet without
+  a line. The shade over both is a third small picture from the same module. It is made again only
+  when the window, the song or the open panel changes. The colours drift slowly in place, more the
+  further they are from the cover, and keep still with reduced motion. The lyrics are white with a
+  little of the cover's colour, and plain white with increased contrast. Below 860 points of window width
   the lyrics take the cover's place instead of standing beside it. Escape, the cover or the arrow
   leaves it.
 - **Mini player, small card:** the Mac's 320 by 154 card in a window of its own that keeps above the others.

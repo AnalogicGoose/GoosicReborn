@@ -197,7 +197,7 @@ The two halves are built by scripts that also work locally, which is how they ar
   app is built with, and not every `actool` compiles this icon (26.4 through 26.6 throw "Could not
   open Goosic.icon" on GitHub's runners). Before moving it, package the app with the new Xcode, see
   that the icon compiles, that `vtool -show-build` still says `minos 14.0` for both architectures,
-  and that the app looks the same beside a build from the old one. CI still checks pull requests
+  and that the app looks the same beside a build from the old one. CI still checks release pull requests
   with the newest Xcode 26, so only a release or a `test-build/` branch exercises Xcode 27.
   `GOOSIC_MAC_SHELL=swift` packages the SwiftUI shell it replaced, in a zip whose name says so.
   `GOOSIC_MAC_ARCHS=arm64` builds one half, for a Mac without the other Rust target.
@@ -223,8 +223,9 @@ A freeze moves a version string over a tree that already passed. CI recognises o
 `tools/version-only-change.sh`, which accepts the change only if every changed line outside
 documentation is a line of the passed tree with the old version replaced by the new, in the files
 `bump-version.sh` writes. Such a tree skips the build jobs and is stamped `ci-version-only/<tree>`
-rather than `ci-passed/<tree>`, because CI did not compile it, and the deployment's push to main,
-which carries the same tree, skips them too. The tree is still tested in full: the release
+rather than `ci-passed/<tree>`, because CI did not compile it. The deployment pull request
+can reuse that exact-tree evidence; the push to main starts the Release workflow, not a second
+automatic CI build. The tree is still tested in full: the release
 workflow runs `make test` on macOS and the Rust and presentation tests on Windows in jobs of their
 own beside packaging, and the draft waits for them. Files under `updates/`, the Mac feed, never
 start a build.
@@ -325,8 +326,8 @@ because the part that was wrong was the part that fetches releases.
 Nobody writes the feed. `.github/workflows/update-feed.yml` builds it from GitHub's release list with
 `update_feed::build_feed` whenever a release is published, edited, withdrawn or deleted, and once a
 day in case a run failed. A draft is never in it, and a release whose files have no checksum from
-GitHub is left out. It has a branch to itself because a commit to `development` would start CI and
-race the pull requests merging there. Run the workflow by hand from the Actions page to rebuild the
+GitHub is left out. It has a branch to itself so feed updates do not race the pull requests
+merging into development. Run the workflow by hand from the Actions page to rebuild the
 feed at any time; withdrawing a bad release is enough to stop it being offered.
 
 When the feed cannot be read, a copy fetches GitHub's release list and runs the same `build_feed` over

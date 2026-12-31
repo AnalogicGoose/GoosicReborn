@@ -6,7 +6,7 @@
 //! these views takes the mouse. GPUI's view receives every event, as it does without them.
 
 use super::MacWindowState;
-use gpui::{Bounds, GlassParams, ScaledPixels, Scene};
+use gpui::{Bounds, PaintGlass, ScaledPixels, Scene};
 use objc2::{
     MainThreadMarker, class, msg_send,
     rc::Retained,
@@ -35,6 +35,8 @@ struct Views {
     /// Holds everything here, over the GPUI view.
     host: Option<Retained<NSView>>,
     layers: Vec<LayerViews>,
+    /// Where the last scene had its glass.
+    placed: Vec<Place>,
 }
 
 struct LayerViews {
@@ -45,7 +47,15 @@ struct LayerViews {
 
 struct GlassView {
     view: Retained<NSView>,
+    joined: Option<Joined>,
     shown: Option<Place>,
+}
+
+/// What makes one liquid of a glass and its drop. AppKit joins glasses only inside such a container,
+/// which draws both at once; two that merely lie side by side cannot see each other.
+struct Joined {
+    container: Retained<NSView>,
+    drop: Retained<NSView>,
 }
 
 /// One glass, in points from the window's top left.
@@ -58,7 +68,18 @@ struct Place {
     clear: bool,
     /// Whether this is the sidebar's material rather than a control's.
     sidebar: bool,
+    joins: bool,
+    drop: Option<Drop>,
     opacity: f64,
+}
+
+/// The shape that joins a glass, in the same points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drop {
+    frame: [f64; 4],
+    radius: f64,
+    /// How near the two are when AppKit joins them.
+    spacing: f64,
 }
 
 /// The kind of glass AppKit gives the sidebar of an `NSSplitViewController` on macOS 27.3. It has
@@ -66,15 +87,33 @@ struct Place {
 const SIDEBAR_VARIANT: isize = 18;
 
 impl Place {
-    fn new(shape: Bounds<ScaledPixels>, radius: ScaledPixels, params: GlassParams, scale: f64) -> Self {
+    fn new(glass: &PaintGlass, scale: f64) -> Self {
         let points = |value: ScaledPixels| f64::from(value) / scale;
-        let (width, height) = (points(shape.size.width), points(shape.size.height));
+        let placed = |shape: Bounds<ScaledPixels>, radius: ScaledPixels| {
+            let (width, height) = (points(shape.size.width), points(shape.size.height));
+            (
+                [points(shape.origin.x), points(shape.origin.y), width, height],
+                points(radius).min(width / 2.).min(height / 2.),
+            )
+        };
+        let params = glass.params;
+        let (frame, radius) = placed(glass.shape, glass.corner_radius);
         Self {
-            frame: [points(shape.origin.x), points(shape.origin.y), width, height],
-            radius: points(radius).min(width / 2.).min(height / 2.),
+            frame,
+            radius,
             dark: params.dark_tint,
             clear: params.tint < 1.,
             sidebar: params.sidebar_page.is_some(),
+            joins: params.joins,
+            drop: glass.drop.filter(|_| params.joins).map(|drop| {
+                let (frame, radius) = placed(drop.shape, drop.corner_radius);
+                Drop {
+                    frame,
+                    radius,
+                    // SparkGlass's neck holds for half the distance it melts over.
+                    spacing: points(drop.melt) / 2.,
+                }
+            }),
             opacity: f64::from(params.opacity),
         }
     }
@@ -88,9 +127,27 @@ impl Place {
             .zip(other.frame)
             .map(|(here, there)| (here - there).abs())
             .sum();
-        let same = self.clear == other.clear && self.sidebar == other.sidebar;
+        let same = (self.clear, self.sidebar, self.joins)
+            == (other.clear, other.sidebar, other.joins);
         moved + if same { 0. } else { 1e6 }
     }
+}
+
+/// Whether `scene` has its glass elsewhere than the scene before it, so that the picture and the
+/// views have to change at the same moment. Left to themselves the views are a frame ahead, and
+/// what a closing menu holds is seen outside its glass.
+pub(super) fn moves(state: &MacWindowState, scene: &Scene) -> bool {
+    let scale = f64::from(state.scale_factor());
+    let places: Vec<_> = scene
+        .glasses
+        .iter()
+        .filter(|glass| glass.native)
+        .map(|glass| Place::new(glass, scale))
+        .collect();
+    let mut views = state.native_glass.0.borrow_mut();
+    let moves = views.placed != places;
+    views.placed = places;
+    moves
 }
 
 /// What a scene asks of the window's glass views.
@@ -121,7 +178,7 @@ pub(super) fn plan(state: &MacWindowState, scene: &Scene) -> Option<Plan> {
                 .iter()
                 .zip(above)
                 .filter(|(_, layer)| **layer == index + 1)
-                .map(|(glass, _)| Place::new(glass.shape, glass.corner_radius, glass.params, scale))
+                .map(|(glass, _)| Place::new(glass, scale))
                 .collect();
             (layer.clone(), places)
         })
@@ -198,15 +255,24 @@ unsafe fn show(
                     // SAFETY: the class exists, or no glass would have been asked for.
                     let view: Retained<NSView> =
                         unsafe { msg_send![class!(NSGlassEffectView), new] };
+                    let joined = place
+                        .joins
+                        .then(|| unsafe { Joined::around(&view, host.bounds()) })
+                        .flatten();
+                    let outer = joined.as_ref().map_or(&view, |joined| &joined.container);
                     unsafe {
                         let _: () = msg_send![
                             &*host,
-                            addSubview: &*view,
+                            addSubview: &**outer,
                             positioned: NSWindowOrderingMode::Below,
                             relativeTo: &*layer.content
                         ];
                     }
-                    layer.glasses.push(GlassView { view, shown: None });
+                    layer.glasses.push(GlassView {
+                        view,
+                        joined,
+                        shown: None,
+                    });
                     layer.glasses.len() - 1
                 }
             };
@@ -222,14 +288,29 @@ unsafe fn show(
 /// a button that appears must not take the player's view, which would leave the player to blink as
 /// a new one is made for it.
 fn nearest(places: &[Place], glasses: &[GlassView]) -> Vec<Option<usize>> {
+    let glasses: Vec<_> = glasses
+        .iter()
+        .map(|glass| (glass.joined.is_some(), glass.shown))
+        .collect();
+    pair(places, &glasses)
+}
+
+/// The same, given whether each view has a drop and where it is shown. Only a view made with a drop
+/// can show one: a glass that joins and was given another's view lost its drop for good, and what
+/// the drop held stood on nothing.
+fn pair(places: &[Place], glasses: &[(bool, Option<Place>)]) -> Vec<Option<usize>> {
     let mut pairs: Vec<(f64, usize, usize)> = places
         .iter()
         .enumerate()
         .flat_map(|(at, place)| {
-            glasses.iter().enumerate().map(move |(glass, view)| {
-                let distance = view.shown.map_or(1e7, |shown| place.distance(&shown));
-                (distance, at, glass)
-            })
+            glasses
+                .iter()
+                .enumerate()
+                .filter(|(_, (joined, _))| *joined == place.joins)
+                .map(move |(glass, (_, shown))| {
+                    let distance = shown.map_or(1e7, |shown| place.distance(&shown));
+                    (distance, at, glass)
+                })
         })
         .collect();
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -242,7 +323,54 @@ fn nearest(places: &[Place], glasses: &[GlassView]) -> Vec<Option<usize>> {
     found
 }
 
+impl Joined {
+    /// Puts `glass` in a container of its own that fills `bounds`, with a drop still to be shown.
+    unsafe fn around(glass: &NSView, bounds: NSRect) -> Option<Self> {
+        let container = AnyClass::get(c"NSGlassEffectContainerView")?;
+        // SAFETY: the classes exist, and take these messages.
+        unsafe {
+            let container: Retained<NSView> = msg_send![container, new];
+            let drop: Retained<NSView> = msg_send![class!(NSGlassEffectView), new];
+            let content = clear_view(NSRect::new(NSPoint::new(0., 0.), bounds.size));
+            container.setFrame(bounds);
+            container.setAutoresizingMask(content.autoresizingMask());
+            drop.setHidden(true);
+            content.addSubview(glass);
+            content.addSubview(&drop);
+            let _: () = msg_send![&*container, setContentView: &*content];
+            Some(Self { container, drop })
+        }
+    }
+
+    fn show(&self, drop: Option<Drop>, last: Option<Drop>) {
+        if drop == last {
+            return;
+        }
+        let Some(drop) = drop else {
+            self.drop.setHidden(true);
+            return;
+        };
+        let [x, y, width, height] = drop.frame;
+        self.drop
+            .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        // SAFETY: these are properties of an `NSGlassEffectView` and of its container.
+        unsafe {
+            let _: () = msg_send![&*self.drop, setCornerRadius: drop.radius];
+            let _: () = msg_send![&*self.container, setSpacing: drop.spacing];
+        }
+        if last.is_none() {
+            self.drop.setHidden(false);
+        }
+    }
+}
+
 impl GlassView {
+    /// Its glass, and its drop's.
+    fn views(&self) -> impl Iterator<Item = &NSView> {
+        let drop = self.joined.as_ref().map(|joined| &*joined.drop);
+        std::iter::once(&*self.view).chain(drop)
+    }
+
     fn show(&mut self, place: Place) {
         let last = self.shown.replace(place);
         if last == Some(place) {
@@ -254,13 +382,18 @@ impl GlassView {
             self.view
                 .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
         }
-        // SAFETY: `view` is an `NSGlassEffectView`, whose properties these are.
+        if let Some(joined) = &self.joined {
+            joined.show(place.drop, last.and_then(|last| last.drop));
+        }
+        // SAFETY: these are `NSGlassEffectView`s, whose properties these are.
         unsafe {
             if changed(|place| place.radius) {
                 let _: () = msg_send![&*self.view, setCornerRadius: place.radius];
             }
             if changed(|place| f64::from(place.clear)) {
-                let _: () = msg_send![&*self.view, setStyle: place.clear as isize];
+                for view in self.views() {
+                    let _: () = msg_send![view, setStyle: place.clear as isize];
+                }
             }
             // No public name exists for the sidebar's glass outside a split view. Where AppKit no
             // longer answers to this one, the sidebar stays regular glass.
@@ -278,11 +411,15 @@ impl GlassView {
                     NSAppearanceNameAqua
                 };
                 let appearance = NSAppearance::appearanceNamed(name);
-                let _: () = msg_send![&*self.view, setAppearance: appearance.as_deref()];
+                for view in self.views() {
+                    let _: () = msg_send![view, setAppearance: appearance.as_deref()];
+                }
             }
         }
         if changed(|place| place.opacity) {
-            self.view.setAlphaValue(place.opacity);
+            for view in self.views() {
+                view.setAlphaValue(place.opacity);
+            }
         }
         if last.is_none() {
             self.view.setHidden(false);
@@ -291,7 +428,9 @@ impl GlassView {
 
     fn hide(&mut self) {
         if self.shown.take().is_some() {
-            self.view.setHidden(true);
+            for view in self.views() {
+                view.setHidden(true);
+            }
         }
     }
 }
@@ -331,4 +470,39 @@ extern "C" fn hit_test(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
 
 extern "C" fn is_flipped(_: &AnyObject, _: Sel) -> Bool {
     Bool::YES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(x: f64, joins: bool) -> Place {
+        Place {
+            frame: [x, 700., 600., 56.],
+            radius: 28.,
+            dark: true,
+            clear: false,
+            sidebar: false,
+            joins,
+            drop: None,
+            opacity: 1.,
+        }
+    }
+
+    #[test]
+    fn a_glass_with_a_drop_never_takes_a_view_that_has_none() {
+        // A menu's view is free, hidden or just closed, as the player comes into its layer.
+        for shown in [None, Some(place(0., false))] {
+            assert_eq!(pair(&[place(0., true)], &[(false, shown)]), [None]);
+        }
+        let views = [(false, Some(place(0., false))), (true, None)];
+        assert_eq!(pair(&[place(0., true)], &views), [Some(1)]);
+        assert_eq!(pair(&[place(0., false), place(0., true)], &views), [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn each_glass_keeps_the_view_it_moved_least_from() {
+        let views = [(false, Some(place(0., false))), (false, Some(place(300., false)))];
+        assert_eq!(pair(&[place(304., false), place(2., false)], &views), [Some(1), Some(0)]);
+    }
 }

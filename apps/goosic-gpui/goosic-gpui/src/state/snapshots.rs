@@ -330,6 +330,62 @@ mod tests {
     }
 
     #[test]
+    fn the_queues_left_are_there_after_a_restart_for_the_same_listener() {
+        let mut state = unknown_start("");
+        assert!(apply(&mut state, AccountsSnapshot::default()));
+        let songs = [
+            ("one", "aaaaaaaaaaa"),
+            ("two", "bbbbbbbbbbb"),
+            ("three", "ccccccccccc"),
+        ];
+        for (name, id) in songs {
+            let version = state.queue_version();
+            state.play_from_shelf(queue_fixture(name, id));
+            assert_ne!(state.queue_version(), version);
+        }
+        let version = state.queue_version();
+        state.left_song("bbbbbbbbbbb", Some(3.5));
+        assert_ne!(state.queue_version(), version, "where they were is written");
+        let before = state.ways_back();
+        assert_eq!(before.len(), 2, "however briefly each played");
+        assert!(before[0].detail.ends_with("0:03 in"), "{before:?}");
+        let text = state.queue_to_save().unwrap().unwrap();
+
+        let mut again = unknown_start(&text);
+        assert!(again.ways_back().is_empty());
+        assert!(apply(&mut again, AccountsSnapshot::default()));
+        assert_eq!(again.ways_back(), before);
+        assert_eq!(again.queue_to_save(), Some(Some(text.clone())));
+        no_play(&mut again);
+        let (song, position) = again.go_back_to_queue(0).unwrap();
+        assert_eq!(
+            (song.video_id.as_str(), position),
+            ("bbbbbbbbbbb", Some(3.5))
+        );
+        assert_eq!(again.current_track().unwrap().video_id, "bbbbbbbbbbb");
+        assert_eq!(again.ways_back().len(), 2);
+
+        let mut other = unknown_start(&text);
+        assert!(apply(&mut other, active(7)));
+        assert!(other.ways_back().is_empty(), "they are somebody else's");
+
+        again.clear_ways_back();
+        let text = again.queue_to_save().unwrap().unwrap();
+        let mut cleared = unknown_start(&text);
+        assert!(apply(&mut cleared, AccountsSnapshot::default()));
+        assert!(cleared.ways_back().is_empty(), "Clear lasts");
+
+        let version = again.queue_version();
+        again.undo_ways_back();
+        assert_eq!(again.ways_back().len(), 2);
+        assert_ne!(again.queue_version(), version, "so does Undo");
+        again.clear_ways_back();
+        assert!(apply(&mut again, active(7)));
+        again.undo_ways_back();
+        assert!(again.ways_back().is_empty(), "they are somebody else's");
+    }
+
+    #[test]
     fn clear_up_next_survives_restart_and_explicit_autoplay_on_rearms_the_save() {
         use goosic_shell_support::saved_queue::SavedQueue;
         let checkpoint = SavedQueue::around(

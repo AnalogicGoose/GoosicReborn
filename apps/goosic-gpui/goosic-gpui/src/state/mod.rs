@@ -33,7 +33,9 @@ pub use library::{
 pub use lyrics::{Lyrics, Words};
 pub use place::{Place, Section};
 pub use playing::Order;
+pub use preferences::QueueVersion;
 pub use quick::Kept;
+pub use way_back::WayBackText;
 
 #[derive(Default)]
 pub enum UpdateStatus {
@@ -67,7 +69,11 @@ pub struct ShellState {
     search_query: String,
     search_filter: Option<SearchFilter>,
     queue: QueueEngine,
-    way_back: Option<way_back::Waiting>,
+    ways_back: goosic_shell_support::queue_engine::QueuesLeft<way_back::Waiting>,
+    /// What the last Clear took, until it is undone.
+    ways_back_cleared: Option<goosic_shell_support::queue_engine::QueuesLeft<way_back::Waiting>>,
+    /// Changes with them, so that they are written again.
+    ways_back_version: u64,
     later: listen_later::Later,
     quick: quick::Quick,
     /// What was played lately, the newest first.
@@ -116,6 +122,8 @@ pub struct ShellState {
     page_cut_short: bool,
     /// The playlist entry each row of the page is, when the account may edit it.
     row_entries: Vec<Option<String>>,
+    /// Source row identity changes independently of the display's local sort/filter.
+    row_revision: u64,
     shown_playlist: Option<String>,
     pub track_order: TrackOrder,
     pub track_filter: String,
@@ -145,8 +153,16 @@ impl ShellState {
     /// The count shown for ShellViewModel.LoadMoreAsync and the current page.
     pub fn song_count(&self) -> Option<String> {
         let page = self.page.as_ref()?;
+        self.listed_song_count(&page.listed_tracks())
+    }
+
+    /// Count an already-projected full list (not just the rows matching Find). Artist
+    /// pages can merge and deduplicate top-song shelves to produce this list, so a
+    /// render which already owns it need not rebuild it just for the count.
+    pub fn listed_song_count(&self, tracks: &[Track]) -> Option<String> {
+        let page = self.page.as_ref()?;
         Some(player_text::song_count(
-            page.listed_tracks().len(),
+            tracks.len(),
             page.truncated || self.next_cursor.is_some(),
         ))
     }
@@ -160,15 +176,43 @@ impl ShellState {
             .collect()
     }
 
-    /// The same without a copy of any song, for a page that draws only some of them: the page's
-    /// own list, and each row's place in it.
+    /// The same without a copy of any song: the page's own list and each row's place
+    /// in it, for actions that need the materialized order.
     pub fn listed_rows(&self) -> (Cow<'_, [Track]>, Vec<usize>) {
+        let (tracks, order) = self.listed_view();
+        let rows = order.unwrap_or_else(|| (0..tracks.len()).collect());
+        (tracks, rows)
+    }
+
+    /// The render projection. Natural order is implicit (None); an active sort or
+    /// filter uses the shared order, including Some(empty) for a query with no hits.
+    /// A long unfiltered page need not allocate an identity index for every track
+    /// before the view builds only its visible rows.
+    pub fn listed_view(&self) -> (Cow<'_, [Track]>, Option<Vec<usize>>) {
         let Some(page) = &self.page else {
             return Default::default();
         };
         let tracks = page.listed_tracks();
-        let rows = self.track_order.rows(&tracks, &self.track_filter);
+        let rows = self
+            .is_reordered()
+            .then(|| self.track_order.rows(&tracks, &self.track_filter));
         (tracks, rows)
+    }
+
+    /// The current source list identity, independent of the local sort or Find filter.
+    pub fn row_revision(&self) -> u64 {
+        self.row_revision
+    }
+
+    pub fn row_entries(&self) -> &[Option<String>] {
+        &self.row_entries
+    }
+
+    fn rows_changed(&mut self) {
+        self.row_revision = self
+            .row_revision
+            .checked_add(1)
+            .expect("row revision exhausted");
     }
 
     /// The row at this place in the page's own list, if `track` is what it holds.

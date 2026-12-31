@@ -2,7 +2,8 @@
 //! into it, as an artist's does. An experimental build is a plain, complete text reader.
 
 use goosic_gpui_kit::keys::{FocusNext, FocusPrevious};
-use goosic_gpui_kit::themed;
+use goosic_gpui_kit::motion::{hover_fill, Marker, MarkerStyle};
+use goosic_gpui_kit::{themed, Opening};
 use gpui::{point, size, FontWeight, Pixels, Role, Toggled};
 
 use super::stage::{self, Place};
@@ -62,11 +63,7 @@ impl Sheet {
 
 /// White words over a release's colours, whatever the window's own appearance.
 fn over_colours(of_window: &Theme) -> Theme {
-    let mut theme = Theme::new(true);
-    theme.reduce_motion = of_window.reduce_motion;
-    theme.reduce_transparency = of_window.reduce_transparency;
-    theme.performance = of_window.performance;
-    theme.increase_contrast = of_window.increase_contrast;
+    let mut theme = of_window.with_appearance(true);
     theme.colors.text_secondary = if of_window.increase_contrast {
         theme.colors.text_primary
     } else {
@@ -369,19 +366,33 @@ fn plain(notes: &ReleaseNotes, offer: Offer, sheet: Sheet, theme: &Theme) -> gpu
         )
 }
 
+/// Which child of the list a release is: the marker is laid in it before them.
+pub(super) fn row_of(index: usize) -> usize {
+    index + 1
+}
+
+/// The fill behind the chosen release or filter, which slides from one to the next.
+fn fill(theme: &Theme, radius: Pixels) -> MarkerStyle {
+    MarkerStyle {
+        color: theme.colors.selection,
+        radius,
+        shadow: Vec::new(),
+    }
+}
+
 impl Dialog {
     pub(super) fn reset_archive_scroll(&self) {
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.nav_scroll.set_offset(point(px(0.), px(0.)));
         if let Some(archive) = &self.archive {
-            self.nav_scroll.scroll_to_item(archive.selected);
+            self.nav_scroll.scroll_to_item(row_of(archive.selected));
         }
     }
 
     fn select_release(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.archive.as_mut().is_some_and(|a| a.choose(index)) {
             self.scroll.set_offset(point(px(0.), px(0.)));
-            self.nav_scroll.scroll_to_item(index);
+            self.nav_scroll.scroll_to_item(row_of(index));
             cx.notify();
         }
     }
@@ -404,6 +415,7 @@ impl Dialog {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let mark = Marker::default();
         let dialog = cx.entity().downgrade();
         let focused = self.archive_filter_focus.is_focused(window);
         div()
@@ -440,6 +452,8 @@ impl Dialog {
                 dialog.filter_releases(ChangelogFilter::ALL[next], cx);
                 cx.stop_propagation();
             }))
+            .relative()
+            .child(mark.track("changelog-filter-marker", fill(theme, px(14.))))
             .children(
                 ChangelogFilter::ALL
                     .into_iter()
@@ -466,16 +480,19 @@ impl Dialog {
                             .rounded_full()
                             .flex()
                             .items_center()
-                            .cursor_pointer()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
+                            .relative()
                             .when(active, |r| {
-                                r.bg(theme.colors.selection)
-                                    .text_color(theme.colors.text_primary)
+                                r.child(mark.here()).text_color(theme.colors.text_primary)
                             })
                             .when(!active, |r| {
-                                r.text_color(theme.colors.text_secondary)
-                                    .hover(|style| style.bg(theme.colors.fill_hover))
+                                let id = ("changelog-filter-fill", i).into();
+                                r.text_color(theme.colors.text_secondary).child(hover_fill(
+                                    &id,
+                                    px(14.),
+                                    theme.colors.fill_hover,
+                                ))
                             })
                             .on_click(move |_, window, cx| {
                                 let _ = dialog.update(cx, |dialog, cx| {
@@ -498,6 +515,7 @@ impl Dialog {
     ) -> impl IntoElement {
         let focused = self.archive_nav_focus.is_focused(window);
         let dialog = cx.entity().downgrade();
+        let mark = Marker::default();
         let index = div()
             .id("changelog-nav")
             .role(Role::RadioGroup)
@@ -531,6 +549,8 @@ impl Dialog {
                     cx.stop_propagation();
                 }
             }))
+            .relative()
+            .child(mark.track("changelog-marker", fill(theme, Radius::SIDEBAR_ROW)))
             .children(a.visible.iter().enumerate().map(|(i, release)| {
                 let active = i == a.selected;
                 let dialog = dialog.clone();
@@ -559,17 +579,19 @@ impl Dialog {
                     .h(px(32.))
                     .px(Space::M)
                     .rounded(Radius::SIDEBAR_ROW)
-                    .cursor_pointer()
                     .when(active, |r| {
-                        r.bg(theme.colors.selection)
-                            .font_weight(FontWeight::SEMIBOLD)
+                        r.child(mark.here()).font_weight(FontWeight::SEMIBOLD)
                     })
                     // Stable releases are the ones to find; the builds between them step back.
                     .when(
                         !active && release.channel == ReleaseChannel::Experimental,
                         |r| r.text_color(theme.colors.text_secondary),
                     )
-                    .when(!active, |r| r.hover(|s| s.bg(theme.colors.fill_hover)))
+                    .relative()
+                    .when(!active, |r| {
+                        let fill = theme.colors.fill_hover;
+                        r.child(hover_fill(&version.into(), Radius::SIDEBAR_ROW, fill))
+                    })
                     .child(
                         div()
                             .text_size(px(13.))
@@ -652,7 +674,7 @@ impl Dialog {
 
     pub(super) fn render_changelog(
         &mut self,
-        shown: f32,
+        opens: &Opening,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -818,12 +840,12 @@ impl Dialog {
             .aria_label("Changelog")
             .track_focus(&self.focus)
             .relative()
-            .top(px(14.) * (1. - shown))
+            .map(|card| opens.held(card))
             .occlude()
             .w(sheet.width)
             .h(sheet.height)
             .rounded(Radius::POPOVER)
-            .shadow_2xl()
+            .when(opens.still(), |card| card.shadow_2xl())
             .flex()
             .flex_col()
             .text_color(theme.colors.text_primary)
@@ -853,6 +875,7 @@ impl Dialog {
                 }
                 cx.stop_propagation();
             }))
+            .child(opens.mark())
             .child(colours());
         let body = div().relative().flex_1().min_h_0().flex();
         let card = if sheet.compact {
@@ -896,6 +919,18 @@ mod tests {
     use goosic_gpui::state::ShellState;
     use gpui::{size, Modifiers, TestAppContext};
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn local_palette_preserves_the_windows_glass_tint() {
+        for dark in [false, true] {
+            for tint in [0.0, 0.25, 1.0] {
+                let window = Theme::new(dark).with_glass_tint(tint);
+                let local = over_colours(&window);
+                assert!(local.dark);
+                assert_eq!(local.glass_tint, tint);
+            }
+        }
+    }
 
     #[test]
     fn the_sheet_and_its_picture_fit_a_narrow_or_short_window() {

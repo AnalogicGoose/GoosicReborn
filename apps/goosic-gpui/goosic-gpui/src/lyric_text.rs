@@ -7,10 +7,10 @@
 //! differently or moves its neighbours.
 
 use std::cell::RefCell;
-use std::f32::consts::FRAC_PI_4;
 use std::ops::Range;
 use std::rc::Rc;
 
+use goosic_gpui_kit::lens::{ring, softened};
 use goosic_protocol::LyricsLine;
 use goosic_shell_support::lyrics_motion::{
     edge_opacity, sweeps, Held, Sweep, FEATHER_EM, LIFT_EM, UNSUNG_OPACITY,
@@ -126,14 +126,6 @@ impl LyricText {
 /// How brightly the light falls at `x` along a word whose lit edge has reached `edge`.
 fn lit(x: f32, edge: f32, feather: f32) -> f32 {
     ((edge - x) / feather).clamp(0., 1.)
-}
-
-/// Eight places around a circle.
-fn ring(radius: f32) -> impl Iterator<Item = (f32, f32)> {
-    (0..8).map(move |step| {
-        let (sin, cos) = (step as f32 * FRAC_PI_4).sin_cos();
-        (cos * radius, sin * radius)
-    })
 }
 
 fn glyphs(line: &WrappedLine, height: Pixels) -> Vec<Glyph> {
@@ -420,16 +412,6 @@ impl Element for LyricText {
     }
 }
 
-/// How opaque each of the nine copies of a softened letter is. Drawn over one another they come to
-/// `alpha`, however few of them overlap.
-fn softened(alpha: f32, blur: f32) -> f32 {
-    if blur < 0.15 {
-        alpha
-    } else {
-        1. - (1. - alpha.min(0.98)).powf(1. / 9.)
-    }
-}
-
 impl Pen<'_> {
     fn word(&mut self, word: &Word, glyphs: &[&Glyph], look: Look, seen: &dyn Fn(&Glyph) -> f32) {
         let (Some(first), Some(last)) = (glyphs.first(), glyphs.last()) else {
@@ -502,13 +484,6 @@ mod tests {
         assert_eq!(lit(0., edge(0.), feather), 0.);
         assert_eq!(lit(width, edge(1.), feather), 1.);
         assert!(lit(20., edge(0.4), feather) > lit(40., edge(0.4), feather));
-    }
-
-    #[test]
-    fn soft_copies_come_to_the_shade_asked_for() {
-        assert_eq!(softened(0.3, 0.), 0.3);
-        let each = softened(0.3, 2.);
-        assert!((1. - (1. - each).powi(9) - 0.3).abs() < 1e-4);
     }
 }
 

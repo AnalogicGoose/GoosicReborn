@@ -912,6 +912,16 @@ impl TextLayout {
                 .log_err();
             }
             if matches!(pass, TextPaintPass::All | TextPaintPass::Foreground) {
+                // GOOSIC-SPIKE: `Window::with_text_shade`.
+                let size = line.size(line_height);
+                let spare = (bounds.size.width - size.width).max(Pixels::ZERO);
+                let mut shaded = Bounds::new(line_origin, size);
+                shaded.origin.x += match text_style.text_align {
+                    crate::TextAlign::Left => Pixels::ZERO,
+                    crate::TextAlign::Center => spare / 2.,
+                    crate::TextAlign::Right => spare,
+                };
+                window.paint_text_shade(shaded);
                 line.paint(
                     line_origin,
                     line_height,

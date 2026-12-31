@@ -190,12 +190,30 @@ fn still_shown(last: Option<&Shown>, now: Option<&Shown>, since: Duration) -> bo
     let (Some(last), Some(now)) = (last, now) else {
         return last.is_none() && now.is_none();
     };
-    let same = Shown {
-        position: now.position,
-        ..last.clone()
-    };
-    let playing = last.state == Showing::Playing;
-    same == *now && media::position_still_shown(last.position, playing, since, now.position)
+    // The other fields are compared by reference, without copying the previous metadata
+    // on every position sample. Name all fields so new transmitted fields cannot be missed.
+    let Shown {
+        title,
+        artist,
+        album,
+        artwork,
+        state,
+        position,
+        duration,
+        next,
+        previous,
+        seek,
+    } = last;
+    title == &now.title
+        && artist == &now.artist
+        && album == &now.album
+        && artwork == &now.artwork
+        && *state == now.state
+        && *duration == now.duration
+        && *next == now.next
+        && *previous == now.previous
+        && *seek == now.seek
+        && media::position_still_shown(*position, *state == Showing::Playing, since, now.position)
 }
 
 impl Player {
@@ -1408,9 +1426,9 @@ impl Player {
                     return;
                 }
                 if let Some(song) = self.song.as_ref().filter(|_| !progress.advertisement) {
-                    let (video_id, length) = (song.video_id.clone(), progress.duration);
+                    let (video_id, length) = (song.video_id.as_str(), progress.duration);
                     let _ = self.state.update(cx, |state, cx| {
-                        if state.measured_length(&video_id, length) {
+                        if state.measured_length(video_id, length) {
                             cx.notify();
                         }
                     });
@@ -1739,6 +1757,146 @@ mod tests {
             assert!(player.listener_paused && player.hold.held);
         });
         assert_eq!(told(&player, cx), []);
+    }
+
+    #[gpui::test]
+    fn timeline_drag_and_native_seek_actions_belong_to_the_acknowledged_lease(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::prelude::*;
+
+        struct TimelineFixture(Entity<Player>);
+
+        impl gpui::Render for TimelineFixture {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div()
+                    .size_full()
+                    .child(crate::player_bar::timeline(&self.0, cx).large())
+            }
+        }
+
+        cx.update(|cx| {
+            goosic_gpui_kit::init(cx);
+            let mut theme = goosic_gpui_kit::Theme::new(false);
+            theme.reduce_motion = true;
+            cx.set_global(theme);
+        });
+        let (_, player) = playing_one(cx);
+        report(&player, at("paused", 25.), cx);
+        told(&player, cx);
+        let (_, cx) = cx.add_window_view(|_, _| TimelineFixture(player.clone()));
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(150.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        let node = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let json = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["label"] == "Playback position")
+                    .unwrap();
+                accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap())
+            })
+        };
+        let at_fraction = |fraction: f32, cx: &mut gpui::VisualTestContext| {
+            let bounds = cx
+                .debug_bounds("timeline-track")
+                .expect("rendered seek track");
+            assert!(bounds.size.width > gpui::px(0.));
+            gpui::point(
+                bounds.left() + bounds.size.width * fraction,
+                bounds.center().y,
+            )
+        };
+        let down = |fraction, cx: &mut gpui::VisualTestContext| {
+            let point = at_fraction(fraction, cx);
+            cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let up = |fraction, cx: &mut gpui::VisualTestContext| {
+            let point = at_fraction(fraction, cx);
+            cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let native_seek = |id, value, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_accessibility_action(accesskit::ActionRequest {
+                action: accesskit::Action::SetValue,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: Some(accesskit::ActionData::NumericValue(value)),
+            });
+            cx.run_until_parked();
+        };
+        let seeks = |cx: &mut gpui::VisualTestContext| {
+            told(&player, &mut cx.cx)
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::Seek {
+                        generation,
+                        position,
+                    } => Some((generation, position)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let old = node(cx);
+        down(0.25, cx);
+        assert!(seeks(cx).is_empty(), "seek only on release");
+        // An ordinary acknowledged sample (including a duration correction) keeps the
+        // same interaction identity, and a held drag still commits to that lease.
+        let mut corrected = at("paused", 26.);
+        corrected.duration = 220.;
+        report(&player, corrected, &mut cx.cx);
+        redraw(cx);
+        assert_eq!(node(cx), old);
+        up(0.5, cx);
+        let sent = seeks(cx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, 1);
+        assert!((sent[0].1 - 110.).abs() < 0.1);
+
+        down(0.7, cx);
+        // The next recording has an independently acknowledged lease before release.
+        player.update(cx, |player, cx| {
+            player.song = Some(song("next-song"));
+            player.generation = Some(2);
+            player.seeking = None;
+            cx.notify();
+        });
+        report(&player, at("paused", 15.), &mut cx.cx);
+        redraw(cx);
+        let current = node(cx);
+        assert_ne!(current, old);
+        up(0.8, cx);
+        assert!(
+            seeks(cx).is_empty(),
+            "old release must not seek the next song"
+        );
+        assert_eq!(player.read_with(cx, |player, _| player.position()), 15.);
+        native_seek(old, 80., cx);
+        assert!(seeks(cx).is_empty(), "stale native SetValue must be inert");
+
+        native_seek(current, 45., cx);
+        assert_eq!(seeks(cx), [(2, 45.)]);
+        down(0.25, cx);
+        up(0.5, cx);
+        let sent = seeks(cx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, 2);
+        assert!((sent[0].1 - 100.).abs() < 0.1);
     }
 
     #[gpui::test]
@@ -3890,5 +4048,70 @@ mod tests {
         assert!(!same(&shown(Showing::Paused, 15.)));
         assert!(!still_shown(Some(&start), None, after));
         assert!(still_shown(None, None, after));
+        // Compare the allocation-free check against the old whole-projection equality
+        // for changes in every transmitted metadata/control field and invalid clocks.
+        let steady = Shown {
+            position: 15.4,
+            ..start.clone()
+        };
+        let mut changed = vec![
+            Shown {
+                title: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                artist: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                album: "Other".into(),
+                ..steady.clone()
+            },
+            Shown {
+                artwork: Some("https://example.test/cover".into()),
+                ..steady.clone()
+            },
+            Shown {
+                state: Showing::Paused,
+                ..steady.clone()
+            },
+            Shown {
+                duration: 201.,
+                ..steady.clone()
+            },
+            Shown {
+                next: false,
+                ..steady.clone()
+            },
+            Shown {
+                previous: false,
+                ..steady.clone()
+            },
+            Shown {
+                seek: false,
+                ..steady.clone()
+            },
+            Shown {
+                position: f64::NAN,
+                ..steady.clone()
+            },
+            Shown {
+                duration: f64::NAN,
+                ..steady.clone()
+            },
+            Shown {
+                position: f64::INFINITY,
+                ..steady.clone()
+            },
+        ];
+        changed.push(steady);
+        for now in changed {
+            let old = Shown {
+                position: now.position,
+                ..start.clone()
+            } == now
+                && media::position_still_shown(start.position, true, after, now.position);
+            assert_eq!(same(&now), old, "{now:?}");
+        }
     }
 }

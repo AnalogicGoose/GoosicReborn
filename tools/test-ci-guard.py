@@ -73,6 +73,23 @@ class Guard(unittest.TestCase):
         self.put(filename)
         self.commit()
 
+    def test_automatic_ci_triggers_are_release_only(self):
+        triggers = WORKFLOW.read_text().split("on:\n", 1)[1].split("\n# A second push", 1)[0]
+        self.assertIn('    push:\n        branches: ["release/[0-9]+.[0-9]+"]', triggers)
+        self.assertIn('    pull_request:\n        branches: [main, "release/[0-9]+.[0-9]+"]', triggers)
+        self.assertIn('        paths-ignore: [".github/workflows/ci.yml"]', triggers)
+        self.assertIn("    workflow_dispatch:", triggers)
+        self.assertNotIn("    schedule:", triggers)
+        self.assertNotIn("development", "\n".join(
+            line for line in triggers.splitlines() if line.strip().startswith("branches:")
+        ))
+        guard = WORKFLOW.with_name("release-train.yml").read_text()
+        self.assertIn(
+            "if: startsWith(github.base_ref, 'release/') || "
+            "(github.base_ref == 'development' && startsWith(github.head_ref, 'release/'))",
+            guard,
+        )
+
     def test_shared_and_unknown_changes_are_gpui_only_on_development(self):
         self.changed("crates/goosic-protocol/src/test.rs")
         for event in ("pull_request", "push"):

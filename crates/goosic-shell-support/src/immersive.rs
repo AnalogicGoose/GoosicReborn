@@ -3,8 +3,8 @@
 //! The cover starts at the window's top leading corner and has no frame: past its middle it
 //! dissolves into the artwork's colours, and the controls stand over its foot. With nothing beside
 //! it the cover is in the middle. Drawing that is native work; these are numbers, and macOS asks for
-//! them through `goosic-shell-support-ffi`. GPUI fits the artwork inside the same column with
-//! [`fitted_cover`] so the window buttons and track name stay clear.
+//! them through `goosic-shell-support-ffi`. GPUI has a layout of its own, [`stage`], in which the
+//! cover and the controls are one group in the middle of their half of the window.
 
 /// The part of the window's width the cover takes beside lyrics or Up Next.
 const COVER_PART: f64 = 0.47;
@@ -65,25 +65,78 @@ pub struct Cover {
     pub height: f64,
 }
 
-/// Centre the full picture above the transport, following the column as the pane opens.
-/// Only the feathered foot may overlap the track name. Keep the top clear of the window
-/// buttons even when the cover fills the width of its column.
-pub fn fitted_cover(center_x: f64, column_width: f64, controls_y: f64, aspect: f64) -> Cover {
-    const TOP: f64 = 36.;
+/// Where everything in GPUI's full player stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stage {
+    pub cover: Cover,
+    pub controls_x: f64,
+    pub controls_y: f64,
+    pub controls_width: f64,
+    pub pane_x: f64,
+    pub pane_width: f64,
+}
+
+/// The cover and the controls under it are one group, in the middle of the window's leading half
+/// beside something and of the whole window alone, as in Music on the Mac. The controls are as wide
+/// as the cover. A picture is always shown whole: a video is wider and shorter, a portrait narrower.
+///
+/// `aspect` is the cover's width over its height, `controls` the height of the controls, and
+/// `opened` how far the lyrics or Up Next have come in, from 0 to 1.
+pub fn stage(width: f64, height: f64, aspect: f64, controls: f64, opened: f64) -> Stage {
+    /// A square cover's side, as a part of the window's width beside something and of its height.
+    const PART: (f64, f64) = (0.31, 0.55);
+    /// The most of the window's width a video takes, beside something and alone.
+    const VIDEO: (f64, f64) = (0.42, 0.6);
+    /// Between the cover and the controls.
+    const GAP: f64 = 18.;
+    /// Clear of the buttons in the window's corners.
+    const MARGIN: f64 = 56.;
+    /// Four 48-point buttons and one of 60.
+    const NARROWEST: f64 = 252.;
+    /// Where the words begin, as a part of the window's width, and what is left beside them.
+    const WORDS: f64 = 0.515;
+    const BESIDE_WORDS: f64 = 24.;
     let aspect = if aspect.is_finite() && aspect > 0. {
         aspect
     } else {
         1.
     };
-    let available = (controls_y - TOP).max(0.);
-    let overlap = (available.min(column_width) * 0.04).min(20.);
-    let height = (available + overlap).min(column_width / aspect);
-    let width = height * aspect;
-    Cover {
-        x: center_x - width / 2.,
-        y: TOP + (available - height).max(0.) / 2.,
-        width,
-        height,
+    let room = height - 2. * MARGIN - GAP - controls;
+    let group = |side: f64, widest: f64| {
+        let side = side.min(room).max(NARROWEST.min(width));
+        let wide = (side * aspect).min(if aspect > 1. { widest.max(side) } else { side });
+        (wide, wide / aspect, wide.max(side))
+    };
+    let alone = group(
+        (height * PART.1).min(width - 48.),
+        (width * VIDEO.1).min(width - 48.),
+    );
+    let beside = group((width * PART.0).min(height * PART.1), width * VIDEO.0);
+    let opened = opened.clamp(0., 1.);
+    let between = |alone: f64, beside: f64| {
+        if opened == 1. {
+            beside
+        } else {
+            alone + (beside - alone) * opened
+        }
+    };
+    let middle = between(width / 2., width / 4.);
+    let (wide, tall) = (between(alone.0, beside.0), between(alone.1, beside.1));
+    let controls_width = between(alone.2, beside.2);
+    let top = ((height - tall - GAP - controls) / 2.).max(0.);
+    let pane_x = width * WORDS;
+    Stage {
+        cover: Cover {
+            x: middle - wide / 2.,
+            y: top,
+            width: wide,
+            height: tall,
+        },
+        controls_x: middle - controls_width / 2.,
+        controls_y: top + tall + GAP,
+        controls_width,
+        pane_x,
+        pane_width: (width - pane_x - BESIDE_WORDS).max(0.),
     }
 }
 
@@ -92,24 +145,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fitted_artwork_clears_the_window_buttons_and_controls_at_every_shape() {
-        for (width, height) in [(1280., 800.), (860., 560.), (900., 1200.), (1920., 1080.)] {
+    fn the_cover_and_the_controls_are_one_group_in_the_middle_of_their_half() {
+        const CONTROLS: f64 = 168.;
+        for (width, height) in [
+            (1280., 800.),
+            (860., 560.),
+            (900., 1200.),
+            (552., 560.),
+            (1920., 1080.),
+        ] {
             for aspect in [1., 16. / 9., 9. / 16., 3., 1. / 3.] {
-                for opened in [0., 0.5, 1.] {
-                    let at = layout(width, height, aspect, 222., opened);
-                    let center = at.controls_x + at.controls_width / 2.;
-                    let art = fitted_cover(center, at.cover_width, at.controls_y, aspect);
-                    assert!((art.x + art.width / 2. - center).abs() < 1e-9);
-                    assert!(art.x >= -1e-9 && art.y >= 36.);
-                    assert!(art.y + art.height <= at.controls_y + 20. + 1e-9);
-                    assert!((art.width / art.height - aspect).abs() < 1e-9);
-                    assert!((art.width - at.cover_width).abs() < 1e-9 || art.y == 36.);
+                for opened in [0., 0.25, 0.5, 1.] {
+                    // Nothing opens beside the cover in a narrower window.
+                    if opened > 0. && width < 860. {
+                        continue;
+                    }
+                    let at = stage(width, height, aspect, CONTROLS, opened);
+                    let case = format!("{width}x{height} {aspect} {opened}: {at:?}");
+                    let middle = width / 2. - width / 4. * opened;
+                    assert!((at.cover.x + at.cover.width / 2. - middle).abs() < 1e-9);
+                    assert!((at.controls_x + at.controls_width / 2. - middle).abs() < 1e-9);
+                    assert!(at.cover.x >= 0. && at.controls_x >= 0., "{case}");
+                    // As much room above the cover as below the controls, and the buttons in the
+                    // window's corners are clear of both.
+                    let below = height - at.controls_y - CONTROLS;
+                    assert!((at.cover.y - below).abs() < 1e-9, "{case}");
+                    assert!(at.cover.y >= 55., "{case}");
+                    assert!(at.controls_y > at.cover.y + at.cover.height, "{case}");
+                    assert!(at.controls_width >= at.cover.width && at.controls_width >= 252.);
+                    if opened == 0. || opened == 1. {
+                        let shape = at.cover.width / at.cover.height;
+                        assert!((shape - aspect).abs() < 1e-9, "{case}");
+                    }
                     if opened == 1. {
-                        assert!(art.x + art.width < at.pane_x);
+                        assert!(at.controls_x + at.controls_width < at.pane_x, "{case}");
+                        assert!(at.pane_x + at.pane_width < width, "{case}");
                     }
                 }
             }
         }
+        // With nothing beside it, it is no smaller for the width at which something could be.
+        let of = |width| stage(width, 800., 1., CONTROLS, 0.).cover.width;
+        assert_eq!(of(859.), of(860.));
     }
 
     #[test]

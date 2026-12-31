@@ -43,6 +43,7 @@ pub(super) fn make(bleed: &mut Bleed, place: Place, kept: f32, window: &mut Wind
         continues: units(place.sheet.height) * 0.6,
         words_x: None,
         controls_y: f64::MIN,
+        plain: false,
         strength,
         seconds: 0.,
     };

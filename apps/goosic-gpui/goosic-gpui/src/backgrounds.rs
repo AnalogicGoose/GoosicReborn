@@ -3,6 +3,7 @@
 //! or network resource is kept. The page shows it at once; the bar over the page adjusts it there.
 
 use std::{
+    cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use goosic_gpui_kit::Theme;
 use goosic_shell_support::navigation::{EntityReference, Route};
 use gpui::{
     div, img, prelude::*, AnyElement, App, Context, Entity, Global, Hsla, ObjectFit,
-    PathPromptOptions, RenderImage, Rgba,
+    PathPromptOptions, RenderImage, Rgba, TextShade,
 };
 use image::{
     imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
@@ -33,6 +34,13 @@ const CALM: f32 = 96.;
 const FIRST_DIM: (f32, f32) = (0.2, 0.75);
 /// The slider's far end leaves a little of the photo to see.
 pub const MOST_DIM: f32 = 0.9;
+
+/// How far the slider's far end blurs a photo, in parts of its longer side. There only its light and
+/// its colours are left.
+const MOST_BLUR: f32 = 0.035;
+/// A blurred photo holds no detail, so it is made small enough for the blur to be this many of its
+/// own pixels wide.
+const BLUR_PIXELS: f32 = 8.;
 
 /// How the listener's own photo fits a browsing surface. This does not apply to any
 /// catalog cover, and changes only layout: the saved derivative is never recropped.
@@ -232,6 +240,7 @@ struct Prepared {
     png: Vec<u8>,
     dim: f32,
     tint: [f32; 3],
+    parts: Vec<[f32; 3]>,
 }
 
 /// PNG's animation control is a chunk, not an arbitrary byte pattern in the compressed data.
@@ -273,6 +282,26 @@ fn read_bounded(path: &Path) -> PhotoResult<Vec<u8>> {
 
 /// How far to dim a photo so its brightest tenth stays calm behind text, and its average colour,
 /// both from a small copy.
+/// How many parts a photo is told apart in, across and down, for the words that lie on it.
+const PARTS: (u32, u32) = (32, 20);
+
+/// The brightest colour in each part of a photo, leaving out what is too small to hide a letter.
+fn parts(photo: &RgbaImage) -> Vec<[f32; 3]> {
+    const FINER: u32 = 3;
+    let (width, height) = (PARTS.0 * FINER, PARTS.1 * FINER);
+    let small = image::imageops::resize(photo, width, height, image::imageops::Triangle);
+    let light = |p: &[f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    (0..PARTS.0 * PARTS.1)
+        .filter_map(|part| {
+            let (x, y) = (part % PARTS.0 * FINER, part / PARTS.0 * FINER);
+            (0..FINER * FINER)
+                .map(|at| small.get_pixel(x + at % FINER, y + at / FINER))
+                .map(|p| [0, 1, 2].map(|c| f32::from(p.0[c]) / 255.))
+                .max_by(|a, b| light(a).total_cmp(&light(b)))
+        })
+        .collect()
+}
+
 fn reading(photo: &RgbaImage) -> (f32, [f32; 3]) {
     let small = image::imageops::thumbnail(photo, 64.min(photo.width()), 64.min(photo.height()));
     let mut light: Vec<f32> = small
@@ -340,6 +369,7 @@ fn prepare(bytes: &[u8]) -> PhotoResult<Prepared> {
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|_| INVALID_IMAGE)?;
     let (dim, tint) = reading(&photo);
+    let parts = parts(&photo);
     // Do even this conversion on the worker, keeping the UI thread free of pixel loops.
     for pixel in photo.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -349,6 +379,7 @@ fn prepare(bytes: &[u8]) -> PhotoResult<Prepared> {
         png: png.into_inner(),
         dim,
         tint,
+        parts,
     })
 }
 
@@ -430,18 +461,51 @@ fn load_derivative_unlocked(path: &Path) -> PhotoResult<Option<Prepared>> {
     }
 }
 
+/// `photo` blurred by `amount`, up to 1. The first steps of the slider are the smallest, since a little
+/// blur changes a photo the most.
+fn blurred(photo: &RenderImage, amount: f32) -> Option<Arc<RenderImage>> {
+    let size = photo.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let sigma = MOST_BLUR * amount.clamp(0., 1.).powi(2) * width.max(height) as f32;
+    let whole =
+        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, photo.as_bytes(0)?)?;
+    let smaller = (sigma / BLUR_PIXELS).max(1.);
+    let of = |side: u32| ((side as f32 / smaller).round() as u32).max(1);
+    let small = image::imageops::thumbnail(&whole, of(width), of(height));
+    let mut soft = image::imageops::fast_blur(&small, (sigma / smaller).max(0.1));
+    if smaller > 2. {
+        soft = crate::bleed::smoothed(&soft);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(soft)])))
+}
+
+/// A colour of the photo with `dim` of black over it.
+fn dimmed(color: [f32; 3], dim: f32) -> Hsla {
+    let [r, g, b] = color.map(|c| c * (1. - dim));
+    Rgba { r, g, b, a: 1. }.into()
+}
+
 struct Photo {
     image: Arc<RenderImage>,
+    /// The same, blurred, and by how much.
+    soft: Option<(f32, Arc<RenderImage>)>,
     dim: f32,
     tint: [f32; 3],
+    /// See [`parts`].
+    parts: Vec<[f32; 3]>,
+    /// What they ask for behind words, for the dimming it was worked out for.
+    shade: RefCell<Option<(f32, Arc<[f32]>)>>,
 }
 
 impl From<Prepared> for Photo {
     fn from(value: Prepared) -> Self {
         Self {
             image: Arc::new(RenderImage::new(vec![image::Frame::new(value.bgra)])),
+            soft: None,
             dim: value.dim,
             tint: value.tint,
+            parts: value.parts,
+            shade: Default::default(),
         }
     }
 }
@@ -464,6 +528,9 @@ pub struct Backgrounds {
     ticket: u64,
     error: Option<&'static str>,
     adjusting: bool,
+    /// The photo is being blurred. One at a time, and the last place of the slider is the one that
+    /// stays.
+    softening: bool,
 }
 
 struct Shared(Entity<Backgrounds>);
@@ -495,8 +562,10 @@ impl Backgrounds {
             ticket: 0,
             error: None,
             adjusting: false,
+            softening: false,
         };
         let Some(path) = path else { return this };
+        let blur = crate::preferences::Preferences::get(cx).photo_blur;
         this.operation = Operation::Loading;
         cx.spawn(async move |this, cx| {
             let saved = cx
@@ -507,13 +576,24 @@ impl Backgrounds {
                             log::warn!("old song photos were not removed: {error}");
                         }
                     }
-                    load_derivative(&path)
+                    let saved = load_derivative(&path)?;
+                    // Blurred before it is first seen.
+                    Ok::<_, &'static str>(saved.map(|saved| {
+                        let mut photo = Photo::from(saved);
+                        if blur > 0. {
+                            photo.soft = blurred(&photo.image, blur).map(|soft| (blur, soft));
+                        }
+                        photo
+                    }))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.operation = Operation::Idle;
                 match saved {
-                    Ok(photo) => this.photo = photo.map(Photo::from),
+                    Ok(photo) => {
+                        this.photo = photo;
+                        this.soften(cx);
+                    }
                     Err(_) => {
                         this.error = Some("Your saved photo couldn't be read. Choose it again.")
                     }
@@ -637,8 +717,9 @@ impl Backgrounds {
                         this.replace(Some(prepared.into()), cx);
                         crate::preferences::Preferences::change(cx, |kept| {
                             kept.photo_background = true;
-                            // The dimming belonged to the picture before.
+                            // The dimming and the blur belonged to the picture before.
                             kept.photo_dim = None;
+                            kept.photo_blur = 0.;
                         });
                     }
                     Err(error) => this.error = Some(error),
@@ -680,7 +761,58 @@ impl Backgrounds {
     fn replace(&mut self, photo: Option<Photo>, cx: &mut Context<Self>) {
         if let Some(old) = std::mem::replace(&mut self.photo, photo) {
             cx.drop_image(old.image, None);
+            if let Some((_, soft)) = old.soft {
+                cx.drop_image(soft, None);
+            }
         }
+    }
+
+    /// Blurs the photo as far as the slider says, away from the window's own thread. What was there
+    /// stays until the next is ready.
+    pub fn soften(&mut self, cx: &mut Context<Self>) {
+        let to = crate::preferences::Preferences::get(cx).photo_blur;
+        let Some(photo) = self.photo.as_mut().filter(|_| !self.softening) else {
+            return;
+        };
+        if photo.soft.as_ref().map_or(0., |(at, _)| *at) == to {
+            return;
+        }
+        if to <= 0. {
+            if let Some((_, old)) = photo.soft.take() {
+                cx.drop_image(old, None);
+            }
+            return cx.notify();
+        }
+        self.softening = true;
+        let whole = photo.image.clone();
+        cx.spawn(async move |this, cx| {
+            let from = whole.clone();
+            let soft = cx
+                .background_executor()
+                .spawn(async move { blurred(&from, to) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.softening = false;
+                // Another photo may have taken its place meanwhile.
+                let photo = this.photo.as_mut();
+                let photo = photo.filter(|photo| Arc::ptr_eq(&photo.image, &whole));
+                if let (Some(photo), Some(soft)) = (photo, soft) {
+                    if let Some((_, old)) = photo.soft.replace((to, soft)) {
+                        cx.drop_image(old, None);
+                    }
+                }
+                this.soften(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The photo as it is to be seen.
+    fn picture(&self) -> Option<Arc<RenderImage>> {
+        let photo = self.photo.as_ref()?;
+        let soft = photo.soft.as_ref().map(|(_, soft)| soft);
+        Some(soft.unwrap_or(&photo.image).clone())
     }
 
     /// How far the photo is dimmed: where the listener put the slider, or what suits the picture.
@@ -695,13 +827,30 @@ impl Backgrounds {
 
     /// The photo's average colour as it is dimmed, for what stands on the page.
     pub fn tint(&self, cx: &App) -> Option<Hsla> {
-        let left = 1. - self.dim(cx);
-        let [r, g, b] = self.photo.as_ref()?.tint.map(|c| c * left);
-        Some(Rgba { r, g, b, a: 1. }.into())
+        Some(dimmed(self.photo.as_ref()?.tint, self.dim(cx)))
+    }
+
+    /// What the words on the photo need behind them in each part of it.
+    pub fn shade(&self, cx: &App) -> Option<TextShade> {
+        let (photo, dim) = (self.photo.as_ref()?, self.dim(cx));
+        let mut known = photo.shade.borrow_mut();
+        if known.as_ref().is_none_or(|(of, _)| *of != dim) {
+            let parts = photo.parts.iter();
+            let parts = parts.map(|part| crate::hero::shade_on(dimmed(*part, dim)));
+            *known = Some((dim, parts.collect()));
+        }
+        let size = photo.image.size(0);
+        let framing = crate::preferences::Preferences::get(cx).photo_framing;
+        Some(TextShade {
+            parts: known.as_ref()?.1.clone(),
+            columns: PARTS.0 as usize,
+            shape: size.width.0 as f32 / size.height.0.max(1) as f32,
+            covers: framing == PhotoFraming::Fill,
+        })
     }
 
     pub fn layer(&self, cx: &App) -> Option<AnyElement> {
-        let image = self.photo.as_ref()?.image.clone();
+        let image = self.picture()?;
         let framing = crate::preferences::Preferences::get(cx).photo_framing;
         Some(framing.layer(image, self.dim(cx)))
     }
@@ -712,7 +861,7 @@ impl Backgrounds {
         size: gpui::Size<gpui::Pixels>,
         cx: &App,
     ) -> Option<AnyElement> {
-        let image = self.photo.as_ref()?.image.clone();
+        let image = self.picture()?;
         let framing = crate::preferences::Preferences::get(cx).photo_framing;
         framing.veil(image, self.dim(cx), scrolled, size)
     }
@@ -724,8 +873,11 @@ impl Backgrounds {
             image: Arc::new(RenderImage::new(vec![image::Frame::new(
                 RgbaImage::from_pixel(2, 2, image::Rgba([90, 120, 200, 255])),
             )])),
+            soft: None,
             dim: 0.4,
             tint: [0.8, 0.5, 0.3],
+            parts: vec![[0.9, 0.8, 0.6]; (PARTS.0 * PARTS.1) as usize],
+            shade: Default::default(),
         });
         cx.notify();
     }
@@ -762,6 +914,31 @@ mod tests {
             .write_to(&mut out, ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn a_blurred_photo_keeps_its_shape_and_its_light() {
+        let halves = RgbaImage::from_fn(640, 320, |x, _| {
+            Rgba(if x < 320 {
+                [40, 40, 40, 255]
+            } else {
+                [200, 200, 200, 255]
+            })
+        });
+        let photo = RenderImage::new(vec![image::Frame::new(halves)]);
+        let steps = |amount: f32| {
+            let soft = blurred(&photo, amount).unwrap();
+            let size = soft.size(0);
+            let (wide, tall) = (size.width.0 as usize, size.height.0 as usize);
+            assert!((wide as f32 / tall as f32 - 2.).abs() < 0.05, "{size:?}");
+            let row = &soft.as_bytes(0).unwrap()[tall / 2 * wide * 4..][..wide * 4];
+            let light = |part: f32| row[(part * wide as f32) as usize * 4];
+            assert!(light(0.02).abs_diff(40) < 4 && light(0.97).abs_diff(200) < 4);
+            // How much of the edge there was is left close to it.
+            light(0.52) - light(0.48)
+        };
+        let (little, half, most) = (steps(0.1), steps(0.5), steps(1.));
+        assert!(little > half && half > most, "{little} {half} {most}");
     }
 
     #[test]

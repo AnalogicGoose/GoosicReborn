@@ -33,25 +33,35 @@ pub mod decor;
 mod glass;
 pub mod icons;
 pub mod keys;
+pub mod lens;
 pub mod motion;
+mod origin;
 pub mod overlay;
+mod return_menu;
 pub mod scroll;
 pub mod segmented;
 pub mod sight;
+pub mod system;
 pub mod text_field;
 pub mod themed;
 pub mod timeline;
 pub mod tokens;
 pub mod track_row;
+pub mod unfold;
 
 pub use components::{
     artwork, picture, AccountRow, Artwork, Button, ButtonStyle, Card, Face, Glyph, Heading,
     IconButton, ListRow, OnChange, OnClick, Person, Shelf, Slider, Switch, TextLink, Tile,
 };
-pub use glass::{glass_surface, glass_surface_rounded, set_see_through};
+pub use glass::{
+    glass_surface, glass_surface_joined, glass_surface_moving, glass_surface_rounded,
+    keep_glass_lit, set_see_through, GlassJoin,
+};
 pub use icons::{icon, Assets, Icon};
 pub use keys::{focus_navigation, focus_region, init, song_has_focus};
-pub use overlay::{hush_tooltips, tooltip, Menu, MenuItem, Popover, Toast};
+pub use origin::{Origin, Outline, Source, Spot};
+pub use overlay::{hush_tooltips, tooltip, Menu, MenuItem, Opening, Popover, Toast};
+pub use return_menu::{ReturnMenu, WayTo};
 pub use scroll::ScrollView;
 pub use segmented::Segmented;
 pub use sight::Sight;
@@ -59,6 +69,6 @@ pub use text_field::{TextField, TextFieldEvent};
 pub use themed::themed;
 pub use timeline::Timeline;
 pub use tokens::{
-    Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme, DISPLAY_FONT, UI_FONT,
+    display_font, ui_font, Glass, Motion, Radius, Size, Space, TextRole, TextStyle, Theme,
 };
 pub use track_row::{explicit_badge, Lead, TrackRow, UNAVAILABLE_OPACITY};

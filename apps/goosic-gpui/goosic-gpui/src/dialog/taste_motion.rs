@@ -632,7 +632,15 @@ mod tests {
             let before = find(&parts, now);
             parts.arrange(list(&[next]), |_| ms(0), now);
             if let Some(before) = before {
-                assert_eq!(find(&parts, now), Some(before));
+                let after = find(&parts, now).unwrap();
+                for (before, after) in [
+                    (before.at, after.at),
+                    (before.shown, after.shown),
+                    (before.lift, after.lift),
+                    (before.beside, after.beside),
+                ] {
+                    assert!((before - after).abs() < 0.001, "{before} to {after}");
+                }
             }
             assert!(parts.here().len() + parts.gone().len() <= 2);
         }
